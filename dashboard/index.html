@@ -14,7 +14,7 @@
       <span class="logo">🛰️</span>
       <div>
         <h1>Administrador de Conexiones LAN</h1>
-        <span class="subtitle">Descubrimiento · inventario · reglas · alertas</span>
+        <span class="subtitle">Identidad · salud · control · análisis de red</span>
       </div>
     </div>
     <div class="header-actions">
@@ -36,6 +36,7 @@
   <!-- Navegacion por vistas -->
   <nav class="tabs" id="tabs">
     <button class="tab active" data-view="inventario">📋 Inventario</button>
+    <button class="tab" data-view="analisis">📊 Análisis</button>
     <button class="tab" data-view="reglas">🗓️ Reglas y horarios</button>
     <button class="tab" data-view="herramientas">🧰 Herramientas</button>
   </nav>
@@ -61,7 +62,33 @@
           <div class="filters">
             <label class="chk"><input type="checkbox" id="filter-online" /> Solo en línea</label>
             <label class="chk"><input type="checkbox" id="filter-watched" /> Solo vigilados</label>
+            <select id="type-filter" title="Filtrar por tipo">
+              <option value="">Todos los tipos</option>
+              <option value="camera">Cámaras</option>
+              <option value="computer">Computadoras/servidores</option>
+              <option value="mobile">Móviles/Apple</option>
+              <option value="iot">IoT y multimedia</option>
+              <option value="network">Red</option>
+              <option value="unknown">Sin identificar</option>
+            </select>
+            <select id="presence-filter" title="Filtrar por conexión">
+              <option value="">Cualquier conexión</option>
+              <option value="recent">Recién conectados</option>
+              <option value="new">Nuevos en la red</option>
+              <option value="long">Más de 24 h en línea</option>
+              <option value="offline_recent">Desconectados recientemente</option>
+              <option value="online">En línea</option>
+              <option value="offline">Fuera de línea</option>
+            </select>
             <select id="group-filter"><option value="">Todos los grupos</option></select>
+            <select id="sort-devices" title="Ordenar dispositivos">
+              <option value="ip">Ordenar por IP</option>
+              <option value="name">Ordenar por nombre</option>
+              <option value="recent">Conexión más reciente</option>
+              <option value="duration">Más tiempo en línea</option>
+              <option value="confidence">Mayor confianza</option>
+              <option value="latency">Menor latencia</option>
+            </select>
           </div>
         </div>
 
@@ -92,14 +119,87 @@
     </main>
   </section>
 
+  <!-- ================= VISTA: ANALISIS ================= -->
+  <section class="view" id="view-analisis">
+    <div class="view-intro insights-intro">
+      <div>
+        <h2>Análisis e identificación</h2>
+        <p>Combina nombres anunciados, servicios, fabricante, disponibilidad y latencia.
+          Las conclusiones muestran su evidencia; las cifras no disponibles no se estiman.</p>
+      </div>
+      <div class="btn-row insights-actions">
+        <button id="identify-all-btn" class="btn btn-primary">⌕ Identificar toda la red</button>
+        <button id="health-all-btn" class="btn">◉ Medir salud ahora</button>
+      </div>
+    </div>
+
+    <section class="insight-stats">
+      <div class="stat-card"><div class="stat-value" id="ins-identified">–</div><div class="stat-label">Con identidad útil</div></div>
+      <div class="stat-card"><div class="stat-value" id="ins-high">–</div><div class="stat-label">Confianza alta</div></div>
+      <div class="stat-card"><div class="stat-value" id="ins-latency">–</div><div class="stat-label">Latencia media LAN</div></div>
+      <div class="stat-card"><div class="stat-value" id="ins-unknown">–</div><div class="stat-label">Por identificar</div></div>
+    </section>
+
+    <div class="insights-grid">
+      <div class="panel router-panel">
+        <h3>🌐 Router y fuente de telemetría</h3>
+        <div id="router-details" class="detail-grid"><span class="muted">Detectando gateway…</span></div>
+        <div class="btn-row">
+          <button id="router-refresh-btn" class="btn btn-sm">Actualizar detección</button>
+          <a id="router-admin-link" class="btn btn-sm hidden" target="_blank" rel="noopener">Abrir panel del router</a>
+        </div>
+        <details class="router-connect">
+          <summary>Identificar con la lista DHCP del router</summary>
+          <p class="muted small">Solo lectura y coincidencia por MAC exacta. En este Huawei la
+            sesión usa HTTP sin cifrado: hazlo únicamente desde esta PC cableada y con tus
+            credenciales legítimas. Se realiza un solo intento y la contraseña nunca se
+            guarda en disco.</p>
+          <form id="router-integration-form" class="form">
+            <label>URL del router
+              <input id="ri-url" type="url" placeholder="http://192.168.100.1" autocomplete="off" />
+            </label>
+            <div class="row-2">
+              <label>Usuario local
+                <input id="ri-user" type="text" autocomplete="username" />
+              </label>
+              <label>Contraseña (solo esta sesión)
+                <input id="ri-password" type="password" autocomplete="current-password" />
+              </label>
+            </div>
+            <div id="ri-status" class="integration-status muted small">Sin configurar.</div>
+            <div class="btn-row">
+              <button id="ri-sync" type="submit" class="btn btn-primary btn-sm">Conectar y sincronizar</button>
+              <button id="ri-forget" type="button" class="btn btn-sm">Olvidar integración</button>
+            </div>
+          </form>
+        </details>
+      </div>
+
+      <div class="panel">
+        <h3>📶 Salud de los dispositivos (24 h)</h3>
+        <div id="health-ranking" class="ranking-list"><p class="muted small">Sin mediciones todavía.</p></div>
+      </div>
+
+      <div class="panel bandwidth-panel">
+        <h3>↕ Mayores consumidores de ancho de banda</h3>
+        <div id="bandwidth-ranking"><p class="muted small">Comprobando la fuente de datos…</p></div>
+      </div>
+
+      <div class="panel">
+        <h3>🧭 Clasificación de la red</h3>
+        <div id="type-breakdown" class="type-breakdown"></div>
+      </div>
+    </div>
+  </section>
+
   <!-- ================= VISTA: REGLAS Y HORARIOS ================= -->
   <section class="view" id="view-reglas">
     <div class="view-intro">
       <h2>Reglas y horarios</h2>
-      <p class="muted">Definí la lógica de control (bloqueo, límite de ancho de banda, horarios).
-        Las reglas se guardan y se muestran aquí; <b>el enforcement activo de tráfico no está
-        habilitado</b> en esta entrega: las reglas quedan registradas como configuración y como
-        eventos, para gestionarse desde el router o de forma manual.</p>
+      <p class="muted">El bloqueo corta el acceso IPv4 del dispositivo mediante control ARP
+        dentro de esta LAN y se mantiene mientras la aplicación esté abierta. Requiere ejecutar
+        como administrador. Al eliminar la regla o cerrar la aplicación, la conexión se restaura.
+        IPv6 y redes con aislamiento de clientes pueden requerir bloqueo desde el router.</p>
     </div>
 
     <div class="rules-grid">
@@ -108,19 +208,13 @@
         <form id="rule-form" class="form">
           <label>Tipo de regla
             <select id="rule-type">
-              <option value="schedule">Horario (encendido/apagado lógico)</option>
-              <option value="block">Bloqueo (lógico)</option>
-              <option value="bandwidth_limit">Límite de ancho de banda</option>
+              <option value="schedule">Horario de bloqueo</option>
+              <option value="block">Bloqueo de Internet (activo)</option>
             </select>
           </label>
           <label>Aplicar a
             <select id="rule-target"><!-- por JS: dispositivos + grupos --></select>
           </label>
-          <div id="rule-bw-wrap" class="hidden">
-            <label>Límite (kbps)
-              <input id="rule-kbps" type="number" min="1" step="64" placeholder="p. ej. 1024" />
-            </label>
-          </div>
           <div id="rule-sched-wrap">
             <div class="row-2">
               <label>Desde <input id="rule-start" type="time" value="22:00" /></label>
@@ -259,6 +353,37 @@
       <div class="modal-actions">
         <button id="edit-cancel" class="btn">Cancelar</button>
         <button id="edit-save" class="btn btn-primary">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de identidad y evidencias -->
+  <div id="identity-modal" class="modal hidden">
+    <div class="modal-box identity-box">
+      <div class="modal-title-row">
+        <h3 id="identity-title">Identidad del dispositivo</h3>
+        <button id="identity-close-x" class="icon-btn" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-meta" id="identity-meta"></div>
+      <div id="identity-content"></div>
+      <div class="modal-actions">
+        <button id="identity-refresh-btn" class="btn btn-primary">Identificar nuevamente</button>
+        <button id="identity-close" class="btn">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de historial de presencia y sesiones -->
+  <div id="presence-modal" class="modal hidden">
+    <div class="modal-box presence-box">
+      <div class="modal-title-row">
+        <h3 id="presence-title">Historial de conexión</h3>
+        <button id="presence-close-x" class="icon-btn" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-meta" id="presence-meta"></div>
+      <div id="presence-content"></div>
+      <div class="modal-actions">
+        <button id="presence-close" class="btn">Cerrar</button>
       </div>
     </div>
   </div>

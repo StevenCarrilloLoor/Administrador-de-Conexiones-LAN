@@ -33,19 +33,40 @@ def _attachment(content: str, filename: str, media: str) -> Response:
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+def _enriched_devices(request: Request) -> list[dict]:
+    from .devices import to_device_out
+    st = request.app.state
+    profiles = st.profile_repo.map_all()
+    metrics = st.metric_repo.latest_map()
+    events = st.event_repo.map_by_device()
+    return [to_device_out(
+        row, st.config.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
+        events.get(int(row["id"]), []), st.config.scan_interval,
+    ) for row in st.device_repo.all()]
+
+
 @router.get("/api/export/devices.json")
 def export_devices_json(request: Request):
-    data = request.app.state.device_repo.all()
+    data = _enriched_devices(request)
     return _attachment(_json.dumps(data, ensure_ascii=False, indent=2),
                        "dispositivos.json", "application/json")
 
 
 @router.get("/api/export/devices.csv")
 def export_devices_csv(request: Request):
-    rows = request.app.state.device_repo.all()
+    rows = _enriched_devices(request)
+    for row in rows:
+        row["services"] = _json.dumps(row.get("services") or [], ensure_ascii=False)
+        row["open_ports"] = ",".join(str(value) for value in row.get("open_ports") or [])
     fields = ["id", "mac", "ip", "hostname", "vendor", "device_type", "custom_name",
               "device_group", "is_random_mac", "first_seen", "last_seen",
-              "is_blocked", "bandwidth_limit_kbps"]
+              "is_blocked", "detected_name", "detected_manufacturer", "detected_model",
+              "detected_type", "identity_confidence", "services", "open_ports",
+              "reachable", "latency_ms", "packet_loss_pct", "metric_at",
+              "connected_since", "last_disconnected", "current_session_seconds",
+              "last_session_seconds", "connection_count", "connections_24h",
+              "connections_7d", "recently_connected", "long_connection",
+              "is_new_device"]
     return _attachment(_csv(rows, fields), "dispositivos.csv", "text/csv")
 
 

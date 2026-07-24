@@ -1,0 +1,451 @@
+"""Integracion opcional y de solo lectura con clientes del router Huawei.
+
+La contraseña permanece exclusivamente en memoria. No se prueban credenciales
+por defecto, no hay reintentos automaticos y todas las correlaciones se hacen
+por MAC exacta, nunca solo por IP.
+"""
+from __future__ import annotations
+
+import ast
+import base64
+import http.cookiejar
+import ipaddress
+import json
+import logging
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from typing import Callable, Optional
+
+from db.database import Database
+from db.repositories import DeviceRepository, SettingsRepository
+
+from .oui import normalize_mac
+
+log = logging.getLogger("lanmanager.router_identity")
+
+HUAWEI_DEVICE_FIELDS = (
+    "domain", "ip", "mac", "port", "port_id", "status", "ip_type",
+    "connected_time", "hostname", "ipv4_enabled", "ipv6_enabled",
+    "device_type", "user_alias", "user_device_type", "lease_remaining",
+)
+MAX_RESPONSE = 1024 * 1024
+
+
+class RouterIntegrationError(RuntimeError):
+    pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def validate_router_url(value: str) -> str:
+    parsed = urllib.parse.urlparse((value or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Usa una URL HTTP/HTTPS con la IP privada del router.")
+    try:
+        host = ipaddress.ip_address(parsed.hostname)
+    except ValueError as exc:
+        raise ValueError("La URL debe usar la IP literal del router, no un dominio.") from exc
+    if not host.is_private or host.is_loopback or host.is_link_local:
+        raise ValueError("La URL no corresponde a un router privado de la LAN.")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("La URL no debe incluir credenciales, consultas ni fragmentos.")
+    if parsed.path not in {"", "/"}:
+        raise ValueError("Indica solo la URL base del router.")
+    port = parsed.port
+    if port not in {None, 80, 443}:
+        raise ValueError("Solo se permiten los puertos de administración 80 y 443.")
+    return f"{parsed.scheme}://{parsed.hostname}" + (f":{port}" if port else "")
+
+
+def _decode_js_string(token: str) -> str:
+    token = token.strip()
+    if token.lower() in {"null", "undefined"}:
+        return ""
+    if len(token) >= 2 and token[0] in {"'", '"'} and token[-1] == token[0]:
+        try:
+            return str(ast.literal_eval(token))
+        except (SyntaxError, ValueError):
+            raw = token[1:-1]
+            return re.sub(
+                r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))",
+                lambda match: (
+                    chr(int(match.group(1), 16)) if match.group(1)
+                    else chr(int(match.group(2), 16)) if match.group(2)
+                    else {"n": "\n", "r": "\r", "t": "\t"}.get(
+                        match.group(3), match.group(3)
+                    )
+                ),
+                raw,
+            )
+    return token[:500]
+
+
+def _split_js_arguments(text: str) -> list[str]:
+    values, start, depth = [], 0, 0
+    quote, escaped = None, False
+    for index, char in enumerate(text):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in {"'", '"'}:
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            values.append(text[start:index])
+            start = index + 1
+    values.append(text[start:])
+    return values
+
+
+def _constructor_arguments(script: str) -> list[list[str]]:
+    results: list[list[str]] = []
+    pattern = re.compile(
+        r"\bnew\s+([A-Za-z_$][\w$]*(?:User|Dev)[A-Za-z0-9_$]*)\s*\(",
+        re.I,
+    )
+    for match in pattern.finditer(script):
+        start = match.end()
+        depth, quote, escaped = 1, None, False
+        for index in range(start, min(len(script), start + 128 * 1024)):
+            char = script[index]
+            if quote:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                continue
+            if char in {"'", '"'}:
+                quote = char
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    results.append(_split_js_arguments(script[start:index]))
+                    break
+    return results
+
+
+def parse_huawei_user_devices(payload: bytes | str) -> list[dict]:
+    """Parsea el subconjunto de JS de GetUserDevInfoList sin ejecutar codigo."""
+    text = payload.decode("utf-8", "replace") if isinstance(payload, bytes) else payload
+    if len(text) > MAX_RESPONSE:
+        raise RouterIntegrationError("La respuesta de clientes excede el limite seguro.")
+
+    # Algunos firmwares/devices de prueba devuelven JSON directamente.
+    try:
+        raw = json.loads(text)
+        if isinstance(raw, dict):
+            raw = raw.get("devices") or raw.get("hosts") or []
+        if isinstance(raw, list):
+            parsed = []
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                lower = {str(key).lower(): value for key, value in item.items()}
+                parsed.append({
+                    "domain": lower.get("domain", ""),
+                    "ip": lower.get("ipaddr", lower.get("ip", "")),
+                    "mac": lower.get("macaddr", lower.get("mac", "")),
+                    "port": lower.get("port", ""),
+                    "port_id": lower.get("portid", ""),
+                    "status": lower.get("devstatus", lower.get("status", "")),
+                    "hostname": lower.get("hostname", ""),
+                    "device_type": lower.get("devicetype", ""),
+                    "user_alias": lower.get("userdevalias", lower.get("alias", "")),
+                    "user_device_type": lower.get("userspecifieddevicetype", ""),
+                    "lease_remaining": lower.get("leasetimeremaining", ""),
+                })
+            return _normalize_clients(parsed)
+    except json.JSONDecodeError:
+        pass
+
+    rows = []
+    for args in _constructor_arguments(text):
+        if len(args) < 8:
+            continue
+        values = [_decode_js_string(value) for value in args[:len(HUAWEI_DEVICE_FIELDS)]]
+        values.extend([""] * (len(HUAWEI_DEVICE_FIELDS) - len(values)))
+        rows.append(dict(zip(HUAWEI_DEVICE_FIELDS, values)))
+    if not rows and "GetUserDevInfoList" in text:
+        raise RouterIntegrationError(
+            "El router respondió, pero este firmware usa un formato de clientes no reconocido."
+        )
+    return _normalize_clients(rows)
+
+
+def _normalize_clients(rows: list[dict]) -> list[dict]:
+    output, seen = [], set()
+    for row in rows:
+        try:
+            mac = normalize_mac(str(row.get("mac") or ""))
+        except Exception:
+            continue
+        if not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac) or mac in seen:
+            continue
+        try:
+            ip = str(ipaddress.ip_address(str(row.get("ip") or "")))
+        except ValueError:
+            ip = ""
+        seen.add(mac)
+        cleaned = {
+            key: " ".join(str(value or "").replace("\x00", " ").split())[:200]
+            for key, value in row.items()
+        }
+        cleaned["mac"] = mac
+        cleaned["ip"] = ip
+        cleaned["online"] = cleaned.get("status", "").lower() in {
+            "online", "up", "active", "1", "true",
+        }
+        output.append(cleaned)
+    return output
+
+
+class HuaweiEG8145V5Client:
+    """Cliente de una sola sesion para endpoints de lectura del EG8145V5."""
+
+    def __init__(self, base_url: str, username: str, password: str,
+                 timeout: float = 4.0):
+        self.base_url = validate_router_url(base_url)
+        self.username = username
+        self.password = password
+        self.timeout = timeout
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self.jar), _NoRedirect(),
+        )
+
+    def _request(self, path: str, *, data: bytes | None = None,
+                 headers: Optional[dict[str, str]] = None) -> tuple[int, bytes, object]:
+        request = urllib.request.Request(
+            self.base_url + path, data=data, method="POST" if data is not None else "GET",
+            headers={
+                "User-Agent": "LANManager/2.0",
+                "Accept-Encoding": "identity",
+                "Connection": "close",
+                **(headers or {}),
+            },
+        )
+        try:
+            response = self.opener.open(request, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            # NoRedirect convierte 30x en HTTPError; necesitamos sus cookies/status.
+            response = exc
+        with response:
+            body = response.read(MAX_RESPONSE + 1)
+            if len(body) > MAX_RESPONSE:
+                raise RouterIntegrationError("El router devolvió una respuesta demasiado grande.")
+            return int(response.status), body, response.headers
+
+    def _token(self) -> str:
+        _, body, _ = self._request(
+            "/asp/GetRandCount.asp", data=b"",
+            headers={"Referer": self.base_url + "/"},
+        )
+        raw = body.decode("ascii", "ignore").strip()
+        if len(raw) < 48 or not re.fullmatch(r"[0-9A-Fa-f]+", raw):
+            raise RouterIntegrationError("El router no entregó un token de sesión válido.")
+        return raw[-48:]
+
+    def login(self) -> None:
+        token = self._token()
+        form = urllib.parse.urlencode({
+            "UserName": self.username,
+            "PassWord": base64.b64encode(self.password.encode("utf-8")).decode("ascii"),
+            "Language": "english",
+            "x.X_HW_Token": token,
+        }).encode("ascii")
+        before = len(list(self.jar))
+        status, _, headers = self._request("/login.cgi", data=form, headers={
+            "Origin": self.base_url,
+            "Referer": self.base_url + "/",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Cookie": "Cookie=body:Language:english:id=-1",
+        })
+        if status not in {200, 302, 303} or (
+            len(list(self.jar)) <= before and not headers.get_all("Set-Cookie")
+        ):
+            raise RouterIntegrationError(
+                "El router rechazó el acceso. No se reintentó para evitar bloquear la cuenta."
+            )
+
+    def list_clients(self) -> list[dict]:
+        status, body, _ = self._request(
+            "/html/bbsp/common/GetLanUserDevInfo.asp", data=b"",
+            headers={
+                "Referer": self.base_url + "/html/bbsp/userdevinfo/userdevinfo.asp",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+        )
+        if status != 200:
+            raise RouterIntegrationError(
+                f"El endpoint de clientes respondió HTTP {status}."
+            )
+        return parse_huawei_user_devices(body)
+
+    def logout(self) -> None:
+        try:
+            token = self._token()
+            form = urllib.parse.urlencode({"x.X_HW_Token": token}).encode("ascii")
+            self._request("/logout.cgi?RequestFile=html/logout.html", data=form, headers={
+                "Origin": self.base_url,
+                "Referer": self.base_url + "/index.asp",
+                "Content-Type": "application/x-www-form-urlencoded",
+            })
+        except Exception:
+            pass
+
+    def fetch_once(self) -> list[dict]:
+        self.login()
+        try:
+            return self.list_clients()
+        finally:
+            self.logout()
+
+
+class RouterIdentityService:
+    CACHE_TTL = 15 * 60
+
+    def __init__(self, db: Database, settings: SettingsRepository,
+                 gateway_provider: Optional[Callable[[], Optional[str]]] = None):
+        self.devices = DeviceRepository(db)
+        self.settings = settings
+        self.gateway_provider = gateway_provider
+        self._password: Optional[str] = None
+        self._clients: dict[str, dict] = {}
+        self._last_sync: Optional[str] = None
+        self._last_error: Optional[str] = None
+        self._last_report: Optional[dict] = None
+        self._cache_at = 0.0
+        self._lock = threading.Lock()
+
+    def _config(self) -> tuple[str, str]:
+        base_url = str(self.settings.get("router_identity_url", "") or "")
+        username = str(self.settings.get("router_identity_username", "") or "")
+        return base_url, username
+
+    @property
+    def status(self) -> dict:
+        base_url, username = self._config()
+        return {
+            "configured": bool(base_url and username),
+            "base_url": base_url or None,
+            "username": username or None,
+            "password_in_memory": bool(self._password),
+            "running": self._lock.locked(),
+            "last_sync": self._last_sync,
+            "last_error": self._last_error,
+            "cached_clients": len(self._clients) if self._cache_at else 0,
+            "last_report": self._last_report,
+            "password_storage": "memory_only",
+            "read_only": True,
+        }
+
+    def configure(self, base_url: str, username: str,
+                  password: Optional[str] = None) -> dict:
+        normalized = validate_router_url(base_url)
+        username = (username or "").strip()
+        if not username:
+            raise ValueError("Ingresa el usuario local del router.")
+        gateway = self.gateway_provider() if self.gateway_provider else None
+        if gateway and urllib.parse.urlparse(normalized).hostname != gateway:
+            raise ValueError(
+                f"La URL debe corresponder al gateway activo {gateway}."
+            )
+        previous = self._config()
+        self.settings.set("router_identity_url", normalized)
+        self.settings.set("router_identity_username", username)
+        if previous != (normalized, username):
+            self._password = None
+            self._clients = {}
+            self._cache_at = 0.0
+        if password:
+            self._password = password
+        return self.status
+
+    def forget(self) -> dict:
+        self.settings.set("router_identity_url", "")
+        self.settings.set("router_identity_username", "")
+        self._password = None
+        self._clients = {}
+        self._cache_at = 0.0
+        self._last_error = None
+        self._last_report = None
+        return self.status
+
+    def clients_by_mac(self) -> dict[str, dict]:
+        if not self._cache_at or time.monotonic() - self._cache_at > self.CACHE_TTL:
+            return {}
+        return {mac: dict(item) for mac, item in self._clients.items()}
+
+    def sync(self, *, base_url: Optional[str] = None,
+             username: Optional[str] = None,
+             password: Optional[str] = None) -> dict:
+        if not self._lock.acquire(blocking=False):
+            raise RouterIntegrationError("Ya hay una sincronización del router en curso.")
+        try:
+            current_url, current_user = self._config()
+            if base_url is not None or username is not None:
+                self.configure(
+                    base_url or current_url, username or current_user, password,
+                )
+                current_url, current_user = self._config()
+            elif password:
+                self._password = password
+            if not current_url or not current_user:
+                raise RouterIntegrationError("Configura la URL y el usuario del router.")
+            if not self._password:
+                raise RouterIntegrationError(
+                    "Ingresa la contraseña para esta sesión; nunca se guarda en disco."
+                )
+            client = HuaweiEG8145V5Client(
+                current_url, current_user, self._password,
+            )
+            clients = client.fetch_once()  # exactamente un intento
+            cached = {item["mac"]: item for item in clients}
+            known = {str(row["mac"]).upper(): row for row in self.devices.all()}
+            matched = sum(1 for mac in cached if mac in known)
+            names = sum(
+                1 for mac, item in cached.items()
+                if mac in known and (item.get("user_alias") or item.get("hostname"))
+            )
+            self._clients = cached
+            self._cache_at = time.monotonic()
+            self._last_sync = datetime.now(timezone.utc).isoformat()
+            self._last_error = None
+            self._last_report = {
+                "read": len(clients), "matched_by_mac": matched,
+                "with_names": names, "ignored_unknown_mac": len(clients) - matched,
+            }
+            return {"status": "ok", **self._last_report, "synced_at": self._last_sync}
+        except Exception as exc:
+            self._last_error = str(exc)
+            # Un fallo nunca se repite solo. Tambien obliga a volver a introducir
+            # el secreto para que una accion accidental no acerque la cuenta al lock.
+            self._password = None
+            if isinstance(exc, (RouterIntegrationError, ValueError)):
+                raise
+            log.exception("Fallo la sincronizacion de clientes del router")
+            raise RouterIntegrationError(
+                "No se pudo leer la lista del router con este firmware."
+            ) from exc
+        finally:
+            self._lock.release()

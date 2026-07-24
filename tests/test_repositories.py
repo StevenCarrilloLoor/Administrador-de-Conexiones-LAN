@@ -1,7 +1,7 @@
 """Tests de los repositorios (acceso a datos)."""
 from datetime import datetime, timedelta, timezone
 
-from db.repositories import iso
+from db.repositories import DeviceMetricRepository, DeviceProfileRepository, iso
 
 
 def test_upsert_new_then_update(repos):
@@ -53,6 +53,24 @@ def test_events_prune_old_only(repos):
     assert len(ev.list_for_device(d.device_id)) == 1
 
 
+def test_event_map_groups_devices_and_preserves_order(repos):
+    dev, ev = repos["dev"], repos["ev"]
+    first = dev.upsert_seen(
+        "AA:BB:CC:11:22:41", "192.168.0.41", None, None, None, False,
+    )
+    second = dev.upsert_seen(
+        "AA:BB:CC:11:22:42", "192.168.0.42", None, None, None, False,
+    )
+    ev.add(first.device_id, "connected")
+    ev.add(second.device_id, "connected")
+    ev.add(first.device_id, "ip_changed", "a -> b")
+    grouped = ev.map_by_device()
+    assert [item["event_type"] for item in grouped[first.device_id]] == [
+        "connected", "ip_changed",
+    ]
+    assert len(grouped[second.device_id]) == 1
+
+
 def test_alerts_prune_keeps_unacknowledged(repos):
     dev, al = repos["dev"], repos["al"]
     d = dev.upsert_seen("AA:BB:CC:11:22:33", "192.168.0.10", None, None, None, False)
@@ -84,3 +102,25 @@ def test_settings_roundtrip(repos):
     assert s.get("scan_interval") == "45"
     s.set("scan_interval", "60")  # upsert
     assert s.get("scan_interval") == "60"
+
+
+def test_profile_and_metric_roundtrip(db):
+    from db.repositories import DeviceRepository
+    devices = DeviceRepository(db)
+    device = devices.upsert_seen(
+        "AA:BB:CC:11:22:44", "192.168.0.44", None, None, None, False,
+    )
+    profiles = DeviceProfileRepository(db)
+    profiles.upsert(
+        device.device_id, detected_name="Camara", detected_type="Camara IP",
+        confidence=91, evidence=[{"source": "SSDP", "value": "Camara"}],
+        services=[{"name": "RTSP", "port": 554}], open_ports=[80, 554],
+    )
+    profile = profiles.get(device.device_id)
+    assert profile["detected_name"] == "Camara"
+    assert profile["open_ports"] == [80, 554]
+
+    metrics = DeviceMetricRepository(db)
+    metrics.add(device.device_id, reachable=True, latency_ms=1.5, packet_loss_pct=0)
+    latest = metrics.latest_map()[device.device_id]
+    assert latest["latency_ms"] == 1.5 and latest["reachable"] is True

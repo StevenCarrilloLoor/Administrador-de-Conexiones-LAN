@@ -1,16 +1,14 @@
 """Servicio de escaneo periodico.
 
 Orquesta el ciclo: descubrir -> persistir (upsert) -> calcular diferencias
-(altas/bajas/cambios de IP) -> generar eventos y alertas -> notificar en vivo.
-
-Inyeccion Quirurgica [Fase 2 + Fase 3 Real]: Lee y procesa las reglas horarias
-aplicando el bloqueo ARP real de Scapy.
+(altas/bajas/cambios de IP) -> generar eventos y alertas -> aplicar reglas ->
+notificar en vivo.
 """
 from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -20,12 +18,11 @@ from db.repositories import (
     AlertRepository,
     ConnectionEventRepository,
     DeviceRepository,
-    RuleRepository, # 🆕 Agregamos el repositorio de reglas
+    parse_iso,
 )
 
 from .discovery import DiscoveredDevice, discover
 from .interfaces import list_active_subnets
-from . import arp_cutter # 🆕 Conectamos nuestro motor quirúrgico secreto
 
 log = logging.getLogger("lanmanager.scanner")
 
@@ -42,21 +39,29 @@ class ScannerService:
         retention_days: int = 30,
         notifier=None,
         defense=None,
+        rule_enforcer=None,
+        identity_service=None,
+        health_service=None,
+        online_ttl: int = 90,
     ):
         self.db = db
         self.interval = max(5, int(interval_seconds))
         self.broadcast = broadcast
         self.scan_timeout = scan_timeout
         self.retention_days = max(1, int(retention_days))
-        self.notifier = notifier   
-        self.defense = defense     
+        self.notifier = notifier
+        self.defense = defense
+        self.rule_enforcer = rule_enforcer
+        self.identity_service = identity_service
+        self.health_service = health_service
+        self.online_ttl = max(0, int(online_ttl))
 
         self.devices = DeviceRepository(db)
         self.events = ConnectionEventRepository(db)
         self.alerts = AlertRepository(db)
-        self.rules = RuleRepository(db) # 🆕 Instanciamos el lector de reglas de la DB
 
         self._online_macs: set[str] = set()
+        self._baseline_loaded = False
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
@@ -64,15 +69,17 @@ class ScannerService:
         self._scanning = False
 
     # -- ciclo de vida -------------------------------------------------------
-    def start(self) -> None:
+    def start(self, *, scan_enabled: bool = True) -> None:
         if self._scheduler is not None:
             return
+        self._load_online_baseline()
         self._scheduler = BackgroundScheduler(daemon=True)
-        self._scheduler.add_job(
-            self.scan_once, "interval", seconds=self.interval,
-            id="periodic_scan", max_instances=1, coalesce=True,
-            next_run_time=datetime.now(timezone.utc),
-        )
+        if scan_enabled:
+            self._scheduler.add_job(
+                self.scan_once, "interval", seconds=self.interval,
+                id="periodic_scan", max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc),
+            )
         self._scheduler.add_job(
             self.prune_now, "interval", hours=24,
             id="retention_prune", max_instances=1, coalesce=True,
@@ -82,18 +89,40 @@ class ScannerService:
                 self.defense_check, "interval", minutes=2,
                 id="defense_check", max_instances=1, coalesce=True,
             )
+        if self.rule_enforcer is not None:
+            self._scheduler.add_job(
+                self.enforce_rules, "interval", seconds=5,
+                id="rule_enforcement", max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc),
+            )
+        if self.health_service is not None:
+            self._scheduler.add_job(
+                self.refresh_health, "interval", seconds=60,
+                id="device_health", max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc) + timedelta(seconds=4),
+            )
+        if self.identity_service is not None:
+            self._scheduler.add_job(
+                self.identify_devices, "interval", minutes=15,
+                id="device_identity", max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc) + timedelta(seconds=8),
+            )
         self._scheduler.start()
-        log.info("ScannerService iniciado con motor Scapy inyectado de forma automatica.")
+        log.info(
+            "ScannerService iniciado (escaneo_automatico=%s, intervalo=%ss, retencion=%sd)",
+            scan_enabled, self.interval, self.retention_days,
+        )
 
     def prune_now(self) -> dict:
         try:
             ev = self.events.prune_older_than(self.retention_days)
             al = self.alerts.prune_older_than(self.retention_days)
-            if ev or al:
+            metrics = self.health_service.metrics.prune_older_than(7) if self.health_service else 0
+            if ev or al or metrics:
                 self.db.vacuum()
-            log.info("Retencion: %d eventos y %d alertas purgados (> %sd)",
-                     ev, al, self.retention_days)
-            return {"events_pruned": ev, "alerts_pruned": al}
+            log.info("Retencion: %d eventos, %d alertas y %d metricas purgados",
+                     ev, al, metrics)
+            return {"events_pruned": ev, "alerts_pruned": al, "metrics_pruned": metrics}
         except Exception as exc:
             log.exception("Fallo en la purga de retencion: %s", exc)
             return {"error": str(exc)}
@@ -128,7 +157,28 @@ class ScannerService:
         if self._scheduler is not None:
             self._scheduler.shutdown(wait=False)
             self._scheduler = None
-            log.info("ScannerService detenido")
+        if self.rule_enforcer is not None:
+            self.rule_enforcer.stop_all()
+        log.info("ScannerService detenido")
+
+    def enforce_rules(self) -> dict:
+        if self.rule_enforcer is None:
+            return {}
+        try:
+            return self.rule_enforcer.reconcile()
+        except Exception as exc:
+            log.exception("Fallo al reconciliar reglas de control: %s", exc)
+            return {"status": "error", "message": str(exc)}
+
+    def refresh_health(self) -> dict:
+        if self.health_service is None:
+            return {}
+        return self.health_service.refresh()
+
+    def identify_devices(self, device_ids=None) -> dict:
+        if self.identity_service is None:
+            return {}
+        return self.identity_service.refresh(device_ids)
 
     @property
     def status(self) -> dict:
@@ -148,8 +198,17 @@ class ScannerService:
             self._scanning = True
         try:
             scan_result = self._do_scan()
-            # EL EVALUADOR DE HORARIOS DE CONTROL PARENTAL INMEDIATAMENTE DESPUÉS DEL ESCANEO:
-            self._enforce_schedule_rules_now()
+            # Reaplica inmediatamente si el objetivo obtuvo una IP nueva.
+            self.enforce_rules()
+            changed = [item["id"] for key in ("new", "reconnected", "ip_changed")
+                       for item in scan_result.get(key, []) if item.get("id") is not None]
+            if changed and self.identity_service is not None and self._scheduler is not None:
+                self._scheduler.add_job(
+                    self.identify_devices, "date",
+                    run_date=datetime.now(timezone.utc) + timedelta(seconds=1),
+                    args=[sorted(set(changed))], id="identity_after_scan",
+                    replace_existing=True, max_instances=1,
+                )
             return scan_result
         except Exception as exc:  
             self._last_error = str(exc)
@@ -158,66 +217,21 @@ class ScannerService:
         finally:
             self._scanning = False
 
-    def _enforce_schedule_rules_now(self) -> None:
-        """Revisa todas las reglas de horarios guardadas en SQLite y ejecuta el bloqueo si corresponde."""
-        try:
-            # Traer solo las reglas que el usuario marco como activas en el panel
-            active_rules = self.rules.all(active_only=True)
-            now_time_str = datetime.now().strftime("%H:%M") # Formato "HH:MM" local de tu PC (ej: "23:15")
-            
-            for rule in active_rules:
-                if rule.get("rule_type") != "schedule":
-                    continue
-                    
-                start = rule.get("schedule_start")
-                end = rule.get("schedule_end")
-                device_id = rule.get("device_id")
-                
-                if not start or not end or not device_id:
-                    continue
-                
-                # Obtener la IP actual del dispositivo vinculado a la regla
-                device_row = self.devices.get(device_id)
-                if not device_row or not device_row.get("ip"):
-                    continue
-                    
-                device_ip = device_row.get("ip")
-                
-                # Evaluar si la hora actual cae dentro del bloque prohibido configurado en la UI
-                is_in_schedule = False
-                if start <= end:
-                    is_in_schedule = start <= now_time_str <= end
-                else: # Reglas nocturnas cruzando la medianoche (ej: De 22:00 a 06:00)
-                    is_in_schedule = now_time_str >= start or now_time_str <= end
-                
-                if is_in_schedule:
-                    # El reloj de Windows marca hora de dormir -> Encendemos el hilo de Scapy
-                    if not arp_cutter.ACTIVE_CUTS.get(device_ip, False):
-                        log.info(f"[CRON REGLA]: Bloqueo automatico nocturno iniciado para {device_ip}")
-                        arp_cutter.toggle_cut(device_ip, action=True)
-                        self.devices.update_meta(device_id, is_blocked=True)
-                else:
-                    # Ya es de mañana o está fuera del horario prohibido -> Apagamos el hilo
-                    if arp_cutter.ACTIVE_CUTS.get(device_ip, False):
-                        log.info(f"[CRON REGLA]: Horario permitido alcanzado. Conexion restaurada para {device_ip}")
-                        arp_cutter.toggle_cut(device_ip, action=False)
-                        self.devices.update_meta(device_id, is_blocked=False)
-        except Exception as e:
-            log.error(f"[-] Error en el evaluador automatico de reglas: {e}")
-
     def _do_scan(self) -> dict:
         subnets = list_active_subnets()
         discovered: list[DiscoveredDevice] = discover(
             subnets=subnets, timeout=self.scan_timeout
         )
         now = datetime.now(timezone.utc)
+        self._load_online_baseline(now)
+        previous_by_mac = {str(row["mac"]): row for row in self.devices.all()}
         self._last_scan_at = now
         self._last_error = None
 
         current_macs = {d.mac for d in discovered}
         summary = {
             "new": [], "reconnected": [], "disconnected": [],
-            "ip_changed": [], "online_count": len(current_macs),
+            "ip_changed": [], "online_count": 0,
             "scanned_subnets": [s.as_dict() for s in subnets],
             "timestamp": now.isoformat(),
         }
@@ -243,43 +257,68 @@ class ScannerService:
                 )
             else:
                 if d.mac not in self._online_macs:
-                    self.events.add(
-                        res.device_id,
-                        "connected",
-                        detail=f"IP {d.ip}",
-                        ts=now,
-                    )
-                    summary["reconnected"].append(
-                        {
-                            "id": res.device_id,
-                            "mac": d.mac,
-                            "ip": d.ip,
-                            "label": label,
-                        }
-                    )
-                elif res.ip_changed:
+                    self.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
+                    summary["reconnected"].append({"id": res.device_id, "mac": d.mac,
+                                                   "ip": d.ip, "label": label})
+                if res.ip_changed:
                     self.events.add(
                         res.device_id,
                         "ip_changed",
-                        detail=f"IP anterior {res.old_ip} -> {d.ip}",
+                        detail=f"{res.previous_ip} -> {res.new_ip}",
                         ts=now,
                     )
-                    summary["ip_changed"].append(
-                        {
-                            "id": res.device_id,
-                            "mac": d.mac,
-                            "ip": d.ip,
-                            "label": label,
-                        }
-                    )
+                    summary["ip_changed"].append({"id": res.device_id, "mac": d.mac,
+                                                  "from": res.previous_ip, "to": res.new_ip})
 
-        # Marcamos la lista interna en memoria.
-        self._online_macs = current_macs
+        # Bajas confirmadas: una sola respuesta perdida no corta la sesion. Se
+        # conserva como online hasta superar el mismo TTL que usa la API/UI.
+        confirmed_online = set(current_macs)
+        gone = self._online_macs - current_macs
+        for mac in gone:
+            dev = previous_by_mac.get(mac) or self.devices.get_by_mac(mac)
+            if dev:
+                last_seen = parse_iso(dev.get("last_seen"))
+                age = (now - last_seen).total_seconds() if last_seen else float("inf")
+                if age <= self.online_ttl:
+                    confirmed_online.add(mac)
+                    continue
+                label = dev.get("custom_name") or dev.get("hostname") or mac
+                self.events.add(dev["id"], "disconnected", ts=now)
+                summary["disconnected"].append({"id": dev["id"], "mac": mac,
+                                                "label": label})
+                if dev.get("is_watched"):
+                    msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
+                    self.alerts.add("device_down", msg, device_id=dev["id"],
+                                    severity="warning", ts=now)
+                    self._notify("Equipo vigilado caido", msg)
 
-        if self.broadcast is not None:
+        self._online_macs = confirmed_online
+        summary["online_count"] = len(confirmed_online)
+
+        log.info(
+            "Escaneo: %d en linea (nuevos=%d, reconectados=%d, bajas=%d, ip_cambiada=%d)",
+            len(confirmed_online), len(summary["new"]), len(summary["reconnected"]),
+            len(summary["disconnected"]), len(summary["ip_changed"]),
+        )
+
+        if self.broadcast:
             try:
-                self.broadcast(summary)
+                self.broadcast({"type": "scan", "data": summary})
             except Exception:
-                log.exception("Fallo al emitir el resumen del escaneo")
+                log.exception("Fallo al difundir el resultado del escaneo")
 
         return summary
+
+    def _load_online_baseline(self, now: Optional[datetime] = None) -> None:
+        """Reconstruye presencia al arrancar sin inventar reconexiones por reinicio."""
+        if self._baseline_loaded:
+            return
+        current = now or datetime.now(timezone.utc)
+        for row in self.devices.all():
+            last_seen = parse_iso(row.get("last_seen"))
+            if last_seen and (current - last_seen).total_seconds() <= self.online_ttl:
+                self._online_macs.add(str(row["mac"]))
+        self._baseline_loaded = True
+
+    def online_macs(self) -> set[str]:
+        return set(self._online_macs)

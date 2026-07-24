@@ -2,7 +2,7 @@
 
 Dos destinos:
   * app.log    -> log general de la aplicacion (rotativo)
-  * audit.log  -> auditoria de acciones sensibles (bloqueo/desbloqueo/limite),
+  * audit.log  -> auditoria de acciones sensibles (bloqueo/desbloqueo/reglas),
                   con marca de tiempo, en formato clave=valor facil de parsear.
 Ambos tambien salen por consola (si hay consola disponible).
 """

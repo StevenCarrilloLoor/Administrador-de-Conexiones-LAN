@@ -24,6 +24,33 @@ class DeviceOut(BaseModel):
     # derivados
     online: bool = False
     display_name: str = ""
+    detected_name: Optional[str] = None
+    detected_manufacturer: Optional[str] = None
+    detected_model: Optional[str] = None
+    detected_type: Optional[str] = None
+    identity_confidence: int = 0
+    identity_confidence_by_field: dict[str, int] = Field(default_factory=dict)
+    identity_evidence: list[dict] = Field(default_factory=list)
+    services: list[dict] = Field(default_factory=list)
+    open_ports: list[int] = Field(default_factory=list)
+    last_identified: Optional[str] = None
+    reachable: Optional[bool] = None
+    latency_ms: Optional[float] = None
+    packet_loss_pct: Optional[float] = None
+    metric_at: Optional[str] = None
+    connected_since: Optional[str] = None
+    last_disconnected: Optional[str] = None
+    current_session_seconds: Optional[int] = None
+    last_session_seconds: Optional[int] = None
+    connection_count: int = 0
+    connections_24h: int = 0
+    connections_7d: int = 0
+    recently_connected: bool = False
+    long_connection: bool = False
+    is_new_device: bool = False
+    session_source: Optional[str] = None
+    presence_accuracy_seconds: int = 30
+    disconnection_delay_seconds: int = 120
 
 
 class ConnectionEventOut(BaseModel):
@@ -34,8 +61,17 @@ class ConnectionEventOut(BaseModel):
     timestamp: str
 
 
+class ConnectionSessionOut(BaseModel):
+    connected_at: str
+    disconnected_at: Optional[str] = None
+    duration_seconds: int = 0
+    active: bool = False
+    inferred: bool = False
+
+
 class DeviceDetailOut(DeviceOut):
     history: list[ConnectionEventOut] = Field(default_factory=list)
+    sessions: list[ConnectionSessionOut] = Field(default_factory=list)
 
 
 class DeviceUpdateIn(BaseModel):
@@ -76,6 +112,7 @@ class RuleOut(BaseModel):
     days_of_week: Optional[str] = None
     active: bool = True
     created_at: str
+    enforcement: Optional[dict] = None
 
 
 class RuleIn(BaseModel):

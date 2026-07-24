@@ -64,6 +64,7 @@ class Capabilities:
     npcap: bool
     layer2: bool
     can_scan: bool
+    can_control: bool
     messages: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
@@ -73,6 +74,7 @@ class Capabilities:
             "npcap_installed": self.npcap,
             "layer2_available": self.layer2,
             "can_scan": self.can_scan,
+            "can_control": self.can_control,
             "messages": self.messages,
         }
 
@@ -97,15 +99,15 @@ def check_capabilities() -> Capabilities:
 
     # El escaneo ARP requiere Npcap (en Windows) + captura de capa 2. Los privilegios de
     # administrador NO son estrictamente necesarios para escanear cuando Npcap esta en modo
-    # compatible (verificado en la practica), pero SI para el control activo (bloqueo/limite,
-    # Fase 2). Por eso 'admin' es advertencia, no bloqueo del escaneo.
+    # compatible (verificado en la practica), pero SI para el bloqueo activo por ARP.
+    # Por eso 'admin' es advertencia, no bloqueo del escaneo.
     can_scan = layer2 and (npcap or not win)
 
     if not admin:
         if win:
             messages.append(
                 "Sin privilegios de administrador: el escaneo suele funcionar con Npcap, "
-                "pero el control activo (bloqueo/limite de la Fase 2) SI requiere ejecutar "
+                "pero el bloqueo activo SI requiere ejecutar "
                 "como administrador (clic derecho -> 'Ejecutar como administrador')."
             )
         else:
@@ -125,5 +127,6 @@ def check_capabilities() -> Capabilities:
         npcap=npcap,
         layer2=layer2,
         can_scan=can_scan,
+        can_control=can_scan and admin,
         messages=messages,
     )

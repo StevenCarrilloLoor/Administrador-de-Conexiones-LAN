@@ -29,8 +29,26 @@ Para **cerrar** el programa: ícono de la bandeja → **Salir**.
 ## Cosas que conviene saber
 
 - **El antivirus puede advertir** sobre un ejecutable nuevo. Es un **falso positivo común** de los `.exe` creados con PyInstaller (no está firmado con un certificado comercial). El archivo es seguro; si Windows SmartScreen lo bloquea, elegí **“Más información” → “Ejecutar de todas formas”**.
-- **Datos y registros** quedan en dos carpetas **junto al `.exe`**: `data\` (la base de datos) y `logs\` (registros `app.log`, `launcher.log`, `audit.log`). Podés borrarlas sin problema; se recrean.
-- **Acceso desde el celular u otra PC** de la misma red: por defecto el panel es solo local (`localhost`) por seguridad, porque la Fase 1 todavía no tiene login. La opción de exponerlo a toda la red llega con la autenticación (Fase 3).
+- **Datos y registros** quedan en dos carpetas **junto al `.exe`**: `data\` (base de
+  datos, nombres, usuario y reglas) y `logs\` (diagnóstico y auditoría). Se recrean
+  si faltan, pero borrar `data\` elimina la configuración guardada; haz una copia si
+  necesitas reiniciarla o moverla.
+- **Acceso desde el celular u otra PC**: copia `config.example.ini` como `config.ini`
+  junto al `.exe`, usa `host = 0.0.0.0`, conserva `auth_required = true`, permite el
+  puerto 8080 en el firewall privado y abre `http://IP-DE-LA-PC:8080/login`.
+- **Bloqueo de Internet**: afecta IPv4 dentro de la misma LAN, requiere ejecutar como
+  administrador y permanece mientras la aplicación esté abierta. Eliminar la regla o
+  usar **Salir** restaura la conexión.
+- **Identificación y análisis**: la pestaña **Análisis** consulta nombres anunciados,
+  modelo, servicios, huellas HTTP/TLS y salud de cada equipo. Toda conclusión incluye
+  confianza y fuente. En el panel del router puedes sincronizar opcionalmente su lista
+  DHCP: solo relaciona MAC exactas y la contraseña se conserva únicamente en memoria.
+- **Hora e historial de conexión**: cada tarjeta diferencia la primera detección, la
+  sesión actual y la última vez visto. El botón `◷` abre la duración, última baja,
+  reconexiones y línea de tiempo; también hay filtros para nuevos y recién conectados.
+- **Ancho de banda por dispositivo**: solo aparece si el router proporciona contadores
+  reales por cliente. Estar conectado por cable no permite que Windows vea por sí solo
+  el tráfico que intercambian los demás equipos.
 - **Uso responsable:** esta herramienta es para **tu propia red** (o una que administres con autorización).
 
 ---
