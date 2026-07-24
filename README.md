@@ -3,31 +3,50 @@
 [![tests](https://github.com/StevenCarrilloLoor/Administrador-de-Conexiones-LAN/actions/workflows/tests.yml/badge.svg)](https://github.com/StevenCarrilloLoor/Administrador-de-Conexiones-LAN/actions/workflows/tests.yml)
 
 **Aplicación de administración de conexiones para una red local (Windows).**
-Arquitectura de *agente + dashboard web*: un proceso nativo descubre y (en fases
-siguientes) controla los dispositivos de tu red, y sirve un panel web accesible
+Arquitectura de *agente + dashboard web*: un proceso nativo descubre y controla
+los dispositivos de tu red, y sirve un panel web accesible
 desde la propia PC o desde cualquier dispositivo de la LAN.
 
-> **Entrega actual: Fase 1 — Descubrimiento e inventario (MVP).**
-> El control activo (bloqueo y límite de ancho de banda por ARP) corresponde a la
-> Fase 2, y la seguridad/notificaciones a la Fase 3. Los endpoints de esas fases
-> ya existen en la API pero responden `501 Not Implemented` de forma explícita —
-> no se simula ninguna funcionalidad que todavía no está.
+> **Entrega actual: análisis avanzado + control activo IPv4.**
+> Incluye inventario, autenticación, alertas, reglas de bloqueo inmediato y por
+> horario, identificación con evidencias, salud histórica, notificaciones y herramientas.
+> El consumo por dispositivo solo se muestra cuando el router entrega contadores reales:
+> no se simula una función que no pueda cumplirse.
 
 ---
 
-## 1. Qué hace la Fase 1
+## 1. Qué hace la aplicación
 
-- **Escaneo ARP periódico** de todas las interfaces/subredes IPv4 activas.
+- **Escaneo ARP periódico** de todas las interfaces/subredes IPv4 activas, con
+  respaldo de la tabla de vecinos de Windows cuando Npcap no recibe respuestas
+  en determinados adaptadores Wi-Fi.
 - **Inventario de dispositivos**: IP, MAC, hostname (DNS inverso), **fabricante por
   OUI** (base IEEE real, offline, 35.084 prefijos) y **tipo inferido** (heurística).
-- **Historial**: primera y última vez visto; eventos de conexión, desconexión y
-  cambio de IP.
+- **Identificación avanzada por capas** mediante DNS-SD/mDNS (incluidos metadatos TXT),
+  SSDP/UPnP, WS-Discovery/ONVIF, SNMP de solo lectura, NetBIOS, servicios TCP y
+  huellas HTTP/TLS acotadas. Muestra modelo, nombre anunciado, fuente, antigüedad
+  y confianza por dato sin ejecutar páginas ni seguir redirecciones.
+- **Lista DHCP opcional del Huawei EG8145V5**: una sesión de solo lectura puede
+  recuperar hostname, alias, tipo e interfaz declarados por el router. Solo vincula
+  por MAC exacta, hace un intento por acción y mantiene la contraseña únicamente
+  en memoria.
+- **Salud por equipo**: latencia, pérdida de respuestas y disponibilidad histórica,
+  con mediciones paralelas y retención acotada.
+- **Detección del router** y de la fuente de telemetría. Si no existen contadores por
+  cliente, el dashboard lo explica y no presenta estimaciones engañosas.
+- **Historial de sesiones**: primera detección, conexión actual, duración en línea,
+  última desconexión, reconexiones de 24 h/7 días y línea de tiempo. Las bajas usan
+  el TTL configurado para no registrar falsos cortes por una sola respuesta perdida.
 - **Etiquetado manual**: nombre personalizado y grupo por dispositivo (p. ej.
   "Notebook de Juan", grupo "familia").
 - **Dashboard web en tiempo real** (WebSocket, sin refrescar), con **buscador** por
   IP/MAC/nombre/fabricante/grupo, filtros y diseño **responsive** (funciona en el
   celular).
 - **Alertas** de dispositivo nuevo, y **API REST + WebSocket** documentada.
+- **Autenticación** del dashboard y sesiones firmadas.
+- **Bloqueo IPv4 real** inmediato, por grupo o por horario, con restauración al
+  eliminar la regla o cerrar la aplicación.
+- **Notificaciones, Wake-on-LAN, test de velocidad y exportación** CSV/JSON.
 - **Manejo explícito de errores**: si falta Npcap o privilegios de administrador,
   la app lo detecta y lo explica; no falla en silencio.
 
@@ -192,21 +211,28 @@ Administrador de Conexiones LAN/
 
 ---
 
-## 8. API (estado en la Fase 1)
+## 8. API
 
-| Método | Ruta | Estado Fase 1 |
+| Método | Ruta | Estado |
 |---|---|---|
 | GET | `/api/devices` | ✅ lista con estado actual |
 | GET | `/api/devices/{id}` | ✅ detalle + historial |
 | PATCH | `/api/devices/{id}` | ✅ renombrar / agrupar |
-| POST | `/api/devices/{id}/block` | ⏳ 501 (Fase 2) |
-| POST | `/api/devices/{id}/unblock` | ⏳ 501 (Fase 2) |
-| POST | `/api/devices/{id}/limit` | ⏳ 501 (Fase 2) |
-| DELETE | `/api/devices/{id}/limit` | ⏳ 501 (Fase 2) |
-| GET / POST / DELETE | `/api/rules` | ✅ persistencia (enforcement: Fase 2) |
+| POST | `/api/devices/{id}/block` | ✅ bloqueo IPv4 activo y persistente |
+| POST | `/api/devices/{id}/unblock` | ✅ restaura la conexión |
+| POST | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
+| DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
+| GET / POST / DELETE | `/api/rules` | ✅ persistencia + aplicación activa |
 | GET | `/api/alerts`, POST `/api/alerts/{id}/ack` | ✅ |
-| GET | `/api/network/scan` | ✅ fuerza un escaneo |
-| GET | `/api/network/speedtest` | ⏳ 501 (Fase 3) |
+| POST | `/api/network/scan` | ✅ fuerza un escaneo |
+| POST | `/api/network/speedtest` | ✅ mide latencia, descarga y subida |
+| POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
+| POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |
+| GET | `/api/network/health` | ✅ resumen e historial de salud |
+| GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
+| GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
+| GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector |
+| POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
 | GET | `/api/status` | ✅ capacidades, contadores, límites |
 | WS | `/ws/live` | ✅ altas/bajas y métricas en vivo |
 
@@ -214,8 +240,9 @@ Administrador de Conexiones LAN/
 
 ## 9. Modelo de datos (SQLite)
 
-Tablas: `devices`, `connection_events`, `rules`, `alerts`, `settings` — fiel al
-modelo especificado, con dos extensiones documentadas en `devices`
+Tablas principales: `devices`, `device_profiles`, `device_metrics`,
+`router_traffic_samples`, `connection_events`, `rules`, `alerts`, `settings` — fiel al
+modelo especificado, con extensiones documentadas en `devices`
 (`device_type` para el tipo inferido, `is_random_mac` para MAC aleatoria) e índices
 para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 
@@ -228,10 +255,22 @@ para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 - No funciona si el router tiene **aislamiento de clientes** (AP client isolation).
 - No funciona si el router usa **ARP estático** o **Dynamic ARP Inspection** (común
   en redes de oficina gestionadas).
-- El bloqueo/límite (Fase 2) **deja de aplicarse** si esta PC se apaga, suspende o se
-  cierra el proceso.
+- El bloqueo IPv4 **deja de aplicarse** si esta PC se apaga o suspende; al cerrar
+  normalmente, la aplicación restaura las entradas ARP.
+- El bloqueo ARP no cubre IPv6. Algunos routers con aislamiento de clientes, ARP
+  estático o Dynamic ARP Inspection requieren usar el control parental del router.
 - El **antivirus/firewall** del dispositivo objetivo puede detectar el spoofing (es la
   misma técnica base que un ataque MITM).
+- Una PC conectada por cable no recibe automáticamente el tráfico que el router
+  conmuta entre otros clientes. El ranking de ancho de banda requiere contadores por
+  cliente del router, SNMP/API compatible o convertir esta PC en gateway.
+- Algunos dispositivos bloquean ping o no publican mDNS, SSDP, WSD ni SNMP. En esos
+  casos la aplicación conserva la última evidencia válida, muestra su antigüedad y no
+  inventa un nombre/modelo. SNMP solo aporta datos cuando el propio equipo expone el
+  grupo `system` con la comunidad pública de lectura.
+- El Huawei EG8145V5/NETLIFE2 administra por HTTP sin TLS: su contraseña viaja en
+  Base64, que no es cifrado. La integración exige una acción explícita desde
+  `localhost`, no reintenta un fallo y nunca guarda esa contraseña en disco.
 
 Estas limitaciones también se muestran dentro del propio dashboard.
 
@@ -243,7 +282,7 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 |---|---|
 | "Npcap NO detectado" | Instala Npcap (§4.2) en modo compatible con WinPcap. |
 | "NO tiene privilegios de administrador" | Ejecuta `run_server.bat` con clic derecho → *Ejecutar como administrador*. |
-| El escaneo no encuentra nada | Revisa Npcap + admin; confirma que estás conectado a la LAN; algunos Wi-Fi con *client isolation* no permiten ARP entre clientes. |
+| El escaneo no encuentra nada | Confirma que estás conectado a la LAN correcta. El respaldo de vecinos de Windows cubre adaptadores Wi-Fi donde Npcap no recibe respuestas; un aislamiento de clientes aplicado por el router todavía puede limitar lo visible. |
 | No entro desde el celular | Usa `run_server_lan.bat` y abre el puerto 8080 en el Firewall (redes privadas). |
 | La gráfica de fabricantes no aparece | Es opcional y necesita Chart.js; `setup.bat` intenta descargarlo para uso offline, o se toma del CDN si hay internet. El resto del panel funciona igual. |
 | `python` no se reconoce | Reinstala Python marcando *"Add Python to PATH"*, o usa el lanzador `py`. |
@@ -282,23 +321,20 @@ Cada `push` y cada `pull request` disparan el workflow de **GitHub Actions**
 ## 13. Uso responsable
 
 Esta herramienta es **exclusivamente para redes propias o administradas con
-autorización**. No incluye —ni debe incluir— funciones de evasión de detección,
-ataque a redes ajenas, ni interceptación del contenido del tráfico ajeno más allá de
-lo estrictamente necesario para aplicar bloqueo/límite (fases posteriores). El
-escaneo de la Fase 1 es **pasivo/no intrusivo**: equivale a la lista de dispositivos
-que muestra el panel de administración de tu propio router.
+autorización**. La identificación pasiva usa anuncios estándar y conexiones TCP
+breves a puertos confirmados. La integración del router solo inicia sesión cuando
+el usuario entrega explícitamente sus credenciales locales y se limita a leer la
+lista de clientes; no cambia configuración ni intercepta contenido.
 
 ---
 
 ## 14. Roadmap
 
-- **Fase 2 — Control activo**: bloqueo por ARP (instantáneo y permanente con
-  reintento cada 1–2 s), límite de ancho de banda (WinDivert/`pydivert`), horarios
-  (control parental), gráficas de consumo y grupos.
-- **Fase 3 — Seguridad y notificaciones**: protección anti-spoofing del propio equipo,
-  alertas de caída, notificaciones (Telegram/email/ntfy), Wake-on-LAN, test de
-  velocidad, exportación CSV/JSON y **autenticación** del dashboard.
+- **Control desde el router** para cubrir IPv4/IPv6 sin depender de ARP.
+- **Contadores autenticados del Huawei EG8145V5/Netlife**, solo si el firmware
+  expone bytes reales por cliente (el conector de nombres/clientes ya está disponible).
+- **Gráficas de consumo** por dispositivo únicamente con una fuente real compatible.
 
 ---
 
-*Fase 1 · construido con Python 3.11, FastAPI, scapy y SQLite.*
+*Construido con Python, FastAPI, scapy y SQLite.*

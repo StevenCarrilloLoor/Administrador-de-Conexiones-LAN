@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS devices (
     first_seen            DATETIME,                      -- primera vez visto (UTC ISO-8601)
     last_seen             DATETIME,                      -- ultima vez visto (UTC ISO-8601)
     is_blocked            INTEGER NOT NULL DEFAULT 0,    -- estado de bloqueo (enforce: Fase 2)
-    bandwidth_limit_kbps  INTEGER                        -- limite de ancho de banda (Fase 2)
+    bandwidth_limit_kbps  INTEGER,                       -- limite de ancho de banda (Fase 2)
+    is_watched            INTEGER NOT NULL DEFAULT 0     -- alerta si deja de responder
 );
 
 CREATE INDEX IF NOT EXISTS idx_devices_ip        ON devices(ip);
@@ -92,3 +93,51 @@ CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT
 );
+
+-- ---------------------------------------------------------------------------
+-- Identidad enriquecida: datos anunciados por el propio equipo y evidencias.
+-- Se separa del inventario ARP para no confundir inferencias con datos firmes.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS device_profiles (
+    device_id          INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    detected_name      TEXT,
+    manufacturer       TEXT,
+    model              TEXT,
+    detected_type      TEXT,
+    confidence         INTEGER NOT NULL DEFAULT 0,
+    evidence_json      TEXT NOT NULL DEFAULT '[]',
+    services_json      TEXT NOT NULL DEFAULT '[]',
+    open_ports_json    TEXT NOT NULL DEFAULT '[]',
+    last_identified    DATETIME
+);
+
+-- ---------------------------------------------------------------------------
+-- Historial de salud por equipo. No representa ancho de banda: latencia,
+-- perdida y disponibilidad se mantienen separadas de los contadores de trafico.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS device_metrics (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id         INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    timestamp         DATETIME NOT NULL,
+    reachable         INTEGER NOT NULL,
+    latency_ms        REAL,
+    packet_loss_pct   REAL,
+    source            TEXT NOT NULL DEFAULT 'icmp'
+);
+
+CREATE INDEX IF NOT EXISTS idx_metrics_device_time
+    ON device_metrics(device_id, timestamp DESC);
+
+-- Contadores agregados que eventualmente entregue el router (UPnP/API/SNMP).
+CREATE TABLE IF NOT EXISTS router_traffic_samples (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp   DATETIME NOT NULL,
+    rx_bytes    INTEGER,
+    tx_bytes    INTEGER,
+    source      TEXT NOT NULL,
+    router_ip   TEXT,
+    model       TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_router_traffic_time
+    ON router_traffic_samples(timestamp DESC);

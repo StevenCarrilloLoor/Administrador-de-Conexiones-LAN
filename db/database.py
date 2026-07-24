@@ -24,10 +24,40 @@ SCHEMA_PATH = apppaths.resource_path("db", "schema.sql")
 # Versionado de esquema (M1). La version base (schema.sql) es la 1. Las futuras
 # migraciones incrementales van en MIGRATIONS: {version: "SQL"} y se aplican en orden
 # a las BD existentes. Se usa PRAGMA user_version para registrar el estado.
-BASE_SCHEMA_VERSION = 1
+BASE_SCHEMA_VERSION = 3
 MIGRATIONS: dict[int, str] = {
     # v2: marca de "vigilado" para alertar si un equipo importante se cae (Fase 3)
     2: "ALTER TABLE devices ADD COLUMN is_watched INTEGER NOT NULL DEFAULT 0;",
+    # v3: identificacion avanzada, salud historica y telemetria del router.
+    3: """
+        CREATE TABLE IF NOT EXISTS device_profiles (
+            device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+            detected_name TEXT, manufacturer TEXT, model TEXT, detected_type TEXT,
+            confidence INTEGER NOT NULL DEFAULT 0,
+            evidence_json TEXT NOT NULL DEFAULT '[]',
+            services_json TEXT NOT NULL DEFAULT '[]',
+            open_ports_json TEXT NOT NULL DEFAULT '[]',
+            last_identified DATETIME
+        );
+        CREATE TABLE IF NOT EXISTS device_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            timestamp DATETIME NOT NULL,
+            reachable INTEGER NOT NULL,
+            latency_ms REAL, packet_loss_pct REAL,
+            source TEXT NOT NULL DEFAULT 'icmp'
+        );
+        CREATE INDEX IF NOT EXISTS idx_metrics_device_time
+            ON device_metrics(device_id, timestamp DESC);
+        CREATE TABLE IF NOT EXISTS router_traffic_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME NOT NULL,
+            rx_bytes INTEGER, tx_bytes INTEGER, source TEXT NOT NULL,
+            router_ip TEXT, model TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_router_traffic_time
+            ON router_traffic_samples(timestamp DESC);
+    """,
 }
 
 

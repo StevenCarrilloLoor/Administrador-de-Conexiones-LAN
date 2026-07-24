@@ -15,15 +15,22 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from agent.arp_defense import ArpDefense
+from agent.arp_cutter import ArpCutController
 from agent.notifier import NotificationManager
 from agent.oui import shared_lookup
 from agent.platform_checks import check_capabilities
 from agent.scanner_service import ScannerService
+from agent.rule_enforcer import RuleEnforcer
+from agent.identity_service import IdentityService
+from agent.network_insights import DeviceHealthService, RouterMonitor
+from agent.router_integration import RouterIdentityService
 from db.database import Database
 from db.repositories import (
     AlertRepository,
     ConnectionEventRepository,
     DeviceRepository,
+    DeviceMetricRepository,
+    DeviceProfileRepository,
     RuleRepository,
     SettingsRepository,
 )
@@ -61,13 +68,15 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         # startup
         app.state.ws.bind_loop(asyncio.get_running_loop())
-        if cfg.auto_scan:
-            if app.state.capabilities.can_scan:
-                app.state.scanner.start()
-                log.info("Escaneo automatico iniciado")
-            else:
-                log.warning("Escaneo automatico NO iniciado: faltan requisitos "
-                            "(ver /api/status). Instala Npcap y ejecuta como administrador.")
+        scan_enabled = cfg.auto_scan and app.state.capabilities.can_scan
+        # El planificador siempre se inicia: los horarios de bloqueo deben entrar y
+        # salir a tiempo incluso cuando el escaneo automatico este desactivado.
+        app.state.scanner.start(scan_enabled=scan_enabled)
+        if scan_enabled:
+            log.info("Escaneo automatico iniciado")
+        elif cfg.auto_scan:
+            log.warning("Escaneo automatico NO iniciado: faltan requisitos "
+                        "(ver /api/status). Instala Npcap y ejecuta como administrador.")
         try:
             yield
         finally:
@@ -76,10 +85,11 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Administrador de Conexiones LAN",
-        version="1.0.0",
-        description=("Descubrimiento e inventario de la red local, con autenticacion, "
-                     "reglas/horarios, notificaciones, utilidades (Wake-on-LAN, test de "
-                     "velocidad, exportacion) y defensa anti-spoofing del propio equipo."),
+        version="2.0.0",
+        description=("Descubrimiento, identificacion multicapa y salud de la red local, "
+                     "con autenticacion, reglas/horarios, notificaciones, utilidades "
+                     "(Wake-on-LAN, test de velocidad, exportacion), control ARP y "
+                     "defensa anti-spoofing del propio equipo."),
         lifespan=lifespan,
     )
     # Sin CORS: el dashboard se sirve desde el MISMO origen que la API (app.mount("/")),
@@ -91,6 +101,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.config = cfg
     st.db = db
     st.device_repo = DeviceRepository(db)
+    st.profile_repo = DeviceProfileRepository(db)
+    st.metric_repo = DeviceMetricRepository(db)
     st.event_repo = ConnectionEventRepository(db)
     st.alert_repo = AlertRepository(db)
     st.rule_repo = RuleRepository(db)
@@ -99,19 +111,46 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.notifier = NotificationManager(st.settings_repo)
     st.defense = ArpDefense(st.settings_repo)
     st.capabilities = check_capabilities()
+    st.arp_control = ArpCutController()
+    st.rule_enforcer = RuleEnforcer(
+        db,
+        cutter=st.arp_control,
+        control_allowed=lambda: st.capabilities.can_control,
+    )
+    st.health_service = DeviceHealthService(db, online_ttl=cfg.online_ttl)
+    st.router_monitor = RouterMonitor()
+    def _active_gateway():
+        try:
+            from agent.interfaces import list_active_subnets
+            return next(
+                (str(item.gateway) for item in list_active_subnets() if item.gateway),
+                None,
+            )
+        except Exception:
+            return None
+    st.router_identity = RouterIdentityService(
+        db, st.settings_repo, gateway_provider=_active_gateway,
+    )
+    st.identity_service = IdentityService(
+        db, online_ttl=cfg.online_ttl,
+        router_clients_provider=st.router_identity.clients_by_mac,
+    )
     st.ws = ConnectionManager()
     st.scanner = ScannerService(
         db, interval_seconds=cfg.scan_interval,
         broadcast=st.ws.broadcast_threadsafe, scan_timeout=cfg.scan_timeout,
         retention_days=cfg.retention_days, notifier=st.notifier, defense=st.defense,
+        rule_enforcer=st.rule_enforcer,
+        identity_service=st.identity_service, health_service=st.health_service,
+        online_ttl=cfg.online_ttl,
     )
 
     for msg in st.capabilities.messages:
         (log.warning if not st.capabilities.can_scan else log.info)("Capacidad: %s", msg)
-    if cfg.exposed_on_lan:
+    if cfg.exposed_on_lan and not cfg.auth_required:
         log.warning(
-            "El dashboard esta escuchando en %s (expuesto en la LAN) SIN autenticacion. "
-            "La autenticacion es de Fase 3: no lo expongas hasta implementarla.", cfg.host,
+            "El dashboard esta escuchando en %s y expuesto en la LAN SIN autenticacion. ",
+            cfg.host,
         )
 
     # Middleware de autenticacion: protege API y dashboard. Deja pasar las rutas
@@ -148,6 +187,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             "phase": 3,
             "capabilities": caps,
             "scanner": st.scanner.status,
+            "rule_enforcement": st.rule_enforcer.status,
+            "identity": st.identity_service.status,
+            "router_identity": st.router_identity.status,
+            "health": st.health_service.status,
             "counts": {
                 "devices": st.device_repo.count(),
                 "alerts_unack": st.alert_repo.unack_count(),
@@ -185,8 +228,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             # Estado inicial al conectar. La lectura SQLite (bloqueante) va a un
             # threadpool para no bloquear el event loop. [M4]
             rows = await run_in_threadpool(st.device_repo.all)
+            profiles = await run_in_threadpool(st.profile_repo.map_all)
+            metrics = await run_in_threadpool(st.metric_repo.latest_map)
+            events = await run_in_threadpool(st.event_repo.map_by_device)
             await ws.send_json({"type": "hello", "data": {
-                "devices": [devices_router.to_device_out(r, cfg.online_ttl) for r in rows],
+                "devices": [devices_router.to_device_out(
+                    r, cfg.online_ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
+                    events.get(int(r["id"]), []), cfg.scan_interval,
+                ) for r in rows],
                 "scanner": st.scanner.status,
             }})
             while True:
@@ -207,13 +256,23 @@ LIMITATIONS_ES = [
     "El descubrimiento solo alcanza dispositivos del mismo segmento de red (misma LAN/Wi-Fi); no cruza VLANs.",
     "No detecta equipos si el router tiene aislamiento de clientes (AP client isolation) en el Wi-Fi.",
     "El escaneo puede ser parcial si el router usa ARP estatico o Dynamic ARP Inspection (redes gestionadas).",
-    "Las reglas de bloqueo/limite/horario se registran como configuracion y eventos: el enforcement activo "
-    "de trafico NO esta habilitado (se gestiona desde el router o de forma manual).",
+    "El bloqueo activo usa ARP sobre IPv4 en el mismo segmento, requiere Npcap y ejecutar como administrador; "
+    "no corta datos moviles, VPN ni trafico IPv6.",
+    "Al eliminar una regla o cerrar la aplicacion se intenta restaurar inmediatamente la relacion ARP "
+    "entre el dispositivo y el router.",
     "La deteccion de 'equipo caido' depende del intervalo de escaneo y del TTL en linea: una caida muy breve "
     "puede no registrarse.",
     "La defensa anti-spoofing vigila y alerta sobre la tabla ARP de ESTE equipo; no protege a terceros ni "
     "bloquea al atacante (es defensiva, no ofensiva).",
     "Las notificaciones y el test de velocidad requieren salida a internet; sin conexion, se registran los fallos.",
+    "La identidad avanzada depende de lo que cada dispositivo publique por DNS-SD/mDNS, SSDP/UPnP, "
+    "WS-Discovery/ONVIF, SNMP, NetBIOS, HTTP/TLS y servicios locales; una marca o una MAC por si solas no "
+    "prueban el modelo exacto.",
+    "La lista DHCP del Huawei es opcional y requiere credenciales locales. En el EG8145V5/NETLIFE2 "
+    "la administracion usa HTTP sin cifrado; la aplicacion hace un solo intento explicito desde localhost "
+    "y no guarda la contraseña en disco.",
+    "El consumo por dispositivo requiere contadores reales y autenticados del router. Una PC conectada por "
+    "cable no puede observar de forma fiable el trafico entre el router y los demas equipos.",
 ]
 
 

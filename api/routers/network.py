@@ -2,12 +2,31 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from ..logging_setup import audit
 from ..models import ScanResult
 
 router = APIRouter(prefix="/api/network", tags=["network"])
+
+
+class RouterIntegrationIn(BaseModel):
+    base_url: str | None = Field(default=None, max_length=200)
+    username: str | None = Field(default=None, max_length=120)
+    password: str | None = Field(default=None, max_length=300)
+
+
+def _require_local_secret_action(request: Request) -> None:
+    host = request.client.host if request.client else ""
+    if host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Por seguridad, las credenciales del router solo pueden "
+                "introducirse desde esta misma computadora usando localhost."
+            ),
+        )
 
 
 @router.post("/scan", response_model=ScanResult)
@@ -46,3 +65,101 @@ async def speedtest(request: Request):
         raise HTTPException(status_code=502,
                             detail=result.get("error", "fallo el test de velocidad"))
     return result
+
+
+@router.post("/identify")
+async def identify_devices(request: Request, device_id: int | None = None):
+    """Ejecuta mDNS, SSDP, NetBIOS y sondeo TCP seguro para enriquecer identidades."""
+    service = request.app.state.identity_service
+    result = await run_in_threadpool(
+        service.refresh, [device_id] if device_id is not None else None,
+    )
+    audit("device_identification", device_id=device_id, status=result.get("status"),
+          scanned=result.get("scanned"), identified=result.get("identified"))
+    if result.get("status") == "error":
+        raise HTTPException(status_code=502, detail=result.get("message"))
+    return result
+
+
+@router.post("/health/refresh")
+async def refresh_health(request: Request, device_id: int | None = None):
+    result = await run_in_threadpool(
+        request.app.state.health_service.refresh,
+        [device_id] if device_id is not None else None,
+    )
+    if result.get("status") == "error":
+        raise HTTPException(status_code=502, detail=result.get("message"))
+    return result
+
+
+@router.get("/health")
+def health_summary(request: Request, hours: int = 24, device_id: int | None = None):
+    st = request.app.state
+    hours = max(1, min(24 * 30, int(hours)))
+    return {
+        "hours": hours,
+        "summaries": st.metric_repo.summaries(hours=hours),
+        "samples": st.metric_repo.recent(hours=hours, device_id=device_id) if device_id else [],
+        "status": st.health_service.status,
+    }
+
+
+@router.get("/router")
+async def router_status(request: Request, refresh: bool = False):
+    result = await run_in_threadpool(
+        request.app.state.router_monitor.status, force=refresh,
+    )
+    result["integration"] = request.app.state.router_identity.status
+    return result
+
+
+@router.get("/router/integration")
+def router_integration_status(request: Request):
+    return request.app.state.router_identity.status
+
+
+@router.put("/router/integration")
+def configure_router_integration(body: RouterIntegrationIn, request: Request):
+    _require_local_secret_action(request)
+    service = request.app.state.router_identity
+    current = service.status
+    try:
+        status = service.configure(
+            body.base_url or current.get("base_url") or "",
+            body.username or current.get("username") or "",
+            body.password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit("router_identity_configured", password_loaded=status["password_in_memory"])
+    return status
+
+
+@router.post("/router/integration/sync")
+async def sync_router_integration(body: RouterIntegrationIn, request: Request):
+    _require_local_secret_action(request)
+    service = request.app.state.router_identity
+    try:
+        result = await run_in_threadpool(
+            service.sync,
+            base_url=body.base_url,
+            username=body.username,
+            password=body.password,
+        )
+    except (ValueError, RuntimeError) as exc:
+        audit("router_identity_sync", ok=False)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    identity = await run_in_threadpool(request.app.state.identity_service.refresh)
+    audit(
+        "router_identity_sync", ok=True, clients=result.get("read"),
+        matched=result.get("matched_by_mac"),
+    )
+    return {**result, "identity": identity}
+
+
+@router.delete("/router/integration")
+def forget_router_integration(request: Request):
+    _require_local_secret_action(request)
+    status = request.app.state.router_identity.forget()
+    audit("router_identity_forgotten")
+    return status

@@ -33,7 +33,8 @@ def test_tables_exist(tmp_path):
     with d.connect() as c:
         names = {r[0] for r in c.execute(
             "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    for t in ("devices", "connection_events", "rules", "alerts", "settings"):
+    for t in ("devices", "connection_events", "rules", "alerts", "settings",
+              "device_profiles", "device_metrics", "router_traffic_samples"):
         assert t in names
 
 

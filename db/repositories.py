@@ -7,6 +7,7 @@ se almacenan como texto ISO-8601 en UTC.
 from __future__ import annotations
 
 import sqlite3
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -172,6 +173,163 @@ class DeviceRepository:
             return [dict(r) for r in rows]
 
 
+class DeviceProfileRepository:
+    """Persistencia de identidad detectada, con evidencia serializada y auditable."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    @staticmethod
+    def _decode(row: Optional[sqlite3.Row]) -> Optional[dict]:
+        if row is None:
+            return None
+        out = dict(row)
+        for key in ("evidence_json", "services_json", "open_ports_json"):
+            public = key.removesuffix("_json")
+            try:
+                out[public] = json.loads(out.pop(key) or "[]")
+            except (TypeError, ValueError):
+                out[public] = []
+        return out
+
+    def get(self, device_id: int) -> Optional[dict]:
+        with self.db.connect() as c:
+            return self._decode(c.execute(
+                "SELECT * FROM device_profiles WHERE device_id = ?", (device_id,)
+            ).fetchone())
+
+    def map_all(self) -> dict[int, dict]:
+        with self.db.connect() as c:
+            rows = c.execute("SELECT * FROM device_profiles").fetchall()
+        return {int(row["device_id"]): self._decode(row) for row in rows}
+
+    def upsert(self, device_id: int, *, detected_name: Optional[str] = None,
+               manufacturer: Optional[str] = None, model: Optional[str] = None,
+               detected_type: Optional[str] = None, confidence: int = 0,
+               evidence: Optional[list] = None, services: Optional[list] = None,
+               open_ports: Optional[list[int]] = None,
+               identified_at: Optional[datetime] = None) -> dict:
+        when = iso(identified_at or utcnow())
+        with self.db.connect() as c:
+            c.execute(
+                """
+                INSERT INTO device_profiles
+                    (device_id, detected_name, manufacturer, model, detected_type,
+                     confidence, evidence_json, services_json, open_ports_json,
+                     last_identified)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    detected_name=excluded.detected_name,
+                    manufacturer=excluded.manufacturer,
+                    model=excluded.model,
+                    detected_type=excluded.detected_type,
+                    confidence=excluded.confidence,
+                    evidence_json=excluded.evidence_json,
+                    services_json=excluded.services_json,
+                    open_ports_json=excluded.open_ports_json,
+                    last_identified=excluded.last_identified
+                """,
+                (device_id, detected_name, manufacturer, model, detected_type,
+                 max(0, min(100, int(confidence))),
+                 json.dumps(evidence or [], ensure_ascii=False),
+                 json.dumps(services or [], ensure_ascii=False),
+                 json.dumps(open_ports or []), when),
+            )
+        return self.get(device_id)
+
+
+class DeviceMetricRepository:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, device_id: int, *, reachable: bool,
+            latency_ms: Optional[float], packet_loss_pct: Optional[float],
+            source: str = "icmp", ts: Optional[datetime] = None) -> int:
+        with self.db.connect() as c:
+            cur = c.execute(
+                """INSERT INTO device_metrics
+                   (device_id, timestamp, reachable, latency_ms, packet_loss_pct, source)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (device_id, iso(ts or utcnow()), 1 if reachable else 0,
+                 latency_ms, packet_loss_pct, source),
+            )
+            return int(cur.lastrowid)
+
+    def latest_map(self) -> dict[int, dict]:
+        with self.db.connect() as c:
+            rows = c.execute(
+                """
+                SELECT m.* FROM device_metrics m
+                JOIN (SELECT device_id, MAX(id) AS max_id FROM device_metrics
+                      GROUP BY device_id) latest ON latest.max_id = m.id
+                """
+            ).fetchall()
+        result = {}
+        for row in rows:
+            item = dict(row)
+            item["reachable"] = bool(item["reachable"])
+            result[int(item["device_id"])] = item
+        return result
+
+    def recent(self, *, hours: int = 24, device_id: Optional[int] = None) -> list[dict]:
+        cutoff = iso(utcnow() - timedelta(hours=max(1, min(24 * 30, hours))))
+        query = "SELECT * FROM device_metrics WHERE timestamp >= ?"
+        params: list[Any] = [cutoff]
+        if device_id is not None:
+            query += " AND device_id = ?"
+            params.append(device_id)
+        query += " ORDER BY timestamp ASC"
+        with self.db.connect() as c:
+            rows = c.execute(query, params).fetchall()
+        return [{**dict(row), "reachable": bool(row["reachable"])} for row in rows]
+
+    def summaries(self, *, hours: int = 24) -> list[dict]:
+        cutoff = iso(utcnow() - timedelta(hours=max(1, min(24 * 30, hours))))
+        with self.db.connect() as c:
+            rows = c.execute(
+                """
+                SELECT device_id, COUNT(*) AS samples,
+                       ROUND(AVG(CASE WHEN reachable=1 THEN latency_ms END), 2) AS avg_latency_ms,
+                       ROUND(MAX(latency_ms), 2) AS max_latency_ms,
+                       ROUND(100.0 * AVG(reachable), 1) AS availability_pct,
+                       ROUND(AVG(packet_loss_pct), 1) AS avg_loss_pct
+                  FROM device_metrics WHERE timestamp >= ?
+                 GROUP BY device_id
+                """, (cutoff,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def prune_older_than(self, days: int = 7) -> int:
+        cutoff = iso(utcnow() - timedelta(days=max(1, days)))
+        with self.db.connect() as c:
+            cur = c.execute("DELETE FROM device_metrics WHERE timestamp < ?", (cutoff,))
+            return int(cur.rowcount)
+
+
+class RouterTrafficRepository:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, *, rx_bytes: Optional[int], tx_bytes: Optional[int], source: str,
+            router_ip: Optional[str], model: Optional[str],
+            ts: Optional[datetime] = None) -> int:
+        with self.db.connect() as c:
+            cur = c.execute(
+                """INSERT INTO router_traffic_samples
+                   (timestamp, rx_bytes, tx_bytes, source, router_ip, model)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (iso(ts or utcnow()), rx_bytes, tx_bytes, source, router_ip, model),
+            )
+            return int(cur.lastrowid)
+
+    def latest(self, limit: int = 2) -> list[dict]:
+        with self.db.connect() as c:
+            return [dict(row) for row in c.execute(
+                "SELECT * FROM router_traffic_samples ORDER BY id DESC LIMIT ?",
+                (max(1, min(100, limit)),),
+            ).fetchall()]
+
+
 class ConnectionEventRepository:
     def __init__(self, db: Database):
         self.db = db
@@ -195,6 +353,18 @@ class ConnectionEventRepository:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def map_by_device(self) -> dict[int, list[dict]]:
+        """Todos los eventos retenidos, agrupados y en orden cronologico."""
+        with self.db.connect() as c:
+            rows = c.execute(
+                "SELECT * FROM connection_events ORDER BY device_id, timestamp, id"
+            ).fetchall()
+        result: dict[int, list[dict]] = {}
+        for row in rows:
+            item = dict(row)
+            result.setdefault(int(item["device_id"]), []).append(item)
+        return result
+
     def recent(self, limit: int = 200) -> list[dict]:
         with self.db.connect() as c:
             rows = c.execute(
@@ -204,10 +374,30 @@ class ConnectionEventRepository:
             return [dict(r) for r in rows]
 
     def prune_older_than(self, days: int) -> int:
-        """Borra eventos con antiguedad mayor a `days` dias. Devuelve filas borradas. [M2]"""
+        """Purga eventos viejos sin perder el inicio de una sesion aun activa."""
         cutoff = iso(utcnow() - timedelta(days=max(1, days)))
         with self.db.connect() as c:
-            cur = c.execute("DELETE FROM connection_events WHERE timestamp < ?", (cutoff,))
+            # Conservar el ultimo evento de presencia si es "connected": puede ser
+            # el inicio de una sesion que lleva mas que la ventana de retencion.
+            cur = c.execute(
+                """
+                DELETE FROM connection_events
+                 WHERE timestamp < ?
+                   AND id NOT IN (
+                       SELECT id FROM (
+                           SELECT id, event_type,
+                                  ROW_NUMBER() OVER (
+                                      PARTITION BY device_id
+                                      ORDER BY timestamp DESC, id DESC
+                                  ) AS rn
+                             FROM connection_events
+                            WHERE event_type IN ('connected', 'disconnected')
+                       ) latest
+                       WHERE rn = 1 AND event_type = 'connected'
+                   )
+                """,
+                (cutoff,),
+            )
             return cur.rowcount
 
 
@@ -287,6 +477,28 @@ class RuleRepository:
             return row_to_dict(
                 c.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
             )
+
+    def find_active(self, rule_type: str, *, device_id: Optional[int] = None,
+                    device_group: Optional[str] = None) -> Optional[dict]:
+        with self.db.connect() as c:
+            return row_to_dict(c.execute(
+                """
+                SELECT * FROM rules
+                 WHERE rule_type = ? AND active = 1
+                   AND ((? IS NOT NULL AND device_id = ?)
+                     OR (? IS NOT NULL AND device_group = ?))
+                 ORDER BY created_at DESC LIMIT 1
+                """,
+                (rule_type, device_id, device_id, device_group, device_group),
+            ).fetchone())
+
+    def delete_for_device(self, rule_type: str, device_id: int) -> int:
+        with self.db.connect() as c:
+            cur = c.execute(
+                "DELETE FROM rules WHERE rule_type = ? AND device_id = ?",
+                (rule_type, device_id),
+            )
+            return int(cur.rowcount)
 
     def delete(self, rule_id: int) -> bool:
         with self.db.connect() as c:

@@ -29,7 +29,7 @@ def test_new_device_creates_event_and_alert(db, monkeypatch):
 
 
 def test_reconnect_and_disconnect(db, monkeypatch):
-    svc = ScannerService(db)
+    svc = ScannerService(db, online_ttl=0)
     d = _dev("AA:BB:CC:00:00:01", "192.168.0.5")
     _patch_scan(monkeypatch, [d])
     svc.scan_once()                      # alta
@@ -97,7 +97,7 @@ def test_new_device_triggers_notification(db, monkeypatch):
 
 def test_watched_device_down_alerts_and_notifies(db, monkeypatch):
     notif = _RecordingNotifier()
-    svc = ScannerService(db, notifier=notif)
+    svc = ScannerService(db, notifier=notif, online_ttl=0)
     d = _dev("AA:BB:CC:00:00:01", "192.168.0.5")
     _patch_scan(monkeypatch, [d])
     svc.scan_once()                         # alta (dispara aviso de nuevo)
@@ -114,7 +114,7 @@ def test_watched_device_down_alerts_and_notifies(db, monkeypatch):
 
 def test_unwatched_device_down_does_not_alert(db, monkeypatch):
     notif = _RecordingNotifier()
-    svc = ScannerService(db, notifier=notif)
+    svc = ScannerService(db, notifier=notif, online_ttl=0)
     d = _dev("AA:BB:CC:00:00:01", "192.168.0.5")
     _patch_scan(monkeypatch, [d])
     svc.scan_once()
@@ -150,3 +150,72 @@ def test_defense_check_detects_spoof(db, monkeypatch):
 def test_defense_check_noop_without_module(db, monkeypatch):
     svc = ScannerService(db)  # sin defensa
     assert svc.defense_check() == {}
+
+
+def test_scan_reconciles_control_rules(db, monkeypatch):
+    class Enforcer:
+        def __init__(self):
+            self.reconciled = 0
+            self.stopped = 0
+
+        def reconcile(self):
+            self.reconciled += 1
+            return {"status": "inactive"}
+
+        def stop_all(self):
+            self.stopped += 1
+            return []
+
+    enforcer = Enforcer()
+    svc = ScannerService(db, rule_enforcer=enforcer)
+    _patch_scan(monkeypatch, [])
+    svc.scan_once()
+    assert enforcer.reconciled == 1
+    svc.stop()
+    assert enforcer.stopped == 1
+
+
+def test_rule_scheduler_runs_when_automatic_scan_is_disabled(db):
+    class Enforcer:
+        def reconcile(self):
+            return {"status": "inactive"}
+
+        def stop_all(self):
+            return []
+
+    svc = ScannerService(db, rule_enforcer=Enforcer())
+    svc.start(scan_enabled=False)
+    try:
+        job_ids = {job.id for job in svc._scheduler.get_jobs()}
+        assert "rule_enforcement" in job_ids
+        assert "periodic_scan" not in job_ids
+    finally:
+        svc.stop()
+
+
+def test_single_missed_scan_keeps_session_until_ttl(db, monkeypatch):
+    svc = ScannerService(db, online_ttl=90)
+    d = _dev("AA:BB:CC:00:00:10", "192.168.0.10")
+    _patch_scan(monkeypatch, [d])
+    svc.scan_once()
+    _patch_scan(monkeypatch, [])
+    missed = svc.scan_once()
+    assert missed["disconnected"] == []
+    assert missed["online_count"] == 1
+
+
+def test_stale_device_is_disconnected_after_ttl(db, monkeypatch):
+    svc = ScannerService(db, online_ttl=90)
+    d = _dev("AA:BB:CC:00:00:11", "192.168.0.11")
+    _patch_scan(monkeypatch, [d])
+    svc.scan_once()
+    stale = datetime.now(timezone.utc) - timedelta(minutes=5)
+    with db.connect() as connection:
+        connection.execute(
+            "UPDATE devices SET last_seen = ? WHERE mac = ?",
+            (stale.isoformat(), d.mac),
+        )
+    _patch_scan(monkeypatch, [])
+    gone = svc.scan_once()
+    assert len(gone["disconnected"]) == 1
+    assert gone["online_count"] == 0

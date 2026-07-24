@@ -11,6 +11,10 @@ const state = {
   vendorChart: null,
   chartReady: false,
   editingId: null,
+  identityId: null,
+  presenceId: null,
+  health: { summaries: [], samples: [] },
+  router: null,
   view: "inventario",
 };
 
@@ -60,6 +64,27 @@ function absTime(iso) {
   return isNaN(d) ? "—" : d.toLocaleString();
 }
 
+function durationText(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds || 0)));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  if (hours < 24) return `${hours} h${remMinutes ? ` ${remMinutes} min` : ""}`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return `${days} d${remHours ? ` ${remHours} h` : ""}`;
+}
+
+function elapsedFrom(iso, endIso) {
+  if (!iso) return "—";
+  const start = new Date(iso).getTime();
+  const end = endIso ? new Date(endIso).getTime() : Date.now();
+  if (isNaN(start) || isNaN(end)) return "—";
+  return durationText(Math.max(0, (end - start) / 1000));
+}
+
 function toast(msg, kind) {
   const el = document.createElement("div");
   el.className = "toast " + (kind || "");
@@ -84,6 +109,7 @@ async function loadDevices() {
     renderStats();
     populateGroups();
     populateRuleTargets();
+    renderInsights();
   } catch (e) { console.error("devices", e); }
 }
 
@@ -107,6 +133,18 @@ async function loadRules() {
     renderRules();
     renderCalendar();
   } catch (e) { console.error("rules", e); }
+}
+
+async function loadInsights(refreshRouter) {
+  try {
+    const [health, router] = await Promise.all([
+      api("/api/network/health?hours=24"),
+      api(`/api/network/router${refreshRouter ? "?refresh=true" : ""}`),
+    ]);
+    state.health = health;
+    state.router = router;
+    renderInsights();
+  } catch (e) { console.error("insights", e); }
 }
 
 /* ------------------------------- render ---------------------------------- */
@@ -158,14 +196,57 @@ function renderStats() {
   $("#stat-watched").textContent = state.devices.filter((d) => d.is_watched).length;
 }
 
+function effectiveType(d) { return d.detected_type || d.device_type || ""; }
+
+function typeBucket(d) {
+  const value = `${effectiveType(d)} ${d.vendor || ""} ${d.detected_manufacturer || ""}`.toLowerCase();
+  if (/c[aá]mara|hikvision|dahua|timbre/.test(value)) return "camera";
+  if (/pc|comput|windows|laptop|desktop|servidor|nas|raspberry|mac\b/.test(value)) return "computer";
+  if (/m[oó]vil|iphone|ipad|android|apple/.test(value)) return "mobile";
+  if (/iot|tv|stream|echo|fire|cast|impresora|audio|consola|hogar/.test(value)) return "iot";
+  if (/router|gateway|red \(|access point|tp-link|huawei \(m[oó]vil\/red/.test(value)) return "network";
+  return "unknown";
+}
+
+function confidenceLabel(value) {
+  const n = Number(value || 0);
+  if (n >= 85) return "alta";
+  if (n >= 65) return "media";
+  if (n > 0) return "baja";
+  return "sin datos";
+}
+
+function fieldConfidence(d, field) {
+  return Number((d.identity_confidence_by_field || {})[field] || 0);
+}
+
+function confidenceHint(d, field) {
+  const value = fieldConfidence(d, field);
+  return value ? `<small class="field-confidence">${esc(value)}% · ${esc(confidenceLabel(value))}</small>` : "";
+}
+
 function deviceMatchesFilters(d) {
   const q = $("#search").value.trim().toLowerCase();
   if ($("#filter-online").checked && !d.online) return false;
   if ($("#filter-watched").checked && !d.is_watched) return false;
+  const tf = $("#type-filter").value;
+  if (tf && typeBucket(d) !== tf) return false;
+  const pf = $("#presence-filter").value;
+  if (pf === "recent" && !(d.online && d.recently_connected)) return false;
+  if (pf === "new" && !d.is_new_device) return false;
+  if (pf === "long" && !(d.online && d.long_connection)) return false;
+  if (pf === "online" && !d.online) return false;
+  if (pf === "offline" && d.online) return false;
+  if (pf === "offline_recent") {
+    const lastDown = d.last_disconnected && new Date(d.last_disconnected).getTime();
+    if (d.online || !lastDown || Date.now() - lastDown > 86400e3) return false;
+  }
   const gf = $("#group-filter").value;
   if (gf && (d.device_group || "") !== gf) return false;
   if (!q) return true;
-  return [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.device_group, d.device_type, d.display_name]
+  return [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.device_group,
+    d.device_type, d.display_name, d.detected_name, d.detected_model, d.detected_type,
+    ...(d.services || []).map((item) => item.name)]
     .filter(Boolean).some((v) => String(v).toLowerCase().includes(q));
 }
 
@@ -176,8 +257,14 @@ function ipSortKey(ip) {
 
 function renderDevices() {
   const list = $("#device-list");
+  const sort = $("#sort-devices").value;
   const shown = state.devices.filter(deviceMatchesFilters).sort((a, b) => {
     if (a.online !== b.online) return a.online ? -1 : 1;
+    if (sort === "name") return String(a.display_name).localeCompare(String(b.display_name), "es");
+    if (sort === "recent") return Number(new Date(b.connected_since || 0)) - Number(new Date(a.connected_since || 0));
+    if (sort === "duration") return Number(b.current_session_seconds || 0) - Number(a.current_session_seconds || 0);
+    if (sort === "confidence") return Number(b.identity_confidence || 0) - Number(a.identity_confidence || 0);
+    if (sort === "latency") return Number(a.latency_ms ?? 1e9) - Number(b.latency_ms ?? 1e9);
     return ipSortKey(a.ip) - ipSortKey(b.ip);
   });
 
@@ -197,14 +284,27 @@ function renderDevices() {
   $$(".edit-btn").forEach((b) => b.addEventListener("click", () => openEdit(Number(b.dataset.id))));
   $$(".watch-btn").forEach((b) => b.addEventListener("click", () => toggleWatch(Number(b.dataset.id))));
   $$(".wake-btn").forEach((b) => b.addEventListener("click", () => wakeDevice(Number(b.dataset.id))));
+  $$(".identity-btn,.identity-badge").forEach((b) => b.addEventListener("click", () => openIdentity(Number(b.dataset.id))));
+  $$(".presence-btn,.presence-badge").forEach((b) => b.addEventListener("click", () => openPresence(Number(b.dataset.id))));
 }
 
 function renderDeviceCard(d) {
   const badges = [];
-  if (d.device_type) badges.push(`<span class="badge type">${esc(d.device_type)}</span>`);
+  const dtype = effectiveType(d);
+  if (dtype) badges.push(`<span class="badge type">${esc(dtype)}</span>`);
   if (d.device_group) badges.push(`<span class="badge group">${esc(d.device_group)}</span>`);
   if (d.is_watched) badges.push(`<span class="badge watched" title="Equipo vigilado">👁️ vigilado</span>`);
   if (d.is_random_mac) badges.push(`<span class="badge random" title="MAC localmente administrada/aleatoria">MAC aleatoria</span>`);
+  if (d.is_blocked) badges.push(`<span class="badge blocked" title="Bloqueo IPv4 activo">Internet bloqueado</span>`);
+  if (d.is_new_device) badges.push(`<button class="badge presence-new presence-badge" data-id="${d.id}" title="Primera detección durante las últimas 24 horas">Nuevo</button>`);
+  else if (d.online && d.recently_connected) badges.push(`<button class="badge presence-recent presence-badge" data-id="${d.id}" title="Sesión iniciada durante los últimos 15 minutos">Recién conectado</button>`);
+  if (d.identity_confidence) badges.push(`<button class="badge identity identity-badge" data-id="${d.id}"
+    title="Abrir evidencias de identificación">Identidad ${confidenceLabel(d.identity_confidence)} · ${d.identity_confidence}%</button>`);
+  if (d.latency_ms != null) badges.push(`<span class="badge health-good" title="Última medición ICMP">${esc(d.latency_ms)} ms</span>`);
+  else if (d.reachable === false) badges.push(`<span class="badge health-warn" title="Puede tener ICMP desactivado">Sin respuesta ping</span>`);
+  const detectedBits = [];
+  if (d.detected_name && d.detected_name !== d.display_name) detectedBits.push(`Nombre anunciado: <strong>${esc(d.detected_name)}</strong>`);
+  if (d.detected_model) detectedBits.push(`Modelo: <strong>${esc(d.detected_model)}</strong>`);
   const cls = ["device"]; if (d.online) cls.push("online"); if (d.is_blocked) cls.push("blocked");
   return `
   <div class="${cls.join(" ")}">
@@ -215,6 +315,8 @@ function renderDeviceCard(d) {
       </div>
       <div class="device-actions">
         <button class="icon-btn watch-btn ${d.is_watched ? "on" : ""}" data-id="${d.id}" title="${d.is_watched ? "Dejar de vigilar" : "Vigilar (avisar si se cae)"}">👁️</button>
+        <button class="icon-btn presence-btn" data-id="${d.id}" title="Hora de conexión e historial">◷</button>
+        <button class="icon-btn identity-btn" data-id="${d.id}" title="Identidad, servicios y evidencias">⌕</button>
         <button class="icon-btn wake-btn" data-id="${d.id}" title="Encender (Wake-on-LAN)">⏻</button>
         <button class="icon-btn edit-btn" data-id="${d.id}" title="Editar nombre y grupo">✎</button>
       </div>
@@ -222,10 +324,14 @@ function renderDeviceCard(d) {
     <div class="device-meta">
       <span class="k">IP</span><span class="v">${esc(d.ip || "—")}</span>
       <span class="k">MAC</span><span class="v">${esc(d.mac)}</span>
-      <span class="k">Fabricante</span><span class="v">${esc(d.vendor || "Desconocido")}</span>
+      <span class="k">Fabricante</span><span class="v">${esc(d.detected_manufacturer || d.vendor || "Desconocido")}</span>
       <span class="k">Hostname</span><span class="v">${esc(d.hostname || "—")}</span>
-      <span class="k">Visto</span><span class="v">${relTime(d.last_seen)} · alta ${relTime(d.first_seen)}</span>
+      <span class="k">Conexión</span><span class="v">${d.online
+        ? `desde ${absTime(d.connected_since)} · lleva ${elapsedFrom(d.connected_since)}`
+        : `fuera de línea · última baja ${relTime(d.last_disconnected || d.last_seen)}`}</span>
+      <span class="k">Registro</span><span class="v">primera vez ${relTime(d.first_seen)} · visto ${relTime(d.last_seen)}</span>
     </div>
+    ${detectedBits.length ? `<div class="device-detected">${detectedBits.join(" · ")}</div>` : ""}
     <div class="badges">${badges.join("")}</div>
   </div>`;
 }
@@ -287,6 +393,277 @@ function renderVendorChart(data) {
       plugins: { legend: { position: "bottom", labels: { color: "#93a3bd", boxWidth: 12, font: { size: 11 } } } },
     },
   });
+}
+
+/* ----------------------- identidad y análisis ---------------------------- */
+function renderInsights() {
+  const useful = state.devices.filter((d) => d.detected_name || d.detected_type || d.detected_model);
+  const high = state.devices.filter((d) => Number(d.identity_confidence || 0) >= 85);
+  const latencies = state.devices.map((d) => Number(d.latency_ms)).filter((n) => Number.isFinite(n) && n >= 0);
+  $("#ins-identified").textContent = useful.length;
+  $("#ins-high").textContent = high.length;
+  $("#ins-unknown").textContent = state.devices.filter((d) => typeBucket(d) === "unknown").length;
+  $("#ins-latency").textContent = latencies.length
+    ? `${(latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1)} ms` : "–";
+
+  const router = state.router || {};
+  const details = [];
+  if (router.router_ip) details.push(["Gateway", router.router_ip]);
+  if (router.manufacturer || router.model) details.push(["Equipo", [router.manufacturer, router.model].filter(Boolean).join(" ")]);
+  if (router.provider_profile) details.push(["Perfil del operador", router.provider_profile]);
+  if (router.firmware_ui) details.push(["Interfaz/Firmware", router.firmware_ui]);
+  if (router.connection) details.push(["Conexión de esta PC", router.connection]);
+  $("#router-details").innerHTML = details.length
+    ? details.map(([k, v]) => `<span class="k">${esc(k)}</span><span class="v">${esc(v)}</span>`).join("")
+    : `<span class="muted">${esc(router.reason || "Gateway no detectado")}</span>`;
+  const routerLink = $("#router-admin-link");
+  routerLink.classList.toggle("hidden", !router.admin_url);
+  if (router.admin_url) routerLink.href = router.admin_url;
+  const integration = router.integration || {};
+  if (document.activeElement !== $("#ri-url")) {
+    $("#ri-url").value = integration.base_url || router.admin_url || "";
+  }
+  if (document.activeElement !== $("#ri-user")) {
+    $("#ri-user").value = integration.username || "";
+  }
+  const riStatus = $("#ri-status");
+  if (integration.running) {
+    riStatus.textContent = "Sincronizando la lista del router…";
+    riStatus.className = "integration-status small";
+  } else if (integration.last_error) {
+    riStatus.textContent = `Último intento: ${integration.last_error}`;
+    riStatus.className = "integration-status small bad";
+  } else if (integration.last_report) {
+    const r = integration.last_report;
+    riStatus.textContent = `${r.read || 0} clientes leídos · ${r.matched_by_mac || 0} vinculados por MAC · ${r.with_names || 0} con nombre`;
+    riStatus.className = "integration-status small good";
+  } else if (integration.configured) {
+    riStatus.textContent = integration.password_in_memory
+      ? "Configurada; contraseña disponible solo hasta cerrar la aplicación."
+      : "Configurada; introduce la contraseña para sincronizar.";
+    riStatus.className = "integration-status muted small";
+  } else {
+    riStatus.textContent = "Sin configurar.";
+    riStatus.className = "integration-status muted small";
+  }
+
+  const bandwidth = $("#bandwidth-ranking");
+  if (router.per_device_bandwidth && (router.top_consumers || []).length) {
+    bandwidth.innerHTML = router.top_consumers.map((item) => `<div class="ranking-row">
+      <span class="ranking-name">${esc(item.name || item.ip)}</span>
+      <span class="ranking-value">↓ ${esc(item.download_mbps)} Mbps</span>
+      <span class="ranking-value">↑ ${esc(item.upload_mbps)} Mbps</span></div>`).join("");
+  } else {
+    bandwidth.innerHTML = `<div class="truth-box"><strong>Datos por dispositivo no disponibles todavía.</strong><br>
+      ${esc(router.reason || "El router debe entregar contadores por cliente mediante una API autenticada.")}
+      La conexión por cable mejora las mediciones de salud, pero Windows no ve el tráfico que el router conmuta entre otros equipos.</div>`;
+  }
+
+  const summaries = [...((state.health && state.health.summaries) || [])]
+    .sort((a, b) => Number(b.avg_loss_pct || 0) - Number(a.avg_loss_pct || 0)
+      || Number(b.avg_latency_ms || 0) - Number(a.avg_latency_ms || 0));
+  $("#health-ranking").innerHTML = summaries.length ? summaries.slice(0, 10).map((item) => {
+    const d = state.devices.find((dev) => dev.id === item.device_id);
+    return `<div class="ranking-row">
+      <span class="ranking-name" title="${esc(d ? d.display_name : `#${item.device_id}`)}">${esc(d ? d.display_name : `Dispositivo #${item.device_id}`)}</span>
+      <span><span class="ranking-value">${item.avg_latency_ms == null ? "–" : esc(item.avg_latency_ms) + " ms"}</span><br><span class="ranking-sub">latencia media</span></span>
+      <span><span class="ranking-value">${esc(item.availability_pct)}%</span><br><span class="ranking-sub">respuestas ping</span></span>
+    </div>`;
+  }).join("") : '<p class="muted small">Pulsa “Medir salud ahora” para crear la primera muestra.</p>';
+
+  const labels = { camera: "Cámaras", computer: "Computadoras/servidores", mobile: "Móviles/Apple", iot: "IoT/multimedia", network: "Infraestructura de red", unknown: "Sin identificar" };
+  const icons = { camera: "📷", computer: "💻", mobile: "📱", iot: "💡", network: "🌐", unknown: "❓" };
+  const counts = Object.fromEntries(Object.keys(labels).map((key) => [key, 0]));
+  state.devices.forEach((d) => { counts[typeBucket(d)] += 1; });
+  $("#type-breakdown").innerHTML = Object.entries(labels).map(([key, label]) =>
+    `<div class="type-chip"><span>${icons[key]} ${label}</span><strong>${counts[key]}</strong></div>`).join("");
+}
+
+async function identifyAll() {
+  const button = $("#identify-all-btn");
+  button.disabled = true; button.textContent = "Identificando…";
+  try {
+    const result = await api("/api/network/identify", { method: "POST" });
+    toast(result.message || "Identificación completada", "good");
+    await loadDevices(); renderInsights();
+  } catch (e) { toast("No se pudo identificar la red: " + e.message, "bad"); }
+  finally { button.disabled = false; button.textContent = "⌕ Identificar toda la red"; }
+}
+
+async function refreshHealth() {
+  const button = $("#health-all-btn");
+  button.disabled = true; button.textContent = "Midiendo…";
+  try {
+    const result = await api("/api/network/health/refresh", { method: "POST" });
+    toast(`Salud medida en ${result.measured || 0} equipos`, "good");
+    await Promise.all([loadDevices(), loadInsights(false)]);
+  } catch (e) { toast("No se pudo medir la salud: " + e.message, "bad"); }
+  finally { button.disabled = false; button.textContent = "◉ Medir salud ahora"; }
+}
+
+async function syncRouterIdentity(ev) {
+  ev.preventDefault();
+  const button = $("#ri-sync");
+  const body = {
+    base_url: $("#ri-url").value.trim(),
+    username: $("#ri-user").value.trim(),
+    password: $("#ri-password").value,
+  };
+  if (!body.base_url || !body.username || !body.password) {
+    toast("Completa URL, usuario y contraseña del router.", "warn");
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "Sincronizando…";
+  try {
+    const result = await api("/api/network/router/integration/sync", {
+      method: "POST", body: JSON.stringify(body),
+    });
+    $("#ri-password").value = "";
+    toast(
+      `Router: ${result.matched_by_mac || 0}/${result.read || 0} clientes vinculados por MAC`,
+      "good",
+    );
+    await Promise.all([loadDevices(), loadInsights(true)]);
+  } catch (e) {
+    $("#ri-password").value = "";
+    toast("No se pudo sincronizar: " + e.message, "bad");
+    await loadInsights(false);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Conectar y sincronizar";
+  }
+}
+
+async function forgetRouterIdentity() {
+  try {
+    await api("/api/network/router/integration", { method: "DELETE" });
+    $("#ri-password").value = "";
+    $("#ri-user").value = "";
+    toast("Integración del router olvidada.", "good");
+    await loadInsights(false);
+  } catch (e) {
+    toast("No se pudo olvidar la integración: " + e.message, "bad");
+  }
+}
+
+function openIdentity(id) {
+  const d = state.devices.find((item) => item.id === id);
+  if (!d) return;
+  state.identityId = id;
+  $("#identity-title").textContent = d.display_name;
+  $("#identity-meta").textContent = `${d.ip || "sin IP"} · ${d.mac}`;
+  const evidence = d.identity_evidence || [];
+  const services = d.services || [];
+  const serviceDetail = (item) => {
+    const detail = item.details || {};
+    const bits = [];
+    if (detail.title) bits.push(`título: ${detail.title}`);
+    if (detail.server) bits.push(`servidor: ${detail.server}`);
+    if (detail.auth_realm) bits.push(`acceso: ${detail.auth_realm}`);
+    if (detail.tls && detail.tls.version) bits.push(detail.tls.version);
+    return bits.join(" · ");
+  };
+  $("#identity-content").innerHTML = `
+    <div class="detail-grid">
+      <span class="k">Nombre anunciado</span><span class="v">${esc(d.detected_name || "No anunciado")}${confidenceHint(d, "name")}</span>
+      <span class="k">Tipo más probable</span><span class="v">${esc(effectiveType(d) || "Sin identificar")}${confidenceHint(d, "type")}</span>
+      <span class="k">Fabricante</span><span class="v">${esc(d.detected_manufacturer || d.vendor || "Desconocido")}${confidenceHint(d, "manufacturer")}</span>
+      <span class="k">Modelo</span><span class="v">${esc(d.detected_model || "No publicado")}${confidenceHint(d, "model")}</span>
+      <span class="k">Mejor evidencia</span><span class="v">${esc(d.identity_confidence || 0)}% · ${confidenceLabel(d.identity_confidence)}</span>
+      <span class="k">Salud</span><span class="v">${d.latency_ms == null ? "Sin muestra" : esc(d.latency_ms) + " ms"}${d.packet_loss_pct == null ? "" : ` · ${esc(d.packet_loss_pct)}% pérdida`}</span>
+    </div>
+    <div class="confidence-meter"><span style="width:${Math.max(0, Math.min(100, Number(d.identity_confidence || 0)))}%"></span></div>
+    <h4>Evidencias</h4>
+    <div class="evidence-list">${evidence.length ? evidence.map((item) => `<div class="evidence-item">
+      <span class="evidence-source">${esc(item.source)}${item.observed_at ? `<small>vista ${relTime(item.observed_at)}</small>` : ""}</span><span>${esc(item.value)}</span><strong>${esc(item.confidence)}%</strong>
+    </div>`).join("") : '<p class="muted small">Todavía no hay evidencias avanzadas. Ejecuta la identificación.</p>'}</div>
+    <h4>Servicios observados</h4>
+    <div class="service-list">${services.length ? services.map((item) => `<div class="service-item">
+      <span>${esc(item.name)}${item.instance ? `<small>${esc(item.instance)}</small>` : ""}${serviceDetail(item) ? `<small>${esc(serviceDetail(item))}</small>` : ""}</span><span class="muted">${item.port ? `${esc(String(item.protocol || "tcp").toUpperCase())} ${esc(item.port)}` : "Anuncio de red"}</span><span></span>
+    </div>`).join("") : '<p class="muted small">No publicó servicios conocidos.</p>'}</div>`;
+  $("#identity-modal").classList.remove("hidden");
+}
+
+function closeIdentity() { $("#identity-modal").classList.add("hidden"); state.identityId = null; }
+
+async function identifyCurrent() {
+  if (state.identityId == null) return;
+  const id = state.identityId;
+  const button = $("#identity-refresh-btn");
+  button.disabled = true; button.textContent = "Identificando…";
+  try {
+    const result = await api(`/api/network/identify?device_id=${id}`, { method: "POST" });
+    toast(result.message || "Identificación actualizada", "good");
+    await loadDevices(); openIdentity(id);
+  } catch (e) { toast("No se pudo identificar: " + e.message, "bad"); }
+  finally { button.disabled = false; button.textContent = "Identificar nuevamente"; }
+}
+
+/* ------------------------ presencia e historial ------------------------- */
+function sessionLabel(session) {
+  if (session.active) {
+    return `En línea desde ${absTime(session.connected_at)} · ${elapsedFrom(session.connected_at)}`;
+  }
+  return `${absTime(session.connected_at)} → ${absTime(session.disconnected_at)}`;
+}
+
+function renderPresenceDetail(d) {
+  const sessions = d.sessions || [];
+  const currentText = d.online
+    ? `${absTime(d.connected_since)} · lleva ${elapsedFrom(d.connected_since)}`
+    : "Actualmente fuera de línea";
+  const sourceNote = d.session_source && d.session_source.startsWith("estimated")
+    ? "El inicio de la sesión actual fue estimado porque el historial anterior estaba incompleto."
+    : "El inicio de la sesión proviene de un evento registrado por el escáner.";
+  $("#presence-title").textContent = d.display_name;
+  $("#presence-meta").textContent = `${d.ip || "sin IP"} · ${d.mac}`;
+  $("#presence-content").innerHTML = `
+    <div class="presence-summary">
+      <div><span class="k">Sesión actual</span><strong>${esc(currentText)}</strong></div>
+      <div><span class="k">Primera detección</span><strong>${esc(absTime(d.first_seen))}</strong></div>
+      <div><span class="k">Última desconexión</span><strong>${esc(absTime(d.last_disconnected))}</strong></div>
+      <div><span class="k">Conexiones registradas</span><strong>${esc(d.connection_count || 0)}</strong></div>
+      <div><span class="k">Inicios de sesión (24 h)</span><strong>${esc(d.connections_24h || 0)}</strong></div>
+      <div><span class="k">Inicios de sesión (7 días)</span><strong>${esc(d.connections_7d || 0)}</strong></div>
+    </div>
+    <div class="presence-note">
+      <strong>Precisión local aproximada.</strong> Altas: ±${esc(d.presence_accuracy_seconds)} s.
+      Bajas: pueden tardar hasta ${esc(d.disconnection_delay_seconds)} s en confirmarse para evitar falsos cortes.
+      ${esc(sourceNote)}
+    </div>
+    <h4>Línea de tiempo</h4>
+    <div class="session-timeline">${sessions.length ? sessions.map((session) => `
+      <div class="session-item ${session.active ? "active" : ""}">
+        <span class="session-dot"></span>
+        <div>
+          <strong>${esc(sessionLabel(session))}</strong>
+          <span>${session.active ? "Sesión actual" : `Duración: ${esc(durationText(session.duration_seconds))}`}${session.inferred ? " · estimada" : ""}</span>
+        </div>
+      </div>`).join("") : '<p class="muted small">Aún no existen sesiones registradas para este dispositivo.</p>'}</div>`;
+}
+
+async function openPresence(id) {
+  const known = state.devices.find((item) => item.id === id);
+  if (!known) return;
+  state.presenceId = id;
+  $("#presence-title").textContent = known.display_name;
+  $("#presence-meta").textContent = `${known.ip || "sin IP"} · ${known.mac}`;
+  $("#presence-content").innerHTML = '<p class="muted">Cargando historial…</p>';
+  $("#presence-modal").classList.remove("hidden");
+  try {
+    const detail = await api(`/api/devices/${id}`);
+    if (state.presenceId === id) renderPresenceDetail(detail);
+  } catch (e) {
+    if (state.presenceId === id) {
+      $("#presence-content").innerHTML = `<p class="muted">No se pudo cargar el historial: ${esc(e.message)}</p>`;
+    }
+  }
+}
+
+function closePresence() {
+  $("#presence-modal").classList.add("hidden");
+  state.presenceId = null;
 }
 
 /* ------------------------------- edición --------------------------------- */
@@ -353,7 +730,7 @@ function populateRuleTargets() {
   html += groups.map((g) => `<option value="group:${esc(g)}">Grupo · ${esc(g)}</option>`).join("") ||
     '<option disabled>(sin grupos)</option>';
   html += '</optgroup><optgroup label="Dispositivos">';
-  html += devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || d.mac)}</option>`).join("");
+  html += devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.mac)}</option>`).join("");
   html += '</optgroup>';
   sel.innerHTML = html;
   if (cur) sel.value = cur;
@@ -374,7 +751,21 @@ function ruleTargetLabel(r) {
 }
 
 function ruleTypeLabel(t) {
-  return { schedule: "Horario", block: "Bloqueo", bandwidth_limit: "Límite BW" }[t] || t;
+  return { schedule: "Horario", block: "Bloqueo activo", bandwidth_limit: "Límite no disponible" }[t] || t;
+}
+
+function ruleEnforcementText(r) {
+  let targets = [];
+  if (r.device_id != null) targets = state.devices.filter((d) => d.id === r.device_id);
+  else if (r.device_group) targets = state.devices.filter((d) => d.device_group === r.device_group);
+  const active = targets.filter((d) => d.is_blocked).length;
+  if (r.rule_type === "schedule") {
+    return active ? `Aplicado ahora a ${active} equipo${active === 1 ? "" : "s"}` : "Fuera del horario o pendiente";
+  }
+  if (!targets.length) return "Sin dispositivos disponibles";
+  if (active === targets.length) return `Aplicado a ${active} equipo${active === 1 ? "" : "s"}`;
+  if (active) return `Aplicación parcial (${active}/${targets.length})`;
+  return "Pendiente de aplicación";
 }
 
 function renderRules() {
@@ -388,6 +779,7 @@ function renderRules() {
       bits.push(`${esc(r.schedule_start || "?")}–${esc(r.schedule_end || "?")} · ${esc(days)}`);
     }
     if (r.rule_type === "bandwidth_limit") bits.push(`${esc(r.limit_kbps)} kbps`);
+    bits.push(ruleEnforcementText(r));
     return `
     <div class="rule-item">
       <span class="badge type">${esc(ruleTypeLabel(r.rule_type))}</span>
@@ -450,11 +842,6 @@ async function createRule(ev) {
   const body = { rule_type: type };
   if (target.startsWith("group:")) body.device_group = target.slice(6);
   else if (target.startsWith("dev:")) body.device_id = Number(target.slice(4));
-  if (type === "bandwidth_limit") {
-    const kbps = parseInt($("#rule-kbps").value, 10);
-    if (!kbps || kbps <= 0) { toast("Indicá un límite en kbps > 0", "warn"); return; }
-    body.limit_kbps = kbps;
-  }
   if (type === "schedule") {
     body.schedule_start = $("#rule-start").value;
     body.schedule_end = $("#rule-end").value;
@@ -463,23 +850,26 @@ async function createRule(ev) {
     body.days_of_week = days.join(",");
   }
   try {
-    await api("/api/rules", { method: "POST", body: JSON.stringify(body) });
-    toast("Regla agregada", "good");
-    loadRules();
+    const created = await api("/api/rules", { method: "POST", body: JSON.stringify(body) });
+    const enforcement = created.enforcement || {};
+    const kind = ["applied", "inactive"].includes(enforcement.status) ? "good" : "warn";
+    toast(enforcement.message || "Regla agregada", kind);
+    await loadDevices();
+    await loadRules();
   } catch (e) { toast("No se pudo crear la regla: " + e.message, "bad"); }
 }
 
 async function deleteRule(id) {
   try {
     await api(`/api/rules/${id}`, { method: "DELETE" });
-    toast("Regla eliminada", "good");
-    loadRules();
+    toast("Regla eliminada; conexión restaurada si ya no hay otro bloqueo", "good");
+    await loadDevices();
+    await loadRules();
   } catch (e) { toast("No se pudo eliminar: " + e.message, "bad"); }
 }
 
 function onRuleTypeChange() {
   const t = $("#rule-type").value;
-  $("#rule-bw-wrap").classList.toggle("hidden", t !== "bandwidth_limit");
   $("#rule-sched-wrap").classList.toggle("hidden", t !== "schedule");
 }
 
@@ -622,7 +1012,7 @@ function connectWS() {
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
     if (msg.type === "hello" && msg.data && msg.data.devices) {
-      state.devices = msg.data.devices; renderDevices(); renderStats(); populateGroups(); populateRuleTargets();
+      state.devices = msg.data.devices; renderDevices(); renderStats(); populateGroups(); populateRuleTargets(); renderInsights();
     } else if (msg.type === "scan") {
       const s = msg.data || {};
       (s.new || []).forEach((x) => toast(`Nuevo dispositivo: ${x.label} (${x.ip})`, "warn"));
@@ -644,6 +1034,7 @@ function switchView(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
   if (name === "reglas") loadRules();
+  if (name === "analisis") loadInsights(false);
   if (name === "herramientas") { loadDefense(); loadNotif(); }
 }
 
@@ -654,10 +1045,25 @@ function bindUI() {
   $("#search").addEventListener("input", renderDevices);
   $("#filter-online").addEventListener("change", renderDevices);
   $("#filter-watched").addEventListener("change", renderDevices);
+  $("#type-filter").addEventListener("change", renderDevices);
+  $("#presence-filter").addEventListener("change", renderDevices);
   $("#group-filter").addEventListener("change", renderDevices);
+  $("#sort-devices").addEventListener("change", renderDevices);
   $("#edit-cancel").addEventListener("click", closeEdit);
   $("#edit-save").addEventListener("click", saveEdit);
   $("#edit-modal").addEventListener("click", (e) => { if (e.target.id === "edit-modal") closeEdit(); });
+  $("#identity-modal").addEventListener("click", (e) => { if (e.target.id === "identity-modal") closeIdentity(); });
+  $("#identity-close").addEventListener("click", closeIdentity);
+  $("#identity-close-x").addEventListener("click", closeIdentity);
+  $("#identity-refresh-btn").addEventListener("click", identifyCurrent);
+  $("#presence-modal").addEventListener("click", (e) => { if (e.target.id === "presence-modal") closePresence(); });
+  $("#presence-close").addEventListener("click", closePresence);
+  $("#presence-close-x").addEventListener("click", closePresence);
+  $("#identify-all-btn").addEventListener("click", identifyAll);
+  $("#health-all-btn").addEventListener("click", refreshHealth);
+  $("#router-refresh-btn").addEventListener("click", () => loadInsights(true));
+  $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
+  $("#ri-forget").addEventListener("click", forgetRouterIdentity);
 
   $$(".tab").forEach((t) => t.addEventListener("click", () => switchView(t.dataset.view)));
   $("#rule-form").addEventListener("submit", createRule);
@@ -670,7 +1076,7 @@ function bindUI() {
   $("#notif-test").addEventListener("click", testNotif);
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeEdit();
+    if (e.key === "Escape") { closeEdit(); closeIdentity(); closePresence(); }
     if (e.key === "Enter" && state.editingId != null) saveEdit();
   });
   onRuleTypeChange();
@@ -689,6 +1095,9 @@ function init() {
   loadRules();
   connectWS();
   setInterval(() => { loadStatus(); }, 15000);
+  setInterval(() => {
+    if (state.view === "inventario") renderDevices();
+  }, 30000);
 }
 
 document.addEventListener("DOMContentLoaded", init);

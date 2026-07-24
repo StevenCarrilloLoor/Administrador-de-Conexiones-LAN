@@ -9,7 +9,13 @@ Devuelve dispositivos observados en el segmento local. El enriquecimiento
 """
 from __future__ import annotations
 
+import ipaddress
+import logging
+import re
 import socket
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -18,6 +24,8 @@ from typing import Optional
 from .device_type import infer_device_type
 from .interfaces import ActiveSubnet, list_active_subnets
 from .oui import is_locally_administered, normalize_mac, shared_lookup
+
+log = logging.getLogger("lanmanager.discovery")
 
 
 @dataclass
@@ -49,6 +57,10 @@ def resolve_hostname(ip: str, timeout: float = 0.6) -> Optional[str]:
     try:
         socket.setdefaulttimeout(timeout)
         name, _, _ = socket.gethostbyaddr(ip)
+        if name.lower().rstrip(".") in {
+            "localhost", "host.docker.internal", "gateway.docker.internal",
+        }:
+            return None
         return name
     except Exception:
         return None
@@ -71,6 +83,86 @@ def arp_scan_subnet(cidr: str, iface: Optional[str] = None,
     for _, received in answered:
         found.append({"ip": received.psrc, "mac": normalize_mac(received.hwsrc)})
     return found
+
+
+def _parse_windows_arp(output: str, cidr: str) -> list[dict]:
+    """Extrae vecinos IPv4 unicast de la salida de ``arp -a``."""
+    network = ipaddress.ip_network(cidr, strict=False)
+    pattern = re.compile(
+        r"\b(\d{1,3}(?:\.\d{1,3}){3})\s+"
+        r"([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\b"
+    )
+    found: dict[str, dict] = {}
+    for line in output.splitlines():
+        match = pattern.search(line)
+        if not match:
+            continue
+        try:
+            address = ipaddress.ip_address(match.group(1))
+        except ValueError:
+            continue
+        mac = normalize_mac(match.group(2))
+        if (
+            address not in network
+            or address in (network.network_address, network.broadcast_address)
+            or not mac
+            or mac in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}
+        ):
+            continue
+        # El bit menos significativo del primer octeto identifica direcciones
+        # multicast; no representan un dispositivo individual.
+        if int(mac.split(":", 1)[0], 16) & 1:
+            continue
+        found[str(address)] = {"ip": str(address), "mac": mac}
+    return list(found.values())
+
+
+def windows_neighbor_scan_subnet(
+    cidr: str,
+    local_ip: str,
+    *,
+    settle_seconds: float = 0.8,
+) -> list[dict]:
+    """Descubrimiento auxiliar mediante la pila de red de Windows.
+
+    Algunas combinaciones de Wi-Fi y Npcap transmiten el ARP de Scapy pero no
+    entregan sus respuestas al capturador. En ese caso se envía un datagrama
+    mínimo a cada host para que Windows resuelva ARP y luego se consulta
+    exclusivamente la tabla de vecinos de la interfaz local indicada.
+    """
+    if sys.platform != "win32":
+        return []
+    network = ipaddress.ip_network(cidr, strict=False)
+    if network.num_addresses > 4096:
+        return []
+
+    def touch(address) -> None:
+        if str(address) == local_ip:
+            return
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.settimeout(0.05)
+            sock.sendto(b"\0", (str(address), 9))
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        list(pool.map(touch, network.hosts()))
+    time.sleep(max(0.0, min(float(settle_seconds), 2.0)))
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    result = subprocess.run(
+        ["arp", "-a", "-N", local_ip],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=5,
+        check=False,
+        creationflags=creationflags,
+    )
+    return _parse_windows_arp(result.stdout, str(network))
 
 
 def _local_macs() -> set[str]:
@@ -107,8 +199,28 @@ def discover(
     for sub in subnets:
         try:
             entries = arp_scan_subnet(sub.cidr, iface=sub.iface, timeout=timeout)
-        except Exception:
+        except Exception as exc:
+            log.warning("Escaneo ARP directo fallo en %s: %s", sub.cidr, exc)
             entries = []
+        gateway_seen = bool(
+            sub.gateway and any(item.get("ip") == sub.gateway for item in entries)
+        )
+        if sys.platform == "win32" and (len(entries) <= 1 or not gateway_seen):
+            try:
+                neighbors = windows_neighbor_scan_subnet(sub.cidr, sub.local_ip)
+                by_ip = {item["ip"]: item for item in entries}
+                for item in neighbors:
+                    by_ip.setdefault(item["ip"], item)
+                entries = list(by_ip.values())
+                log.info(
+                    "Descubrimiento auxiliar de Windows en %s: %d vecino(s)",
+                    sub.cidr, len(neighbors),
+                )
+            except Exception as exc:
+                log.warning(
+                    "Descubrimiento auxiliar de Windows fallo en %s: %s",
+                    sub.cidr, exc,
+                )
         for e in entries:
             mac, ip = e["mac"], e["ip"]
             if not mac:

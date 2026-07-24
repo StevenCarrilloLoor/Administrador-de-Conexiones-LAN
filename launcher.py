@@ -9,12 +9,13 @@ Flujo al iniciar (el .exe pide elevacion via manifiesto requireAdministrator):
   5. Mostrar un icono en la bandeja del sistema con 'Abrir dashboard' y 'Salir'.
 
 Modo de prueba no interactivo:  AdministradorLAN.exe --selftest
-  (o python launcher.py --selftest): arranca el servidor, comprueba /api/status y
+  (o python launcher.py --selftest): arranca el servidor, comprueba /api/auth/status y
   sale con codigo 0/1, sin dialogos, sin navegador y sin bandeja.
 """
 from __future__ import annotations
 
 import logging
+import socket
 import sys
 import threading
 import time
@@ -188,6 +189,10 @@ def start_server(cfg):
     app = create_app(cfg)
     server = uvicorn.Server(uvicorn.Config(
         app, host=cfg.host, port=cfg.port, log_level="info",
+        # El ejecutable es windowed: el access logger de Uvicorn intenta escribir
+        # en un pseudo-stdout de Windows que puede invalidarse al cerrar la consola.
+        # app.log/audit.log conservan los eventos utiles sin esa salida fragil.
+        access_log=False,
     ))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -195,7 +200,8 @@ def start_server(cfg):
 
 
 def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
-    url = f"http://127.0.0.1:{cfg.port}/api/status"
+    """Espera el endpoint publico; /api/status requiere sesion en Fase 3."""
+    url = f"http://127.0.0.1:{cfg.port}/api/auth/status"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -205,6 +211,35 @@ def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
         except Exception:
             time.sleep(0.5)
     return False
+
+
+def existing_instance(cfg) -> bool:
+    """Distingue una instancia de AdministradorLAN de cualquier otro servicio."""
+    url = f"http://127.0.0.1:{cfg.port}/api/auth/status"
+    try:
+        with urllib.request.urlopen(url, timeout=1.5) as resp:
+            if resp.status != 200:
+                return False
+            import json
+            payload = json.loads(resp.read().decode("utf-8"))
+            return "configured" in payload and "auth_required" in payload
+    except Exception:
+        return False
+
+
+def free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def loopback_port_in_use(port: int) -> bool:
+    """Comprueba conflictos antes de lanzar Uvicorn y evita una bandeja sin servidor."""
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5):
+            return True
+    except OSError:
+        return False
 
 
 def dashboard_url(cfg) -> str:
@@ -262,7 +297,7 @@ def run_tray(cfg, server) -> None:
 # Modos de ejecucion
 # --------------------------------------------------------------------------- #
 def selftest() -> int:
-    """Prueba no interactiva: arranca el servidor y verifica /api/status."""
+    """Prueba no interactiva: arranca el servidor y verifica el endpoint publico."""
     try:
         return _selftest_inner()
     except Exception as exc:  # registrar cualquier fallo de arranque para diagnostico
@@ -280,20 +315,22 @@ def selftest() -> int:
 def _selftest_inner() -> int:
     from api.config import Config
     cfg = Config.load()
+    cfg.host = "127.0.0.1"
+    cfg.port = free_loopback_port()
     cfg.auto_scan = False
     _safe_print(f"[selftest] arrancando servidor en 127.0.0.1:{cfg.port} ...")
-    server, _ = start_server(cfg)
+    server, thread = start_server(cfg)
     ok = wait_until_ready(cfg, timeout=40)
     _safe_print(f"[selftest] servidor listo: {ok}")
     if ok:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{cfg.port}/api/status", timeout=3) as r:
-                _safe_print(f"[selftest] /api/status -> {r.status}")
+            with urllib.request.urlopen(f"http://127.0.0.1:{cfg.port}/api/auth/status", timeout=3) as r:
+                _safe_print(f"[selftest] /api/auth/status -> {r.status}")
         except Exception as e:
             _safe_print(f"[selftest] error consultando status: {e}")
             ok = False
     server.should_exit = True
-    time.sleep(1)
+    thread.join(timeout=5)
     result = "RESULTADO SELFTEST: " + ("OK" if ok else "ERROR")
     _safe_print(result)
     # Escribir tambien a archivo (util cuando el .exe es windowed y no hay consola)
@@ -320,18 +357,34 @@ def main() -> int:
         cfg = Config.load()
         log.info("Iniciando AdministradorLAN (host=%s port=%s)", cfg.host, cfg.port)
 
+        if existing_instance(cfg):
+            log.info("Ya existe una instancia en el puerto %s; abriendo su dashboard.", cfg.port)
+            webbrowser.open(dashboard_url(cfg))
+            return 0
+        if loopback_port_in_use(cfg.port):
+            message_box(
+                f"El puerto {cfg.port} ya esta siendo usado por otro programa.\n\n"
+                "Cierra ese programa o cambia el puerto en config.ini y vuelve a intentarlo.",
+                style=MB_ICONERROR,
+            )
+            log.error("Puerto %s ocupado por un servicio que no es AdministradorLAN.", cfg.port)
+            return 1
+
         ensure_npcap()
 
-        server, _ = start_server(cfg)
+        server, thread = start_server(cfg)
         if wait_until_ready(cfg):
             log.info("Servidor listo; abriendo navegador.")
             webbrowser.open(dashboard_url(cfg))
         else:
+            server.should_exit = True
+            thread.join(timeout=5)
             message_box(
                 "El servidor no respondio a tiempo. Revisa logs\\launcher.log y logs\\app.log "
                 "junto al ejecutable.",
                 style=MB_ICONWARNING,
             )
+            return 1
 
         run_tray(cfg, server)
         return 0

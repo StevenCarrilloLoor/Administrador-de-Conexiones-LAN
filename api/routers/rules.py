@@ -1,4 +1,4 @@
-"""Endpoints de reglas (persistencia en Fase 1; enforcement activo en Fase 2)."""
+"""Endpoints de reglas persistentes con aplicacion inmediata del bloqueo."""
 from __future__ import annotations
 
 import re
@@ -15,9 +15,11 @@ _VALID = {"block", "bandwidth_limit", "schedule"}
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
-def _to_out(row: dict) -> dict:
+def _to_out(row: dict, enforcement: dict | None = None) -> dict:
     out = dict(row)
     out["active"] = bool(row.get("active"))
+    if enforcement is not None:
+        out["enforcement"] = enforcement
     return out
 
 
@@ -34,9 +36,18 @@ def create_rule(body: RuleIn, request: Request):
     if body.rule_type not in _VALID:
         raise HTTPException(status_code=422,
                             detail=f"rule_type invalido; use uno de {sorted(_VALID)}")
+    if body.rule_type == "bandwidth_limit":
+        raise HTTPException(
+            status_code=501,
+            detail=("El limite de ancho de banda aun no esta implementado. "
+                    "No se guardo una regla que la aplicacion no pueda cumplir."),
+        )
     if body.device_id is None and not body.device_group:
         raise HTTPException(status_code=422,
                             detail="Indica device_id o device_group para la regla.")
+    if body.device_id is not None and body.device_group:
+        raise HTTPException(status_code=422,
+                            detail="Indica device_id o device_group, no ambos.")
     if body.device_id is not None and not st.device_repo.get(body.device_id):
         raise HTTPException(status_code=404,
                             detail=f"El dispositivo device_id={body.device_id} no existe.")
@@ -52,6 +63,22 @@ def create_rule(body: RuleIn, request: Request):
             if not _HHMM.match(val):
                 raise HTTPException(status_code=422,
                                     detail=f"{label} debe tener formato HH:MM (00:00-23:59).")
+        if body.days_of_week:
+            try:
+                days = [int(value) for value in body.days_of_week.split(",")]
+            except ValueError as exc:
+                raise HTTPException(status_code=422,
+                                    detail="days_of_week debe ser CSV de numeros 0..6.") from exc
+            if not days or len(days) != len(set(days)) or any(day not in range(7) for day in days):
+                raise HTTPException(status_code=422,
+                                    detail="days_of_week debe contener dias unicos entre 0 y 6.")
+
+    duplicate = st.rule_repo.find_active(
+        body.rule_type, device_id=body.device_id, device_group=body.device_group,
+    )
+    if duplicate and body.rule_type == "block":
+        report = st.rule_enforcer.reconcile()
+        return _to_out(duplicate, report)
 
     try:
         rid = st.rule_repo.add(
@@ -63,13 +90,17 @@ def create_rule(body: RuleIn, request: Request):
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=422, detail=f"No se pudo crear la regla: {exc}")
 
+    report = st.rule_enforcer.reconcile()
     audit("rule_create", rule_id=rid, rule_type=body.rule_type,
-          device_id=body.device_id, group=body.device_group)
-    return _to_out(st.rule_repo.get(rid))
+          device_id=body.device_id, group=body.device_group,
+          enforcement=report.get("status"))
+    return _to_out(st.rule_repo.get(rid), report)
 
 
 @router.delete("/{rule_id}", status_code=204)
 def delete_rule(rule_id: int, request: Request):
-    if not request.app.state.rule_repo.delete(rule_id):
+    st = request.app.state
+    if not st.rule_repo.delete(rule_id):
         raise HTTPException(status_code=404, detail="Regla no encontrada")
-    audit("rule_delete", rule_id=rule_id)
+    report = st.rule_enforcer.reconcile()
+    audit("rule_delete", rule_id=rule_id, enforcement=report.get("status"))

@@ -80,14 +80,25 @@ def list_active_subnets(max_prefixlen_hosts: int = 4096,
     from scapy.all import conf  # import diferido: solo cuando se usa
 
     descriptions = ip_to_description()
-    results: dict[str, ActiveSubnet] = {}
-    gateways: dict[str, str] = {}
+    results: dict[str, tuple[tuple[int, int, int], ActiveSubnet]] = {}
+    gateways: dict[str, tuple[str, int]] = {}
 
-    # Primera pasada: detectar gateways por interfaz (destino 0.0.0.0)
+    def route_metric(value) -> int:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return 2**31 - 1
+
+    # Primera pasada: detectar el gateway preferido por interfaz (destino
+    # 0.0.0.0). Windows puede conservar rutas de un adaptador desconectado.
     for net, msk, gw, iface, outip, metric in conf.route.routes:
         try:
             if net == 0 and msk == 0 and gw not in ("0.0.0.0", "::"):
-                gateways[_iface_name(iface)] = gw
+                name = _iface_name(iface)
+                candidate = (str(gw), route_metric(metric))
+                current = gateways.get(name)
+                if current is None or candidate[1] < current[1]:
+                    gateways[name] = candidate
         except Exception:
             continue
 
@@ -123,12 +134,23 @@ def list_active_subnets(max_prefixlen_hosts: int = 4096,
                 iface=name,
                 local_ip=str(out_ip),
                 cidr=str(network),
-                gateway=gateways.get(name),
+                gateway=gateways.get(name, (None, 0))[0],
                 host_count=max(network.num_addresses - 2, 0),
                 description=desc,
             )
-            results[sub.cidr] = sub
+            default_route = gateways.get(name)
+            # Si dos adaptadores anuncian la misma subred (por ejemplo Ethernet
+            # activo y una ruta Wi-Fi residual), conservar el candidato con
+            # gateway y menor metrica. No depender del orden de Scapy.
+            score = (
+                0 if default_route else 1,
+                default_route[1] if default_route else 2**31 - 1,
+                route_metric(metric),
+            )
+            current = results.get(sub.cidr)
+            if current is None or score < current[0]:
+                results[sub.cidr] = (score, sub)
         except Exception:
             continue
 
-    return list(results.values())
+    return [item[1] for item in results.values()]
