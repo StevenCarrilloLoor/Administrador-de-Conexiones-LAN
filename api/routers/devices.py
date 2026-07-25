@@ -1,14 +1,21 @@
 """Endpoints de dispositivos."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from agent.presence_history import analyze_presence
 from db.repositories import parse_iso
 from ..logging_setup import audit
-from ..models import DeviceDetailOut, DeviceOut, DeviceUpdateIn, WatchIn
+from ..models import (
+    BulkActionIn,
+    BulkResultOut,
+    DeviceDetailOut,
+    DeviceOut,
+    DeviceUpdateIn,
+    WatchIn,
+)
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
 
@@ -146,6 +153,79 @@ def get_device(device_id: int, request: Request):
     return out
 
 
+@router.get("/{device_id}/metrics")
+def device_metrics(device_id: int, request: Request,
+                   hours: int = Query(default=24, ge=1, le=24 * 30),
+                   buckets: int = Query(default=96, ge=6, le=500)):
+    """Serie temporal de latencia y disponibilidad de un dispositivo.
+
+    Alimenta la grafica del detalle. Los tramos sin muestras viajan como `null`
+    para que la grafica dibuje un hueco en vez de una linea inventada.
+    """
+    st = request.app.state
+    if not st.device_repo.get(device_id):
+        raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
+    return st.metric_repo.series(device_id, hours=hours, buckets=buckets)
+
+
+@router.get("/{device_id}/timeline")
+def device_timeline(device_id: int, request: Request,
+                    hours: int = Query(default=24, ge=1, le=24 * 30)):
+    """Franjas de presencia listas para dibujar una barra temporal.
+
+    Devuelve los tramos en los que el equipo estuvo conectado dentro de la
+    ventana pedida, recortados a esa ventana, mas la parte del periodo del que no
+    se tiene informacion (la aplicacion no estaba corriendo o el equipo no existia
+    todavia). Distinguir "ausente" de "sin datos" evita afirmar lo que no se sabe.
+    """
+    st = request.app.state
+    row = st.device_repo.get(device_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
+
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(hours=hours)
+    events = st.event_repo.list_for_device(device_id, limit=5000)
+    presence = analyze_presence(
+        row, events, online=compute_online(row.get("last_seen"), st.config.online_ttl),
+        connection_accuracy_seconds=st.config.scan_interval,
+        disconnection_delay_seconds=st.config.online_ttl + st.config.scan_interval,
+    )
+
+    segments = []
+    for session in presence["sessions"]:
+        desde = parse_iso(session["connected_at"])
+        hasta = parse_iso(session.get("disconnected_at")) or now
+        if desde is None:
+            continue
+        desde, hasta = max(desde, start), min(hasta, now)
+        if hasta <= desde:
+            continue
+        segments.append({
+            "from": desde.isoformat(),
+            "to": hasta.isoformat(),
+            "seconds": int((hasta - desde).total_seconds()),
+            "active": bool(session.get("active")),
+            "inferred": bool(session.get("inferred")),
+        })
+    segments.sort(key=lambda item: item["from"])
+
+    primera = parse_iso(row.get("first_seen"))
+    conocido_desde = max(start, primera) if primera else start
+    en_linea = sum(item["seconds"] for item in segments)
+    ventana = max(1, int((now - conocido_desde).total_seconds()))
+    return {
+        "device_id": device_id,
+        "hours": hours,
+        "window_start": start.isoformat(),
+        "window_end": now.isoformat(),
+        "known_from": conocido_desde.isoformat(),
+        "segments": segments,
+        "online_seconds": en_linea,
+        "uptime_pct": round(100.0 * min(en_linea, ventana) / ventana, 1),
+    }
+
+
 @router.patch("/{device_id}", response_model=DeviceOut)
 def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
     st = request.app.state
@@ -181,6 +261,98 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
     )
+
+
+_BULK_ACTIONS = {"block", "unblock", "watch", "unwatch", "group"}
+
+
+@router.post("/bulk", response_model=BulkResultOut)
+def bulk_action(body: BulkActionIn, request: Request):
+    """Aplica una accion a varios dispositivos con una sola reconciliacion.
+
+    Repetir la llamada individual N veces desde el navegador funcionaria, pero
+    cada bloqueo dispara una reconciliacion completa de todas las reglas: con 20
+    equipos seleccionados eso son 20 barridos de la tabla. Aqui se preparan todos
+    los cambios y se reconcilia UNA vez.
+
+    Nunca falla en bloque: devuelve que dispositivos salieron bien y cuales no,
+    con el motivo de cada fallo, para que la interfaz pueda decir la verdad.
+    """
+    st = request.app.state
+    if body.action not in _BULK_ACTIONS:
+        raise HTTPException(status_code=422,
+                            detail=f"accion invalida; use una de {sorted(_BULK_ACTIONS)}")
+    if body.action == "group" and body.device_group is None:
+        raise HTTPException(status_code=422,
+                            detail="La accion 'group' requiere device_group (usa \"\" para quitarlo).")
+
+    solicitados = list(dict.fromkeys(int(value) for value in body.device_ids))
+    ok: list[int] = []
+    fallidos: list[dict] = []
+
+    for device_id in solicitados:
+        row = st.device_repo.get(device_id)
+        if not row:
+            fallidos.append({"device_id": device_id, "reason": "El dispositivo ya no existe."})
+            continue
+        try:
+            if body.action == "block":
+                if not row.get("ip"):
+                    fallidos.append({"device_id": device_id,
+                                     "reason": "El dispositivo no tiene una IP asignada."})
+                    continue
+                if not st.rule_repo.find_active("block", device_id=device_id):
+                    st.rule_repo.add("block", device_id=device_id)
+            elif body.action == "unblock":
+                st.rule_repo.delete_for_device("block", device_id)
+            elif body.action in {"watch", "unwatch"}:
+                st.device_repo.set_watched(device_id, body.action == "watch")
+            elif body.action == "group":
+                st.device_repo.update_meta(device_id,
+                                           device_group=body.device_group or "")
+            ok.append(device_id)
+        except Exception as exc:                       # pragma: no cover - defensivo
+            fallidos.append({"device_id": device_id, "reason": str(exc)})
+
+    enforcement = None
+    if body.action in {"block", "unblock"}:
+        enforcement = st.rule_enforcer.reconcile()
+        activos = set(enforcement.get("active_device_ids", []))
+        # La regla se guardo, pero aplicarla puede fallar (sin privilegios, equipo
+        # fuera de la LAN...). Solo se cuenta como exito lo que de verdad se aplico.
+        if body.action == "block":
+            aplicados = [device_id for device_id in ok if device_id in activos]
+            for device_id in ok:
+                if device_id not in activos:
+                    fallidos.append({
+                        "device_id": device_id,
+                        "reason": enforcement.get("message", "No se pudo aplicar el bloqueo."),
+                    })
+            ok = aplicados
+        else:
+            todavia = [device_id for device_id in ok if device_id in activos]
+            for device_id in todavia:
+                fallidos.append({
+                    "device_id": device_id,
+                    "reason": "Sigue bloqueado por otra regla o por un horario activo.",
+                })
+            ok = [device_id for device_id in ok if device_id not in activos]
+
+    # `audit()` ya recibe la accion como primer parametro posicional: reutilizar
+    # ese nombre como clave adicional choca con el propio argumento.
+    audit("bulk_action", kind=body.action, requested=len(solicitados),
+          succeeded=len(ok), failed=len(fallidos))
+    return {
+        "action": body.action,
+        "requested": len(solicitados),
+        "succeeded": ok,
+        "failed": fallidos,
+        "enforcement": enforcement,
+        "message": (
+            f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
+            if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
+        ),
+    }
 
 
 # --- Control activo de Internet por ARP ---

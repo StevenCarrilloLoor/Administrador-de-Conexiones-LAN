@@ -42,6 +42,13 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
 - **Dashboard web en tiempo real** (WebSocket, sin refrescar), con **buscador** por
   IP/MAC/nombre/fabricante/grupo, filtros y diseño **responsive** (funciona en el
   celular).
+- **Dos formas de ver el inventario**: tarjetas o **tabla densa** con columnas ordenables,
+  cabecera fija, densidad configurable, **selección múltiple** (Mayús+clic para rangos) y
+  **acciones en lote** (bloquear, desbloquear, vigilar, agrupar).
+- **Gráfica de latencia y barra de presencia de 24 h** por dispositivo, con los tramos sin
+  datos marcados como tales (nunca rellenos con ceros) y percentiles p50/p95.
+- **Paleta de comandos** (`Ctrl`+`K`) para saltar a un equipo o lanzar cualquier acción, y
+  estado de la vista en la URL para recargar o compartir el enlace sin perder los filtros.
 - **Alertas** de dispositivo nuevo, y **API REST + WebSocket** documentada.
 - **Autenticación** del dashboard con sesiones firmadas, freno contra fuerza bruta, revocación
   de sesiones al cambiar la contraseña y alta del administrador **solo desde esta computadora**.
@@ -227,6 +234,9 @@ Administrador de Conexiones LAN/
 |---|---|---|
 | GET | `/api/devices` | ✅ lista con estado actual |
 | GET | `/api/devices/{id}` | ✅ detalle + historial |
+| GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
+| GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" |
+| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos con una sola reconciliación |
 | PATCH | `/api/devices/{id}` | ✅ renombrar / agrupar |
 | POST | `/api/devices/{id}/block` | ✅ bloqueo IPv4 activo y persistente |
 | POST | `/api/devices/{id}/unblock` | ✅ restaura la conexión |

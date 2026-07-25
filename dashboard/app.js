@@ -16,6 +16,13 @@ const state = {
   health: { summaries: [], samples: [] },
   router: null,
   view: "inventario",
+  layout: "cards",          // "cards" | "table"
+  density: "comfortable",   // "comfortable" | "compact"
+  selection: new Set(),     // ids marcados para las acciones en lote
+  sortColumn: "ip",         // columna activa en la vista de tabla
+  sortDir: "asc",
+  detailChart: null,        // grafica de latencia del detalle
+  shortcutsEnabled: true,   // atajos de una tecla (desactivables: WCAG 2.1.4)
 };
 
 /* ------------------------------- utilidades ------------------------------ */
@@ -418,19 +425,42 @@ function ipSortKey(ip) {
   return p.length === 4 && p.every((n) => !isNaN(n)) ? p[0] * 2 ** 24 + p[1] * 2 ** 16 + p[2] * 256 + p[3] : 2 ** 32;
 }
 
-function renderDevices() {
-  const list = $("#device-list");
-  const sort = $("#sort-devices").value;
-  const shown = state.devices.filter(deviceMatchesFilters).sort((a, b) => {
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    if (sort === "name") return String(a.display_name).localeCompare(String(b.display_name), "es");
-    if (sort === "recent") return Number(new Date(b.connected_since || 0)) - Number(new Date(a.connected_since || 0));
-    if (sort === "duration") return Number(b.current_session_seconds || 0) - Number(a.current_session_seconds || 0);
-    if (sort === "confidence") return Number(b.identity_confidence || 0) - Number(a.identity_confidence || 0);
-    if (sort === "latency") return Number(a.latency_ms ?? 1e9) - Number(b.latency_ms ?? 1e9);
-    return ipSortKey(a.ip) - ipSortKey(b.ip);
-  });
+/* Comparadores por columna. Se comparten entre el desplegable de orden de las
+   tarjetas y las cabeceras ordenables de la tabla. */
+const SORTERS = {
+  ip: (a, b) => ipSortKey(a.ip) - ipSortKey(b.ip),
+  name: (a, b) => String(a.display_name).localeCompare(String(b.display_name), "es"),
+  mac: (a, b) => String(a.mac || "").localeCompare(String(b.mac || "")),
+  vendor: (a, b) => String(a.detected_manufacturer || a.vendor || "")
+    .localeCompare(String(b.detected_manufacturer || b.vendor || ""), "es"),
+  type: (a, b) => String(effectiveType(a)).localeCompare(String(effectiveType(b)), "es"),
+  group: (a, b) => String(a.device_group || "").localeCompare(String(b.device_group || ""), "es"),
+  estado: (a, b) => (a.online === b.online ? 0 : a.online ? -1 : 1),
+  recent: (a, b) => Number(new Date(b.connected_since || 0)) - Number(new Date(a.connected_since || 0)),
+  duration: (a, b) => Number(b.current_session_seconds || 0) - Number(a.current_session_seconds || 0),
+  confidence: (a, b) => Number(b.identity_confidence || 0) - Number(a.identity_confidence || 0),
+  // Un equipo sin medición va al final, no delante de los que sí respondieron.
+  latency: (a, b) => Number(a.latency_ms ?? Infinity) - Number(b.latency_ms ?? Infinity),
+};
 
+/* Lista filtrada y ordenada. Es la fuente única de las dos vistas y de las
+   acciones en lote, para que "seleccionar todo" nunca abarque algo invisible. */
+function visibleDevices() {
+  const filtered = state.devices.filter(deviceMatchesFilters);
+  if (state.layout === "table" && state.sortColumn) {
+    const cmp = SORTERS[state.sortColumn] || SORTERS.ip;
+    const dir = state.sortDir === "desc" ? -1 : 1;
+    // Desempate estable por IP: sin él, dos filas iguales bailan en cada refresco.
+    return filtered.sort((a, b) => (cmp(a, b) * dir) || SORTERS.ip(a, b));
+  }
+  const sort = $("#sort-devices").value;
+  const cmp = SORTERS[sort] || SORTERS.ip;
+  return filtered.sort((a, b) =>
+    (a.online === b.online ? 0 : a.online ? -1 : 1) || cmp(a, b) || SORTERS.ip(a, b));
+}
+
+function renderDevices() {
+  const shown = visibleDevices();
   const es = $("#empty-state");
   if (state.devices.length === 0) {
     es.innerHTML = '<p>No hay dispositivos en el inventario todavía.</p>' +
@@ -443,12 +473,239 @@ function renderDevices() {
   } else {
     es.classList.add("hidden");
   }
+
+  // Contador anunciado: quien usa lector de pantalla no ve cuántas filas quedaron.
+  const total = state.devices.length;
+  $("#result-count").textContent = total
+    ? (shown.length === total
+        ? `${total} dispositivo${total === 1 ? "" : "s"}`
+        : `${shown.length} de ${total} dispositivos`)
+    : "";
+
+  const esTabla = state.layout === "table";
+  $("#device-list").classList.toggle("hidden", esTabla);
+  $("#device-table-wrap").classList.toggle("hidden", !esTabla);
+  if (esTabla) renderTable(shown); else renderCards(shown);
+  updateBulkBar();
+  syncUrl();
+}
+
+function renderCards(shown) {
+  const list = $("#device-list");
   list.innerHTML = shown.map(renderDeviceCard).join("");
-  $$(".edit-btn").forEach((b) => b.addEventListener("click", () => openEdit(Number(b.dataset.id))));
-  $$(".watch-btn").forEach((b) => b.addEventListener("click", () => toggleWatch(Number(b.dataset.id))));
-  $$(".wake-btn").forEach((b) => b.addEventListener("click", () => wakeDevice(Number(b.dataset.id))));
-  $$(".identity-btn,.identity-badge").forEach((b) => b.addEventListener("click", () => openIdentity(Number(b.dataset.id))));
-  $$(".presence-btn,.presence-badge").forEach((b) => b.addEventListener("click", () => openPresence(Number(b.dataset.id))));
+  bindRowActions(list);
+}
+
+/* La tabla existe porque comparar 30 equipos entre tarjetas obliga a barrer la
+   pantalla en zigzag: con columnas alineadas el ojo baja en línea recta. Es lo
+   que hacen los escáneres de red de escritorio, y además habilita seleccionar
+   varios a la vez, imposible en la rejilla de tarjetas. */
+function renderTable(shown) {
+  const tbody = $("#device-tbody");
+  tbody.innerHTML = shown.map((d) => {
+    const nombre = esc(d.display_name);
+    const marcado = state.selection.has(d.id);
+    return `<tr class="${d.is_blocked ? "row-blocked" : ""}${marcado ? " row-selected" : ""}" data-id="${d.id}">
+      <td class="col-sel"><input type="checkbox" class="row-sel" data-id="${d.id}"
+        ${marcado ? "checked" : ""} aria-label="Seleccionar ${nombre}" /></td>
+      <td><span class="badge ${d.online ? "state-on" : "state-off"}">${d.online ? "● En línea" : "○ Fuera"}</span>
+        ${d.is_blocked ? '<span class="badge blocked" title="Internet bloqueado">⛔</span>' : ""}
+        ${d.is_watched ? '<span class="badge watched" title="Vigilado">👁️</span>' : ""}</td>
+      <td class="cell-name" title="${nombre}">${nombre}</td>
+      <td class="mono"><button class="copy-btn" data-copy="${esc(d.ip || "")}"
+        title="Copiar IP">${esc(d.ip || "—")}</button></td>
+      <td class="mono"><button class="copy-btn" data-copy="${esc(d.mac)}"
+        title="Copiar MAC">${esc(d.mac)}</button></td>
+      <td title="${esc(d.detected_manufacturer || d.vendor || "")}">${esc(d.detected_manufacturer || d.vendor || "—")}</td>
+      <td>${esc(effectiveType(d) || "—")}</td>
+      <td>${d.device_group ? `<span class="badge group">${esc(d.device_group)}</span>` : "—"}</td>
+      <td class="num">${d.latency_ms != null ? esc(d.latency_ms) + " ms"
+        : (d.reachable === false ? '<span class="muted" title="Puede tener ICMP desactivado">sin ping</span>' : "—")}</td>
+      <td>${d.online ? esc(elapsedFrom(d.connected_since)) : `<span class="muted">${esc(relTime(d.last_disconnected || d.last_seen))}</span>`}</td>
+      <td class="col-actions">
+        <button class="icon-btn presence-btn" data-id="${d.id}" title="Historial" aria-label="Historial de ${nombre}">◷</button>
+        <button class="icon-btn identity-btn" data-id="${d.id}" title="Identidad" aria-label="Identidad de ${nombre}">⌕</button>
+        <button class="icon-btn edit-btn" data-id="${d.id}" title="Editar" aria-label="Editar ${nombre}">✎</button>
+      </td>
+    </tr>`;
+  }).join("");
+
+  bindRowActions(tbody);
+  tbody.querySelectorAll(".row-sel").forEach((box) => {
+    box.addEventListener("click", (ev) => onRowSelect(ev, Number(box.dataset.id), shown));
+  });
+  tbody.querySelectorAll(".copy-btn").forEach((b) => {
+    b.addEventListener("click", () => copyToClipboard(b.dataset.copy));
+  });
+
+  // Indicador de orden en la cabecera (aria-sort para lectores de pantalla).
+  $$("#device-table thead th[data-sort]").forEach((th) => {
+    const activa = th.dataset.sort === state.sortColumn;
+    th.setAttribute("aria-sort", activa ? (state.sortDir === "desc" ? "descending" : "ascending") : "none");
+    th.classList.toggle("sorted", activa);
+    th.dataset.dir = activa ? state.sortDir : "";
+  });
+  const todos = shown.length > 0 && shown.every((d) => state.selection.has(d.id));
+  const alguno = shown.some((d) => state.selection.has(d.id));
+  const cabecera = $("#select-all");
+  cabecera.checked = todos;
+  cabecera.indeterminate = !todos && alguno;
+}
+
+function bindRowActions(root) {
+  root.querySelectorAll(".edit-btn").forEach((b) => b.addEventListener("click", () => openEdit(Number(b.dataset.id))));
+  root.querySelectorAll(".watch-btn").forEach((b) => b.addEventListener("click", () => toggleWatch(Number(b.dataset.id))));
+  root.querySelectorAll(".wake-btn").forEach((b) => b.addEventListener("click", () => wakeDevice(Number(b.dataset.id))));
+  root.querySelectorAll(".identity-btn,.identity-badge").forEach((b) => b.addEventListener("click", () => openIdentity(Number(b.dataset.id))));
+  root.querySelectorAll(".presence-btn,.presence-badge").forEach((b) => b.addEventListener("click", () => openPresence(Number(b.dataset.id))));
+}
+
+/* ------------------------- selección y lote ------------------------------ */
+let lastSelectedId = null;
+
+function onRowSelect(ev, id, shown) {
+  // Shift+clic selecciona el rango desde la última marcada, como en cualquier
+  // gestor de archivos: sin esto, marcar 20 equipos son 20 clics.
+  if (ev.shiftKey && lastSelectedId != null) {
+    const ids = shown.map((d) => d.id);
+    const desde = ids.indexOf(lastSelectedId);
+    const hasta = ids.indexOf(id);
+    if (desde >= 0 && hasta >= 0) {
+      const [a, b] = desde < hasta ? [desde, hasta] : [hasta, desde];
+      const marcar = state.selection.has(lastSelectedId);
+      for (let i = a; i <= b; i++) {
+        if (marcar) state.selection.add(ids[i]); else state.selection.delete(ids[i]);
+      }
+      renderDevices();
+      return;
+    }
+  }
+  if (state.selection.has(id)) state.selection.delete(id); else state.selection.add(id);
+  lastSelectedId = id;
+  renderDevices();
+}
+
+function updateBulkBar() {
+  const bar = $("#bulk-bar");
+  const n = state.selection.size;
+  bar.hidden = n === 0 || state.layout !== "table";
+  $("#bulk-count").textContent = `${n} seleccionado${n === 1 ? "" : "s"}`;
+}
+
+function clearSelection() {
+  state.selection.clear();
+  lastSelectedId = null;
+  renderDevices();
+}
+
+const BULK_LABEL = {
+  block: "bloquear el internet de", unblock: "desbloquear",
+  watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar",
+};
+
+async function runBulk(action) {
+  const ids = [...state.selection];
+  if (!ids.length) return;
+
+  let grupo;
+  if (action === "group") {
+    grupo = prompt(`Nombre del grupo para ${ids.length} dispositivo(s) (vacío para quitarlo):`);
+    if (grupo === null) return;
+  } else if (action === "block") {
+    // Cortar el internet de varios equipos a la vez es difícil de deshacer a
+    // ciegas: se confirma con el número exacto antes de tocar la red.
+    const nombres = ids.slice(0, 5)
+      .map((id) => (state.devices.find((d) => d.id === id) || {}).display_name)
+      .filter(Boolean).join(", ");
+    const resto = ids.length > 5 ? ` y ${ids.length - 5} más` : "";
+    if (!confirm(`¿Bloquear el acceso a internet de ${ids.length} dispositivo(s)?\n\n${nombres}${resto}`)) return;
+  }
+
+  try {
+    const r = await api("/api/devices/bulk", {
+      method: "POST",
+      body: JSON.stringify({ action, device_ids: ids, device_group: grupo ?? null }),
+    });
+    const fallos = (r.failed || []).length;
+    toast(r.message + (fallos ? ` · ${fallos} sin aplicar` : ""), fallos ? "warn" : "good");
+    if (fallos) {
+      // No basta con decir "algunos fallaron": hay que decir cuál y por qué.
+      const motivo = r.failed[0].reason;
+      toast(`Motivo del primer fallo: ${motivo}`, "warn");
+    }
+    state.selection = new Set(r.failed.map((f) => f.device_id));
+    await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+  } catch (e) {
+    toast(`No se pudo ${BULK_LABEL[action] || action} la selección: ${e.message}`, "bad");
+  }
+}
+
+/* --------------------- vista, densidad y portapapeles -------------------- */
+function setLayout(mode) {
+  state.layout = mode === "table" ? "table" : "cards";
+  try { localStorage.setItem("acl-layout", state.layout); } catch (_) {}
+  $("#view-cards").classList.toggle("active", state.layout === "cards");
+  $("#view-table").classList.toggle("active", state.layout === "table");
+  $("#view-cards").setAttribute("aria-pressed", String(state.layout === "cards"));
+  $("#view-table").setAttribute("aria-pressed", String(state.layout === "table"));
+  $("#density-btn").hidden = state.layout !== "table";
+  if (state.layout !== "table") state.selection.clear();
+  renderDevices();
+}
+
+function setDensity(value) {
+  state.density = value === "compact" ? "compact" : "comfortable";
+  try { localStorage.setItem("acl-density", state.density); } catch (_) {}
+  $("#device-table").classList.toggle("compact", state.density === "compact");
+  $("#density-btn").title = state.density === "compact"
+    ? "Densidad compacta (clic para cómoda)" : "Densidad cómoda (clic para compacta)";
+}
+
+async function copyToClipboard(text) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`Copiado: ${text}`, "good");
+  } catch (_) {
+    // El portapapeles puede estar bloqueado (contexto no seguro): no mentir.
+    toast("El navegador no permitió copiar. Selecciónalo a mano.", "warn");
+  }
+}
+
+/* Estado de la vista en la URL: permite recargar sin perder el filtro y pegarle
+   el enlace a alguien con exactamente lo que estás mirando. */
+function syncUrl() {
+  const p = new URLSearchParams();
+  const q = $("#search").value.trim();
+  if (q) p.set("q", q);
+  if (state.layout === "table") p.set("vista", "tabla");
+  if ($("#group-filter").value) p.set("grupo", $("#group-filter").value);
+  if ($("#type-filter").value) p.set("tipo", $("#type-filter").value);
+  if ($("#presence-filter").value) p.set("presencia", $("#presence-filter").value);
+  if ($("#filter-online").checked) p.set("online", "1");
+  if ($("#filter-watched").checked) p.set("vigilados", "1");
+  if (state.layout === "table" && state.sortColumn) p.set("orden", `${state.sortColumn}:${state.sortDir}`);
+  const url = p.toString() ? `?${p}` : location.pathname;
+  history.replaceState(null, "", url);
+}
+
+function restoreFromUrl() {
+  const p = new URLSearchParams(location.search);
+  if (p.get("q")) $("#search").value = p.get("q");
+  if (p.get("grupo")) $("#group-filter").value = p.get("grupo");
+  if (p.get("tipo")) $("#type-filter").value = p.get("tipo");
+  if (p.get("presencia")) $("#presence-filter").value = p.get("presencia");
+  $("#filter-online").checked = p.get("online") === "1";
+  $("#filter-watched").checked = p.get("vigilados") === "1";
+  const orden = p.get("orden");
+  if (orden && orden.includes(":")) {
+    const [col, dir] = orden.split(":");
+    if (SORTERS[col]) { state.sortColumn = col; state.sortDir = dir === "desc" ? "desc" : "asc"; }
+  }
+  let layout = p.get("vista") === "tabla" ? "table" : null;
+  if (!layout) { try { layout = localStorage.getItem("acl-layout"); } catch (_) {} }
+  setLayout(layout || "cards");
+  try { setDensity(localStorage.getItem("acl-density") || "comfortable"); } catch (_) { setDensity("comfortable"); }
 }
 
 function renderDeviceCard(d) {
@@ -640,17 +897,47 @@ function renderInsights() {
       La conexión por cable mejora las mediciones de salud, pero Windows no ve el tráfico que el router conmuta entre otros equipos.</div>`;
   }
 
-  const summaries = [...((state.health && state.health.summaries) || [])]
+  /* Un equipo que NUNCA responde al ping casi siempre tiene el cortafuegos
+     bloqueándolo (en Windows, la regla de eco ICMP viene desactivada de fábrica),
+     no un problema de red. Mezclarlo con los que sí responden lo dejaba
+     encabezando el ranking de "peor salud" para siempre y enterraba al equipo que
+     de verdad va mal. Se separan en dos listas y se dice cuál es cuál. */
+  const todas = [...((state.health && state.health.summaries) || [])];
+  const nombreDe = (item) => {
+    const d = state.devices.find((dev) => dev.id === item.device_id);
+    return d ? d.display_name : `Dispositivo #${item.device_id}`;
+  };
+  const sigueEnRed = (item) => {
+    const d = state.devices.find((dev) => dev.id === item.device_id);
+    return !!(d && d.online);
+  };
+  const mudos = todas.filter((x) => Number(x.availability_pct || 0) === 0 && sigueEnRed(x));
+  const medibles = todas.filter((x) => !mudos.includes(x))
     .sort((a, b) => Number(b.avg_loss_pct || 0) - Number(a.avg_loss_pct || 0)
       || Number(b.avg_latency_ms || 0) - Number(a.avg_latency_ms || 0));
-  $("#health-ranking").innerHTML = summaries.length ? summaries.slice(0, 10).map((item) => {
-    const d = state.devices.find((dev) => dev.id === item.device_id);
-    return `<div class="ranking-row">
-      <span class="ranking-name" title="${esc(d ? d.display_name : `#${item.device_id}`)}">${esc(d ? d.display_name : `Dispositivo #${item.device_id}`)}</span>
+
+  let html = "";
+  if (medibles.length) {
+    html += medibles.slice(0, 10).map((item) => `<div class="ranking-row">
+      <span class="ranking-name" title="${esc(nombreDe(item))}">${esc(nombreDe(item))}</span>
       <span><span class="ranking-value">${item.avg_latency_ms == null ? "–" : esc(item.avg_latency_ms) + " ms"}</span><br><span class="ranking-sub">latencia media</span></span>
       <span><span class="ranking-value">${esc(item.availability_pct)}%</span><br><span class="ranking-sub">respuestas ping</span></span>
-    </div>`;
-  }).join("") : '<p class="muted small">Pulsa “Medir salud ahora” para crear la primera muestra.</p>';
+    </div>`).join("");
+  }
+  if (mudos.length) {
+    html += `<details class="muted small" style="margin-top:10px">
+      <summary>${mudos.length} equipo${mudos.length === 1 ? "" : "s"} en la red que no responde${mudos.length === 1 ? "" : "n"} al ping</summary>
+      <p>Están conectados (responden al descubrimiento ARP), pero tienen el ping bloqueado
+      por su cortafuegos. No es una avería y por eso no se puntúan como “mala salud”.</p>
+      ${mudos.map((item) => `<div class="ranking-row">
+        <span class="ranking-name" title="${esc(nombreDe(item))}">${esc(nombreDe(item))}</span>
+        <span><span class="ranking-value">—</span><br><span class="ranking-sub">sin latencia medible</span></span>
+        <span><span class="ranking-value">ARP</span><br><span class="ranking-sub">visto en la red</span></span>
+      </div>`).join("")}
+    </details>`;
+  }
+  $("#health-ranking").innerHTML = html ||
+    '<p class="muted small">Pulsa “Medir salud ahora” para crear la primera muestra.</p>';
 
   const labels = { camera: "Cámaras", computer: "Computadoras/servidores", mobile: "Móviles/Apple", iot: "IoT/multimedia", network: "Infraestructura de red", unknown: "Sin identificar" };
   const icons = { camera: "📷", computer: "💻", mobile: "📱", iot: "💡", network: "🌐", unknown: "❓" };
@@ -824,6 +1111,98 @@ function renderPresenceDetail(d) {
       </div>`).join("") : '<p class="muted small">Aún no existen sesiones registradas para este dispositivo.</p>'}</div>`;
 }
 
+/* Barra de presencia de 24 h: de un vistazo se ve cuándo estuvo conectado el
+   equipo. Los tramos sin información se dibujan distintos de los de ausencia,
+   porque "no estaba" y "no lo sabemos" no son lo mismo. */
+function renderTimelineBar(data) {
+  const inicio = new Date(data.window_start).getTime();
+  const fin = new Date(data.window_end).getTime();
+  const total = Math.max(1, fin - inicio);
+  const conocido = new Date(data.known_from).getTime();
+  const sinDatos = Math.max(0, Math.min(100, ((conocido - inicio) / total) * 100));
+
+  const franjas = (data.segments || []).map((s) => {
+    const desde = ((new Date(s.from).getTime() - inicio) / total) * 100;
+    const ancho = ((new Date(s.to).getTime() - new Date(s.from).getTime()) / total) * 100;
+    const titulo = `${absTime(s.from)} → ${s.active ? "ahora" : absTime(s.to)} · ${durationText(s.seconds)}` +
+      (s.inferred ? " (estimado)" : "");
+    return `<span class="tl-seg${s.inferred ? " inferred" : ""}" style="left:${desde.toFixed(3)}%;width:${Math.max(ancho, 0.4).toFixed(3)}%" title="${esc(titulo)}"></span>`;
+  }).join("");
+
+  const horas = [];
+  for (let h = 0; h <= 24; h += 6) {
+    horas.push(`<span class="tl-tick" style="left:${(h / 24) * 100}%">${String(new Date(inicio + (h / 24) * total).getHours()).padStart(2, "0")}h</span>`);
+  }
+
+  return `
+    <div class="timeline-head">
+      <strong>Presencia (${esc(data.hours)} h)</strong>
+      <span class="muted small">${esc(data.uptime_pct)}% del tiempo conocido en línea · ${esc(durationText(data.online_seconds))}</span>
+    </div>
+    <div class="timeline-bar" role="img"
+         aria-label="Presencia de las últimas ${esc(data.hours)} horas: ${esc(data.uptime_pct)} por ciento en línea">
+      ${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
+      ${franjas}
+    </div>
+    <div class="timeline-axis">${horas.join("")}</div>
+    <div class="timeline-legend muted small">
+      <span><i class="sw on"></i> en línea</span>
+      <span><i class="sw off"></i> ausente</span>
+      <span><i class="sw unk"></i> sin datos</span>
+    </div>`;
+}
+
+/* Evolución de la latencia. La aplicación ya medía cada minuto y solo enseñaba
+   el último valor: aquí se ve si un equipo va mal siempre o fue un pico. */
+function renderLatencyChart(serie) {
+  const canvas = $("#presence-chart");
+  if (!canvas) return;
+  if (state.detailChart) { state.detailChart.destroy(); state.detailChart = null; }
+  const puntos = serie.points || [];
+  const conDatos = puntos.filter((p) => p.latency_ms != null).length;
+  const aviso = $("#presence-chart-note");
+  if (!window.Chart || conDatos < 2) {
+    canvas.classList.add("hidden");
+    aviso.textContent = conDatos < 2
+      ? "Aún no hay suficientes mediciones para dibujar la evolución. Pulsa “Medir salud ahora”."
+      : "Gráfica no disponible.";
+    aviso.classList.remove("hidden");
+    return;
+  }
+  canvas.classList.remove("hidden");
+  aviso.classList.add("hidden");
+
+  const css = getComputedStyle(document.documentElement);
+  const linea = css.getPropertyValue("--accent").trim() || "#3d8bff";
+  const texto = css.getPropertyValue("--muted").trim() || "#93a3bd";
+  const reja = css.getPropertyValue("--border").trim() || "#26344b";
+
+  state.detailChart = new window.Chart(canvas, {
+    type: "line",
+    data: {
+      labels: puntos.map((p) => new Date(p.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
+      datasets: [{
+        label: "Latencia (ms)",
+        data: puntos.map((p) => p.latency_ms),   // null => hueco real, no cero
+        borderColor: linea,
+        backgroundColor: linea + "22",
+        borderWidth: 2, pointRadius: 0, tension: 0.25, fill: true,
+        spanGaps: false,
+      }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      scales: {
+        x: { ticks: { color: texto, maxTicksLimit: 8, font: { size: 10 } }, grid: { color: reja } },
+        y: { beginAtZero: true, ticks: { color: texto, font: { size: 10 } }, grid: { color: reja },
+             title: { display: true, text: "ms", color: texto, font: { size: 10 } } },
+      },
+      plugins: { legend: { display: false } },
+    },
+  });
+}
+
 async function openPresence(id) {
   const known = state.devices.find((item) => item.id === id);
   if (!known) return;
@@ -831,10 +1210,31 @@ async function openPresence(id) {
   $("#presence-title").textContent = known.display_name;
   $("#presence-meta").textContent = `${known.ip || "sin IP"} · ${known.mac}`;
   $("#presence-content").innerHTML = '<p class="muted">Cargando historial…</p>';
+  $("#presence-visual").innerHTML = "";
   openModal("#presence-modal", "#presence-close-x");
   try {
-    const detail = await api(`/api/devices/${id}`);
-    if (state.presenceId === id) renderPresenceDetail(detail);
+    const [detail, timeline, serie] = await Promise.all([
+      api(`/api/devices/${id}`),
+      api(`/api/devices/${id}/timeline?hours=24`).catch(() => null),
+      api(`/api/devices/${id}/metrics?hours=24&buckets=96`).catch(() => null),
+    ]);
+    if (state.presenceId !== id) return;
+    renderPresenceDetail(detail);
+    if (timeline) $("#presence-visual").innerHTML = renderTimelineBar(timeline);
+    if (serie) {
+      const resumen = serie.summary || {};
+      $("#presence-visual").insertAdjacentHTML("beforeend", `
+        <div class="timeline-head" style="margin-top:14px">
+          <strong>Latencia (24 h)</strong>
+          <span class="muted small">${resumen.p50_latency_ms != null
+            ? `habitual ${esc(resumen.p50_latency_ms)} ms · en lo peor (p95) ${esc(resumen.p95_latency_ms)} ms · máx ${esc(resumen.max_latency_ms)} ms`
+            : "sin mediciones"}${resumen.availability_pct != null
+            ? ` · respondió al ${esc(resumen.availability_pct)}%` : ""}</span>
+        </div>
+        <div class="detail-chart"><canvas id="presence-chart"></canvas></div>
+        <p id="presence-chart-note" class="muted small hidden"></p>`);
+      renderLatencyChart(serie);
+    }
   } catch (e) {
     if (state.presenceId === id) {
       $("#presence-content").innerHTML = `<p class="muted">No se pudo cargar el historial: ${esc(e.message)}</p>`;
@@ -845,6 +1245,9 @@ async function openPresence(id) {
 function closePresence() {
   closeModal("#presence-modal");
   state.presenceId = null;
+  // Chart.js deja el canvas registrado: sin destruirlo, abrir el detalle de
+  // varios equipos seguidos va acumulando gráficas vivas en memoria.
+  if (state.detailChart) { state.detailChart.destroy(); state.detailChart = null; }
 }
 
 /* ------------------------------- edición --------------------------------- */
@@ -1292,6 +1695,118 @@ function setConn(kind, retryInSeconds) {
     : "Sin stream en vivo: los datos se refrescan al recargar o al escanear";
 }
 
+/* ------------------------- paleta de comandos ---------------------------- */
+/* Con 40 equipos, llegar a uno concreto son varios clics de filtro. La paleta
+   permite escribir dos letras del nombre o un trozo de la IP y saltar directo,
+   y de paso reúne las acciones globales en un solo sitio memorizable. */
+const paleta = { items: [], indice: 0 };
+
+function comandosGlobales() {
+  return [
+    { icono: "⟳", texto: "Escanear la red ahora", pista: "R", run: doScan },
+    { icono: "⌕", texto: "Identificar toda la red", pista: "Análisis", run: identifyAll },
+    { icono: "◉", texto: "Medir la salud de la red", pista: "Análisis", run: refreshHealth },
+    { icono: "☰", texto: "Ver como tabla", pista: "V", run: () => setLayout("table") },
+    { icono: "▦", texto: "Ver como tarjetas", pista: "V", run: () => setLayout("cards") },
+    { icono: "◐", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
+    { icono: "📋", texto: "Ir al Inventario", pista: "1", run: () => switchView("inventario") },
+    { icono: "📊", texto: "Ir a Análisis", pista: "2", run: () => switchView("analisis") },
+    { icono: "🗓️", texto: "Ir a Reglas y horarios", pista: "3", run: () => switchView("reglas") },
+    { icono: "🧰", texto: "Ir a Herramientas", pista: "4", run: () => switchView("herramientas") },
+    { icono: "📤", texto: "Exportar dispositivos (CSV)", pista: "Descarga",
+      run: () => { location.href = "/api/export/devices.csv"; } },
+    { icono: "?", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
+  ];
+}
+
+function construirPaleta(consulta) {
+  const q = consulta.trim().toLowerCase();
+  const acciones = comandosGlobales().filter((c) => !q || c.texto.toLowerCase().includes(q));
+  const equipos = (!q ? [] : state.devices.filter((d) =>
+    [d.display_name, d.ip, d.mac, d.hostname, d.vendor, d.device_group]
+      .filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
+  )).slice(0, 8).map((d) => ({
+    icono: d.online ? "●" : "○",
+    texto: d.display_name,
+    pista: `${d.ip || "sin IP"} · ${d.mac}`,
+    run: () => openPresence(d.id),
+  }));
+  // Los dispositivos van primero cuando el usuario escribió algo: es lo que busca.
+  return [...equipos, ...acciones].slice(0, 14);
+}
+
+function pintarPaleta() {
+  const lista = $("#palette-list");
+  if (!paleta.items.length) {
+    lista.innerHTML = '<li class="palette-empty muted">Sin coincidencias.</li>';
+    $("#palette-input").removeAttribute("aria-activedescendant");
+    return;
+  }
+  lista.innerHTML = paleta.items.map((item, i) => `
+    <li id="palette-op-${i}" role="option" class="palette-item${i === paleta.indice ? " active" : ""}"
+        aria-selected="${i === paleta.indice}">
+      <span class="palette-ico" aria-hidden="true">${esc(item.icono)}</span>
+      <span class="palette-text">${esc(item.texto)}</span>
+      <span class="palette-hint">${esc(item.pista || "")}</span>
+    </li>`).join("");
+  $("#palette-input").setAttribute("aria-activedescendant", `palette-op-${paleta.indice}`);
+  const activo = lista.children[paleta.indice];
+  if (activo && activo.scrollIntoView) activo.scrollIntoView({ block: "nearest" });
+  Array.from(lista.children).forEach((li, i) => {
+    li.addEventListener("click", () => { paleta.indice = i; ejecutarPaleta(); });
+  });
+}
+
+function refrescarPaleta() {
+  paleta.items = construirPaleta($("#palette-input").value);
+  paleta.indice = 0;
+  pintarPaleta();
+}
+
+function openPalette() {
+  $("#palette-input").value = "";
+  refrescarPaleta();
+  openModal("#palette-modal", "#palette-input");
+}
+
+function closePalette() { closeModal("#palette-modal"); }
+
+function ejecutarPaleta() {
+  const item = paleta.items[paleta.indice];
+  if (!item) return;
+  closePalette();
+  try { item.run(); } catch (e) { toast("No se pudo ejecutar: " + e.message, "bad"); }
+}
+
+function onPaletteKey(ev) {
+  if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    paleta.indice = (paleta.indice + 1) % Math.max(1, paleta.items.length);
+    pintarPaleta();
+  } else if (ev.key === "ArrowUp") {
+    ev.preventDefault();
+    paleta.indice = (paleta.indice - 1 + paleta.items.length) % Math.max(1, paleta.items.length);
+    pintarPaleta();
+  } else if (ev.key === "Enter") {
+    ev.preventDefault();
+    ejecutarPaleta();
+  }
+}
+
+function openHelp() {
+  $("#shortcuts-enabled").checked = state.shortcutsEnabled;
+  openModal("#help-modal", "#help-close");
+}
+function closeHelp() { closeModal("#help-modal"); }
+
+function setShortcutsEnabled(activos) {
+  state.shortcutsEnabled = !!activos;
+  try { localStorage.setItem("acl-shortcuts", state.shortcutsEnabled ? "1" : "0"); } catch (_) {}
+  toast(state.shortcutsEnabled
+    ? "Atajos de una tecla activados"
+    : "Atajos de una tecla desactivados (Ctrl+K sigue disponible)", "good");
+}
+
 /* ------------------------------- navegación ------------------------------ */
 function switchView(name) {
   state.view = name;
@@ -1331,6 +1846,32 @@ function bindUI() {
   $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
   $("#ri-forget").addEventListener("click", forgetRouterIdentity);
 
+  $("#view-cards").addEventListener("click", () => setLayout("cards"));
+  $("#view-table").addEventListener("click", () => setLayout("table"));
+  $("#density-btn").addEventListener("click", () =>
+    setDensity(state.density === "compact" ? "comfortable" : "compact"));
+  $("#bulk-clear").addEventListener("click", clearSelection);
+  $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk)));
+  $("#select-all").addEventListener("change", (ev) => {
+    const shown = visibleDevices();
+    if (ev.target.checked) shown.forEach((d) => state.selection.add(d.id));
+    else shown.forEach((d) => state.selection.delete(d.id));
+    renderDevices();
+  });
+  $$("#device-table thead th[data-sort]").forEach((th) => {
+    th.addEventListener("click", () => {
+      const col = th.dataset.sort;
+      if (state.sortColumn === col) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+      else { state.sortColumn = col; state.sortDir = "asc"; }
+      renderDevices();
+    });
+    // La cabecera es interactiva: debe poder accionarse con el teclado.
+    th.tabIndex = 0;
+    th.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); th.click(); }
+    });
+  });
+
   $$(".tab").forEach((t) => t.addEventListener("click", () => switchView(t.dataset.view)));
   $("#rule-form").addEventListener("submit", createRule);
   $("#rule-type").addEventListener("change", onRuleTypeChange);
@@ -1341,17 +1882,41 @@ function bindUI() {
   $("#notif-form").addEventListener("submit", saveNotif);
   $("#notif-test").addEventListener("click", testNotif);
 
+  $("#palette-input").addEventListener("input", refrescarPaleta);
+  $("#palette-input").addEventListener("keydown", onPaletteKey);
+  $("#palette-modal").addEventListener("click", (e) => { if (e.target.id === "palette-modal") closePalette(); });
+  $("#shortcuts-enabled").addEventListener("change", (e) => setShortcutsEnabled(e.target.checked));
+  $("#help-close").addEventListener("click", closeHelp);
+  $("#help-close-x").addEventListener("click", closeHelp);
+  $("#help-modal").addEventListener("click", (e) => { if (e.target.id === "help-modal") closeHelp(); });
+
   document.addEventListener("keydown", (e) => {
     trapFocus(e);
-    if (e.key === "Escape") { closeEdit(); closeIdentity(); closePresence(); return; }
+    // Ctrl+K funciona siempre, incluso escribiendo: es la convención establecida.
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (openModalElement()) closeModal("#" + openModalElement().id);
+      openPalette();
+      return;
+    }
+    if (e.key === "Escape") {
+      closeEdit(); closeIdentity(); closePresence(); closePalette(); closeHelp();
+      return;
+    }
     if (e.key === "Enter" && state.editingId != null) { saveEdit(); return; }
-    // Atajos globales: solo cuando no se está escribiendo en un campo.
+    // Atajos de una tecla: solo cuando no se está escribiendo en un campo y solo
+    // si el usuario los tiene activados. WCAG 2.1.4 (nivel A) exige poder
+    // desactivar los atajos de un solo carácter: con dictado por voz o un teclado
+    // adaptado se disparan sin querer. Ctrl+K lleva modificador y queda exento.
+    if (!state.shortcutsEnabled) return;
     const tag = (document.activeElement && document.activeElement.tagName) || "";
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(tag);
     if (typing || e.ctrlKey || e.altKey || e.metaKey || openModalElement()) return;
     if (e.key === "/" || e.key === "f") { e.preventDefault(); $("#search").focus(); $("#search").select(); }
     else if (e.key === "r") { e.preventDefault(); doScan(); }
     else if (e.key === "t") { e.preventDefault(); cycleTheme(); }
+    else if (e.key === "v") { e.preventDefault(); setLayout(state.layout === "table" ? "cards" : "table"); }
+    else if (e.key === "?") { e.preventDefault(); openHelp(); }
     else if (e.key >= "1" && e.key <= "4") {
       const views = ["inventario", "analisis", "reglas", "herramientas"];
       switchView(views[Number(e.key) - 1]);
@@ -1362,7 +1927,10 @@ function bindUI() {
 
 function init() {
   applyTheme(readTheme());
+  try { state.shortcutsEnabled = localStorage.getItem("acl-shortcuts") !== "0"; } catch (_) {}
   bindUI();
+  // Restaura filtros, vista y orden desde la URL o desde la última sesión.
+  restoreFromUrl();
   // Chart.js va vendorizado y se carga con `defer` antes que este script.
   state.chartReady = typeof window.Chart !== "undefined";
   if (!state.chartReady) $("#chart-fallback").classList.remove("hidden");

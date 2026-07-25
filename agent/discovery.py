@@ -16,7 +16,8 @@ import socket
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
@@ -51,21 +52,30 @@ class DiscoveredDevice:
         return d
 
 
-def resolve_hostname(ip: str, timeout: float = 0.6) -> Optional[str]:
-    """DNS inverso con timeout. Devuelve None si no resuelve."""
-    prev = socket.getdefaulttimeout()
+def resolve_hostname(ip: str) -> Optional[str]:
+    """DNS inverso. Devuelve None si no resuelve.
+
+    NOTA sobre el tiempo de espera: aqui NO se toca `socket.setdefaulttimeout()`.
+    Esa funcion cambia un ajuste GLOBAL de todo el proceso, y esta resolucion se
+    ejecuta desde decenas de hilos a la vez, asi que unos pisaban el valor de
+    otros y el `finally` podia dejar restaurado un valor ajeno. Peor aun: el
+    ajuste se filtraba a los sockets que crean en paralelo el descubrimiento
+    mDNS/SSDP, el sondeo SNMP y las huellas HTTP, cambiandoles su espera sin que
+    ninguno lo pidiera.
+
+    Ademas era inutil: `gethostbyaddr()` delega en el resolvedor del sistema
+    operativo, que no consulta ese valor. El limite real de tiempo se aplica
+    donde si se puede: como plazo del conjunto, en `discover()`. [correccion]
+    """
     try:
-        socket.setdefaulttimeout(timeout)
         name, _, _ = socket.gethostbyaddr(ip)
-        if name.lower().rstrip(".") in {
-            "localhost", "host.docker.internal", "gateway.docker.internal",
-        }:
-            return None
-        return name
-    except Exception:
+    except (OSError, UnicodeError):
         return None
-    finally:
-        socket.setdefaulttimeout(prev)
+    if name.lower().rstrip(".") in {
+        "localhost", "host.docker.internal", "gateway.docker.internal",
+    }:
+        return None
+    return name
 
 
 def arp_scan_subnet(cidr: str, iface: Optional[str] = None,
@@ -184,6 +194,7 @@ def discover(
     subnets: Optional[list[ActiveSubnet]] = None,
     resolve_hostnames: bool = True,
     timeout: float = 3.0,
+    hostname_deadline: float = 4.0,
 ) -> list[DiscoveredDevice]:
     """Descubre dispositivos en todas las subredes activas y los enriquece."""
     if subnets is None:
@@ -196,7 +207,9 @@ def discover(
     by_mac: dict[str, DiscoveredDevice] = {}
     gateways = {s.gateway for s in subnets if s.gateway}
 
-    for sub in subnets:
+    def escanear(sub: ActiveSubnet) -> tuple[ActiveSubnet, list[dict]]:
+        """Barre una subred y, si el resultado es sospechosamente pobre, reintenta
+        con la pila de Windows. Devuelve la subred junto a lo encontrado."""
         try:
             entries = arp_scan_subnet(sub.cidr, iface=sub.iface, timeout=timeout)
         except Exception as exc:
@@ -221,6 +234,20 @@ def discover(
                     "Descubrimiento auxiliar de Windows fallo en %s: %s",
                     sub.cidr, exc,
                 )
+        return sub, entries
+
+    # Las subredes se barren EN PARALELO. En serie, cada interfaz sumaba su propio
+    # timeout completo (y el respaldo de Windows anade casi un segundo mas), asi
+    # que un equipo con Ethernet y Wi-Fi activos tardaba el doble en cada ciclo.
+    # El limite es bajo: son pocas interfaces fisicas y cada barrido ya satura su
+    # propio adaptador. Con una sola subred se evita crear el pool. [rendimiento]
+    if len(subnets) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(subnets))) as pool:
+            resultados = list(pool.map(escanear, subnets))
+    else:
+        resultados = [escanear(sub) for sub in subnets]
+
+    for sub, entries in resultados:
         for e in entries:
             mac, ip = e["mac"], e["ip"]
             if not mac:
@@ -236,18 +263,29 @@ def discover(
             dev.vendor = oui.lookup(mac)
             by_mac[mac] = dev
 
-        # Asegurar que el propio equipo aparezca aunque no responda a su ARP
-        if sub.local_ip and sub.gateway:
-            pass  # el host local suele responder; ver _local_macs para marcarlo
-
     devices = list(by_mac.values())
 
-    # Resolucion de hostname en paralelo (I/O bound)
+    # Resolucion de hostname en paralelo (I/O bound) con PLAZO DE CONJUNTO.
+    # `gethostbyaddr` no admite un tiempo maximo propio: si el DNS de la red no
+    # contesta, cada consulta puede tardar segundos. Se espera un plazo razonable
+    # y lo que no llegue se deja sin hostname (un dato opcional) en vez de
+    # retrasar el escaneo entero. Los hilos rezagados se abandonan sin bloquear.
     if resolve_hostnames and devices:
-        with ThreadPoolExecutor(max_workers=min(32, len(devices))) as pool:
-            names = list(pool.map(lambda d: resolve_hostname(d.ip), devices))
-        for dev, name in zip(devices, names):
-            dev.hostname = name
+        pool = ThreadPoolExecutor(max_workers=min(32, len(devices)))
+        try:
+            futuros = {pool.submit(resolve_hostname, dev.ip): dev for dev in devices}
+            try:
+                for futuro in as_completed(futuros, timeout=hostname_deadline):
+                    try:
+                        futuros[futuro].hostname = futuro.result()
+                    except Exception:
+                        futuros[futuro].hostname = None
+            except FuturesTimeout:
+                pendientes = sum(1 for f in futuros if not f.done())
+                log.info("Resolucion de nombres incompleta: %d sin responder a tiempo",
+                         pendientes)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     # Inferencia de tipo (etiquetada como suposicion)
     for dev in devices:
