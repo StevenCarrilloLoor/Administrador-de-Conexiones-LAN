@@ -92,6 +92,93 @@ class OUILookup:
         return None
 
 
+# --------------------------------------------------------------------------- #
+# Nombre corto de fabricante (solo para mostrar)
+# --------------------------------------------------------------------------- #
+# El registro de la IEEE guarda la razon social completa: "HUAWEI TECHNOLOGIES
+# CO.,LTD", "Hangzhou Hikvision Digital Technology Co.,Ltd". Puesto en una
+# tarjeta o en una columna, eso desplaza al dato util y se corta a la mitad.
+# Aqui se reduce a la MARCA, que es lo que el usuario reconoce. El valor completo
+# se conserva intacto en la base y se sigue mostrando en el detalle.
+
+# Marcas conocidas: la razon social a menudo empieza por la ciudad ("Hangzhou
+# Hikvision"), asi que quedarse con las primeras palabras no basta.
+_MARCAS = (
+    ("hikvision", "Hikvision"), ("dahua", "Dahua"), ("huawei", "Huawei"),
+    ("tp-link", "TP-Link"), ("tplink", "TP-Link"), ("d-link", "D-Link"),
+    ("mercusys", "Mercusys"), ("netgear", "NETGEAR"), ("ubiquiti", "Ubiquiti"),
+    ("mikrotik", "MikroTik"), ("cisco", "Cisco"), ("aruba", "Aruba"),
+    ("zyxel", "Zyxel"), ("technicolor", "Technicolor"), ("arris", "ARRIS"),
+    ("sagemcom", "Sagemcom"), ("askey", "Askey"), ("zte", "ZTE"),
+    ("apple", "Apple"), ("samsung", "Samsung"), ("xiaomi", "Xiaomi"),
+    ("oneplus", "OnePlus"), ("motorola", "Motorola"), ("google", "Google"),
+    ("amazon", "Amazon"), ("sonos", "Sonos"), ("roku", "Roku"),
+    ("espressif", "Espressif"), ("tuya", "Tuya"), ("shelly", "Shelly"),
+    ("sonoff", "Sonoff"), ("lumi", "Lumi (Aqara)"), ("aqara", "Aqara"),
+    ("raspberry", "Raspberry Pi"), ("intel", "Intel"), ("realtek", "Realtek"),
+    ("azurewave", "AzureWave"), ("liteon", "Liteon"), ("mediatek", "MediaTek"),
+    ("broadcom", "Broadcom"), ("qualcomm", "Qualcomm"), ("asustek", "ASUS"),
+    ("asus", "ASUS"), ("gigabyte", "Gigabyte"), ("giga-byte", "Gigabyte"),
+    ("micro-star", "MSI"), ("msi", "MSI"), ("dell", "Dell"), ("lenovo", "Lenovo"),
+    ("hewlett", "HP"), ("hp inc", "HP"), ("acer", "Acer"), ("toshiba", "Toshiba"),
+    ("sony", "Sony"), ("nintendo", "Nintendo"), ("microsoft", "Microsoft"),
+    ("lg electronics", "LG"), ("tcl", "TCL"), ("hisense", "Hisense"),
+    ("philips", "Philips"), ("bose", "Bose"), ("jbl", "JBL"),
+    ("epson", "Epson"), ("brother", "Brother"), ("canon", "Canon"),
+    ("xerox", "Xerox"), ("ricoh", "Ricoh"), ("synology", "Synology"),
+    ("qnap", "QNAP"), ("western digital", "Western Digital"), ("seagate", "Seagate"),
+    ("icomm", "iComm"), ("vivo", "vivo"), ("oppo", "OPPO"), ("honor", "HONOR"),
+    ("nokia", "Nokia"), ("ericsson", "Ericsson"), ("juniper", "Juniper"),
+    ("vmware", "VMware"), ("virtualbox", "VirtualBox"), ("oracle", "Oracle"),
+)
+
+# Palabras que no distinguen a nadie: forma juridica y ruido corporativo.
+_RUIDO = {
+    "co", "co.", "corp", "corp.", "corporation", "inc", "inc.", "incorporated",
+    "ltd", "ltd.", "limited", "llc", "gmbh", "s.a.", "sa", "s.l.", "sl", "bv",
+    "b.v.", "ab", "oy", "plc", "pte", "pty", "kg", "ag", "srl", "spa",
+    "technologies", "technology", "technologie", "tech", "electronics",
+    "electronic", "electric", "electrical", "digital", "systems", "system",
+    "solutions", "solution", "networks", "network", "communications",
+    "communication", "industries", "industrial", "international", "group",
+    "holdings", "holding", "company", "cooperation", "enterprise", "enterprises",
+    "science", "sciences", "information", "computer", "computers", "device",
+    "devices", "innovation", "innovations", "smart", "global", "and", "of", "the",
+}
+
+
+def short_vendor(vendor: Optional[str], max_words: int = 2) -> Optional[str]:
+    """Reduce la razon social del fabricante a la marca reconocible.
+
+    "HUAWEI TECHNOLOGIES CO.,LTD"                 -> "Huawei"
+    "Hangzhou Hikvision Digital Technology Co."   -> "Hikvision"
+    "Shenzhen iComm Semiconductor CO.,LTD"        -> "iComm"
+
+    Es SOLO para mostrar: el valor original se conserva en la base y en el detalle.
+    """
+    if not vendor:
+        return None
+    texto = str(vendor).strip()
+    if not texto:
+        return None
+    bajo = texto.lower()
+    if bajo.startswith("mac aleatoria"):
+        return "MAC aleatoria"
+    for token, etiqueta in _MARCAS:
+        if token in bajo:
+            return etiqueta
+    # Sin marca conocida: quitar el ruido corporativo y quedarse con lo distintivo.
+    limpio = re.sub(r"[.,;]+", " ", texto)
+    palabras = [p for p in limpio.split() if p.lower().strip(".,") not in _RUIDO]
+    if not palabras:
+        palabras = limpio.split()[:1]
+    elegidas = palabras[:max(1, max_words)]
+    # Las razones sociales suelen venir en mayusculas: se normaliza salvo siglas.
+    return " ".join(p if (p.isupper() and len(p) <= 4) else p.capitalize()
+                    if p.isupper() else p
+                    for p in elegidas) or None
+
+
 # Instancia compartida (singleton perezoso)
 _shared: Optional[OUILookup] = None
 

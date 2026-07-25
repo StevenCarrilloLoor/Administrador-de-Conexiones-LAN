@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from agent.oui import short_vendor
 from agent.presence_history import analyze_presence
 from db.repositories import parse_iso
 from ..logging_setup import audit
@@ -47,14 +48,49 @@ def compute_online(last_seen: str | None, ttl_seconds: int) -> bool:
     return (datetime.now(timezone.utc) - dt).total_seconds() <= ttl_seconds
 
 
-def display_name(row: dict) -> str:
+def display_name(row: dict, profile: dict | None = None) -> str:
+    """Nombre legible del dispositivo cuando el equipo no anuncia ninguno.
+
+    Antes se componia "192.168.100.30 · HUAWEI TECHNOLOGIES CO.,LTD", que en la
+    interfaz se recortaba a "192.168.100.30..." y no identificaba nada: la IP ya
+    se muestra en su propia linea, asi que el titulo repetia el unico dato que no
+    hacia falta repetir.
+
+    Ahora el titulo responde a "que es esto": marca y tipo ("Huawei · Router"), y
+    el ultimo octeto de la IP como distintivo corto para separar varios equipos
+    iguales ("Tuya · IoT · .82"). Si no hay ni marca ni tipo, se cae a la MAC, que
+    al menos es estable. [legibilidad]
+    """
     preferred = row.get("custom_name") or usable_hostname(row.get("hostname"))
     if preferred:
         return str(preferred)
-    # Varios equipos del mismo fabricante no son duplicados. Poner la IP primero
-    # permite distinguirlos incluso cuando el titulo de la tarjeta se recorta.
-    identity = row.get("vendor") or row.get("mac") or "?"
-    return f"{row['ip']} · {identity}" if row.get("ip") else str(identity)
+
+    profile = profile or {}
+    marca = short_vendor(profile.get("manufacturer") or row.get("vendor"))
+    tipo = profile.get("detected_type") or row.get("device_type")
+    # El tipo inferido viene con parentesis explicativos y alternativas separadas
+    # por barra ("Red (router/AP TP-Link)", "Router / Gateway"). En un titulo que
+    # se recorta, la primera palabra ya dice lo que el usuario necesita saber.
+    if tipo:
+        tipo = str(tipo).split("(")[0].split("/")[0].strip(" ·")
+
+    partes = [p for p in (marca, tipo) if p]
+    # Marca y tipo repetidos ("TP-Link" + "Red (router/AP TP-Link)") no aportan dos veces.
+    if len(partes) == 2 and partes[0].lower() in partes[1].lower():
+        partes = [partes[1]]
+
+    ip = row.get("ip")
+    sufijo = f".{str(ip).rsplit('.', 1)[-1]}" if ip and "." in str(ip) else None
+
+    if partes:
+        return " · ".join(partes + ([sufijo] if sufijo else []))
+    if sufijo:
+        return f"Sin identificar · {sufijo}"
+    return str(row.get("mac") or "Desconocido")
+
+
+# Tipos que, por si solos, no dicen mas que la marca en un titulo corto.
+_TIPO_REDUNDANTE = {"red", "pc", "otro", "desconocido"}
 
 
 def to_device_out(row: dict, ttl: int, profile: dict | None = None,
@@ -83,9 +119,11 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     elif profile.get("detected_name"):
         out["display_name"] = str(profile["detected_name"])
     else:
-        out["display_name"] = display_name(row)
+        out["display_name"] = display_name(row, profile)
     out["detected_name"] = profile.get("detected_name")
     out["detected_manufacturer"] = profile.get("manufacturer")
+    # Marca corta para la interfaz; el nombre legal completo sigue en `vendor`.
+    out["vendor_short"] = short_vendor(profile.get("manufacturer") or row.get("vendor"))
     out["detected_model"] = profile.get("model")
     out["detected_type"] = profile.get("detected_type")
     out["identity_confidence"] = int(profile.get("confidence") or 0)

@@ -170,7 +170,7 @@ def test_vendor_hint_does_not_claim_an_exact_apple_device(db, monkeypatch):
 
 def test_random_mac_label_is_not_identity_evidence(db, monkeypatch):
     result = DeviceRepository(db).upsert_seen(
-        "42:5B:BB:76:A7:D0", "192.168.1.53", None,
+        "42:23:BB:D0:1C:C0", "192.168.1.53", None,
         "MAC aleatoria / localmente administrada", None, False,
     )
     monkeypatch.setattr(identity, "mdns_discover", lambda: {})
