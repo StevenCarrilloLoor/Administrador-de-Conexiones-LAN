@@ -298,6 +298,116 @@ class DeviceMetricRepository:
             rows = c.execute(query, params).fetchall()
         return [{**dict(row), "reachable": bool(row["reachable"])} for row in rows]
 
+    def series(self, device_id: int, *, hours: int = 24,
+               buckets: int = 96) -> dict:
+        """Serie temporal agregada de la salud de un dispositivo.
+
+        La aplicacion ya guardaba una medicion por minuto y por equipo, pero solo
+        mostraba la ultima y un ranking: el historial estaba desperdiciado. Aqui se
+        agrega en tramos de igual duracion para poder dibujarlo sin mandar miles de
+        puntos al navegador.
+
+        Un tramo SIN muestras devuelve `null` en vez de cero: un equipo apagado no
+        tiene latencia 0 ms, y rellenarlo con ceros dibujaria una linea que miente.
+        """
+        hours = max(1, min(24 * 30, int(hours)))
+        buckets = max(6, min(500, int(buckets)))
+        end = utcnow()
+        start = end - timedelta(hours=hours)
+        span = (end - start).total_seconds() / buckets
+
+        with self.db.connect() as c:
+            rows = c.execute(
+                """SELECT timestamp, reachable, latency_ms, packet_loss_pct
+                     FROM device_metrics
+                    WHERE device_id = ? AND timestamp >= ?
+                    ORDER BY timestamp ASC""",
+                (int(device_id), iso(start)),
+            ).fetchall()
+
+        acc: list[dict] = [
+            {"latencias": [], "alcanzables": 0, "muestras": 0, "perdidas": []}
+            for _ in range(buckets)
+        ]
+        todas_latencias: list[float] = []
+        for row in rows:
+            when = parse_iso(row["timestamp"])
+            if when is None:
+                continue
+            index = int((when - start).total_seconds() // span) if span > 0 else 0
+            if index < 0 or index >= buckets:
+                continue
+            slot = acc[index]
+            slot["muestras"] += 1
+            if row["reachable"]:
+                slot["alcanzables"] += 1
+                if row["latency_ms"] is not None:
+                    slot["latencias"].append(float(row["latency_ms"]))
+                    todas_latencias.append(float(row["latency_ms"]))
+            if row["packet_loss_pct"] is not None:
+                slot["perdidas"].append(float(row["packet_loss_pct"]))
+
+        puntos = []
+        for index, slot in enumerate(acc):
+            marca = start + timedelta(seconds=span * (index + 0.5))
+            latencias = slot["latencias"]
+            puntos.append({
+                "t": iso(marca),
+                "samples": slot["muestras"],
+                "latency_ms": round(sum(latencias) / len(latencias), 2) if latencias else None,
+                "latency_min_ms": round(min(latencias), 2) if latencias else None,
+                "latency_max_ms": round(max(latencias), 2) if latencias else None,
+                "availability_pct": (
+                    round(100.0 * slot["alcanzables"] / slot["muestras"], 1)
+                    if slot["muestras"] else None
+                ),
+                "packet_loss_pct": (
+                    round(sum(slot["perdidas"]) / len(slot["perdidas"]), 1)
+                    if slot["perdidas"] else None
+                ),
+            })
+
+        con_datos = [p for p in puntos if p["latency_ms"] is not None]
+        total = sum(p["samples"] for p in puntos)
+        alcanzables = sum(s["alcanzables"] for s in acc)
+
+        def percentil(valores: list[float], fraccion: float) -> Optional[float]:
+            """Percentil sobre las muestras CRUDAS, no sobre los promedios.
+
+            La media suaviza justo lo que molesta al usar la red: un pico de
+            300 ms cada tanto desaparece dentro de un promedio de 12 ms. La
+            mediana describe el dia a dia y el p95 describe lo malo que llega a
+            ponerse, que es lo que se percibe como "va lento a ratos".
+            """
+            if not valores:
+                return None
+            ordenados = sorted(valores)
+            posicion = min(len(ordenados) - 1,
+                           max(0, int(round(fraccion * (len(ordenados) - 1)))))
+            return round(ordenados[posicion], 2)
+
+        return {
+            "device_id": int(device_id),
+            "hours": hours,
+            "bucket_seconds": int(span),
+            "points": puntos,
+            "summary": {
+                "samples": total,
+                "availability_pct": round(100.0 * alcanzables / total, 1) if total else None,
+                "avg_latency_ms": (
+                    round(sum(todas_latencias) / len(todas_latencias), 2)
+                    if todas_latencias else None
+                ),
+                "p50_latency_ms": percentil(todas_latencias, 0.50),
+                "p95_latency_ms": percentil(todas_latencias, 0.95),
+                "max_latency_ms": (
+                    round(max(p["latency_max_ms"] for p in con_datos), 2)
+                    if con_datos else None
+                ),
+                "gaps": sum(1 for p in puntos if p["samples"] == 0),
+            },
+        }
+
     def summaries(self, *, hours: int = 24) -> list[dict]:
         cutoff = iso(utcnow() - timedelta(hours=max(1, min(24 * 30, hours))))
         with self.db.connect() as c:

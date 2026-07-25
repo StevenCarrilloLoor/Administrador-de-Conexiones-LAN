@@ -94,10 +94,55 @@
               <option value="confidence">Mayor confianza</option>
               <option value="latency">Menor latencia</option>
             </select>
+            <div class="view-toggle" role="group" aria-label="Forma de ver el inventario">
+              <button type="button" id="view-cards" class="toggle-btn active"
+                      aria-pressed="true" title="Ver como tarjetas">▦ Tarjetas</button>
+              <button type="button" id="view-table" class="toggle-btn"
+                      aria-pressed="false" title="Ver como tabla (permite seleccionar varios)">☰ Tabla</button>
+            </div>
+            <button type="button" id="density-btn" class="btn btn-sm"
+                    title="Alternar densidad de la tabla">↕ Densidad</button>
+          </div>
+        </div>
+        <p id="result-count" class="result-count muted small" role="status" aria-live="polite"></p>
+
+        <!-- Barra de acciones en lote: aparece al seleccionar en la vista de tabla -->
+        <div id="bulk-bar" class="bulk-bar" role="region" aria-label="Acciones sobre la selección" hidden>
+          <span class="bulk-count" id="bulk-count">0 seleccionados</span>
+          <div class="bulk-actions">
+            <button class="btn btn-sm" data-bulk="block">⛔ Bloquear internet</button>
+            <button class="btn btn-sm" data-bulk="unblock">✓ Desbloquear</button>
+            <button class="btn btn-sm" data-bulk="watch">👁️ Vigilar</button>
+            <button class="btn btn-sm" data-bulk="unwatch">Dejar de vigilar</button>
+            <button class="btn btn-sm" data-bulk="group">🏷️ Asignar grupo</button>
+            <button class="btn btn-sm" id="bulk-clear">Cancelar selección</button>
           </div>
         </div>
 
         <div id="device-list" class="device-list"><!-- tarjetas por JS --></div>
+        <div id="device-table-wrap" class="table-wrap hidden">
+          <table id="device-table" class="device-table">
+            <caption class="sr-only">Inventario de dispositivos de la red local</caption>
+            <thead>
+              <tr>
+                <th class="col-sel" scope="col">
+                  <input type="checkbox" id="select-all" aria-label="Seleccionar todos los dispositivos visibles" />
+                </th>
+                <th scope="col" data-sort="estado">Estado</th>
+                <th scope="col" data-sort="name">Nombre</th>
+                <th scope="col" data-sort="ip">IP</th>
+                <th scope="col" data-sort="mac">MAC</th>
+                <th scope="col" data-sort="vendor">Fabricante</th>
+                <th scope="col" data-sort="type">Tipo</th>
+                <th scope="col" data-sort="group">Grupo</th>
+                <th scope="col" class="num" data-sort="latency">Latencia</th>
+                <th scope="col" data-sort="duration">Conectado</th>
+                <th scope="col">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="device-tbody"></tbody>
+          </table>
+        </div>
         <div id="empty-state" class="empty-state hidden">
           <p>No hay dispositivos en el inventario todavía.</p>
           <p class="muted">Ejecuta un escaneo. Si el botón no encuentra nada, revisa Npcap, los privilegios de administrador y tu conexión a la LAN.</p>
@@ -389,9 +434,61 @@
         <button id="presence-close-x" class="icon-btn" aria-label="Cerrar">✕</button>
       </div>
       <div class="modal-meta" id="presence-meta"></div>
+      <!-- Barra de presencia 24 h + evolución de la latencia (datos ya registrados) -->
+      <div id="presence-visual"></div>
       <div id="presence-content"></div>
       <div class="modal-actions">
         <button id="presence-close" class="btn">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Paleta de comandos (Ctrl+K): saltar a un dispositivo o lanzar una acción -->
+  <div id="palette-modal" class="modal hidden" role="dialog" aria-modal="true"
+       aria-label="Paleta de comandos" aria-hidden="true">
+    <div class="palette-box">
+      <input id="palette-input" type="text" role="combobox" aria-expanded="true"
+             aria-controls="palette-list" aria-autocomplete="list" autocomplete="off"
+             placeholder="Busca un dispositivo o escribe una acción…" />
+      <ul id="palette-list" class="palette-list" role="listbox"
+          aria-label="Resultados"></ul>
+      <div class="palette-foot muted small">
+        <span><kbd>↑</kbd><kbd>↓</kbd> moverse</span>
+        <span><kbd>Enter</kbd> ejecutar</span>
+        <span><kbd>Esc</kbd> cerrar</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ayuda de atajos (?) -->
+  <div id="help-modal" class="modal hidden" role="dialog" aria-modal="true"
+       aria-labelledby="help-title" aria-hidden="true">
+    <div class="modal-box">
+      <div class="modal-title-row">
+        <h3 id="help-title">Atajos de teclado</h3>
+        <button id="help-close-x" class="icon-btn" aria-label="Cerrar">✕</button>
+      </div>
+      <dl class="shortcut-list">
+        <dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>Paleta de comandos</dd>
+        <dt><kbd>/</kbd></dt><dd>Ir al buscador</dd>
+        <dt><kbd>R</kbd></dt><dd>Escanear la red ahora</dd>
+        <dt><kbd>V</kbd></dt><dd>Alternar tarjetas / tabla</dd>
+        <dt><kbd>T</kbd></dt><dd>Cambiar el tema</dd>
+        <dt><kbd>1</kbd>…<kbd>4</kbd></dt><dd>Cambiar de vista</dd>
+        <dt><kbd>?</kbd></dt><dd>Esta ayuda</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Cerrar lo que esté abierto</dd>
+      </dl>
+      <p class="muted small">En la vista de tabla: clic en una cabecera ordena, y
+        <kbd>Mayús</kbd>+clic en una casilla selecciona un rango completo.</p>
+      <label class="chk shortcut-toggle">
+        <input type="checkbox" id="shortcuts-enabled" checked />
+        Activar los atajos de una sola tecla
+      </label>
+      <p class="muted small">Desactívalos si usas dictado por voz o un teclado
+        adaptado: una sola tecla puede dispararse sin querer.
+        <kbd>Ctrl</kbd>+<kbd>K</kbd> sigue funcionando siempre.</p>
+      <div class="modal-actions">
+        <button id="help-close" class="btn btn-primary">Entendido</button>
       </div>
     </div>
   </div>

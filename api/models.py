@@ -83,6 +83,22 @@ class WatchIn(BaseModel):
     watched: bool = True
 
 
+class BulkActionIn(BaseModel):
+    """Accion aplicada a varios dispositivos de una vez."""
+    action: str = Field(description="'block' | 'unblock' | 'watch' | 'unwatch' | 'group'")
+    device_ids: list[int] = Field(min_length=1, max_length=500)
+    device_group: Optional[str] = Field(default=None, max_length=60)
+
+
+class BulkResultOut(BaseModel):
+    action: str
+    requested: int
+    succeeded: list[int] = Field(default_factory=list)
+    failed: list[dict] = Field(default_factory=list)
+    enforcement: Optional[dict] = None
+    message: str = ""
+
+
 class BlockIn(BaseModel):
     permanent: bool = True
 

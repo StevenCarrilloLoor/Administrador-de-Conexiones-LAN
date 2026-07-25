@@ -219,6 +219,80 @@ Aplicando buenas prácticas de paneles de monitoreo y **WCAG 2.2 AA**:
 
 ---
 
+## 6.bis Segunda entrega: capacidades nuevas
+
+La primera entrega corrigió defectos y endureció la aplicación. Esta segunda añade las
+**mejoras** que salen de estudiar cómo resuelven esto las herramientas mejor valoradas del
+dominio (Fing Desktop, Advanced IP Scanner, Angry IP Scanner, GlassWire, UniFi, Uptime Kuma,
+Netdata, páginas de estado).
+
+### Vista de tabla, selección múltiple y acciones en lote
+El inventario solo se podía ver como tarjetas en rejilla. Comparar 30 equipos así obliga a
+barrer la pantalla en zigzag; con columnas alineadas la mirada baja recta. Es lo que hacen
+todos los escáneres de red de escritorio, y además habilita algo imposible en una rejilla:
+**seleccionar varios**.
+
+- Conmutador **Tarjetas / Tabla**, recordado entre sesiones.
+- Tabla densa con **cabecera fija**, columnas **ordenables** (indicador de flecha y `aria-sort`,
+  accionable con teclado) y orden estable por IP como desempate.
+- **Densidad configurable** (cómoda / compacta).
+- **Selección múltiple** con casilla por fila, "seleccionar todo lo visible" y
+  **Mayús+clic para rangos** (marcar 20 equipos deja de ser 20 clics).
+- **Barra de acciones en lote**: bloquear, desbloquear, vigilar, dejar de vigilar, asignar grupo.
+- **Copiar IP o MAC** al portapapeles con un clic.
+
+### Endpoint de lote (`POST /api/devices/bulk`)
+Repetir la llamada individual N veces funcionaría, pero **cada bloqueo dispara una
+reconciliación completa de todas las reglas**: con 20 equipos serían 20 barridos. El endpoint
+prepara todos los cambios y reconcilia **una sola vez**. Nunca falla en bloque: devuelve qué
+dispositivos salieron bien, cuáles no y **el motivo de cada fallo**. Si la regla se guarda pero
+el bloqueo no llega a aplicarse (sin privilegios de administrador), **no se cuenta como éxito**.
+
+### Datos que ya se guardaban y no se veían
+La aplicación llevaba tiempo midiendo latencia y disponibilidad de cada equipo **cada 60
+segundos, con días de historial**, y solo enseñaba el último número suelto.
+
+- **Gráfica de evolución de la latencia** en el detalle del dispositivo
+  (`GET /api/devices/{id}/metrics`), con agregación en tramos para no mandar miles de puntos.
+- **Los huecos son huecos**: un tramo sin muestras viaja como `null` y la línea se corta.
+  Rellenarlo con ceros dibujaría que un equipo apagado tenía 0 ms de latencia.
+- **p50 y p95 en lugar de la media.** Con 90 muestras de 10 ms y 10 picos de 400 ms, la media
+  (49 ms) no describe ni el uso normal ni los picos; "habitual 10 ms, en lo peor 400 ms" sí.
+- **Barra de presencia de 24 h** (`GET /api/devices/{id}/timeline`), que distingue tres estados:
+  en línea, ausente y **sin datos** — porque "no estaba" y "no lo sabemos" no son lo mismo.
+  Las sesiones estimadas se dibujan rayadas para no presentarlas como medición firme.
+
+### Productividad
+- **Paleta de comandos (`Ctrl`+`K`)**: busca dispositivos por nombre, IP, MAC o fabricante y
+  lanza cualquier acción global. Con navegación por flechas y semántica `combobox`/`listbox`.
+- **Estado de la vista en la URL**: filtros, búsqueda, orden y vista viajan en la dirección, así
+  que recargar no pierde nada y el enlace se puede compartir.
+- **Diálogo de ayuda de atajos** (`?`) y contador de resultados anunciado.
+
+### Correcciones encontradas en esta fase
+- **`resolve_hostname()` corrompía el estado global del proceso.** Llamaba a
+  `socket.setdefaulttimeout()`, que es **global a todo el proceso**, desde hasta 32 hilos
+  simultáneos: unos pisaban el valor de otros, el `finally` podía restaurar un valor ajeno y
+  el ajuste **se filtraba a los sockets de mDNS, SSDP, SNMP y las huellas HTTP**, cambiándoles
+  su espera sin que nadie lo pidiera. Encima era inútil: `gethostbyaddr()` delega en el
+  resolvedor del sistema, que no consulta ese valor. Ahora no se toca nada global y el límite
+  se aplica donde sí se puede: como **plazo del conjunto** en `discover()`.
+- **Los atajos de una sola tecla incumplían WCAG 2.1.4 (nivel A).** Se añadió el interruptor
+  para desactivarlos, obligatorio para quien usa dictado por voz o un teclado adaptado.
+  `Ctrl`+`K` lleva modificador y queda exento.
+- **`audit()` recibía `action` dos veces** en el endpoint de lote y devolvía 500. Detectado al
+  ejercitarlo en el navegador, no por los tests: hay test de regresión.
+
+### Rendimiento del motor de red
+- **Sondeo de puertos concurrente**: eran 20 puertos **en serie** con 0,16 s cada uno, más de
+  3 segundos por equipo que no respondiera. Ahora salen en paralelo con concurrencia acotada a
+  8 (abrir decenas de conexiones contra un IoT modesto provoca descartes y falsos "cerrado") y
+  con más margen de espera por puerto, que es lo que de verdad reduce los falsos negativos.
+- **Barrido de subredes en paralelo**: en serie, un equipo con Ethernet y Wi-Fi activos sumaba
+  el timeout completo de cada interfaz en cada ciclo.
+
+---
+
 ## 7. Cómo se verificó
 
 1. **Suite completa**: 212 pruebas en verde con `pytest`.

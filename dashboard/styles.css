@@ -185,6 +185,114 @@ h1,h2,h3{margin:0;font-weight:650}
 .device-detected strong{color:var(--text);font-weight:600}
 
 .empty-state{text-align:center;padding:50px 20px;color:var(--muted)}
+.result-count{margin:0 0 10px}
+
+/* Solo para lectores de pantalla (leyenda de la tabla, textos de apoyo). */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* Conmutador tarjetas / tabla */
+.view-toggle{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.toggle-btn{background:var(--bg-2);border:none;color:var(--muted);padding:9px 12px;
+  font-size:.84rem;cursor:pointer;white-space:nowrap}
+.toggle-btn+.toggle-btn{border-left:1px solid var(--border)}
+.toggle-btn:hover{color:var(--text);background:var(--hover)}
+.toggle-btn.active{background:var(--accent);color:#fff;font-weight:600}
+
+/* ------------------------------ tabla densa ------------------------------ */
+/* Comparar decenas de equipos entre tarjetas obliga a barrer la pantalla en
+   zigzag; con columnas alineadas la mirada baja recta. Ademas es la unica vista
+   donde tiene sentido seleccionar varios a la vez. */
+.table-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius);
+  background:var(--panel);box-shadow:var(--shadow)}
+.device-table{width:100%;border-collapse:collapse;font-size:.86rem}
+.device-table thead th{
+  position:sticky;top:0;z-index:2;background:var(--panel-2);color:var(--muted);
+  text-align:left;font-weight:600;font-size:.76rem;letter-spacing:.3px;
+  padding:10px 10px;border-bottom:1px solid var(--border);white-space:nowrap;
+}
+.device-table thead th[data-sort]{cursor:pointer;user-select:none}
+.device-table thead th[data-sort]:hover{color:var(--text);background:var(--hover)}
+/* Flecha de orden: el color por si solo no comunica cual esta activa. */
+.device-table thead th[data-sort]::after{content:"↕";opacity:.35;margin-left:6px;font-size:.8em}
+.device-table thead th.sorted{color:var(--text)}
+.device-table thead th.sorted[data-dir="asc"]::after{content:"↑";opacity:1;color:var(--accent)}
+.device-table thead th.sorted[data-dir="desc"]::after{content:"↓";opacity:1;color:var(--accent)}
+.device-table tbody td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:middle}
+.device-table tbody tr:last-child td{border-bottom:none}
+.device-table tbody tr:hover{background:var(--hover)}
+.device-table tbody tr.row-selected{background:var(--chip-info-bg)}
+.device-table tbody tr.row-blocked td:nth-child(2){box-shadow:inset 3px 0 0 var(--red)}
+.device-table.compact tbody td{padding:4px 10px}
+.device-table.compact thead th{padding:6px 10px}
+.device-table .col-sel{width:34px;text-align:center}
+.device-table .col-actions{white-space:nowrap;width:1%}
+.device-table .cell-name{font-weight:600;max-width:220px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+/* Cifras alineadas a la derecha y con ancho fijo: asi se comparan de un vistazo. */
+.device-table .num{text-align:right;font-variant-numeric:tabular-nums}
+.device-table .mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.82rem}
+.copy-btn{background:none;border:none;color:inherit;font:inherit;cursor:pointer;padding:1px 3px;
+  border-radius:6px;text-align:left}
+.copy-btn:hover{background:var(--hover);color:var(--accent);text-decoration:underline}
+
+/* -------------------------- acciones en lote ----------------------------- */
+.bulk-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;
+  flex-wrap:wrap;margin-bottom:12px;padding:10px 14px;border-radius:12px;
+  background:var(--chip-info-bg);border:1px solid var(--chip-info-br)}
+.bulk-bar[hidden]{display:none}
+.bulk-count{font-weight:650;color:var(--chip-info-fg)}
+.bulk-actions{display:flex;gap:8px;flex-wrap:wrap}
+
+/* ----------------------- linea de tiempo de presencia -------------------- */
+.timeline-head{display:flex;justify-content:space-between;align-items:baseline;
+  gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.timeline-bar{position:relative;height:26px;border-radius:8px;overflow:hidden;
+  background:var(--chip-off-bg);border:1px solid var(--border)}
+.timeline-bar .tl-seg{position:absolute;top:0;bottom:0;background:var(--green)}
+/* Un tramo estimado se raya para no presentarlo como una medicion firme. */
+.timeline-bar .tl-seg.inferred{background:repeating-linear-gradient(45deg,
+  var(--green),var(--green) 5px,transparent 5px,transparent 10px)}
+.timeline-bar .tl-unknown{position:absolute;top:0;bottom:0;
+  background:repeating-linear-gradient(45deg,var(--muted-2),var(--muted-2) 3px,
+  transparent 3px,transparent 8px);opacity:.5}
+.timeline-axis{position:relative;height:16px;margin-top:2px}
+.timeline-axis .tl-tick{position:absolute;transform:translateX(-50%);
+  font-size:.66rem;color:var(--muted-2)}
+.timeline-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:4px}
+.timeline-legend .sw{display:inline-block;width:11px;height:11px;border-radius:3px;
+  margin-right:5px;vertical-align:-1px;border:1px solid var(--border)}
+.timeline-legend .sw.on{background:var(--green)}
+.timeline-legend .sw.off{background:var(--chip-off-bg)}
+.timeline-legend .sw.unk{background:repeating-linear-gradient(45deg,var(--muted-2),
+  var(--muted-2) 2px,transparent 2px,transparent 5px)}
+.detail-chart{position:relative;height:170px;margin-top:8px}
+
+/* --------------------------- paleta de comandos -------------------------- */
+/* Se ancla arriba, no centrada: el ojo ya esta ahi cuando se pulsa Ctrl+K. */
+#palette-modal{align-items:flex-start;padding-top:12vh}
+.palette-box{background:var(--panel);border:1px solid var(--border);border-radius:14px;
+  width:min(560px,100%);box-shadow:var(--shadow);overflow:hidden}
+#palette-input{width:100%;border:none;border-bottom:1px solid var(--border);
+  background:transparent;color:var(--text);font-size:1rem;padding:15px 17px;outline:none}
+#palette-input::placeholder{color:var(--muted-2)}
+.palette-list{list-style:none;margin:0;padding:6px;max-height:46vh;overflow:auto}
+.palette-item{display:grid;grid-template-columns:24px 1fr auto;gap:10px;align-items:center;
+  padding:9px 11px;border-radius:9px;cursor:pointer;font-size:.9rem}
+.palette-item:hover{background:var(--hover)}
+/* El resaltado no puede ser solo color de fondo: se marca ademas con una barra. */
+.palette-item.active{background:var(--chip-info-bg);box-shadow:inset 3px 0 0 var(--accent)}
+.palette-ico{text-align:center;opacity:.85}
+.palette-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.palette-hint{color:var(--muted-2);font-size:.74rem;white-space:nowrap}
+.palette-empty{padding:16px;text-align:center;font-size:.88rem}
+.palette-foot{display:flex;gap:16px;flex-wrap:wrap;padding:9px 15px;
+  border-top:1px solid var(--border);background:var(--panel-2)}
+kbd{background:var(--bg-2);border:1px solid var(--border);border-bottom-width:2px;
+  border-radius:5px;padding:1px 6px;font-family:inherit;font-size:.74rem;color:var(--text)}
+.shortcut-list{display:grid;grid-template-columns:auto 1fr;gap:9px 16px;margin:14px 0}
+.shortcut-list dt{white-space:nowrap}
+.shortcut-list dd{margin:0;color:var(--muted);font-size:.88rem}
 
 /* Panel lateral */
 .col-side{display:flex;flex-direction:column;gap:16px}

@@ -826,16 +826,37 @@ def snmp_system_info(ip: str, timeout: float = 0.45) -> dict[str, str]:
 
 
 def probe_open_ports(ip: str, ports: Iterable[int] = COMMON_PORTS,
-                     timeout: float = 0.16) -> list[int]:
-    """Solo completa el handshake TCP; no autentica ni envia comandos."""
-    opened = []
-    for port in ports:
+                     timeout: float = 0.35, workers: int = 8) -> list[int]:
+    """Solo completa el handshake TCP; no autentica ni envia comandos.
+
+    Los puertos se prueban en paralelo. Antes se recorrian en serie: con 20
+    puertos y 0,16 s de espera cada uno, un solo equipo que no respondiera
+    consumia mas de 3 segundos, y la identificacion de toda la red se iba a
+    minutos. Al repartirlos, el tiempo pasa a depender del puerto mas lento.
+
+    El paralelismo se mantiene bajo (8) a proposito: abrir decenas de conexiones
+    simultaneas contra un equipo domestico o un IoT modesto provoca descartes y
+    devolveria falsos "cerrado". Con menos concurrencia se puede ademas dar mas
+    margen de espera por puerto, que es lo que de verdad reduce los falsos
+    negativos en Wi-Fi.
+    """
+    puertos = sorted({int(port) for port in ports})
+    if not puertos:
+        return []
+
+    def intentar(port: int) -> Optional[int]:
         try:
-            with socket.create_connection((ip, int(port)), timeout=timeout):
-                opened.append(int(port))
+            with socket.create_connection((ip, port), timeout=timeout):
+                return port
         except OSError:
-            continue
-    return opened
+            return None
+
+    abiertos: list[int] = []
+    with ThreadPoolExecutor(max_workers=max(1, min(int(workers), len(puertos)))) as pool:
+        for resultado in pool.map(intentar, puertos):
+            if resultado is not None:
+                abiertos.append(resultado)
+    return sorted(abiertos)
 
 
 def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optional[str], int]:
