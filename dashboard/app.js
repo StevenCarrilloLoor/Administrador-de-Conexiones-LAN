@@ -27,8 +27,34 @@ function esc(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+/* Convierte el `detail` de FastAPI en un texto legible.
+   Varios endpoints devuelven un objeto ({message, enforcement}) en vez de una
+   cadena; al interpolarlo tal cual el usuario veía "[object Object]". */
+function detailToText(detail, fallback) {
+  if (detail == null) return fallback;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail.map((d) => detailToText(d, "")).filter(Boolean);
+    return parts.length ? parts.join(" · ") : fallback;
+  }
+  if (typeof detail === "object") {
+    if (detail.message) return String(detail.message);
+    if (detail.msg) return String(detail.msg);        // errores de validación de FastAPI
+    try { return JSON.stringify(detail); } catch (_) { return fallback; }
+  }
+  return String(detail);
+}
+
 async function api(path, opts) {
-  const res = await fetch(path, Object.assign({ headers: { "Content-Type": "application/json" } }, opts));
+  let res;
+  try {
+    res = await fetch(path, Object.assign({ headers: { "Content-Type": "application/json" } }, opts));
+  } catch (netErr) {
+    // El servidor no respondió: avisar en la interfaz en vez de fallar en silencio.
+    setBackendReachable(false, "No se pudo contactar con el servidor local.");
+    throw new Error("Sin conexión con el servidor de la aplicación.");
+  }
+  setBackendReachable(true);
   // Sesión expirada o ausente: el middleware responde 401 -> volver al login.
   if (res.status === 401) {
     location.href = "/login";
@@ -36,7 +62,11 @@ async function api(path, opts) {
   }
   if (!res.ok && res.status !== 501) {
     let msg = res.statusText;
-    try { msg = (await res.json()).detail || msg; } catch (_) {}
+    try { msg = detailToText((await res.json()).detail, msg); } catch (_) {}
+    if (res.status === 429) {
+      const wait = res.headers.get("Retry-After");
+      if (wait) msg = `${msg} (reintenta en ${wait} s)`;
+    }
     throw new Error(msg);
   }
   if (res.status === 204) return null;
@@ -86,12 +116,145 @@ function elapsedFrom(iso, endIso) {
 }
 
 function toast(msg, kind) {
+  const box = $("#toast-container");
+  // Un mismo aviso repetido (p. ej. 5 equipos nuevos a la vez) se agrupa en vez de
+  // apilar tarjetas idénticas que tapan la pantalla.
+  const previous = box.lastElementChild;
+  if (previous && previous.dataset.msg === msg) {
+    const n = Number(previous.dataset.count || "1") + 1;
+    previous.dataset.count = String(n);
+    previous.querySelector(".toast-text").textContent = `${msg} (×${n})`;
+    return;
+  }
   const el = document.createElement("div");
   el.className = "toast " + (kind || "");
-  el.textContent = msg;
-  $("#toast-container").appendChild(el);
-  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .4s"; }, 3600);
-  setTimeout(() => el.remove(), 4100);
+  el.dataset.msg = msg;
+  el.dataset.count = "1";
+  const text = document.createElement("span");
+  text.className = "toast-text";
+  text.textContent = msg;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("aria-label", "Descartar aviso");
+  close.textContent = "✕";
+  close.addEventListener("click", () => el.remove());
+  el.append(text, close);
+  box.appendChild(el);
+  // Los errores permanecen más tiempo: son los que el usuario necesita leer.
+  const life = kind === "bad" ? 8000 : 4000;
+  setTimeout(() => { el.classList.add("toast-out"); }, life);
+  setTimeout(() => el.remove(), life + 500);
+}
+
+/* Aviso persistente cuando el backend deja de responder. Sin esto la interfaz
+   seguía mostrando datos viejos como si estuvieran vigentes. */
+let backendReachable = true;
+function setBackendReachable(ok, detail) {
+  if (ok === backendReachable) return;
+  backendReachable = ok;
+  const banner = $("#offline-banner");
+  if (!banner) return;
+  if (ok) {
+    banner.hidden = true;
+  } else {
+    banner.textContent = (detail || "Sin conexión con el servidor.") +
+      " Los datos que ves pueden estar desactualizados. Reintentando…";
+    banner.hidden = false;
+  }
+}
+
+/* ------------------------------- tema ----------------------------------- */
+const THEME_KEY = "acl-theme";       // "auto" | "light" | "dark"
+const THEME_ORDER = ["auto", "light", "dark"];
+const THEME_LABEL = { auto: "Tema: automático", light: "Tema: claro", dark: "Tema: oscuro" };
+const THEME_ICON = { auto: "◐", light: "☀", dark: "☾" };
+
+function readTheme() {
+  try { return localStorage.getItem(THEME_KEY) || "auto"; } catch (_) { return "auto"; }
+}
+
+function applyTheme(mode) {
+  const value = THEME_ORDER.includes(mode) ? mode : "auto";
+  // "auto" quita el atributo y deja mandar a prefers-color-scheme del sistema.
+  if (value === "auto") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", value);
+  try { localStorage.setItem(THEME_KEY, value); } catch (_) {}
+  const btn = $("#theme-btn");
+  if (btn) {
+    btn.textContent = THEME_ICON[value];
+    btn.title = THEME_LABEL[value] + " (clic para cambiar)";
+    btn.setAttribute("aria-label", THEME_LABEL[value]);
+  }
+  // Chart.js no reacciona solo al cambio de tema: se vuelve a pintar.
+  if (state.vendorChart) { state.vendorChart.destroy(); state.vendorChart = null; loadVendors(); }
+}
+
+function cycleTheme() {
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(readTheme()) + 1) % THEME_ORDER.length];
+  applyTheme(next);
+}
+
+/* --------------------------- modales accesibles -------------------------- */
+/* Un diálogo debe recibir el foco al abrirse, no dejar escapar el tabulador
+   mientras está abierto y devolver el foco al botón de origen al cerrarse.
+   Sin esto, quien navega con teclado o lector de pantalla seguía "dentro" de la
+   página de fondo mientras el modal tapaba la pantalla. (WCAG 2.4.3 / 4.1.2) */
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
+  'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+let lastFocused = null;
+
+function focusableIn(root) {
+  return Array.from(root.querySelectorAll(FOCUSABLE))
+    .filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+function openModal(sel, focusSel) {
+  const el = $(sel);
+  if (!el) return;
+  lastFocused = document.activeElement;
+  el.classList.remove("hidden");
+  el.setAttribute("aria-hidden", "false");
+  const preferred = focusSel ? el.querySelector(focusSel) : null;
+  const target = preferred || focusableIn(el)[0];
+  if (target) target.focus();
+}
+
+function closeModal(sel) {
+  const el = $(sel);
+  if (!el) return;
+  el.classList.add("hidden");
+  el.setAttribute("aria-hidden", "true");
+  if (lastFocused && document.contains(lastFocused)) {
+    try { lastFocused.focus(); } catch (_) {}
+  }
+  lastFocused = null;
+}
+
+function openModalElement() {
+  return Array.from($$(".modal")).find((m) => !m.classList.contains("hidden")) || null;
+}
+
+function trapFocus(ev) {
+  if (ev.key !== "Tab") return;
+  const modal = openModalElement();
+  if (!modal) return;
+  const items = focusableIn(modal);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+}
+
+function debounce(fn, wait) {
+  let timer = null;
+  return function debounced(...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), wait);
+  };
 }
 
 /* ------------------------------- carga de datos -------------------------- */
@@ -290,12 +453,17 @@ function renderDevices() {
 
 function renderDeviceCard(d) {
   const badges = [];
+  // El estado no puede depender SOLO del color (WCAG 1.4.1): se acompaña de un
+  // símbolo distinto y de la palabra, para daltonismo y lectores de pantalla.
+  badges.push(d.online
+    ? '<span class="badge state-on">● En línea</span>'
+    : '<span class="badge state-off">○ Fuera de línea</span>');
   const dtype = effectiveType(d);
   if (dtype) badges.push(`<span class="badge type">${esc(dtype)}</span>`);
   if (d.device_group) badges.push(`<span class="badge group">${esc(d.device_group)}</span>`);
   if (d.is_watched) badges.push(`<span class="badge watched" title="Equipo vigilado">👁️ vigilado</span>`);
   if (d.is_random_mac) badges.push(`<span class="badge random" title="MAC localmente administrada/aleatoria">MAC aleatoria</span>`);
-  if (d.is_blocked) badges.push(`<span class="badge blocked" title="Bloqueo IPv4 activo">Internet bloqueado</span>`);
+  if (d.is_blocked) badges.push(`<span class="badge blocked" title="Bloqueo IPv4 activo">⛔ Internet bloqueado</span>`);
   if (d.is_new_device) badges.push(`<button class="badge presence-new presence-badge" data-id="${d.id}" title="Primera detección durante las últimas 24 horas">Nuevo</button>`);
   else if (d.online && d.recently_connected) badges.push(`<button class="badge presence-recent presence-badge" data-id="${d.id}" title="Sesión iniciada durante los últimos 15 minutos">Recién conectado</button>`);
   if (d.identity_confidence) badges.push(`<button class="badge identity identity-badge" data-id="${d.id}"
@@ -306,19 +474,27 @@ function renderDeviceCard(d) {
   if (d.detected_name && d.detected_name !== d.display_name) detectedBits.push(`Nombre anunciado: <strong>${esc(d.detected_name)}</strong>`);
   if (d.detected_model) detectedBits.push(`Modelo: <strong>${esc(d.detected_model)}</strong>`);
   const cls = ["device"]; if (d.online) cls.push("online"); if (d.is_blocked) cls.push("blocked");
+  const who = esc(d.display_name);
+  const watchLabel = d.is_watched ? "Dejar de vigilar" : "Vigilar (avisar si se cae)";
   return `
   <div class="${cls.join(" ")}">
     <div class="device-head">
       <div class="device-name">
-        <span class="status-dot ${d.online ? "online" : ""}" title="${d.online ? "en línea" : "fuera de línea"}"></span>
-        <span class="txt" title="${esc(d.display_name)}">${esc(d.display_name)}</span>
+        <span class="status-dot ${d.online ? "online" : ""}" aria-hidden="true"></span>
+        <span class="txt" title="${who}">${who}</span>
       </div>
       <div class="device-actions">
-        <button class="icon-btn watch-btn ${d.is_watched ? "on" : ""}" data-id="${d.id}" title="${d.is_watched ? "Dejar de vigilar" : "Vigilar (avisar si se cae)"}">👁️</button>
-        <button class="icon-btn presence-btn" data-id="${d.id}" title="Hora de conexión e historial">◷</button>
-        <button class="icon-btn identity-btn" data-id="${d.id}" title="Identidad, servicios y evidencias">⌕</button>
-        <button class="icon-btn wake-btn" data-id="${d.id}" title="Encender (Wake-on-LAN)">⏻</button>
-        <button class="icon-btn edit-btn" data-id="${d.id}" title="Editar nombre y grupo">✎</button>
+        <button class="icon-btn watch-btn ${d.is_watched ? "on" : ""}" data-id="${d.id}"
+          aria-pressed="${d.is_watched ? "true" : "false"}"
+          title="${watchLabel}" aria-label="${watchLabel}: ${who}">👁️</button>
+        <button class="icon-btn presence-btn" data-id="${d.id}"
+          title="Hora de conexión e historial" aria-label="Historial de conexión de ${who}">◷</button>
+        <button class="icon-btn identity-btn" data-id="${d.id}"
+          title="Identidad, servicios y evidencias" aria-label="Identidad de ${who}">⌕</button>
+        <button class="icon-btn wake-btn" data-id="${d.id}"
+          title="Encender (Wake-on-LAN)" aria-label="Encender ${who} por Wake-on-LAN">⏻</button>
+        <button class="icon-btn edit-btn" data-id="${d.id}"
+          title="Editar nombre y grupo" aria-label="Editar ${who}">✎</button>
       </div>
     </div>
     <div class="device-meta">
@@ -385,12 +561,17 @@ function renderVendorChart(data) {
     state.vendorChart.update();
     return;
   }
+  // Los colores del gráfico salen del tema activo: con el tema claro, un borde y
+  // una leyenda fijos en tonos oscuros quedaban ilegibles.
+  const css = getComputedStyle(document.documentElement);
+  const legendColor = css.getPropertyValue("--muted").trim() || "#93a3bd";
+  const borderColor = css.getPropertyValue("--chart-border").trim() || "#182234";
   state.vendorChart = new window.Chart(canvas, {
     type: "doughnut",
-    data: { labels, datasets: [{ data: values, backgroundColor: CHART_COLORS, borderColor: "#182234", borderWidth: 2 }] },
+    data: { labels, datasets: [{ data: values, backgroundColor: CHART_COLORS, borderColor, borderWidth: 2 }] },
     options: {
       responsive: true, maintainAspectRatio: false, cutout: "58%",
-      plugins: { legend: { position: "bottom", labels: { color: "#93a3bd", boxWidth: 12, font: { size: 11 } } } },
+      plugins: { legend: { position: "bottom", labels: { color: legendColor, boxWidth: 12, font: { size: 11 } } } },
     },
   });
 }
@@ -582,10 +763,10 @@ function openIdentity(id) {
     <div class="service-list">${services.length ? services.map((item) => `<div class="service-item">
       <span>${esc(item.name)}${item.instance ? `<small>${esc(item.instance)}</small>` : ""}${serviceDetail(item) ? `<small>${esc(serviceDetail(item))}</small>` : ""}</span><span class="muted">${item.port ? `${esc(String(item.protocol || "tcp").toUpperCase())} ${esc(item.port)}` : "Anuncio de red"}</span><span></span>
     </div>`).join("") : '<p class="muted small">No publicó servicios conocidos.</p>'}</div>`;
-  $("#identity-modal").classList.remove("hidden");
+  openModal("#identity-modal", "#identity-close-x");
 }
 
-function closeIdentity() { $("#identity-modal").classList.add("hidden"); state.identityId = null; }
+function closeIdentity() { closeModal("#identity-modal"); state.identityId = null; }
 
 async function identifyCurrent() {
   if (state.identityId == null) return;
@@ -650,7 +831,7 @@ async function openPresence(id) {
   $("#presence-title").textContent = known.display_name;
   $("#presence-meta").textContent = `${known.ip || "sin IP"} · ${known.mac}`;
   $("#presence-content").innerHTML = '<p class="muted">Cargando historial…</p>';
-  $("#presence-modal").classList.remove("hidden");
+  openModal("#presence-modal", "#presence-close-x");
   try {
     const detail = await api(`/api/devices/${id}`);
     if (state.presenceId === id) renderPresenceDetail(detail);
@@ -662,7 +843,7 @@ async function openPresence(id) {
 }
 
 function closePresence() {
-  $("#presence-modal").classList.add("hidden");
+  closeModal("#presence-modal");
   state.presenceId = null;
 }
 
@@ -675,10 +856,9 @@ function openEdit(id) {
   $("#edit-name").value = d.custom_name || "";
   $("#edit-group").value = d.device_group || "";
   $("#edit-watched").checked = !!d.is_watched;
-  $("#edit-modal").classList.remove("hidden");
-  $("#edit-name").focus();
+  openModal("#edit-modal", "#edit-name");
 }
-function closeEdit() { $("#edit-modal").classList.add("hidden"); state.editingId = null; }
+function closeEdit() { closeModal("#edit-modal"); state.editingId = null; }
 
 async function saveEdit() {
   if (state.editingId == null) return;
@@ -1000,32 +1180,116 @@ async function logout() {
 }
 
 /* ------------------------------- WebSocket ------------------------------- */
-function connectWS() {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  let ws;
-  try { ws = new WebSocket(`${proto}://${location.host}/ws/live`); }
-  catch (_) { setConn("down"); return setTimeout(connectWS, 4000); }
+/* Reconexión con retroceso exponencial + "jitter" y latido de vigilancia.
+   Antes se reintentaba cada 4 s exactos: con el servidor caído eso son 15
+   intentos por minuto por cada pestaña abierta, todos a la vez. Además, si la
+   conexión moría en silencio (Wi-Fi que se va), `onclose` podía tardar minutos
+   en dispararse y el panel se quedaba congelado diciendo "en vivo". */
+const WS_PING_MS = 25000;      // el cliente saluda cada 25 s
+const WS_SILENCE_MS = 70000;   // sin noticias en 70 s -> la damos por muerta
+const WS_BASE_DELAY = 1000;
+const WS_MAX_DELAY = 30000;
 
-  ws.onopen = () => { setConn("live"); };
-  ws.onclose = () => { setConn("down"); setTimeout(connectWS, 4000); };
-  ws.onerror = () => { setConn("down"); };
-  ws.onmessage = (ev) => {
+const ws = {
+  socket: null,
+  attempts: 0,
+  pingTimer: null,
+  watchdog: null,
+  reconnectTimer: null,
+  lastMessageAt: 0,
+  closedByUs: false,
+};
+
+function wsClearTimers() {
+  clearInterval(ws.pingTimer); ws.pingTimer = null;
+  clearInterval(ws.watchdog); ws.watchdog = null;
+}
+
+function wsScheduleReconnect() {
+  if (ws.reconnectTimer) return;
+  ws.attempts += 1;
+  // Retroceso exponencial acotado con jitter completo: reparte los reintentos de
+  // varias pestañas en el tiempo en vez de sincronizarlos en la misma ráfaga.
+  const ceiling = Math.min(WS_MAX_DELAY, WS_BASE_DELAY * Math.pow(2, ws.attempts - 1));
+  const delay = Math.round(ceiling * (0.5 + Math.random() * 0.5));
+  setConn("down", Math.round(delay / 1000));
+  ws.reconnectTimer = setTimeout(() => { ws.reconnectTimer = null; connectWS(); }, delay);
+}
+
+function connectWS() {
+  wsClearTimers();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  let socket;
+  try { socket = new WebSocket(`${proto}://${location.host}/ws/live`); }
+  catch (_) { return wsScheduleReconnect(); }
+  ws.socket = socket;
+  ws.closedByUs = false;
+  setConn(ws.attempts ? "down" : "connecting");
+
+  socket.onopen = () => {
+    ws.attempts = 0;
+    ws.lastMessageAt = Date.now();
+    setConn("live");
+    ws.pingTimer = setInterval(() => {
+      if (socket.readyState === WebSocket.OPEN) {
+        try { socket.send("ping"); } catch (_) { /* se detecta por el vigía */ }
+      }
+    }, WS_PING_MS);
+    // Vigía: si el servidor deja de contestar, forzamos el cierre para reconectar.
+    ws.watchdog = setInterval(() => {
+      if (Date.now() - ws.lastMessageAt > WS_SILENCE_MS) {
+        ws.closedByUs = true;
+        try { socket.close(); } catch (_) {}
+      }
+    }, 5000);
+  };
+
+  socket.onclose = () => { wsClearTimers(); wsScheduleReconnect(); };
+  socket.onerror = () => { /* onclose siempre llega después; se gestiona allí */ };
+
+  socket.onmessage = (ev) => {
+    ws.lastMessageAt = Date.now();
+    if (ev.data === "pong") return;
     let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
     if (msg.type === "hello" && msg.data && msg.data.devices) {
-      state.devices = msg.data.devices; renderDevices(); renderStats(); populateGroups(); populateRuleTargets(); renderInsights();
+      state.devices = msg.data.devices;
+      renderDevices(); renderStats(); populateGroups(); populateRuleTargets(); renderInsights();
     } else if (msg.type === "scan") {
       const s = msg.data || {};
-      (s.new || []).forEach((x) => toast(`Nuevo dispositivo: ${x.label} (${x.ip})`, "warn"));
+      (s.new || []).forEach((x) => toast(
+        x.random_mac
+          ? `Nueva MAC privada: ${x.label} (${x.ip})`
+          : `Nuevo dispositivo: ${x.label} (${x.ip})`,
+        x.random_mac ? "" : "warn"));
       (s.disconnected || []).forEach((x) => toast(`Se desconectó: ${x.label}`, ""));
-      Promise.all([loadDevices(), loadStatus(), loadAlerts(), loadVendors()]);
+      scheduleRefresh();
     }
   };
 }
-function setConn(kind) {
+
+/* Varias novedades seguidas (escaneo + reglas + alertas) provocaban una ráfaga de
+   peticiones repetidas. Se agrupan en una sola recarga. */
+let refreshTimer = null;
+function scheduleRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    Promise.all([loadDevices(), loadStatus(), loadAlerts(), loadVendors()]).catch(() => {});
+  }, 400);
+}
+
+function setConn(kind, retryInSeconds) {
   const el = $("#conn-indicator");
   el.className = "conn-indicator " + (kind === "live" ? "live" : kind === "down" ? "down" : "");
-  el.querySelector(".conn-label").textContent =
-    kind === "live" ? "en vivo" : kind === "down" ? "reconectando…" : "conectando…";
+  const label = kind === "live"
+    ? "en vivo"
+    : kind === "down"
+      ? (retryInSeconds ? `reconectando en ${retryInSeconds} s…` : "reconectando…")
+      : "conectando…";
+  el.querySelector(".conn-label").textContent = label;
+  el.title = kind === "live"
+    ? "Actualizaciones en vivo activas"
+    : "Sin stream en vivo: los datos se refrescan al recargar o al escanear";
 }
 
 /* ------------------------------- navegación ------------------------------ */
@@ -1042,7 +1306,9 @@ function switchView(name) {
 function bindUI() {
   $("#scan-btn").addEventListener("click", doScan);
   $("#logout-btn").addEventListener("click", logout);
-  $("#search").addEventListener("input", renderDevices);
+  $("#theme-btn").addEventListener("click", cycleTheme);
+  // Con muchos equipos, redibujar la lista en cada pulsación se notaba a tirones.
+  $("#search").addEventListener("input", debounce(renderDevices, 150));
   $("#filter-online").addEventListener("change", renderDevices);
   $("#filter-watched").addEventListener("change", renderDevices);
   $("#type-filter").addEventListener("change", renderDevices);
@@ -1076,19 +1342,31 @@ function bindUI() {
   $("#notif-test").addEventListener("click", testNotif);
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { closeEdit(); closeIdentity(); closePresence(); }
-    if (e.key === "Enter" && state.editingId != null) saveEdit();
+    trapFocus(e);
+    if (e.key === "Escape") { closeEdit(); closeIdentity(); closePresence(); return; }
+    if (e.key === "Enter" && state.editingId != null) { saveEdit(); return; }
+    // Atajos globales: solo cuando no se está escribiendo en un campo.
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(tag);
+    if (typing || e.ctrlKey || e.altKey || e.metaKey || openModalElement()) return;
+    if (e.key === "/" || e.key === "f") { e.preventDefault(); $("#search").focus(); $("#search").select(); }
+    else if (e.key === "r") { e.preventDefault(); doScan(); }
+    else if (e.key === "t") { e.preventDefault(); cycleTheme(); }
+    else if (e.key >= "1" && e.key <= "4") {
+      const views = ["inventario", "analisis", "reglas", "herramientas"];
+      switchView(views[Number(e.key) - 1]);
+    }
   });
   onRuleTypeChange();
 }
 
 function init() {
+  applyTheme(readTheme());
   bindUI();
-  window.__loadChart((ok) => {
-    state.chartReady = ok;
-    if (!ok) $("#chart-fallback").classList.remove("hidden");
-    loadVendors();
-  });
+  // Chart.js va vendorizado y se carga con `defer` antes que este script.
+  state.chartReady = typeof window.Chart !== "undefined";
+  if (!state.chartReady) $("#chart-fallback").classList.remove("hidden");
+  loadVendors();
   loadStatus();
   loadDevices();
   loadAlerts();
@@ -1096,7 +1374,15 @@ function init() {
   connectWS();
   setInterval(() => { loadStatus(); }, 15000);
   setInterval(() => {
-    if (state.view === "inventario") renderDevices();
+    // Refresca los tiempos relativos ("hace 3 min"), pero no mientras el usuario
+    // está usando la interfaz: redibujar le borraría la selección o el foco.
+    if (state.view !== "inventario") return;
+    if (openModalElement()) return;
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag)) return;
+    const selection = window.getSelection();
+    if (selection && String(selection).length) return;
+    renderDevices();
   }, 30000);
 }
 

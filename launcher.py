@@ -264,7 +264,71 @@ def make_tray_image():
     return img
 
 
-def run_tray(cfg, server) -> None:
+def shutdown_server(server, thread, timeout: float = 12.0) -> bool:
+    """Detiene Uvicorn y ESPERA a que termine su apagado.
+
+    Es imprescindible esperar: el `lifespan` de la app corre en ese hilo y es
+    quien detiene el planificador y llama a `RuleEnforcer.stop_all()`, que
+    restaura las entradas ARP de los dispositivos bloqueados. Si el proceso
+    terminara antes (el hilo de Uvicorn es daemon), un equipo bloqueado se
+    quedaria sin internet hasta que su cache ARP expirara. [cierre seguro]
+    """
+    server.should_exit = True
+    if thread is None:
+        return True
+    thread.join(timeout=timeout)
+    if thread.is_alive():
+        log.warning("El servidor no termino en %.0fs; se fuerza la restauracion ARP.", timeout)
+        return False
+    log.info("Servidor detenido de forma ordenada.")
+    return True
+
+
+def emergency_restore() -> None:
+    """Ultima linea de defensa: restaura cualquier bloqueo ARP que siga vivo."""
+    try:
+        from agent.arp_cutter import restore_all_sessions
+        restored = restore_all_sessions()
+        if restored:
+            log.info("Restauracion de emergencia: %d bloqueo(s) ARP revertido(s).", restored)
+    except Exception:
+        log.exception("Fallo la restauracion de emergencia de los bloqueos ARP")
+
+
+def install_console_close_handler(on_close) -> None:
+    """Atiende el cierre de la consola/sesion de Windows para restaurar la red.
+
+    Cerrar la ventana de `run_server.bat` con la X envia CTRL_CLOSE_EVENT: sin
+    manejador, Windows mata el proceso y los bloqueos ARP quedan aplicados.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+        def _handler(event):  # CTRL_C=0 CTRL_BREAK=1 CTRL_CLOSE=2 LOGOFF=5 SHUTDOWN=6
+            if event in (0, 1, 2, 5, 6):
+                try:
+                    on_close()
+                except Exception:
+                    pass
+            return False  # dejar que el manejador por defecto siga su curso
+
+        # Referencia global: si se recolecta, Windows llamaria a memoria liberada.
+        global _CONSOLE_HANDLER
+        _CONSOLE_HANDLER = handler_type(_handler)
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(_CONSOLE_HANDLER, True)
+    except Exception:
+        log.debug("No se pudo instalar el manejador de cierre de consola", exc_info=True)
+
+
+_CONSOLE_HANDLER = None
+
+
+def run_tray(cfg, server, thread=None) -> None:
     try:
         import pystray
     except Exception:
@@ -273,7 +337,8 @@ def run_tray(cfg, server) -> None:
             while not server.should_exit:
                 time.sleep(1)
         except KeyboardInterrupt:
-            server.should_exit = True
+            pass
+        shutdown_server(server, thread)
         return
 
     def on_open(icon, item):
@@ -281,7 +346,8 @@ def run_tray(cfg, server) -> None:
 
     def on_quit(icon, item):
         log.info("Cerrando por peticion del usuario (bandeja).")
-        server.should_exit = True
+        # Detener el icono primero para que la ventana desaparezca de inmediato y
+        # el usuario no crea que la app se colgo mientras se restaura la red.
         icon.stop()
 
     menu = pystray.Menu(
@@ -291,6 +357,9 @@ def run_tray(cfg, server) -> None:
     icon = pystray.Icon("AdministradorLAN", make_tray_image(),
                         "Administrador de Conexiones LAN", menu)
     icon.run()
+    # icon.run() vuelve cuando el usuario elige "Salir": recien aqui se apaga el
+    # servidor y se espera a que termine de restaurar la red.
+    shutdown_server(server, thread)
 
 
 # --------------------------------------------------------------------------- #
@@ -373,12 +442,13 @@ def main() -> int:
         ensure_npcap()
 
         server, thread = start_server(cfg)
+        # Cerrar la consola o la sesion de Windows tambien debe devolver la red.
+        install_console_close_handler(lambda: shutdown_server(server, thread, timeout=4.0))
         if wait_until_ready(cfg):
             log.info("Servidor listo; abriendo navegador.")
             webbrowser.open(dashboard_url(cfg))
         else:
-            server.should_exit = True
-            thread.join(timeout=5)
+            shutdown_server(server, thread, timeout=5.0)
             message_box(
                 "El servidor no respondio a tiempo. Revisa logs\\launcher.log y logs\\app.log "
                 "junto al ejecutable.",
@@ -386,7 +456,7 @@ def main() -> int:
             )
             return 1
 
-        run_tray(cfg, server)
+        run_tray(cfg, server, thread)
         return 0
     except Exception as exc:
         log.exception("Error fatal en el launcher")
@@ -394,6 +464,10 @@ def main() -> int:
                     "Revisa logs\\launcher.log junto al ejecutable.",
                     style=MB_ICONERROR)
         return 1
+    finally:
+        # Pase lo que pase (salida normal, excepcion o cierre abrupto atendido),
+        # ningun dispositivo puede quedar bloqueado tras cerrar la aplicacion.
+        emergency_restore()
 
 
 if __name__ == "__main__":

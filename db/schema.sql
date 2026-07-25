@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS connection_events (
 
 CREATE INDEX IF NOT EXISTS idx_events_device ON connection_events(device_id);
 CREATE INDEX IF NOT EXISTS idx_events_time   ON connection_events(timestamp);
+-- Indice compuesto para "ultimos eventos de este dispositivo", que es la consulta
+-- que ejecuta el panel en cada refresco.
+CREATE INDEX IF NOT EXISTS idx_events_device_time
+    ON connection_events(device_id, timestamp DESC, id DESC);
 
 -- ---------------------------------------------------------------------------
 -- Reglas (bloqueos, limites, horarios). Enforcement activo: Fase 2.
@@ -85,6 +89,7 @@ CREATE TABLE IF NOT EXISTS alerts (
 
 CREATE INDEX IF NOT EXISTS idx_alerts_time ON alerts(timestamp);
 CREATE INDEX IF NOT EXISTS idx_alerts_ack  ON alerts(acknowledged);
+CREATE INDEX IF NOT EXISTS idx_alerts_ack_time ON alerts(acknowledged, timestamp DESC);
 
 -- ---------------------------------------------------------------------------
 -- Configuracion clave/valor (persistencia de ajustes)
@@ -127,6 +132,8 @@ CREATE TABLE IF NOT EXISTS device_metrics (
 
 CREATE INDEX IF NOT EXISTS idx_metrics_device_time
     ON device_metrics(device_id, timestamp DESC);
+-- La purga por antiguedad barre por fecha: sin este indice recorre la tabla entera.
+CREATE INDEX IF NOT EXISTS idx_metrics_time ON device_metrics(timestamp);
 
 -- Contadores agregados que eventualmente entregue el router (UPnP/API/SNMP).
 CREATE TABLE IF NOT EXISTS router_traffic_samples (

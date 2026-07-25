@@ -20,6 +20,41 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+_CONSOLE_HANDLER = None
+
+
+def _install_console_close_handler() -> None:
+    """Restaura los bloqueos ARP si se cierra la ventana de la consola.
+
+    Cerrar `run_server.bat` con la X envia CTRL_CLOSE_EVENT y Windows mata el
+    proceso sin ejecutar los manejadores `atexit`: sin esto, un dispositivo
+    bloqueado se quedaria sin internet. [cierre seguro]
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        from agent.arp_cutter import restore_all_sessions
+
+        handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+        def _handler(event):  # CTRL_C=0 BREAK=1 CLOSE=2 LOGOFF=5 SHUTDOWN=6
+            if event in (0, 1, 2, 5, 6):
+                try:
+                    restore_all_sessions()
+                except Exception:
+                    pass
+            return False
+
+        global _CONSOLE_HANDLER
+        _CONSOLE_HANDLER = handler_type(_handler)
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(_CONSOLE_HANDLER, True)
+    except Exception:
+        pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Administrador de Conexiones LAN")
     parser.add_argument("--host", help="direccion de escucha (override)")
@@ -36,8 +71,15 @@ def main() -> int:
     from agent.platform_checks import check_capabilities
     from api.config import Config
 
-    cfg = Config.load()
+    try:
+        cfg = Config.load()
+    except ValueError as exc:
+        # Un config.ini con un valor no numerico no debe reventar con un traceback.
+        print("ERROR de configuracion: revisa config.ini.")
+        print(f"  Detalle: {exc}")
+        return 2
     caps = check_capabilities()
+    _install_console_close_handler()
 
     # 0.0.0.0 no es direccionable por el navegador: mostrar localhost. [M11]
     shown_host = "localhost" if cfg.host in ("0.0.0.0", "::", "") else cfg.host

@@ -35,7 +35,7 @@ from db.repositories import (
     SettingsRepository,
 )
 
-from .auth import COOKIE_NAME, AuthService
+from .auth import COOKIE_NAME, AuthService, LoginThrottle
 from .config import Config
 from .logging_setup import setup_logging
 from .routers import alerts as alerts_router
@@ -46,10 +46,11 @@ from .routers import rules as rules_router
 from .routers import tools as tools_router
 from .ws import ConnectionManager
 
-# Rutas publicas (accesibles sin sesion): endpoints de auth y la pagina de login
-# (que es autocontenida, con estilos inline).
-_PUBLIC_PREFIXES = ("/api/auth/", "/login")
-_PUBLIC_EXACT: set[str] = set()
+# Rutas publicas (accesibles sin sesion): endpoints de auth, la pagina de login y
+# su script. La lista es EXACTA para que un prefijo suelto como "/login" no deje
+# accesible cualquier otra ruta que empiece igual.
+_PUBLIC_PREFIXES = ("/api/auth/",)
+_PUBLIC_EXACT: set[str] = {"/login", "/login.js"}
 
 log = logging.getLogger("lanmanager.api")
 
@@ -108,6 +109,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.rule_repo = RuleRepository(db)
     st.settings_repo = SettingsRepository(db)
     st.auth = AuthService(st.settings_repo)
+    st.login_throttle = LoginThrottle()
     st.notifier = NotificationManager(st.settings_repo)
     st.defense = ArpDefense(st.settings_repo)
     st.capabilities = check_capabilities()
@@ -143,6 +145,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         rule_enforcer=st.rule_enforcer,
         identity_service=st.identity_service, health_service=st.health_service,
         online_ttl=cfg.online_ttl,
+        metrics_retention_days=cfg.metrics_retention_days,
+        health_interval=cfg.health_interval,
     )
 
     for msg in st.capabilities.messages:
@@ -152,6 +156,23 @@ def create_app(config: Config | None = None) -> FastAPI:
             "El dashboard esta escuchando en %s y expuesto en la LAN SIN autenticacion. ",
             cfg.host,
         )
+
+    # Cabeceras de seguridad. El dashboard viaja por HTTP dentro de la LAN, asi que
+    # la CSP es la barrera que impide que un dato publicado por un dispositivo
+    # (nombre mDNS, titulo HTTP, alias del router) llegue a ejecutarse como script.
+    # Todo el frontend es local: no hace falta permitir ningun origen externo.
+    _CSP = (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "font-src 'self'; "
+        "connect-src 'self' ws: wss:; "
+        "form-action 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'none'; "
+        "object-src 'none'"
+    )
 
     # Middleware de autenticacion: protege API y dashboard. Deja pasar las rutas
     # publicas (login/setup/status y la pagina de login). [Fase 3]
@@ -169,6 +190,28 @@ def create_app(config: Config | None = None) -> FastAPI:
         if path.startswith("/api") or path.startswith("/ws"):
             return JSONResponse({"detail": "No autenticado"}, status_code=401)
         return RedirectResponse(url="/login", status_code=302)
+
+    # IMPORTANTE: este middleware se registra DESPUES del de autenticacion, y en
+    # Starlette el ultimo en registrarse es el mas EXTERNO. Asi las cabeceras
+    # tambien acompañan a las respuestas que el guardia corta antes de llegar a la
+    # ruta (401 de la API y redireccion a /login), que si no saldrian desnudas.
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Content-Security-Policy", _CSP)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "geolocation=(), microphone=(), camera=(), interest-cohort=()",
+        )
+        # El inventario de la red no debe quedar cacheado en disco por el navegador.
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     # Routers
     app.include_router(auth_router.router)
@@ -230,7 +273,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             rows = await run_in_threadpool(st.device_repo.all)
             profiles = await run_in_threadpool(st.profile_repo.map_all)
             metrics = await run_in_threadpool(st.metric_repo.latest_map)
-            events = await run_in_threadpool(st.event_repo.map_by_device)
+            events = await run_in_threadpool(
+                st.event_repo.map_by_device, devices_router.PRESENCE_WINDOW_DAYS,
+            )
             await ws.send_json({"type": "hello", "data": {
                 "devices": [devices_router.to_device_out(
                     r, cfg.online_ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
@@ -239,8 +284,13 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "scanner": st.scanner.status,
             }})
             while True:
-                # Mantener viva la conexion; el cliente puede enviar pings
-                await ws.receive_text()
+                # Latido: el cliente envia "ping" periodicamente y necesita una
+                # respuesta para distinguir un servidor vivo de una conexion que
+                # murio en silencio (Wi-Fi caido, suspension). Sin contestar, el
+                # panel se quedaba mostrando "en vivo" sobre datos congelados.
+                message = await ws.receive_text()
+                if message == "ping":
+                    await ws.send_text("pong")
         except WebSocketDisconnect:
             await st.ws.disconnect(ws)
         except Exception:

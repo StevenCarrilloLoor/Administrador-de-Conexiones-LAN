@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
 from typing import Optional
 
@@ -27,19 +28,35 @@ from db.repositories import SettingsRepository
 
 COOKIE_NAME = "acl_session"
 _DEFAULT_TTL = 7 * 24 * 3600  # 7 dias
+MIN_PASSWORD_LENGTH = 8
 
 # Claves en settings
 _K_USER = "auth_username"
 _K_HASH = "auth_password_hash"
 _K_SECRET = "auth_secret"
+_K_TOKEN_VERSION = "auth_token_version"
 
 
 # --------------------------------------------------------------------------- #
 # Hashing de contraseñas
 # --------------------------------------------------------------------------- #
+def _bcrypt_input(password: str) -> bytes:
+    """Prepara la contraseña para bcrypt respetando su limite de 72 bytes.
+
+    bcrypt ignora (o rechaza, segun la version) todo lo que exceda 72 bytes. Una
+    contraseña larga o con muchos caracteres no ASCII se pre-condensa con
+    SHA-256 en base64 para que ningun caracter quede fuera del hash. La regla es
+    deterministica, asi que la verificacion la reproduce sin necesidad de marcas.
+    """
+    raw = password.encode("utf-8")
+    if len(raw) <= 72:
+        return raw
+    return base64.b64encode(hashlib.sha256(raw).digest())
+
+
 def hash_password(password: str) -> str:
     if _HAS_BCRYPT:
-        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        return bcrypt.hashpw(_bcrypt_input(password), bcrypt.gensalt()).decode("utf-8")
     # Fallback stdlib (PBKDF2) por si bcrypt no esta presente en el entorno.
     salt = secrets.token_bytes(16)
     dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 200_000)
@@ -55,15 +72,101 @@ def verify_password(password: str, stored: str) -> bool:
             dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 200_000)
             return hmac.compare_digest(dk, expected)
         if _HAS_BCRYPT:
-            return bcrypt.checkpw(password.encode("utf-8"), stored.encode("utf-8"))
+            return bcrypt.checkpw(_bcrypt_input(password), stored.encode("utf-8"))
         return False
     except Exception:
         return False
 
 
+def validate_password_strength(password: str) -> None:
+    """Rechaza contraseñas triviales. Lanza ValueError con un motivo accionable.
+
+    El panel puede quedar expuesto en la LAN, asi que la contraseña es la unica
+    barrera real: se exige longitud y algo de variedad, sin pedir simbolos raros
+    que empujen al usuario a apuntarla en un papel.
+    """
+    password = password or ""
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(
+            f"La contraseña debe tener al menos {MIN_PASSWORD_LENGTH} caracteres."
+        )
+    lowered = password.lower()
+    if lowered in {
+        "12345678", "123456789", "1234567890", "password", "contrasena",
+        "contraseña", "qwertyui", "administrador", "adminadmin", "11111111",
+    }:
+        raise ValueError("Esa contraseña es demasiado comun. Elige otra.")
+    if len(set(password)) < 4:
+        raise ValueError("La contraseña repite demasiado los mismos caracteres.")
+
+
 # --------------------------------------------------------------------------- #
 # Servicio de autenticacion (sesiones firmadas)
 # --------------------------------------------------------------------------- #
+class LoginThrottle:
+    """Freno progresivo contra fuerza bruta en el inicio de sesion.
+
+    El panel puede escuchar en la LAN, donde cualquiera puede lanzar miles de
+    intentos por minuto. Tras `allowed_failures` fallos desde la misma IP se
+    bloquea el acceso durante un tiempo que se duplica en cada tanda, con techo.
+    Un acierto lo reinicia. Vive en memoria a proposito: reiniciar la aplicacion
+    es una accion que solo puede hacer quien ya esta en el equipo.
+    """
+
+    def __init__(self, allowed_failures: int = 5, base_lock_seconds: int = 30,
+                 max_lock_seconds: int = 15 * 60, max_tracked: int = 2048):
+        self.allowed_failures = max(1, int(allowed_failures))
+        self.base_lock_seconds = max(1, int(base_lock_seconds))
+        self.max_lock_seconds = max(self.base_lock_seconds, int(max_lock_seconds))
+        self.max_tracked = max(16, int(max_tracked))
+        self._state: dict[str, tuple[int, float]] = {}  # ip -> (fallos, bloqueado_hasta)
+        self._lock = threading.Lock()
+
+    def retry_after(self, key: str, now: Optional[float] = None) -> int:
+        """Segundos que faltan para poder reintentar; 0 si puede intentar ya."""
+        current = now if now is not None else time.monotonic()
+        with self._lock:
+            failures, locked_until = self._state.get(key, (0, 0.0))
+            remaining = locked_until - current
+            if remaining <= 0:
+                return 0
+            return max(1, int(remaining + 0.999))
+
+    def register_failure(self, key: str, now: Optional[float] = None) -> int:
+        """Suma un fallo y devuelve los segundos de bloqueo aplicados (0 si aun no)."""
+        current = now if now is not None else time.monotonic()
+        with self._lock:
+            self._forget_expired(current)
+            failures, _ = self._state.get(key, (0, 0.0))
+            failures += 1
+            # `allowed_failures` son los fallos TOLERADOS: el bloqueo empieza en el
+            # siguiente. Con el valor por defecto (5), el sexto intento fallido es
+            # el primero que espera.
+            extra = failures - self.allowed_failures - 1
+            if extra >= 0:
+                lock = min(self.max_lock_seconds,
+                           self.base_lock_seconds * (2 ** min(extra, 16)))
+                self._state[key] = (failures, current + lock)
+                return int(lock)
+            self._state[key] = (failures, 0.0)
+            return 0
+
+    def register_success(self, key: str) -> None:
+        with self._lock:
+            self._state.pop(key, None)
+
+    def _forget_expired(self, current: float) -> None:
+        if len(self._state) < self.max_tracked:
+            return
+        # Descartar las entradas ya cumplidas y sin fallos recientes para que una
+        # LAN hostil no pueda hacer crecer el diccionario sin limite.
+        for key, (_, locked_until) in list(self._state.items()):
+            if locked_until <= current:
+                self._state.pop(key, None)
+        if len(self._state) >= self.max_tracked:
+            self._state.clear()
+
+
 class AuthService:
     def __init__(self, settings: SettingsRepository):
         self.settings = settings
@@ -76,11 +179,28 @@ class AuthService:
         return self.settings.get(_K_USER)
 
     def _secret(self) -> bytes:
-        sec = self.settings.get(_K_SECRET)
+        # La clave de firma de las cookies se guarda cifrada (DPAPI en Windows).
+        # Si no se puede descifrar —otra cuenta de usuario, otro equipo— se genera
+        # una nueva: las sesiones antiguas dejan de valer, que es el comportamiento
+        # seguro, en vez de firmar con una clave dudosa.
+        sec = self.settings.get_secret(_K_SECRET)
         if not sec:
             sec = secrets.token_hex(32)
-            self.settings.set(_K_SECRET, sec)
+            self.settings.set_secret(_K_SECRET, sec)
         return sec.encode("utf-8")
+
+    def token_version(self) -> int:
+        """Generacion de sesiones vigente. Al subirla, todas las cookies caducan."""
+        try:
+            return int(self.settings.get(_K_TOKEN_VERSION) or 1)
+        except (TypeError, ValueError):
+            return 1
+
+    def revoke_all_sessions(self) -> int:
+        """Invalida TODAS las sesiones emitidas hasta ahora."""
+        version = self.token_version() + 1
+        self.settings.set(_K_TOKEN_VERSION, str(version))
+        return version
 
     # -- alta / verificacion --
     def setup(self, username: str, password: str) -> None:
@@ -90,8 +210,7 @@ class AuthService:
         username = (username or "").strip()
         if len(username) < 3:
             raise ValueError("El usuario debe tener al menos 3 caracteres.")
-        if len(password or "") < 6:
-            raise ValueError("La contraseña debe tener al menos 6 caracteres.")
+        validate_password_strength(password)
         self.settings.set(_K_USER, username)
         self.settings.set(_K_HASH, hash_password(password))
         self._secret()  # generar clave de firma
@@ -99,22 +218,30 @@ class AuthService:
     def change_password(self, old_password: str, new_password: str) -> None:
         if not self.verify_credentials(self.username() or "", old_password):
             raise ValueError("La contraseña actual no coincide.")
-        if len(new_password or "") < 6:
-            raise ValueError("La nueva contraseña debe tener al menos 6 caracteres.")
+        validate_password_strength(new_password)
         self.settings.set(_K_HASH, hash_password(new_password))
+        # Cambiar la contraseña expulsa a cualquier sesion abierta con la anterior:
+        # es justo lo que se espera cuando se cambia por sospecha de acceso ajeno.
+        self.revoke_all_sessions()
 
     def verify_credentials(self, username: str, password: str) -> bool:
         stored_user = self.settings.get(_K_USER)
         stored_hash = self.settings.get(_K_HASH)
         if not stored_user or not stored_hash:
             return False
-        if not hmac.compare_digest((username or "").strip(), stored_user):
-            return False
-        return verify_password(password, stored_hash)
+        user_ok = hmac.compare_digest((username or "").strip(), stored_user)
+        # Se verifica el hash SIEMPRE, incluso con el usuario equivocado, para que
+        # el tiempo de respuesta no revele si el nombre de usuario existe.
+        password_ok = verify_password(password, stored_hash)
+        return user_ok and password_ok
 
     # -- sesiones (cookie firmada) --
     def create_session_token(self, username: str, ttl: int = _DEFAULT_TTL) -> str:
-        payload = {"u": username, "exp": int(time.time()) + int(ttl)}
+        payload = {
+            "u": username,
+            "exp": int(time.time()) + int(ttl),
+            "v": self.token_version(),
+        }
         raw = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8")
         sig = hmac.new(self._secret(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
         return f"{raw}.{sig}"
@@ -130,6 +257,13 @@ class AuthService:
             payload = json.loads(base64.urlsafe_b64decode(raw.encode("utf-8")))
             if int(payload.get("exp", 0)) < int(time.time()):
                 return None
-            return payload.get("u")
+            # Las cookies emitidas antes de un cambio de contraseña dejan de valer.
+            if int(payload.get("v", 1)) != self.token_version():
+                return None
+            username = payload.get("u")
+            # La cuenta pudo renombrarse o borrarse despues de emitir la cookie.
+            if not username or username != self.settings.get(_K_USER):
+                return None
+            return username
         except Exception:
             return None

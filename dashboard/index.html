@@ -18,16 +18,21 @@
       </div>
     </div>
     <div class="header-actions">
-      <div id="conn-indicator" class="conn-indicator" title="Estado del stream en vivo">
-        <span class="dot"></span><span class="conn-label">conectando…</span>
+      <div id="conn-indicator" class="conn-indicator" role="status" aria-live="polite"
+           title="Estado del stream en vivo">
+        <span class="dot" aria-hidden="true"></span><span class="conn-label">conectando…</span>
       </div>
-      <button id="scan-btn" class="btn btn-primary">
-        <span class="scan-ico">⟳</span> Escanear ahora
+      <button id="scan-btn" class="btn btn-primary" title="Escanear la red ahora (tecla R)">
+        <span class="scan-ico" aria-hidden="true">⟳</span> Escanear ahora
       </button>
+      <button id="theme-btn" class="btn btn-icon" type="button"
+              title="Cambiar tema" aria-label="Cambiar tema">◐</button>
       <button id="logout-btn" class="btn hidden" title="Cerrar sesión">Salir</button>
     </div>
   </header>
 
+  <!-- Aviso persistente si el servidor local deja de responder -->
+  <div id="offline-banner" class="banner banner-error" role="alert" hidden></div>
   <!-- Banner de capacidades / requisitos (Npcap, admin) -->
   <div id="cap-banner" class="banner hidden"></div>
   <!-- Banner de exposicion / autenticacion -->
@@ -338,9 +343,10 @@
   </footer>
 
   <!-- Modal de edición -->
-  <div id="edit-modal" class="modal hidden">
+  <div id="edit-modal" class="modal hidden" role="dialog" aria-modal="true"
+       aria-labelledby="edit-title" aria-hidden="true">
     <div class="modal-box">
-      <h3>Editar dispositivo</h3>
+      <h3 id="edit-title">Editar dispositivo</h3>
       <div class="modal-meta" id="edit-meta"></div>
       <label>Nombre personalizado
         <input id="edit-name" type="text" maxlength="120" placeholder="p. ej. Notebook de Juan" />
@@ -358,7 +364,8 @@
   </div>
 
   <!-- Modal de identidad y evidencias -->
-  <div id="identity-modal" class="modal hidden">
+  <div id="identity-modal" class="modal hidden" role="dialog" aria-modal="true"
+       aria-labelledby="identity-title" aria-hidden="true">
     <div class="modal-box identity-box">
       <div class="modal-title-row">
         <h3 id="identity-title">Identidad del dispositivo</h3>
@@ -374,7 +381,8 @@
   </div>
 
   <!-- Modal de historial de presencia y sesiones -->
-  <div id="presence-modal" class="modal hidden">
+  <div id="presence-modal" class="modal hidden" role="dialog" aria-modal="true"
+       aria-labelledby="presence-title" aria-hidden="true">
     <div class="modal-box presence-box">
       <div class="modal-title-row">
         <h3 id="presence-title">Historial de conexión</h3>
@@ -388,24 +396,12 @@
     </div>
   </div>
 
-  <div id="toast-container" class="toast-container"></div>
+  <!-- Los avisos se anuncian a los lectores de pantalla sin robar el foco. -->
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
-  <!-- Chart.js: primero local (offline), si no CDN; la app degrada si falta -->
-  <script>
-    window.__loadChart = function (cb) {
-      var local = document.createElement('script');
-      local.src = 'vendor/chart.umd.min.js';
-      local.onload = function () { cb(true); };
-      local.onerror = function () {
-        var cdn = document.createElement('script');
-        cdn.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
-        cdn.onload = function () { cb(true); };
-        cdn.onerror = function () { cb(false); };
-        document.head.appendChild(cdn);
-      };
-      document.head.appendChild(local);
-    };
-  </script>
-  <script src="app.js"></script>
+  <!-- Chart.js vendorizado: 100% offline, sin CDN. Si faltara, la app degrada
+       mostrando el aviso de #chart-fallback y el resto del panel sigue igual. -->
+  <script src="vendor/chart.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
 </body>
 </html>

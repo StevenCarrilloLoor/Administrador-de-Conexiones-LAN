@@ -1,0 +1,232 @@
+# Changelog — Auditoría integral y perfeccionamiento
+
+**Fecha:** 2026-07-24
+**Alcance:** revisión completa del proyecto (agente de red, API, base de datos, dashboard,
+empaquetado y suite de pruebas), investigación de buenas prácticas actuales y aplicación de
+las correcciones y mejoras derivadas.
+
+**Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
+Suite de pruebas: **212 pruebas en verde** (antes 155; +57 nuevas).
+Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13.14).
+
+> Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
+> aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
+> únicamente lo encontrado y resuelto en esta revisión.
+
+---
+
+## 1. Defectos corregidos
+
+### C1 · Al cerrar la aplicación, un dispositivo bloqueado podía quedarse sin internet · **CRÍTICO**
+- **Archivos:** `launcher.py`, `main.py`, `agent/arp_cutter.py`
+- **Problema:** el bloqueo de internet funciona envenenando la tabla ARP: mientras la
+  aplicación vive, el equipo bloqueado cree que esta PC es el router. La restauración de esas
+  entradas ocurre en el `lifespan` de FastAPI, que corre en un **hilo daemon**. Al pulsar
+  "Salir" en la bandeja, `main()` retornaba inmediatamente después de `icon.stop()` **sin
+  esperar** a que Uvicorn terminara su apagado; el intérprete terminaba y mataba ese hilo a
+  mitad. Lo mismo ocurría al cerrar la ventana de consola de `run_server.bat` con la X
+  (`CTRL_CLOSE_EVENT`, que no ejecuta `atexit`).
+- **Consecuencia real:** el dispositivo bloqueado se quedaba **sin conexión aunque la
+  aplicación ya no estuviera corriendo**, hasta que su caché ARP expirara. Exactamente lo que
+  el README promete que no pasa.
+- **Corrección:** `shutdown_server()` señala el apagado y **espera** al hilo del servidor;
+  se registra un manejador de cierre de consola de Windows; `ArpCutController` se apunta en un
+  registro global y `restore_all_sessions()` queda enganchada a `atexit` y a un `finally` del
+  launcher, como triple red de seguridad.
+- **Pruebas:** `tests/test_cierre_seguro.py` (7 pruebas).
+
+### C2 · Horarios nocturnos se liberaban a medianoche · **ALTO**
+- **Archivo:** `agent/rule_enforcer.py`
+- **Problema:** una regla "sábado de 22:00 a 07:00" comparaba el tramo de madrugada contra el
+  día en curso (domingo), que no estaba seleccionado.
+- **Consecuencia real:** el bloqueo **se levantaba justo a las 00:00**, cuando más se quiere.
+  Además se aplicaba indebidamente en la madrugada del propio sábado.
+- **Corrección:** una franja nocturna pertenece al día en que **empieza**: el tramo posterior a
+  medianoche se valida contra el día anterior.
+- **Pruebas:** `tests/test_horarios_nocturnos.py` (6 pruebas, incluida una de punta a punta
+  sobre el reconciliador real).
+
+### C3 · Cualquiera en la red podía apropiarse del panel · **ALTO (seguridad)**
+- **Archivos:** `api/routers/auth.py`, `api/app.py`, `dashboard/login.js`
+- **Problema:** `POST /api/auth/setup` era público y creaba la cuenta de administrador **sin
+  credencial previa**. Con el panel expuesto en la LAN (`run_server_lan.bat`) y todavía sin
+  cuenta, el primero en abrir la página se quedaba con el control.
+- **Corrección:** el alta solo se acepta desde el propio equipo (loopback). La página de acceso
+  lo explica cuando se abre desde otro dispositivo.
+- **Extra:** las rutas públicas pasaron de coincidencia por **prefijo** (`/login`, que también
+  dejaba pasar `/logincualquiercosa`) a una lista **exacta**.
+
+### C4 · Sin defensa contra fuerza bruta en el inicio de sesión · **ALTO (seguridad)**
+- **Archivos:** `api/auth.py` (`LoginThrottle`), `api/routers/auth.py`
+- **Problema:** intentos ilimitados desde la LAN contra una contraseña de mínimo 6 caracteres.
+- **Corrección:** freno por origen con retroceso exponencial (5 fallos tolerados, luego
+  30 s que se duplican hasta 15 min) y cabecera `Retry-After`. Mínimo de contraseña subido a
+  8 caracteres, con rechazo de las triviales.
+
+### C5 · Cerrar sesión no invalidaba nada · **MEDIO (seguridad)**
+- **Archivo:** `api/auth.py`
+- **Problema:** la cookie es un token HMAC autofirmado. `logout` solo la borraba del navegador:
+  el token robado seguía siendo válido **7 días**, y cambiar la contraseña no lo invalidaba.
+- **Corrección:** las sesiones llevan una generación (`token_version`). Cambiar la contraseña
+  la incrementa y **expulsa todas las sesiones abiertas**. Nuevo `POST /api/auth/password`.
+  Un token cuyo usuario ya no existe también se rechaza.
+
+### C6 · Contraseñas largas se truncaban en 72 bytes · **MEDIO (seguridad)**
+- **Archivo:** `api/auth.py`
+- **Problema:** bcrypt ignora lo que excede 72 bytes. Dos contraseñas largas con el mismo
+  prefijo abrían la misma cuenta (y las versiones nuevas de bcrypt directamente lanzan error).
+  Se alcanza con ~24 caracteres acentuados.
+- **Corrección:** las claves de más de 72 bytes se pre-condensan con SHA-256. Compatible con
+  los hashes ya guardados.
+
+### C7 · Secretos guardados en claro en la base de datos · **MEDIO (seguridad)**
+- **Archivos:** `db/secret_store.py` (nuevo), `db/repositories.py`, `agent/notifier.py`,
+  `api/routers/tools.py`, `api/auth.py`
+- **Problema:** el token del bot de Telegram y la contraseña SMTP se guardaban legibles en
+  `data/lanmanager.db`, que vive junto al ejecutable.
+- **Corrección:** cifrado en reposo con **DPAPI de Windows** (`CryptProtectData`), sin
+  dependencias nuevas: la clave la custodia el sistema y el dato solo se descifra en esa
+  máquina y con esa cuenta. También protege la clave de firma de las cookies. Los valores
+  antiguos en texto plano se siguen leyendo, así que actualizar no obliga a reconfigurar nada.
+
+### C8 · La interfaz mostraba "[object Object]" en errores · **MEDIO**
+- **Archivo:** `dashboard/app.js`
+- **Problema:** varios endpoints devuelven un `detail` estructurado (`{message, enforcement}`).
+  El cliente lo interpolaba como texto.
+- **Consecuencia real:** justo cuando un bloqueo fallaba —el momento en que el usuario más
+  necesita saber por qué— el aviso era ilegible.
+- **Corrección:** `detailToText()` maneja cadenas, objetos y listas de errores de validación.
+
+### C9 · Sin ninguna cabecera de seguridad · **MEDIO (seguridad)**
+- **Archivo:** `api/app.py`
+- **Corrección:** `Content-Security-Policy` estricta (`script-src 'self'`, sin CDN, sin scripts
+  en línea), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+  `Permissions-Policy`, `Cross-Origin-*` y `Cache-Control: no-store` en la API. Es la barrera
+  que impide que un dato publicado por un dispositivo (nombre mDNS, título HTTP, alias del
+  router) llegue a ejecutarse en el navegador.
+
+### C10 · La promesa de "funciona sin internet" no se cumplía · **BAJO**
+- **Archivos:** `dashboard/index.html`, `dashboard/app.js`
+- **Problema:** Chart.js se cargaba con un *fallback* a un CDN. El archivo vendorizado ya
+  estaba en el repositorio, así que ese camino era código muerto que además filtraba una
+  petición externa y bloqueaba una CSP estricta.
+- **Corrección:** carga local exclusiva. Si faltara, el panel degrada con su aviso.
+
+### C11 · Un `config.ini` inválido reventaba el arranque · **BAJO**
+- **Archivos:** `api/config.py`, `main.py`
+- **Corrección:** valores no numéricos dan un error claro y accionable; los fuera de rango se
+  acotan (`interval=0` ya no puede saturar la red).
+
+---
+
+## 2. Rendimiento
+
+### R1 · Consultas que recorrían tablas enteras en cada refresco
+- **`DeviceMetricRepository.latest_map()`** agrupaba **toda** la tabla `device_metrics` para
+  obtener la última medición de cada equipo. Esa tabla crece a razón de una fila por equipo y
+  por minuto: con 40 dispositivos son ~57.600 filas/día, ~400.000 por semana, y la consulta
+  corría en **cada** `GET /api/devices` (que a su vez se dispara con cada escaneo). Ahora hace
+  una búsqueda indexada por dispositivo. Además acepta un `device_id` para el detalle, que
+  antes cargaba el mapa completo para leer una sola fila.
+- **`ConnectionEventRepository.map_by_device()`** materializaba **todo** el historial de la red
+  en memoria en cada refresco. Ahora admite una ventana temporal y arrastra el último evento
+  anterior a ella, de modo que la hora de inicio de una sesión abierta hace semanas **sigue
+  siendo exacta**. El detalle de un dispositivo conserva su historial completo.
+- **Índices nuevos** (migración v4): `connection_events(device_id, timestamp DESC, id DESC)`,
+  `device_metrics(timestamp)` y `alerts(acknowledged, timestamp DESC)`.
+
+### R2 · Configuración de SQLite
+- `journal_mode = WAL` se reaplicaba **en cada conexión** (una por operación de repositorio),
+  pidiendo un bloqueo exclusivo breve que competía con el escaneo de fondo. Ahora se fija una
+  sola vez al inicializar.
+- Añadidos `synchronous = NORMAL` (evita un `fsync` por commit; estaba en FULL),
+  `busy_timeout`, `cache_size` y `temp_store`, y `journal_size_limit` para que el archivo
+  `-wal` no crezca sin techo.
+
+### R3 · Retención
+- La purga pasa de cada 24 h a cada **6 h**, y `VACUUM` —que bloquea la base entera— solo se
+  ejecuta cuando hay espacio real que recuperar (`maybe_vacuum`).
+- Retención de métricas y frecuencia de medición ahora configurables
+  (`metrics_retention_days`, `health_interval`).
+- Las alertas **sin leer** tenían crecimiento ilimitado (se conservaban sin importar su edad).
+  Ahora hay un techo que conserva las más recientes.
+
+### R4 · Ráfagas de peticiones desde el navegador
+- Cada mensaje del WebSocket disparaba 4 recargas completas de la API. Ahora se agrupan.
+- La búsqueda redibujaba la lista entera en **cada pulsación de tecla**; ahora tiene retardo.
+
+---
+
+## 3. Interfaz y accesibilidad
+
+Aplicando buenas prácticas de paneles de monitoreo y **WCAG 2.2 AA**:
+
+- **Tema claro y oscuro**, siguiendo la preferencia del sistema y con selector manual que se
+  recuerda. Los colores pasaron a variables agrupadas por significado. Contraste verificado en
+  el navegador: texto principal **17,5:1**, texto atenuado **5,4:1**, distintivos **7,2–8,1:1**,
+  botón primario **6,6:1** — todos por encima del 4,5:1 exigido.
+- **El estado ya no depende solo del color** (WCAG 1.4.1): "● En línea" / "○ Fuera de línea"
+  con símbolo y palabra, para daltonismo y lectores de pantalla.
+- **Diálogos accesibles**: `role="dialog"`, `aria-modal`, foco al abrir, **foco atrapado**
+  mientras están abiertos y **foco devuelto** al cerrar.
+- **Foco siempre visible** con contraste propio (antes varios controles lo suprimían).
+- **Nombres accesibles** en los botones de icono (`aria-label` con el nombre del dispositivo).
+- **Avisos anunciados** (`role="status"`, `aria-live`), agrupables y descartables; los errores
+  permanecen más tiempo en pantalla.
+- **Respeto por `prefers-reduced-motion`**.
+- **Aviso persistente cuando el servidor no responde**: antes la interfaz seguía mostrando
+  datos viejos como si estuvieran vigentes.
+- **Atajos de teclado**: `/` o `f` buscar, `r` escanear, `t` cambiar tema, `1`–`4` cambiar vista.
+- El redibujado periódico ya no interrumpe al usuario (no se ejecuta si hay un diálogo abierto,
+  un campo enfocado o texto seleccionado).
+- `transition:.15s` equivalía a `transition: all` y animaba también propiedades de layout;
+  ahora se limita a los colores.
+
+### WebSocket
+- Reconexión con **retroceso exponencial y *jitter*** (antes: cada 4 s fijos, lo que con el
+  servidor caído son 15 intentos por minuto **por pestaña**, todos sincronizados).
+- **Latido ping/pong** con vigía: si la conexión muere en silencio (Wi-Fi que se va,
+  suspensión), se detecta en ~70 s y se reconecta. Antes el panel podía quedarse congelado
+  mostrando "en vivo" sobre datos detenidos.
+
+---
+
+## 4. Ruido y honestidad de los datos
+
+- Los móviles modernos **rotan su MAC** por privacidad: cada rotación se registraba como
+  "dispositivo nuevo" con severidad de aviso **y notificación push**, sepultando las alertas de
+  verdad. Ahora se registran igual (es información real) pero con severidad informativa,
+  sin notificación y con un texto que explica qué son.
+
+---
+
+## 5. Limpieza
+
+- Retirada la dependencia **`python-nmap`**: no se importaba en ninguna parte y exigía tener el
+  binario `nmap` instalado.
+- El script de acceso salió de `login.html` a `dashboard/login.js` (requisito de la CSP).
+
+---
+
+## 6. Pruebas nuevas (+57)
+
+| Archivo | Cubre |
+|---|---|
+| `tests/test_cierre_seguro.py` | restauración ARP al salir, espera del apagado, idempotencia |
+| `tests/test_horarios_nocturnos.py` | franjas que cruzan medianoche, límites, días inválidos |
+| `tests/test_seguridad_sesion.py` | revocación de sesiones, contraseñas largas y débiles, freno de fuerza bruta, alta solo local, secretos cifrados, cabeceras |
+| `tests/test_datos_retencion.py` | migración desde una base v3, ventana con evento de arrastre, `latest_map`, techo de alertas, validación de configuración |
+
+---
+
+## 7. Cómo se verificó
+
+1. **Suite completa**: 212 pruebas en verde con `pytest`.
+2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
+   panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
+   **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
+3. **Cabeceras de seguridad** comprobadas sobre la respuesta HTTP real.
+4. **Contraste medido en el navegador** sobre los elementos ya renderizados, en tema claro.
+5. **`latest_map()` optimizado contrastado** contra una consulta de referencia independiente
+   sobre los mismos datos: resultados idénticos.
+6. **Compilación del ejecutable** con `build.bat`.
