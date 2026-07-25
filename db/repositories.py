@@ -581,6 +581,36 @@ class AlertRepository:
             cur = c.execute("UPDATE alerts SET acknowledged = 1 WHERE id = ?", (alert_id,))
             return cur.rowcount > 0
 
+    def acknowledge_many(self, *, alert_ids: Optional[list[int]] = None,
+                         alert_type: Optional[str] = None,
+                         device_id: Optional[int] = None) -> int:
+        """Marca como vistas varias alertas de una vez. Devuelve cuantas cambiaron.
+
+        Sin esto, "marcar todas" desde el panel lanzaba una peticion HTTP y una
+        transaccion por alerta: con las 131 acumuladas de una red real eso son 131
+        viajes al servidor. Aqui es un solo UPDATE.
+        """
+        condiciones = ["acknowledged = 0"]
+        params: list[Any] = []
+        if alert_ids is not None:
+            unicos = sorted({int(value) for value in alert_ids})
+            if not unicos:
+                return 0
+            condiciones.append(f"id IN ({','.join('?' * len(unicos))})")
+            params.extend(unicos)
+        if alert_type:
+            condiciones.append("alert_type = ?")
+            params.append(alert_type)
+        if device_id is not None:
+            condiciones.append("device_id = ?")
+            params.append(int(device_id))
+        with self.db.connect() as c:
+            cur = c.execute(
+                f"UPDATE alerts SET acknowledged = 1 WHERE {' AND '.join(condiciones)}",
+                params,
+            )
+            return int(cur.rowcount)
+
     def unack_count(self) -> int:
         with self.db.connect() as c:
             return int(c.execute("SELECT COUNT(*) FROM alerts WHERE acknowledged = 0").fetchone()[0])

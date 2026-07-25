@@ -272,9 +272,15 @@ async function loadStatus() {
   } catch (e) { console.error("status", e); }
 }
 
+const UMBRAL_TABLA = 25;   // a partir de aquí, la tabla rinde más que las tarjetas
+
 async function loadDevices() {
   try {
     state.devices = await api("/api/devices");
+    if (state.autoLayoutPendiente) {
+      state.autoLayoutPendiente = false;
+      if (state.devices.length >= UMBRAL_TABLA) { setLayout("table"); return; }
+    }
     renderDevices();
     renderStats();
     populateGroups();
@@ -487,6 +493,7 @@ function renderDevices() {
   $("#device-table-wrap").classList.toggle("hidden", !esTabla);
   if (esTabla) renderTable(shown); else renderCards(shown);
   updateBulkBar();
+  renderActiveFilters();
   syncUrl();
 }
 
@@ -494,6 +501,9 @@ function renderCards(shown) {
   const list = $("#device-list");
   list.innerHTML = shown.map(renderDeviceCard).join("");
   bindRowActions(list);
+  list.querySelectorAll(".copyable").forEach((b) => {
+    b.addEventListener("click", () => copyToClipboard(b.dataset.copy));
+  });
 }
 
 /* La tabla existe porque comparar 30 equipos entre tarjetas obliga a barrer la
@@ -558,6 +568,66 @@ function bindRowActions(root) {
   root.querySelectorAll(".wake-btn").forEach((b) => b.addEventListener("click", () => wakeDevice(Number(b.dataset.id))));
   root.querySelectorAll(".identity-btn,.identity-badge").forEach((b) => b.addEventListener("click", () => openIdentity(Number(b.dataset.id))));
   root.querySelectorAll(".presence-btn,.presence-badge").forEach((b) => b.addEventListener("click", () => openPresence(Number(b.dataset.id))));
+}
+
+/* --------------------------- filtros activos ----------------------------- */
+/* Con los filtros plegados hace falta decir, sin abrirlos, qué está recortando
+   la lista: si no, el usuario ve "8 de 44" y no entiende por qué faltan equipos. */
+const FILTROS = [
+  { id: "filter-online", etiqueta: () => "Solo en línea", activo: (el) => el.checked,
+    limpiar: (el) => { el.checked = false; } },
+  { id: "filter-watched", etiqueta: () => "Solo vigilados", activo: (el) => el.checked,
+    limpiar: (el) => { el.checked = false; } },
+  { id: "type-filter", etiqueta: (el) => `Tipo: ${el.options[el.selectedIndex].text}`,
+    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
+  { id: "presence-filter", etiqueta: (el) => `Conexión: ${el.options[el.selectedIndex].text}`,
+    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
+  { id: "group-filter", etiqueta: (el) => `Grupo: ${el.value}`,
+    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
+  { id: "search", etiqueta: (el) => `Busca: “${el.value.trim()}”`,
+    activo: (el) => !!el.value.trim(), limpiar: (el) => { el.value = ""; } },
+];
+
+function filtrosActivos() {
+  return FILTROS.filter((f) => { const el = $(`#${f.id}`); return el && f.activo(el); });
+}
+
+function renderActiveFilters() {
+  const activos = filtrosActivos();
+  const cuenta = $("#filters-count");
+  cuenta.hidden = activos.length === 0;
+  cuenta.textContent = activos.length;
+  const caja = $("#active-filters");
+  caja.hidden = activos.length === 0;
+  if (!activos.length) { caja.innerHTML = ""; return; }
+  caja.innerHTML = activos.map((f) => {
+    const el = $(`#${f.id}`);
+    return `<button class="filter-chip" data-filtro="${f.id}"
+      title="Quitar este filtro">${esc(f.etiqueta(el))}<span aria-hidden="true">✕</span></button>`;
+  }).join("") +
+    `<button class="filter-chip chip-clear" data-filtro="__todos">Quitar todos</button>`;
+  caja.querySelectorAll(".filter-chip").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (b.dataset.filtro === "__todos") limpiarFiltros();
+      else {
+        const f = FILTROS.find((x) => x.id === b.dataset.filtro);
+        if (f) f.limpiar($(`#${f.id}`));
+        renderDevices();
+      }
+    });
+  });
+}
+
+function limpiarFiltros() {
+  FILTROS.forEach((f) => { const el = $(`#${f.id}`); if (el) f.limpiar(el); });
+  renderDevices();
+}
+
+function toggleFilters(forzar) {
+  const panel = $("#filters");
+  const abierto = forzar != null ? forzar : panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !abierto);
+  $("#filters-toggle").setAttribute("aria-expanded", String(abierto));
 }
 
 /* ------------------------- selección y lote ------------------------------ */
@@ -702,50 +772,88 @@ function restoreFromUrl() {
     const [col, dir] = orden.split(":");
     if (SORTERS[col]) { state.sortColumn = col; state.sortDir = dir === "desc" ? "desc" : "asc"; }
   }
+  // Si se llega con filtros puestos (enlace compartido), el panel se abre solo
+  // para que no parezca que faltan equipos sin motivo.
+  if (filtrosActivos().length) toggleFilters(true);
   let layout = p.get("vista") === "tabla" ? "table" : null;
   if (!layout) { try { layout = localStorage.getItem("acl-layout"); } catch (_) {} }
+  // Sin preferencia guardada la vista se elige por volumen: una rejilla de
+  // tarjetas es agradable con diez equipos y agotadora con cuarenta, donde lo que
+  // se quiere es comparar y actuar sobre varios. La decisión se toma una sola vez,
+  // cuando llega el primer inventario, y a partir de ahí manda el usuario.
+  if (!layout) state.autoLayoutPendiente = true;
   setLayout(layout || "cards");
   try { setDensity(localStorage.getItem("acl-density") || "comfortable"); } catch (_) { setDensity("comfortable"); }
 }
 
-function renderDeviceCard(d) {
+/* Distintivos: SOLO lo excepcional.
+   Antes se pintaba uno por cada atributo, incluidos los que valen igual en todas
+   las tarjetas ("En línea" cuando el punto de estado ya lo dice, "Identidad
+   alta · 92%" en casi todas). Un dato que se repite idéntico en las 44 fichas no
+   distingue nada: solo empuja hacia abajo lo que sí importa. Aquí se conserva
+   únicamente lo que separa a ESTE equipo del resto. */
+const MAX_BADGES = 3;
+
+function deviceBadges(d) {
+  // Orden de prioridad: primero lo que exige una decisión del usuario.
   const badges = [];
-  // El estado no puede depender SOLO del color (WCAG 1.4.1): se acompaña de un
-  // símbolo distinto y de la palabra, para daltonismo y lectores de pantalla.
-  badges.push(d.online
-    ? '<span class="badge state-on">● En línea</span>'
-    : '<span class="badge state-off">○ Fuera de línea</span>');
-  const dtype = effectiveType(d);
-  if (dtype) badges.push(`<span class="badge type">${esc(dtype)}</span>`);
+  if (d.is_blocked) badges.push(`<span class="badge blocked" title="Bloqueo IPv4 activo">⛔ Bloqueado</span>`);
+  if (d.is_new_device) badges.push(`<button class="badge presence-new presence-badge" data-id="${d.id}" title="Primera detección en las últimas 24 h">Nuevo</button>`);
+  if (d.is_watched) badges.push(`<span class="badge watched" title="Se avisa si este equipo se cae">👁 Vigilado</span>`);
   if (d.device_group) badges.push(`<span class="badge group">${esc(d.device_group)}</span>`);
-  if (d.is_watched) badges.push(`<span class="badge watched" title="Equipo vigilado">👁️ vigilado</span>`);
-  if (d.is_random_mac) badges.push(`<span class="badge random" title="MAC localmente administrada/aleatoria">MAC aleatoria</span>`);
-  if (d.is_blocked) badges.push(`<span class="badge blocked" title="Bloqueo IPv4 activo">⛔ Internet bloqueado</span>`);
-  if (d.is_new_device) badges.push(`<button class="badge presence-new presence-badge" data-id="${d.id}" title="Primera detección durante las últimas 24 horas">Nuevo</button>`);
-  else if (d.online && d.recently_connected) badges.push(`<button class="badge presence-recent presence-badge" data-id="${d.id}" title="Sesión iniciada durante los últimos 15 minutos">Recién conectado</button>`);
-  if (d.identity_confidence) badges.push(`<button class="badge identity identity-badge" data-id="${d.id}"
-    title="Abrir evidencias de identificación">Identidad ${confidenceLabel(d.identity_confidence)} · ${d.identity_confidence}%</button>`);
-  if (d.latency_ms != null) badges.push(`<span class="badge health-good" title="Última medición ICMP">${esc(d.latency_ms)} ms</span>`);
-  else if (d.reachable === false) badges.push(`<span class="badge health-warn" title="Puede tener ICMP desactivado">Sin respuesta ping</span>`);
-  const detectedBits = [];
-  if (d.detected_name && d.detected_name !== d.display_name) detectedBits.push(`Nombre anunciado: <strong>${esc(d.detected_name)}</strong>`);
-  if (d.detected_model) detectedBits.push(`Modelo: <strong>${esc(d.detected_model)}</strong>`);
+  if (d.is_random_mac) badges.push(`<span class="badge random" title="MAC localmente administrada: suele ser un móvil rotando su dirección">MAC privada</span>`);
+  // Presupuesto duro: más de tres etiquetas ya no se leen, se ven como manchas y
+  // además descuadran la altura de las tarjetas, que es lo que da sensación de
+  // desorden en una rejilla. El resto se resume en un "+N" con el detalle al pasar.
+  if (badges.length > MAX_BADGES) {
+    const ocultos = badges.length - MAX_BADGES;
+    const resumen = [
+      d.device_group ? `Grupo: ${d.device_group}` : null,
+      d.is_random_mac ? "MAC privada" : null,
+      d.is_watched ? "Vigilado" : null,
+    ].filter(Boolean).slice(-ocultos).join(" · ");
+    return badges.slice(0, MAX_BADGES)
+      .concat(`<span class="badge more" title="${esc(resumen)}">+${ocultos}</span>`);
+  }
+  return badges;
+}
+
+/* Segunda línea: solo lo que VARÍA entre un equipo y otro.
+   Se elimina la línea "Registro: primera vez hace 2 d · visto hace 21s", que era
+   idéntica en las 44 tarjetas porque todas se ven en el mismo escaneo. */
+function deviceContext(d) {
+  const bits = [];
+  if (d.online) {
+    bits.push(`En línea <strong>${esc(elapsedFrom(d.connected_since))}</strong>`);
+  } else {
+    bits.push(`Visto ${esc(relTime(d.last_disconnected || d.last_seen))}`);
+  }
+  if (d.latency_ms != null) bits.push(`${esc(d.latency_ms)} ms`);
+  else if (d.reachable === false) bits.push(`<span title="Responde en la red pero tiene el ping bloqueado">sin ping</span>`);
+  if (d.detected_model) bits.push(esc(d.detected_model));
+  else if (d.hostname && d.hostname !== d.display_name) bits.push(esc(d.hostname));
+  return bits.join(" · ");
+}
+
+function renderDeviceCard(d) {
   const cls = ["device"]; if (d.online) cls.push("online"); if (d.is_blocked) cls.push("blocked");
   const who = esc(d.display_name);
   const watchLabel = d.is_watched ? "Dejar de vigilar" : "Vigilar (avisar si se cae)";
+  const badges = deviceBadges(d);
+  const marca = d.vendor_short || d.detected_manufacturer || d.vendor;
   return `
   <div class="${cls.join(" ")}">
     <div class="device-head">
       <div class="device-name">
         <span class="status-dot ${d.online ? "online" : ""}" aria-hidden="true"></span>
-        <span class="txt" title="${who}">${who}</span>
+        <span class="txt" title="${who}${marca ? " — " + esc(marca) : ""}">${who}</span>
       </div>
       <div class="device-actions">
         <button class="icon-btn watch-btn ${d.is_watched ? "on" : ""}" data-id="${d.id}"
           aria-pressed="${d.is_watched ? "true" : "false"}"
-          title="${watchLabel}" aria-label="${watchLabel}: ${who}">👁️</button>
+          title="${watchLabel}" aria-label="${watchLabel}: ${who}">👁</button>
         <button class="icon-btn presence-btn" data-id="${d.id}"
-          title="Hora de conexión e historial" aria-label="Historial de conexión de ${who}">◷</button>
+          title="Historial y salud" aria-label="Historial de conexión de ${who}">◷</button>
         <button class="icon-btn identity-btn" data-id="${d.id}"
           title="Identidad, servicios y evidencias" aria-label="Identidad de ${who}">⌕</button>
         <button class="icon-btn wake-btn" data-id="${d.id}"
@@ -754,18 +862,13 @@ function renderDeviceCard(d) {
           title="Editar nombre y grupo" aria-label="Editar ${who}">✎</button>
       </div>
     </div>
-    <div class="device-meta">
-      <span class="k">IP</span><span class="v">${esc(d.ip || "—")}</span>
-      <span class="k">MAC</span><span class="v">${esc(d.mac)}</span>
-      <span class="k">Fabricante</span><span class="v">${esc(d.detected_manufacturer || d.vendor || "Desconocido")}</span>
-      <span class="k">Hostname</span><span class="v">${esc(d.hostname || "—")}</span>
-      <span class="k">Conexión</span><span class="v">${d.online
-        ? `desde ${absTime(d.connected_since)} · lleva ${elapsedFrom(d.connected_since)}`
-        : `fuera de línea · última baja ${relTime(d.last_disconnected || d.last_seen)}`}</span>
-      <span class="k">Registro</span><span class="v">primera vez ${relTime(d.first_seen)} · visto ${relTime(d.last_seen)}</span>
+    <div class="device-ids">
+      <button class="copyable" data-copy="${esc(d.ip || "")}" title="Copiar IP">${esc(d.ip || "sin IP")}</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <button class="copyable" data-copy="${esc(d.mac)}" title="Copiar MAC">${esc(d.mac)}</button>
     </div>
-    ${detectedBits.length ? `<div class="device-detected">${detectedBits.join(" · ")}</div>` : ""}
-    <div class="badges">${badges.join("")}</div>
+    <div class="device-line">${deviceContext(d)}</div>
+    ${badges.length ? `<div class="badges">${badges.join("")}</div>` : ""}
   </div>`;
 }
 
@@ -779,25 +882,93 @@ function populateGroups() {
   $("#group-suggestions").innerHTML = groups.map((g) => `<option value="${esc(g)}">`).join("");
 }
 
+/* Las alertas llegaban como una lista plana de eventos sueltos. Con un móvil que
+   rota su MAC o un equipo que entra y sale, se acumulan cientos de avisos casi
+   idénticos: al pasar de ~20 sin leer, el panel deja de informar y se ignora
+   entero — justo las alertas que importaban quedan enterradas.
+   Se agrupan por (equipo + tipo), con contador de repeticiones y la hora de la
+   más reciente. Marcar el grupo como visto marca todas las de dentro. */
+function groupAlerts(alerts) {
+  const grupos = new Map();
+  for (const a of alerts) {
+    const clave = `${a.alert_type}|${a.device_id ?? "-"}`;
+    let g = grupos.get(clave);
+    if (!g) {
+      g = { tipo: a.alert_type, device_id: a.device_id, severity: a.severity,
+            message: a.message, ultima: a.timestamp, ids: [], sin_leer: 0 };
+      grupos.set(clave, g);
+    }
+    g.ids.push(a.id);
+    if (!a.acknowledged) g.sin_leer += 1;
+    if (a.timestamp > g.ultima) { g.ultima = a.timestamp; g.message = a.message; }
+    // Se conserva la severidad más alta del grupo.
+    if (a.severity === "critical" || (a.severity === "warning" && g.severity === "info")) {
+      g.severity = a.severity;
+    }
+  }
+  return [...grupos.values()].sort((a, b) => {
+    const peso = { critical: 0, warning: 1, info: 2 };
+    return (peso[a.severity] ?? 3) - (peso[b.severity] ?? 3) || (a.ultima < b.ultima ? 1 : -1);
+  });
+}
+
 function renderAlerts() {
   const box = $("#alert-list");
   const unack = state.alerts.filter((a) => !a.acknowledged).length;
   $("#alert-count").textContent = unack;
-  if (!state.alerts.length) { box.innerHTML = '<p class="muted small">Sin alertas.</p>'; return; }
-  const ico = { new_device: "🆕", device_down: "📴", arp_spoof_detected: "🛡️" };
-  box.innerHTML = state.alerts.slice(0, 30).map((a) => `
-    <div class="alert ${esc(a.severity)}">
-      <span class="a-ico">${ico[a.alert_type] || "🔔"}</span>
+  const botonTodas = $("#alert-ack-all");
+  if (botonTodas) botonTodas.hidden = unack === 0;
+  if (!state.alerts.length) {
+    box.innerHTML = '<p class="muted small">Sin alertas. Todo tranquilo.</p>';
+    return;
+  }
+  const ico = { new_device: "🆕", device_down: "📴", arp_spoof_detected: "🛡" };
+  const grupos = groupAlerts(state.alerts);
+  box.innerHTML = grupos.slice(0, 25).map((g) => {
+    const equipo = state.devices.find((d) => d.id === g.device_id);
+    const titulo = equipo ? equipo.display_name : null;
+    return `
+    <div class="alert ${esc(g.severity)}${g.sin_leer ? "" : " seen"}">
+      <span class="a-ico" aria-hidden="true">${ico[g.tipo] || "🔔"}</span>
       <div class="a-body">
-        <div class="a-msg">${esc(a.message)}</div>
-        <div class="a-time">${absTime(a.timestamp)}</div>
+        <div class="a-msg">${titulo ? `<strong>${esc(titulo)}</strong> — ` : ""}${esc(g.message)}</div>
+        <div class="a-time">${esc(relTime(g.ultima))}${g.ids.length > 1
+          ? ` · <span class="a-count" title="${g.ids.length} avisos iguales agrupados">×${g.ids.length}</span>` : ""}</div>
       </div>
-      ${a.acknowledged ? "" : `<button class="a-ack" data-id="${a.id}">Visto</button>`}
-    </div>`).join("");
-  $$(".a-ack").forEach((b) => b.addEventListener("click", async () => {
-    try { await api(`/api/alerts/${b.dataset.id}/ack`, { method: "POST" }); loadAlerts(); loadStatus(); }
-    catch (e) { toast("No se pudo marcar la alerta: " + e.message, "bad"); }
+      ${g.sin_leer ? `<button class="a-ack" data-ids="${g.ids.join(",")}"
+        title="Marcar ${g.sin_leer} aviso(s) como vistos">Visto</button>` : ""}
+    </div>`;
+  }).join("");
+  box.querySelectorAll(".a-ack").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try {
+      // Una sola petición para todo el grupo, no una por alerta.
+      await api("/api/alerts/ack", {
+        method: "POST",
+        body: JSON.stringify({ alert_ids: b.dataset.ids.split(",").map(Number) }),
+      });
+      await Promise.all([loadAlerts(), loadStatus()]);
+    } catch (e) {
+      b.disabled = false;
+      toast("No se pudo marcar la alerta: " + e.message, "bad");
+    }
   }));
+}
+
+async function ackAllAlerts() {
+  const pendientes = state.alerts.filter((a) => !a.acknowledged).length;
+  if (!confirm("¿Marcar como vistas todas las alertas sin leer?")) return;
+  const btn = $("#alert-ack-all");
+  btn.disabled = true;
+  try {
+    // Sin cuerpo: el servidor marca todas las no leídas de una vez. El panel solo
+    // tiene cargadas las 40 más recientes, así que enviar ids dejaría fuera al resto.
+    const r = await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({}) });
+    toast(`${r.acknowledged} alerta(s) marcadas como vistas`, "good");
+    await Promise.all([loadAlerts(), loadStatus()]);
+  } catch (e) {
+    toast("No se pudieron marcar: " + e.message, "bad");
+  } finally { btn.disabled = false; }
 }
 
 const CHART_COLORS = ["#3d8bff","#37d67a","#ffb020","#ff5964","#a07aff","#22c3d6","#f078c8","#8bd450","#ff8a5b","#6f7f99"];
@@ -1380,6 +1551,13 @@ function renderRules() {
 function renderCalendar() {
   const cal = $("#calendar");
   if (!cal) return;
+  // Sin reglas de horario, una rejilla vacía de 500 px no comunica nada: se
+  // sustituye por un estado vacío que dice qué falta y cómo se hace.
+  const hayHorarios = state.rules.some((r) => r.rule_type === "schedule");
+  $("#calendar-empty").classList.toggle("hidden", hayHorarios);
+  $("#calendar-hint").classList.toggle("hidden", !hayHorarios);
+  cal.classList.toggle("hidden", !hayHorarios);
+  if (!hayHorarios) { cal.innerHTML = ""; return; }
   const HOURS = 24, PXH = 26; // alto por hora
   let html = '<div class="cal-axis">';
   for (let h = 0; h <= 24; h += 3) html += `<div class="cal-hr" style="top:${h * PXH}px">${String(h).padStart(2, "0")}:00</div>`;
@@ -1822,6 +2000,9 @@ function bindUI() {
   $("#scan-btn").addEventListener("click", doScan);
   $("#logout-btn").addEventListener("click", logout);
   $("#theme-btn").addEventListener("click", cycleTheme);
+  $("#alert-ack-all").addEventListener("click", ackAllAlerts);
+  $("#filters-toggle").addEventListener("click", () => toggleFilters());
+  $("#filters-clear").addEventListener("click", limpiarFiltros);
   // Con muchos equipos, redibujar la lista en cada pulsación se notaba a tirones.
   $("#search").addEventListener("input", debounce(renderDevices, 150));
   $("#filter-online").addEventListener("change", renderDevices);

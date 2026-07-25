@@ -15,8 +15,8 @@ def test_parse_huawei_constructor_payload():
       var out = [];
       out.push(new UserDevInfo(
         "InternetGatewayDevice.LANDevice.1.Hosts.Host.1",
-        "192.168.100.139", "4e-d1-20-c5-7e-18", "WiFi", "SSID1",
-        "Online", "DHCP", "01:20:30", "IPHONE STEVEN", "1", "0",
+        "192.168.100.139", "4e-d1-20-d0-6a-18", "WiFi", "SSID1",
+        "Online", "DHCP", "01:20:30", "IPHONE MARINA", "1", "0",
         "Phone", "Telefono Steven", "Smartphone", "3600"
       ));
       return out;
@@ -25,13 +25,13 @@ def test_parse_huawei_constructor_payload():
     assert rows == [{
         "domain": "InternetGatewayDevice.LANDevice.1.Hosts.Host.1",
         "ip": "192.168.100.139",
-        "mac": "4E:D1:20:C5:7E:18",
+        "mac": "4E:D1:20:D0:6A:18",
         "port": "WiFi",
         "port_id": "SSID1",
         "status": "Online",
         "ip_type": "DHCP",
         "connected_time": "01:20:30",
-        "hostname": "IPHONE STEVEN",
+        "hostname": "IPHONE MARINA",
         "ipv4_enabled": "1",
         "ipv6_enabled": "0",
         "device_type": "Phone",

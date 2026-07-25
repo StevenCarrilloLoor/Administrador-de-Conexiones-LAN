@@ -24,6 +24,7 @@ class DeviceOut(BaseModel):
     # derivados
     online: bool = False
     display_name: str = ""
+    vendor_short: Optional[str] = None
     detected_name: Optional[str] = None
     detected_manufacturer: Optional[str] = None
     detected_model: Optional[str] = None

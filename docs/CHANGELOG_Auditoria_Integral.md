@@ -293,6 +293,77 @@ segundos, con días de historial**, y solo enseñaba el último número suelto.
 
 ---
 
+## 6.ter Tercera entrega: rediseño de la interfaz
+
+Partida de un problema concreto del usuario con **44 dispositivos reales**: la interfaz era
+*"funcional pero muy caótica, poco profesional, difícil de entender, con funcionalidades
+regadas por todos lados"*.
+
+### La causa raíz
+No era falta de funciones: era **falta de sistema**. Los tokens de diseño existían en `:root`
+pero casi nadie los usaba. Medido sobre el CSS: **56 tamaños de fuente literales con 22 valores
+distintos** (`.6rem`…`1.12rem`), **35 radios con 12 valores**, **29 pesos con 4 valores** y
+espaciados fuera de toda rejilla. Ese desorden de 1–3 px repetido cien veces es lo que el ojo
+lee como caos sin poder nombrarlo.
+
+**Después de la purga, medido en el navegador sobre la página real: 4 tamaños de fuente y
+2 radios en pantalla.**
+
+### El título del dispositivo (el defecto más visible)
+El nombre se componía en el backend como `"192.168.100.30 · HUAWEI TECHNOLOGIES CO.,LTD"` y la
+tarjeta lo recortaba a `"192.168.100.30..."`: el título repetía el único dato que ya estaba en
+su propia línea y no identificaba nada.
+
+| Antes | Ahora |
+|---|---|
+| `192.168.100.30 · HUAWEI TECHNOLOGIES CO.,LTD` | `Huawei · Router · .30` |
+| `192.168.100.84 · Hangzhou Hikvision Digital Techno…` | `Hikvision · Camara IP · .84` |
+| `192.168.100.77 · 04:F4:1C:D0:16:6E` | `Sin identificar · .77` |
+
+Se añadió `short_vendor()` en `agent/oui.py`, que reduce la razón social del registro IEEE a la
+marca reconocible (el valor legal completo se conserva en la base y en el detalle).
+
+### La tarjeta
+Antes: título + rejilla de **seis** pares etiqueta-valor + dos o tres filas de distintivos, todo
+con el mismo peso. Casi todo se repetía idéntico en las 44 fichas — y un dato que vale lo mismo
+en todas las filas no informa, solo ocupa sitio. Se eliminó la línea *"Registro: primera vez
+hace 2 d · visto hace 21s"*, idéntica en todas porque todas se ven en el mismo escaneo.
+
+Ahora: nombre real, identificadores en gris monoespaciado, **una** línea de contexto con lo que
+varía, y distintivos solo para lo excepcional, con tope de 3 y desbordamiento en `+N`.
+
+| Medido con los 44 equipos reales | Antes | Ahora |
+|---|---|---|
+| Alto de tarjeta | ~230 px | **139 px** |
+| Dispositivos visibles sin desplazar | ~6 | **20** |
+| Tarjetas con distintivos de color | 44 de 44 | 26 de 44 |
+| Cromo antes del primer dispositivo | ~336 px | **198 px** |
+
+### Lo demás
+- **Barra de estadísticas**: seis tarjetas de ~90 px → una franja de **58 px**.
+- **Barra de herramientas**: nueve controles en fila → **cuatro**; los filtros se pliegan tras un
+  botón con contador, y los activos se muestran como chips que se quitan con un clic.
+- **Vista de tabla por defecto a partir de 25 equipos**: una rejilla de tarjetas es agradable con
+  diez y agotadora con cuarenta.
+- **Alertas**: de 131 sueltas a **7 grupos** por equipo y tipo, con contador de repeticiones
+  (`×34`) y "marcar todas". Se añadió `POST /api/alerts/ack` porque marcarlas una a una eran
+  **131 peticiones HTTP**; ahora es **una**, medida en 64 ms.
+- **Huecos vacíos**: el panel del router quedaba estirado a 760 px con el vacío dentro; la causa
+  era que la rejilla estira todos los paneles de una fila al más alto (`align-items:start`).
+  El calendario semanal sin reglas pasó de ~500 px de rejilla en blanco a **166 px** con un
+  estado vacío que explica y guía.
+- **"Limitaciones técnicas"** salió de la barra lateral (donde ocupaba media columna a todas
+  horas) a Herramientas, que tenía medio pantallazo vacío.
+- **Cabecera** de 81 → 56 px; pestañas con subrayado en vez de cajas; sombras retiradas de las
+  superficies planas (la separación la da el borde).
+- **Tipografía**: Segoe UI Variable Text y Cascadia Mono, ambas ya presentes en Windows, sin
+  descargar nada. Cifras con `tabular-nums` para poder compararlas en vertical.
+- **Contraste**: barrido automático de **778 elementos de texto** en las cuatro vistas.
+  Se detectaron y corrigieron tres incumplimientos de WCAG 1.4.3 introducidos por el propio
+  rediseño (el nivel de texto terciario daba 3,77:1). **Resultado final: 0 incumplimientos.**
+
+---
+
 ## 7. Cómo se verificó
 
 1. **Suite completa**: 212 pruebas en verde con `pytest`.

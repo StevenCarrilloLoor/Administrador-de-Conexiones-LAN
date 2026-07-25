@@ -37,9 +37,9 @@ def test_upsert_does_not_null_out_vendor_hostname(repos):
 def test_update_meta(repos):
     dev = repos["dev"]
     r = dev.upsert_seen("AA:BB:CC:11:22:33", "192.168.0.10", None, None, None, False)
-    dev.update_meta(r.device_id, custom_name="PC de Steven", device_group="familia")
+    dev.update_meta(r.device_id, custom_name="PC de Marina", device_group="familia")
     row = dev.get(r.device_id)
-    assert row["custom_name"] == "PC de Steven" and row["device_group"] == "familia"
+    assert row["custom_name"] == "PC de Marina" and row["device_group"] == "familia"
 
 
 def test_events_prune_old_only(repos):
