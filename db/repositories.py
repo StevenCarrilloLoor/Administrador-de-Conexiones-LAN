@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from . import secret_store
 from .database import Database
 
 
@@ -255,15 +256,29 @@ class DeviceMetricRepository:
             )
             return int(cur.lastrowid)
 
-    def latest_map(self) -> dict[int, dict]:
+    def latest_map(self, device_id: Optional[int] = None) -> dict[int, dict]:
+        """Ultima medicion de cada dispositivo (o de uno solo).
+
+        Se resuelve con una busqueda indexada POR DISPOSITIVO en vez de agrupar la
+        tabla entera: `device_metrics` acumula una fila por equipo y por minuto, de
+        modo que el GROUP BY global recorria cientos de miles de filas en cada
+        refresco del panel. Ahora usa idx_metrics_device_time. [rendimiento]
+        """
+        query = """
+            SELECT m.* FROM devices d
+            JOIN device_metrics m ON m.id = (
+                SELECT m2.id FROM device_metrics m2
+                 WHERE m2.device_id = d.id
+                 ORDER BY m2.timestamp DESC, m2.id DESC
+                 LIMIT 1
+            )
+        """
+        params: list[Any] = []
+        if device_id is not None:
+            query += " WHERE d.id = ?"
+            params.append(int(device_id))
         with self.db.connect() as c:
-            rows = c.execute(
-                """
-                SELECT m.* FROM device_metrics m
-                JOIN (SELECT device_id, MAX(id) AS max_id FROM device_metrics
-                      GROUP BY device_id) latest ON latest.max_id = m.id
-                """
-            ).fetchall()
+            rows = c.execute(query, params).fetchall()
         result = {}
         for row in rows:
             item = dict(row)
@@ -353,12 +368,40 @@ class ConnectionEventRepository:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def map_by_device(self) -> dict[int, list[dict]]:
-        """Todos los eventos retenidos, agrupados y en orden cronologico."""
+    def map_by_device(self, window_days: Optional[int] = None) -> dict[int, list[dict]]:
+        """Eventos agrupados por dispositivo, en orden cronologico.
+
+        Con `window_days` se traen solo los eventos recientes MAS el ultimo evento
+        anterior a la ventana de cada dispositivo. Ese evento de arrastre es lo que
+        permite saber si la sesion ya estaba abierta antes del corte, asi que la
+        hora de conexion que muestra el panel sigue siendo exacta aunque el equipo
+        lleve semanas encendido. Evita materializar todo el historial de la red en
+        cada refresco. Sin ventana devuelve todo lo retenido. [rendimiento]
+        """
+        if window_days is None:
+            query = "SELECT * FROM connection_events ORDER BY device_id, timestamp, id"
+            params: list[Any] = []
+        else:
+            cutoff = iso(utcnow() - timedelta(days=max(1, int(window_days))))
+            query = """
+                SELECT id, device_id, event_type, detail, timestamp
+                  FROM connection_events
+                 WHERE timestamp >= ?
+                UNION ALL
+                SELECT id, device_id, event_type, detail, timestamp FROM (
+                    SELECT id, device_id, event_type, detail, timestamp,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY device_id ORDER BY timestamp DESC, id DESC
+                           ) AS rn
+                      FROM connection_events
+                     WHERE timestamp < ?
+                )
+                 WHERE rn = 1
+                 ORDER BY device_id, timestamp, id
+            """
+            params = [cutoff, cutoff]
         with self.db.connect() as c:
-            rows = c.execute(
-                "SELECT * FROM connection_events ORDER BY device_id, timestamp, id"
-            ).fetchall()
+            rows = c.execute(query, params).fetchall()
         result: dict[int, list[dict]] = {}
         for row in rows:
             item = dict(row)
@@ -441,6 +484,29 @@ class AlertRepository:
                 "DELETE FROM alerts WHERE acknowledged = 1 AND timestamp < ?", (cutoff,))
             return cur.rowcount
 
+    def prune_excess(self, keep: int = 2000) -> int:
+        """Cota superior de alertas SIN LEER, conservando las mas recientes.
+
+        Las no leidas se conservaban sin limite de edad para no perder avisos; en
+        una red con moviles que rotan su MAC eso podia crecer sin techo si el
+        usuario nunca las marca como vistas. Se conservan las `keep` mas nuevas,
+        que son justamente las que aportan informacion. [retencion]
+        """
+        keep = max(100, int(keep))
+        with self.db.connect() as c:
+            cur = c.execute(
+                """
+                DELETE FROM alerts
+                 WHERE acknowledged = 0
+                   AND id NOT IN (
+                       SELECT id FROM alerts WHERE acknowledged = 0
+                        ORDER BY timestamp DESC, id DESC LIMIT ?
+                   )
+                """,
+                (keep,),
+            )
+            return cur.rowcount
+
 
 class RuleRepository:
     def __init__(self, db: Database):
@@ -507,8 +573,29 @@ class RuleRepository:
 
 
 class SettingsRepository:
+    # Claves cuyo valor es un secreto y se guarda cifrado en reposo (ver secret_store).
+    SECRET_KEYS = frozenset({
+        "auth_secret",
+        "notif_telegram_token",
+        "notif_smtp_password",
+    })
+
     def __init__(self, db: Database):
         self.db = db
+
+    def get_secret(self, key: str, default: str = "") -> str:
+        """Lee un secreto descifrandolo. Acepta valores antiguos en texto plano."""
+        raw = self.get(key)
+        if raw in (None, ""):
+            return default
+        return secret_store.unprotect(raw) or default
+
+    def set_secret(self, key: str, value: str) -> None:
+        """Guarda un secreto cifrado con la proteccion de datos del sistema."""
+        self.set(key, secret_store.protect(value))
+
+    def has_secret(self, key: str) -> bool:
+        return bool(self.get(key))
 
     def get(self, key: str, default: Any = None) -> Any:
         with self.db.connect() as c:

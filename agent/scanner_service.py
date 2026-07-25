@@ -43,12 +43,16 @@ class ScannerService:
         identity_service=None,
         health_service=None,
         online_ttl: int = 90,
+        metrics_retention_days: int = 7,
+        health_interval: int = 60,
     ):
         self.db = db
         self.interval = max(5, int(interval_seconds))
         self.broadcast = broadcast
         self.scan_timeout = scan_timeout
         self.retention_days = max(1, int(retention_days))
+        self.metrics_retention_days = max(1, int(metrics_retention_days))
+        self.health_interval = max(15, int(health_interval))
         self.notifier = notifier
         self.defense = defense
         self.rule_enforcer = rule_enforcer
@@ -80,9 +84,13 @@ class ScannerService:
                 id="periodic_scan", max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc),
             )
+        # Cada 6 h en vez de 24: las metricas de salud entran a razon de una fila
+        # por equipo y por minuto, asi que esperar un dia entero dejaba crecer la
+        # base mucho mas de lo necesario entre purgas. [retencion]
         self._scheduler.add_job(
-            self.prune_now, "interval", hours=24,
+            self.prune_now, "interval", hours=6,
             id="retention_prune", max_instances=1, coalesce=True,
+            next_run_time=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
         if self.defense is not None:
             self._scheduler.add_job(
@@ -97,7 +105,7 @@ class ScannerService:
             )
         if self.health_service is not None:
             self._scheduler.add_job(
-                self.refresh_health, "interval", seconds=60,
+                self.refresh_health, "interval", seconds=self.health_interval,
                 id="device_health", max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=4),
             )
@@ -117,12 +125,20 @@ class ScannerService:
         try:
             ev = self.events.prune_older_than(self.retention_days)
             al = self.alerts.prune_older_than(self.retention_days)
-            metrics = self.health_service.metrics.prune_older_than(7) if self.health_service else 0
-            if ev or al or metrics:
-                self.db.vacuum()
-            log.info("Retencion: %d eventos, %d alertas y %d metricas purgados",
-                     ev, al, metrics)
-            return {"events_pruned": ev, "alerts_pruned": al, "metrics_pruned": metrics}
+            al += self.alerts.prune_excess()
+            metrics = (
+                self.health_service.metrics.prune_older_than(self.metrics_retention_days)
+                if self.health_service else 0
+            )
+            # VACUUM reescribe la base entera con un bloqueo exclusivo: solo vale la
+            # pena cuando hay espacio real que recuperar, no tras borrar unas filas.
+            compacted = self.db.maybe_vacuum() if (ev or al or metrics) else False
+            log.info(
+                "Retencion: %d eventos, %d alertas y %d metricas purgados (compactado=%s)",
+                ev, al, metrics, compacted,
+            )
+            return {"events_pruned": ev, "alerts_pruned": al,
+                    "metrics_pruned": metrics, "compacted": compacted}
         except Exception as exc:
             log.exception("Fallo en la purga de retencion: %s", exc)
             return {"error": str(exc)}
@@ -244,17 +260,30 @@ class ScannerService:
             label = d.hostname or d.vendor or d.mac
             if res.is_new:
                 self.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
-                self.alerts.add(
-                    "new_device",
-                    f"Dispositivo nuevo detectado: {label} ({d.ip} / {d.mac})",
-                    device_id=res.device_id, severity="warning", ts=now,
-                )
+                # Los moviles modernos rotan su MAC por privacidad: cada rotacion
+                # parece un equipo nuevo. Se registra igual (es informacion real),
+                # pero sin gritar: severidad informativa y sin notificacion push,
+                # para que las alertas de verdad no queden sepultadas. [ruido]
+                if d.is_random_mac:
+                    self.alerts.add(
+                        "new_device",
+                        f"Nueva direccion MAC privada en la red: {label} ({d.ip} / {d.mac}). "
+                        "Suele ser un movil que rota su MAC, no necesariamente un equipo distinto.",
+                        device_id=res.device_id, severity="info", ts=now,
+                    )
+                else:
+                    self.alerts.add(
+                        "new_device",
+                        f"Dispositivo nuevo detectado: {label} ({d.ip} / {d.mac})",
+                        device_id=res.device_id, severity="warning", ts=now,
+                    )
+                    self._notify(
+                        "Dispositivo nuevo en la red",
+                        f"Se detecto un equipo nuevo: {label} ({d.ip} / {d.mac}).",
+                    )
                 summary["new"].append({"id": res.device_id, "mac": d.mac,
-                                       "ip": d.ip, "label": label})
-                self._notify(
-                    "Dispositivo nuevo en la red",
-                    f"Se detecto un equipo nuevo: {label} ({d.ip} / {d.mac}).",
-                )
+                                       "ip": d.ip, "label": label,
+                                       "random_mac": bool(d.is_random_mac)})
             else:
                 if d.mac not in self._online_macs:
                     self.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)

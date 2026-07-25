@@ -34,11 +34,11 @@ def _attachment(content: str, filename: str, media: str) -> Response:
 
 
 def _enriched_devices(request: Request) -> list[dict]:
-    from .devices import to_device_out
+    from .devices import PRESENCE_WINDOW_DAYS, to_device_out
     st = request.app.state
     profiles = st.profile_repo.map_all()
     metrics = st.metric_repo.latest_map()
-    events = st.event_repo.map_by_device()
+    events = st.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
     return [to_device_out(
         row, st.config.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
         events.get(int(row["id"]), []), st.config.scan_interval,
@@ -129,11 +129,15 @@ def get_notifications(request: Request):
 @router.put("/api/notifications")
 def set_notifications(body: NotifConfig, request: Request):
     settings = request.app.state.settings_repo
+    nm = request.app.state.notifier
     for key, value in body.model_dump(exclude_none=True).items():
+        # El token del bot y la contraseña SMTP se guardan cifrados en reposo.
+        if key in nm.SECRETS:
+            settings.set_secret(f"notif_{key}", str(value))
+            continue
         settings.set(f"notif_{key}", "true" if value is True else
                      ("false" if value is False else str(value)))
     audit("notifications_config_updated")
-    nm = request.app.state.notifier
     return {"enabled": nm.enabled, "config": nm.public_config()}
 
 

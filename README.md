@@ -43,7 +43,10 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   IP/MAC/nombre/fabricante/grupo, filtros y diseño **responsive** (funciona en el
   celular).
 - **Alertas** de dispositivo nuevo, y **API REST + WebSocket** documentada.
-- **Autenticación** del dashboard y sesiones firmadas.
+- **Autenticación** del dashboard con sesiones firmadas, freno contra fuerza bruta, revocación
+  de sesiones al cambiar la contraseña y alta del administrador **solo desde esta computadora**.
+- **Interfaz accesible** (WCAG 2.2 AA): tema claro/oscuro, estado indicado con forma y texto
+  además de color, foco visible, diálogos con foco atrapado y atajos de teclado.
 - **Bloqueo IPv4 real** inmediato, por grupo o por horario, con restauración al
   eliminar la regla o cerrar la aplicación.
 - **Notificaciones, Wake-on-LAN, test de velocidad y exportación** CSV/JSON.
@@ -169,12 +172,19 @@ Copia `config.example.ini` a `config.ini` y ajústalo. Las variables de entorno
 
 | Sección | Clave | Por defecto | Descripción |
 |---|---|---|---|
-| server | `host` | `127.0.0.1` | `0.0.0.0` para exponer en la LAN (sin auth hasta Fase 3). |
+| server | `host` | `127.0.0.1` | `0.0.0.0` para exponer en la LAN (mantén `auth_required=true`). |
 | server | `port` | `8080` | Puerto del dashboard/API. |
+| server | `auth_required` | `true` | Exige inicio de sesión para todo el panel y la API. |
 | scan | `interval` | `30` | Segundos entre escaneos automáticos. |
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
 | scan | `timeout` | `3.0` | Timeout del escaneo ARP por subred. |
 | scan | `auto_scan` | `true` | Escanear automáticamente al iniciar. |
+| scan | `retention_days` | `30` | Días de historial de eventos y alertas ya vistas. |
+| scan | `metrics_retention_days` | `7` | Días de mediciones de salud (crecen mucho más rápido). |
+| scan | `health_interval` | `60` | Segundos entre mediciones de latencia/pérdida. |
+
+Los valores no numéricos se rechazan con un mensaje claro al arrancar y los que quedan fuera de
+rango se acotan (por ejemplo, `interval` nunca baja de 5 s).
 
 ---
 
@@ -234,7 +244,10 @@ Administrador de Conexiones LAN/
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
 | GET | `/api/status` | ✅ capacidades, contadores, límites |
-| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo |
+| POST | `/api/auth/setup` | ✅ crea el administrador (**solo desde localhost**) |
+| POST | `/api/auth/login` / `logout` | ✅ con freno contra fuerza bruta (429 + `Retry-After`) |
+| POST | `/api/auth/password` | ✅ cambia la contraseña y revoca todas las sesiones |
+| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, con latido `ping`/`pong` |
 
 ---
 
@@ -245,6 +258,11 @@ Tablas principales: `devices`, `device_profiles`, `device_metrics`,
 modelo especificado, con extensiones documentadas en `devices`
 (`device_type` para el tipo inferido, `is_random_mac` para MAC aleatoria) e índices
 para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
+
+El esquema está **versionado** (`PRAGMA user_version`, actualmente 4) y se migra solo al
+iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
+Los secretos (token de Telegram, contraseña SMTP, clave de firma de sesiones) se guardan
+**cifrados en reposo** con la protección de datos de Windows (DPAPI).
 
 ---
 
@@ -284,7 +302,10 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 | "NO tiene privilegios de administrador" | Ejecuta `run_server.bat` con clic derecho → *Ejecutar como administrador*. |
 | El escaneo no encuentra nada | Confirma que estás conectado a la LAN correcta. El respaldo de vecinos de Windows cubre adaptadores Wi-Fi donde Npcap no recibe respuestas; un aislamiento de clientes aplicado por el router todavía puede limitar lo visible. |
 | No entro desde el celular | Usa `run_server_lan.bat` y abre el puerto 8080 en el Firewall (redes privadas). |
-| La gráfica de fabricantes no aparece | Es opcional y necesita Chart.js; `setup.bat` intenta descargarlo para uso offline, o se toma del CDN si hay internet. El resto del panel funciona igual. |
+| "La cuenta debe crearse desde la propia computadora" | Es intencional: sin cuenta creada, cualquiera en la red podría quedarse con el panel. Abre `http://localhost:8080/` en esta PC, crea el administrador y luego entra desde el resto de la red. |
+| "Demasiados intentos fallidos" | Protección contra fuerza bruta. Espera los segundos que indica el mensaje; un acierto reinicia el contador. |
+| Cambié la contraseña y se cerró la sesión en otros dispositivos | Es intencional: cambiarla revoca todas las sesiones abiertas. |
+| La gráfica de fabricantes no aparece | Chart.js va incluido en la aplicación (`dashboard/vendor/`), sin CDN ni internet. Si falta el archivo, el panel avisa y el resto funciona igual. |
 | `python` no se reconoce | Reinstala Python marcando *"Add Python to PATH"*, o usa el lanzador `py`. |
 
 Los registros quedan en `logs\app.log` (aplicación) y `logs\audit.log` (acciones

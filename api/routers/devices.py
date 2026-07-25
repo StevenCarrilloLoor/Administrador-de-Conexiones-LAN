@@ -15,6 +15,13 @@ router = APIRouter(prefix="/api/devices", tags=["devices"])
 _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
               "No se guardo ningun limite que la aplicacion no pueda cumplir.")
 
+# Ventana de historial que necesita la LISTA de dispositivos. Es mayor que los 7
+# dias del contador "conexiones (7 dias)" para que ese dato siga siendo exacto, y
+# el evento de arrastre que devuelve el repositorio conserva la hora real de
+# inicio de una sesion abierta hace mas tiempo. El detalle de un dispositivo sigue
+# leyendo su historial completo. [rendimiento]
+PRESENCE_WINDOW_DAYS = 8
+
 
 def usable_hostname(value: str | None) -> str | None:
     if not value:
@@ -109,7 +116,7 @@ def list_devices(request: Request):
     ttl = st.config.online_ttl
     profiles = st.profile_repo.map_all()
     metrics = st.metric_repo.latest_map()
-    events = st.event_repo.map_by_device()
+    events = st.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
     return [to_device_out(
                 r, ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
                 events.get(int(r["id"]), []), st.config.scan_interval,
@@ -131,7 +138,7 @@ def get_device(device_id: int, request: Request):
     )
     out = to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
-        st.metric_repo.latest_map().get(device_id), events,
+        st.metric_repo.latest_map(device_id).get(device_id), events,
         st.config.scan_interval, presence,
     )
     out["history"] = events[:200]
@@ -151,7 +158,7 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
           custom_name=body.custom_name, group=body.device_group)
     return to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
-        st.metric_repo.latest_map().get(device_id),
+        st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
     )
 
@@ -170,7 +177,8 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
     audit("device_watch", device_id=device_id, watched=body.watched)
     return to_device_out(
         st.device_repo.get(device_id), st.config.online_ttl,
-        st.profile_repo.get(device_id), st.metric_repo.latest_map().get(device_id),
+        st.profile_repo.get(device_id),
+        st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
     )
 

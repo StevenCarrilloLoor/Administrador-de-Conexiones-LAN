@@ -7,15 +7,45 @@ las entradas correctas al quitar una regla o cerrar la aplicacion.
 """
 from __future__ import annotations
 
+import atexit
 import ipaddress
 import logging
 import threading
+import weakref
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
 from .interfaces import ActiveSubnet, list_active_subnets
 
 log = logging.getLogger("lanmanager.arp_control")
+
+# Red de seguridad: si el proceso termina por cualquier via (cierre desde la
+# bandeja, Ctrl+C, cierre de la consola, error fatal), un dispositivo bloqueado
+# NO puede quedarse sin internet. Se restauran las entradas ARP de todas las
+# sesiones vivas antes de que el interprete destruya los hilos daemon.
+_LIVE_CONTROLLERS: "weakref.WeakSet[ArpCutController]" = weakref.WeakSet()
+
+
+def restore_all_sessions() -> int:
+    """Restaura los bloqueos ARP de todos los controladores vivos.
+
+    Devuelve cuantas sesiones se restauraron. Es idempotente (si no queda ninguna
+    activa no hace nada) y nunca lanza: se ejecuta en el peor momento posible, el
+    apagado del interprete, donde una excepcion dejaria la red a medio restaurar.
+    """
+    restored = 0
+    for controller in list(_LIVE_CONTROLLERS):
+        try:
+            restored += len(controller.stop_all())
+        except Exception:  # pragma: no cover - camino de apagado
+            try:
+                log.exception("Fallo la restauracion ARP durante el apagado")
+            except Exception:
+                pass
+    return restored
+
+
+atexit.register(restore_all_sessions)
 
 
 def normalize_mac(value: str | None) -> str | None:
@@ -130,6 +160,8 @@ class ArpCutController:
         self.restore_repetitions = max(1, int(restore_repetitions))
         self._sessions: dict[str, CutSession] = {}
         self._lock = threading.RLock()
+        # Alta en el registro global para la restauracion de emergencia al salir.
+        _LIVE_CONTROLLERS.add(self)
 
     def _context_for(self, target_ip: str) -> ActiveSubnet:
         try:

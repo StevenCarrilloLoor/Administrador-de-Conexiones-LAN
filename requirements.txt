@@ -10,9 +10,9 @@ scapy>=2.5,<3.0            # escaneo ARP (requiere Npcap en Windows)
 APScheduler>=3.10,<4.0     # escaneo periodico programado
 pydantic>=2.6,<3.0
 
-# --- Opcional Fase 1 (descubrimiento extendido por nmap) ---
-# Requiere el binario 'nmap' instalado en el sistema.
-python-nmap>=0.7.1
+# NOTA: 'python-nmap' se retiro. No se importaba en ninguna parte del codigo
+# (el descubrimiento usa scapy/ARP y la tabla de vecinos de Windows) y ademas
+# exigia tener el binario 'nmap' instalado, algo que la aplicacion nunca pidio.
 
 # --- Fase 3: seguridad y utilidades ---
 bcrypt>=4.1,<6.0        # hash de contraseñas del panel (probado con 4.x y 5.x)

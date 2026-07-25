@@ -24,7 +24,7 @@ SCHEMA_PATH = apppaths.resource_path("db", "schema.sql")
 # Versionado de esquema (M1). La version base (schema.sql) es la 1. Las futuras
 # migraciones incrementales van en MIGRATIONS: {version: "SQL"} y se aplican en orden
 # a las BD existentes. Se usa PRAGMA user_version para registrar el estado.
-BASE_SCHEMA_VERSION = 3
+BASE_SCHEMA_VERSION = 4
 MIGRATIONS: dict[int, str] = {
     # v2: marca de "vigilado" para alertar si un equipo importante se cae (Fase 3)
     2: "ALTER TABLE devices ADD COLUMN is_watched INTEGER NOT NULL DEFAULT 0;",
@@ -58,6 +58,17 @@ MIGRATIONS: dict[int, str] = {
         CREATE INDEX IF NOT EXISTS idx_router_traffic_time
             ON router_traffic_samples(timestamp DESC);
     """,
+    # v4: indices compuestos para las consultas que corren en CADA refresco del
+    # panel y para la purga por antiguedad. Sin ellos, el historial y las metricas
+    # se recorren enteros varias veces por minuto.
+    4: """
+        CREATE INDEX IF NOT EXISTS idx_events_device_time
+            ON connection_events(device_id, timestamp DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_metrics_time
+            ON device_metrics(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_alerts_ack_time
+            ON alerts(acknowledged, timestamp DESC);
+    """,
 }
 
 
@@ -70,13 +81,23 @@ class Database:
 
     def __init__(self, path: str | Path | None = None):
         self.path = str(path or default_db_path())
+        self._journal_ready = False
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.path, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        # PRAGMAs por conexion. `journal_mode` NO va aqui: es persistente en el
+        # archivo y reaplicarlo en cada operacion pide un bloqueo exclusivo breve
+        # que compite con el escaneo de fondo. Se fija una sola vez (ver _ensure_journal).
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
+        # Espera a que el escritor libere en vez de fallar con "database is locked".
+        conn.execute("PRAGMA busy_timeout = 5000")
+        # En WAL, NORMAL evita un fsync por commit sin arriesgar corrupcion: solo
+        # se pierde la ultima transaccion ante un corte electrico, no la base.
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA cache_size = -16000")   # ~16 MB de cache de paginas
+        conn.execute("PRAGMA temp_store = MEMORY")
         try:
             yield conn
             conn.commit()
@@ -86,6 +107,14 @@ class Database:
         finally:
             conn.close()
 
+    def _ensure_journal(self, conn: sqlite3.Connection) -> None:
+        if self._journal_ready:
+            return
+        conn.execute("PRAGMA journal_mode = WAL")
+        # Evita que el archivo -wal crezca sin techo tras una rafaga de escrituras.
+        conn.execute("PRAGMA journal_size_limit = 67108864")
+        self._journal_ready = True
+
     def init(self) -> None:
         """Inicializa/migra el esquema (idempotente y versionado). [M1]
 
@@ -94,6 +123,7 @@ class Database:
         schema.sql usa CREATE TABLE IF NOT EXISTS, asi que re-ejecutarlo es seguro.
         """
         with self.connect() as conn:
+            self._ensure_journal(conn)
             current = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if current == 0:
                 conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -110,5 +140,26 @@ class Database:
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
     def vacuum(self) -> None:
+        """Compacta la base. Bloquea el archivo completo: usar solo en la purga."""
         with self.connect() as conn:
             conn.execute("VACUUM")
+
+    def maybe_vacuum(self, min_free_pages: int = 512) -> bool:
+        """Compacta SOLO si hay suficiente espacio libre que recuperar.
+
+        `VACUUM` reescribe la base entera y toma un bloqueo exclusivo; ejecutarlo
+        tras cada purga penalizaba a la API sin ganancia cuando apenas se borraron
+        unas filas. Devuelve True si llego a compactar.
+        """
+        with self.connect() as conn:
+            free = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
+        if free < max(1, int(min_free_pages)):
+            return False
+        self.vacuum()
+        return True
+
+    def integrity_ok(self) -> bool:
+        """Comprobacion rapida de integridad (util tras un corte de energia)."""
+        with self.connect() as conn:
+            result = conn.execute("PRAGMA quick_check").fetchone()
+        return bool(result) and str(result[0]).lower() == "ok"

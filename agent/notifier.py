@@ -102,7 +102,12 @@ class NotificationManager:
     def __init__(self, settings):
         self.settings = settings
 
+    # Claves cuyo valor viaja cifrado en la base (ver db/secret_store.py).
+    SECRETS = ("telegram_token", "smtp_password")
+
     def _cfg(self, key: str, default: str = "") -> str:
+        if key in self.SECRETS:
+            return self.settings.get_secret(f"notif_{key}", default)
         return self.settings.get(f"notif_{key}", default)
 
     def backends(self) -> list[Notifier]:

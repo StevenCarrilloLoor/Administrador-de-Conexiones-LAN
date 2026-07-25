@@ -15,27 +15,45 @@ log = logging.getLogger("lanmanager.rules")
 
 
 def schedule_is_active(rule: dict, now: datetime) -> bool:
-    """Evalua una regla usando la hora local del equipo que ejecuta el agente."""
+    """Evalua una regla usando la hora local del equipo que ejecuta el agente.
+
+    Los horarios que cruzan la medianoche (p. ej. 22:00-07:00) se interpretan como
+    una sola franja que EMPIEZA el dia seleccionado. Por eso el tramo posterior a
+    medianoche se valida contra el dia ANTERIOR: "bloquear el sabado de 22:00 a
+    07:00" cubre la madrugada del domingo, que es lo que el usuario pidio, y no se
+    aplica en la madrugada del propio sabado. [horarios nocturnos]
+    """
     start = rule.get("schedule_start")
     end = rule.get("schedule_end")
     if not start or not end:
         return False
 
+    days: set[int] | None = None
     raw_days = rule.get("days_of_week")
     if raw_days:
         try:
             days = {int(value) for value in str(raw_days).split(",")}
         except (TypeError, ValueError):
             return False
-        if now.weekday() not in days:
+        if not days:
             return False
 
+    def day_selected(weekday: int) -> bool:
+        return days is None or weekday in days
+
+    today = now.weekday()
     current = now.strftime("%H:%M")
-    if start == end:
-        return True
-    if start < end:
-        return start <= current < end
-    return current >= start or current < end
+
+    if start == end:                     # franja de 24 h
+        return day_selected(today)
+    if start < end:                      # franja dentro del mismo dia
+        return day_selected(today) and start <= current < end
+    # Franja nocturna: antes de medianoche cuenta hoy; despues, el dia anterior.
+    if current >= start:
+        return day_selected(today)
+    if current < end:
+        return day_selected((today - 1) % 7)
+    return False
 
 
 class RuleEnforcer:
@@ -66,8 +84,11 @@ class RuleEnforcer:
     def _is_allowed(self) -> bool:
         return bool(self.control_allowed() if callable(self.control_allowed) else self.control_allowed)
 
-    def _desired(self, now: datetime) -> tuple[dict[int, list[int]], list[dict]]:
-        devices = self.devices.all()
+    def _desired(self, now: datetime,
+                 devices: list[dict] | None = None) -> tuple[dict[int, list[int]], list[dict]]:
+        # `devices` se recibe ya leido para no consultar dos veces la misma tabla
+        # en cada reconciliacion (corre cada 5 segundos).
+        devices = self.devices.all() if devices is None else devices
         by_group: dict[str, list[int]] = {}
         for device in devices:
             group = device.get("device_group")
@@ -108,8 +129,9 @@ class RuleEnforcer:
     def reconcile(self, now: datetime | None = None) -> dict:
         with self._lock:
             current_time = now or self.now_provider()
-            desired, pending = self._desired(current_time)
-            devices = {int(row["id"]): row for row in self.devices.all()}
+            filas = self.devices.all()
+            desired, pending = self._desired(current_time, filas)
+            devices = {int(row["id"]): row for row in filas}
 
             if not self._is_allowed():
                 restored = self.cutter.stop_all()
