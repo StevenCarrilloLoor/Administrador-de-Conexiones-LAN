@@ -746,11 +746,67 @@ const BULK_LABEL = {
   watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar",
 };
 
+/* Accion inversa de cada accion en lote. `null` = no se puede deshacer sola
+   (reagrupar necesita ademas el grupo anterior de CADA equipo, que se captura
+   antes de tocar nada). */
+const BULK_INVERSA = { block: "unblock", unblock: "block", watch: "unwatch", unwatch: "watch" };
+
+/* Una accion en lote puede tocar decenas de equipos de golpe. Si te equivocas de
+   selección, revertirlo a mano es tan costoso como el error: por eso se guarda
+   lo justo para deshacerlo con un clic durante unos segundos.
+   Solo se ofrece deshacer lo que DE VERDAD se aplico, nunca los que fallaron. */
+let deshacer = null;
+let deshacerTimer = null;
+
+function ofrecerDeshacer(descripcion, revertir) {
+  clearTimeout(deshacerTimer);
+  deshacer = revertir;
+  const barra = $("#undo-bar");
+  $("#undo-text").textContent = descripcion;
+  barra.hidden = false;
+  // 20 s: suficiente para reaccionar, corto para no dejar una accion fantasma
+  // colgando cuando el usuario ya siguió a otra cosa.
+  deshacerTimer = setTimeout(cerrarDeshacer, 20000);
+}
+
+function cerrarDeshacer() {
+  clearTimeout(deshacerTimer);
+  deshacer = null;
+  const barra = $("#undo-bar");
+  if (barra) barra.hidden = true;
+}
+
+async function ejecutarDeshacer() {
+  if (!deshacer) return;
+  const accion = deshacer;
+  cerrarDeshacer();
+  const btn = $("#undo-btn");
+  btn.disabled = true;
+  try {
+    await accion();
+    toast("Acción deshecha", "good");
+    await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+  } catch (e) {
+    toast("No se pudo deshacer: " + e.message, "bad");
+  } finally { btn.disabled = false; }
+}
+
 async function runBulk(action) {
   const ids = [...state.selection];
   if (!ids.length) return;
 
   let grupo;
+  // Grupo ANTERIOR de cada equipo, capturado antes de cambiar nada: sin esto,
+  // deshacer un reagrupado dejaría a todos en el mismo grupo previo, que es otro
+  // estado equivocado distinto del original.
+  const gruposPrevios = new Map(
+    ids.map((id) => [id, (state.devices.find((d) => d.id === id) || {}).device_group || ""]));
+  // Estado completo antes de tocar nada, para poder restaurarlo tal cual.
+  const estadoPrevio = new Map(ids.map((id) => {
+    const d = state.devices.find((x) => x.id === id) || {};
+    return [id, { is_watched: !!d.is_watched, is_blocked: !!d.is_blocked }];
+  }));
+
   if (action === "group") {
     grupo = prompt(`Nombre del grupo para ${ids.length} dispositivo(s) (vacío para quitarlo):`);
     if (grupo === null) return;
@@ -761,7 +817,9 @@ async function runBulk(action) {
       .map((id) => (state.devices.find((d) => d.id === id) || {}).display_name)
       .filter(Boolean).join(", ");
     const resto = ids.length > 5 ? ` y ${ids.length - 5} más` : "";
-    if (!confirm(`¿Bloquear el acceso a internet de ${ids.length} dispositivo(s)?\n\n${nombres}${resto}`)) return;
+    if (!confirm(`¿Bloquear el acceso a internet de ${ids.length} dispositivo(s)?
+
+${nombres}${resto}`)) return;
   }
 
   try {
@@ -776,6 +834,48 @@ async function runBulk(action) {
       const motivo = r.failed[0].reason;
       toast(`Motivo del primer fallo: ${motivo}`, "warn");
     }
+
+    const aplicados = r.succeeded || [];
+    // Solo se deshace lo que REALMENTE cambió. Un equipo que ya estaba vigilado
+    // antes del lote no debe quedar sin vigilar al deshacer: eso no es restaurar
+    // el estado anterior, es dejar un tercer estado distinto y equivocado.
+    const cambiaron = aplicados.filter((id) => {
+      const previo = estadoPrevio.get(id);
+      if (!previo) return false;
+      if (action === "watch") return previo.is_watched !== true;
+      if (action === "unwatch") return previo.is_watched === true;
+      if (action === "block") return previo.is_blocked !== true;
+      if (action === "unblock") return previo.is_blocked === true;
+      return true;
+    });
+
+    if (aplicados.length && action === "group") {
+      // Se revierte equipo por equipo a SU grupo anterior.
+      const porGrupo = new Map();
+      aplicados.forEach((id) => {
+        const previo = gruposPrevios.get(id) ?? "";
+        if (previo === (grupo || "")) return;   // ya estaba en ese grupo: nada que deshacer
+        if (!porGrupo.has(previo)) porGrupo.set(previo, []);
+        porGrupo.get(previo).push(id);
+      });
+      if (!porGrupo.size) { cerrarDeshacer(); }
+      const movidos = [...porGrupo.values()].reduce((n, l) => n + l.length, 0);
+      if (movidos) ofrecerDeshacer(
+        `${movidos} equipo(s) movidos a “${grupo || "sin grupo"}”`,
+        async () => {
+          for (const [previo, lista] of porGrupo) {
+            await api("/api/devices/bulk", { method: "POST", body: JSON.stringify(
+              { action: "group", device_ids: lista, device_group: previo }) });
+          }
+        });
+    } else if (cambiaron.length && BULK_INVERSA[action]) {
+      const inversa = BULK_INVERSA[action];
+      ofrecerDeshacer(
+        `${cambiaron.length} equipo(s): ${BULK_LABEL[action] || action}`,
+        () => api("/api/devices/bulk", { method: "POST", body: JSON.stringify(
+          { action: inversa, device_ids: cambiaron }) }));
+    }
+
     state.selection = new Set(r.failed.map((f) => f.device_id));
     await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
   } catch (e) {
@@ -2277,6 +2377,8 @@ function bindUI() {
   $("#density-btn").addEventListener("click", () =>
     setDensity(state.density === "compact" ? "comfortable" : "compact"));
   $("#bulk-clear").addEventListener("click", clearSelection);
+  $("#undo-btn").addEventListener("click", ejecutarDeshacer);
+  $("#undo-close").addEventListener("click", cerrarDeshacer);
   $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk)));
   $("#select-all").addEventListener("change", (ev) => {
     const shown = visibleDevices();

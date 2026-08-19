@@ -6,7 +6,7 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **298 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **319 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter y §6.quater
@@ -446,6 +446,30 @@ Se pasó el trabajo sin commitear por una revisión en cinco dimensiones. De los
 
 5. **Las rutas temporales podían sobrevivir al proceso** (descrito arriba, es el defecto de
    mayor gravedad de esta entrega).
+
+### Deshacer las acciones en lote
+
+Faltaba de la entrega anterior. Una acción en lote puede tocar decenas de equipos de golpe; si
+la selección estaba mal, revertirlo a mano cuesta tanto como el error. Ahora aparece una barra
+con **Deshacer** durante 20 segundos.
+
+**Deshacer restaura el estado previo de CADA equipo, no aplica la inversa a ciegas.** Es una
+distinción que parece un detalle y no lo es: se detectó probando la aplicación real. Al vigilar
+tres equipos de los que **uno ya estaba vigilado**, el "deshacer" ingenuo lo dejaba *sin*
+vigilar — no restauraba el estado anterior, creaba un tercer estado distinto y equivocado. Por
+eso se captura el estado de cada equipo antes de tocar nada y solo se revierte lo que de verdad
+cambió. Lo mismo con los grupos: cada equipo vuelve **al suyo**, no todos a uno común.
+
+Cubierto por 4 pruebas en `tests/test_acciones_lote.py`, incluida la regresión exacta.
+
+### Marca del fabricante: prefijos geográficos
+
+El registro IEEE antepone muy a menudo la ciudad de la sede a la razón social, y la marca corta
+se quedaba en el sitio en vez de en el fabricante. Medido sobre los 17 fabricantes reales de una
+red doméstica, **3 salían mal**: `Shenzhen Cudy` en vez de `Cudy`, `Shenzhen Ateko`,
+`Hui Zhou Gaoshengda`. Se añadió una lista de ciudades y regiones que se descartan **solo si van
+delante y queda algo detrás** (una empresa que se llame solo `Shenzhen` conserva su nombre).
+Resultado sobre esos mismos 17: **0 mal resueltos**.
 
 ### Documentación puesta al día
 - README §5.5 nueva: qué hace la función, cómo se configura y —con detalle— **qué no hace**.

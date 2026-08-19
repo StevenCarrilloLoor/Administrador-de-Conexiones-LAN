@@ -423,6 +423,15 @@ button.device-metric:hover{background:var(--hover)}
 .bulk-count{font-weight:600;color:var(--chip-info-fg)}
 .bulk-actions{display:flex;gap:8px;flex-wrap:wrap}
 
+/* Barra de deshacer: mismo peso visual que la de lote, tono neutro para no
+   competir con el aviso de exito que aparece a la vez. */
+.undo-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);
+  flex-wrap:wrap;margin-bottom:var(--s3);padding:var(--s2) var(--s3);
+  border-radius:var(--r-lg);background:var(--panel-2);border:1px solid var(--border);
+  font-size:var(--fs-sm)}
+.undo-bar[hidden]{display:none}
+.undo-actions{display:flex;gap:var(--s2)}
+
 /* ----------------------- linea de tiempo de presencia -------------------- */
 .timeline-head{display:flex;justify-content:space-between;align-items:baseline;
   gap:12px;flex-wrap:wrap;margin-bottom:var(--s2)}
