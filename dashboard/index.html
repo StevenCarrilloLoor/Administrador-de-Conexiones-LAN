@@ -137,6 +137,16 @@
           </div>
         </div>
 
+        <!-- Deshacer: aparece tras una acción en lote y caduca sola a los 20 s.
+             Revertir 20 equipos a mano cuesta tanto como el error que se cometió. -->
+        <div id="undo-bar" class="undo-bar" role="status" aria-live="polite" hidden>
+          <span id="undo-text"></span>
+          <div class="undo-actions">
+            <button type="button" id="undo-btn" class="btn btn-sm">↩ Deshacer</button>
+            <button type="button" id="undo-close" class="btn btn-sm" aria-label="Descartar">✕</button>
+          </div>
+        </div>
+
         <div id="device-list" class="device-list"><!-- tarjetas por JS --></div>
         <div id="device-table-wrap" class="table-wrap hidden">
           <table id="device-table" class="device-table">

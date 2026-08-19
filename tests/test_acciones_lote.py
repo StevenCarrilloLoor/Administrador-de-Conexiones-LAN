@@ -181,3 +181,106 @@ async def test_linea_de_tiempo_distingue_sin_datos_de_ausente(client, app, seed)
 
 async def test_linea_de_tiempo_de_dispositivo_inexistente(client):
     assert (await client.get("/api/devices/999999/timeline")).status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# Deshacer: la accion inversa debe dejar el estado EXACTAMENTE como estaba
+# --------------------------------------------------------------------------- #
+async def test_deshacer_vigilar_devuelve_el_estado_anterior(client, app, seed):
+    """El boton "Deshacer" del panel invoca la accion inversa sobre los mismos
+    ids. Aqui se comprueba en el backend que esa inversa es realmente exacta."""
+    ids = await _sembrar(client, app, seed, cuantos=3)
+
+    await client.post("/api/devices/bulk", json={"action": "watch", "device_ids": ids})
+    listado = (await client.get("/api/devices")).json()
+    assert all(d["is_watched"] for d in listado if d["id"] in ids)
+
+    # Deshacer = la inversa sobre los que SI se aplicaron.
+    r = await client.post("/api/devices/bulk", json={"action": "unwatch", "device_ids": ids})
+    assert r.status_code == 200
+
+    listado = (await client.get("/api/devices")).json()
+    assert not any(d["is_watched"] for d in listado if d["id"] in ids)
+
+
+async def test_deshacer_un_reagrupado_respeta_el_grupo_ANTERIOR_de_cada_equipo(
+        client, app, seed):
+    """Cada equipo vuelve al SUYO, no todos al mismo.
+
+    Si al deshacer se mandara a todos a un unico grupo previo, el resultado seria
+    otro estado equivocado, distinto del original pero igual de incorrecto.
+    """
+    ids = await _sembrar(client, app, seed, cuantos=3)
+    # Estado de partida heterogeneo: dos grupos distintos y uno sin grupo.
+    await client.post("/api/devices/bulk",
+                      json={"action": "group", "device_ids": [ids[0]], "device_group": "sala"})
+    await client.post("/api/devices/bulk",
+                      json={"action": "group", "device_ids": [ids[1]], "device_group": "oficina"})
+    previos = {d["id"]: d["device_group"]
+               for d in (await client.get("/api/devices")).json() if d["id"] in ids}
+    assert previos[ids[0]] == "sala" and previos[ids[1]] == "oficina" and previos[ids[2]] is None
+
+    # Se mueven todos a un grupo comun...
+    await client.post("/api/devices/bulk",
+                      json={"action": "group", "device_ids": ids, "device_group": "temporal"})
+    assert all(d["device_group"] == "temporal"
+               for d in (await client.get("/api/devices")).json() if d["id"] in ids)
+
+    # ...y deshacer los devuelve cada uno a lo suyo, agrupando por grupo previo.
+    por_grupo = {}
+    for device_id, grupo in previos.items():
+        por_grupo.setdefault(grupo or "", []).append(device_id)
+    for grupo, lista in por_grupo.items():
+        await client.post("/api/devices/bulk",
+                          json={"action": "group", "device_ids": lista, "device_group": grupo})
+
+    final = {d["id"]: d["device_group"]
+             for d in (await client.get("/api/devices")).json() if d["id"] in ids}
+    assert final == previos, "cada equipo debe volver a su grupo original"
+
+
+async def test_deshacer_solo_afecta_a_los_que_se_aplicaron(client, app, seed):
+    """Un lote con fallos no puede deshacer equipos que nunca se tocaron."""
+    ids = await _sembrar(client, app, seed, cuantos=2)
+    r = await client.post("/api/devices/bulk",
+                          json={"action": "watch", "device_ids": ids + [999999]})
+    aplicados = r.json()["succeeded"]
+    assert 999999 not in aplicados, "un id inexistente no puede contarse como aplicado"
+
+    inverso = await client.post("/api/devices/bulk",
+                                json={"action": "unwatch", "device_ids": aplicados})
+    assert inverso.status_code == 200
+    assert sorted(inverso.json()["succeeded"]) == sorted(aplicados)
+
+
+async def test_deshacer_no_toca_a_quien_ya_estaba_en_ese_estado(client, app, seed):
+    """Regresion encontrada probando la app real.
+
+    Se vigilaron 3 equipos, pero uno YA estaba vigilado de antes. Al deshacer con
+    la inversa a ciegas, ese equipo se quedaba SIN vigilar: no se restauraba el
+    estado anterior, se creaba un tercer estado distinto y equivocado. Deshacer
+    solo debe revertir a los que de verdad cambiaron.
+    """
+    ids = await _sembrar(client, app, seed, cuantos=3)
+    ya_vigilado = ids[2]
+    await client.post("/api/devices/bulk",
+                      json={"action": "watch", "device_ids": [ya_vigilado]})
+
+    previo = {d["id"]: d["is_watched"]
+              for d in (await client.get("/api/devices")).json() if d["id"] in ids}
+    assert previo[ya_vigilado] is True
+    assert previo[ids[0]] is False and previo[ids[1]] is False
+
+    r = await client.post("/api/devices/bulk", json={"action": "watch", "device_ids": ids})
+    aplicados = r.json()["succeeded"]
+    assert sorted(aplicados) == sorted(ids)
+
+    # Lo que hace la interfaz: revertir SOLO los que cambiaron de estado.
+    cambiaron = [i for i in aplicados if previo.get(i) is not True]
+    assert ya_vigilado not in cambiaron, "el que ya estaba vigilado no cambio"
+    await client.post("/api/devices/bulk",
+                      json={"action": "unwatch", "device_ids": cambiaron})
+
+    final = {d["id"]: d["is_watched"]
+             for d in (await client.get("/api/devices")).json() if d["id"] in ids}
+    assert final == previo, "deshacer debe dejar el estado EXACTAMENTE como estaba"

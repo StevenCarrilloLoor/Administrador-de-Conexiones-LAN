@@ -128,9 +128,25 @@ _MARCAS = (
     ("xerox", "Xerox"), ("ricoh", "Ricoh"), ("synology", "Synology"),
     ("qnap", "QNAP"), ("western digital", "Western Digital"), ("seagate", "Seagate"),
     ("icomm", "iComm"), ("vivo", "vivo"), ("oppo", "OPPO"), ("honor", "HONOR"),
+    ("cudy", "Cudy"), ("wavlink", "Wavlink"), ("totolink", "TOTOLINK"),
+    ("ruijie", "Ruijie"), ("h3c", "H3C"), ("gl.inet", "GL.iNet"),
+    ("reyee", "Reyee"), ("ezviz", "EZVIZ"), ("imou", "Imou"),
+    ("sur-gard", "Sur-Gard"),
     ("nokia", "Nokia"), ("ericsson", "Ericsson"), ("juniper", "Juniper"),
     ("vmware", "VMware"), ("virtualbox", "VirtualBox"), ("oracle", "Oracle"),
 )
+
+# Ciudades y regiones que encabezan muchas razones sociales del registro IEEE
+# ("Shenzhen Cudy Technology", "Hui Zhou Gaoshengda"). La ciudad de la sede no
+# identifica al fabricante: se descarta SOLO si va delante y queda algo detras.
+_LUGARES = {
+    "shenzhen", "shen", "zhen", "hangzhou", "hang", "zhou", "beijing", "shanghai",
+    "guangzhou", "guang", "dongguan", "dong", "guan", "ningbo", "chengdu",
+    "nanjing", "xiamen", "suzhou", "tianjin", "zhuhai", "fuzhou", "huizhou",
+    "hui", "qingdao", "wuhan", "chongqing", "foshan", "zhongshan", "quanzhou",
+    "zhejiang", "jiangsu", "guangdong", "fujian", "sichuan", "shandong", "anhui",
+    "hunan", "hubei", "henan", "hebei", "taipei", "taiwan", "china", "shenzhentr",
+}
 
 # Palabras que no distinguen a nadie: forma juridica y ruido corporativo.
 _RUIDO = {
@@ -170,6 +186,11 @@ def short_vendor(vendor: Optional[str], max_words: int = 2) -> Optional[str]:
     # Sin marca conocida: quitar el ruido corporativo y quedarse con lo distintivo.
     limpio = re.sub(r"[.,;]+", " ", texto)
     palabras = [p for p in limpio.split() if p.lower().strip(".,") not in _RUIDO]
+    # Quitar la ciudad/region de la sede cuando encabeza el nombre, siempre que
+    # quede algo detras: "Shenzhen Cudy" -> "Cudy", pero "Shenzhen" a secas se
+    # conserva, porque sin ella no quedaria nada que mostrar.
+    while len(palabras) > 1 and palabras[0].lower().strip(".,") in _LUGARES:
+        palabras = palabras[1:]
     if not palabras:
         palabras = limpio.split()[:1]
     elegidas = palabras[:max(1, max_words)]

@@ -3,6 +3,8 @@
 Contexto: una red real acumulo 131 alertas sin leer. Marcarlas de una en una
 suponia 131 peticiones HTTP y 131 transacciones, y el panel dejaba de servir.
 """
+import pytest
+
 from agent.oui import short_vendor
 from api.routers.devices import display_name
 
@@ -125,3 +127,51 @@ async def test_la_api_expone_la_marca_corta(client, app, seed):
     equipo = (await client.get("/api/devices")).json()[0]
     assert equipo["vendor_short"] == "Huawei"
     assert equipo["vendor"] == "HUAWEI TECHNOLOGIES CO.,LTD", "el original se conserva"
+
+
+# --------------------------------------------------------------------------- #
+# Marca corta: casos REALES tomados de una red domestica
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("razon_social,esperado", [
+    # El registro IEEE antepone muy a menudo la ciudad de la sede, que no
+    # identifica al fabricante y desplazaba a la marca fuera del titulo.
+    ("Shenzhen Cudy Technology Co., Ltd.", "Cudy"),
+    ("SHENZHEN ATEKO PHOTOELECTRICITY CO.,LTD", "Ateko Photoelectricity"),
+    ("Hui Zhou Gaoshengda Technology Co.,LTD", "Gaoshengda"),
+    ("Zhejiang Dahua Technology Co., Ltd.", "Dahua"),
+    ("Hangzhou Hikvision Digital Technology Co.,Ltd.", "Hikvision"),
+    ("Shenzhen iComm Semiconductor CO.,LTD", "iComm"),
+    # Y los que ya funcionaban, para que no se rompan.
+    ("HUAWEI TECHNOLOGIES CO.,LTD", "Huawei"),
+    ("TP-LINK TECHNOLOGIES CO.,LTD.", "TP-Link"),
+    ("TP-Link Corporation Limited", "TP-Link"),
+    ("ASUSTek COMPUTER INC.", "ASUS"),
+    ("Amazon Technologies Inc.", "Amazon"),
+    ("Sony Interactive Entertainment Inc.", "Sony"),
+    ("Lumi United Technology Co., Ltd", "Lumi (Aqara)"),
+    ("Tuya Smart Inc.", "Tuya"),
+    ("MAC aleatoria / localmente administrada", "MAC aleatoria"),
+])
+def test_marca_corta_sobre_fabricantes_reales(razon_social, esperado):
+    assert short_vendor(razon_social) == esperado
+
+
+def test_una_ciudad_sola_no_se_queda_en_nada():
+    """Si el nombre es solo la ciudad, quitarla dejaria la marca vacia."""
+    assert short_vendor("Shenzhen") == "Shenzhen"
+    assert short_vendor("Shenzhen Co., Ltd") == "Shenzhen"
+
+
+def test_la_marca_corta_nunca_empieza_por_una_ciudad_conocida():
+    ciudades = ("shenzhen", "hangzhou", "zhejiang", "hui zhou", "dongguan", "beijing")
+    muestras = [
+        "Shenzhen Cudy Technology Co., Ltd.",
+        "SHENZHEN ATEKO PHOTOELECTRICITY CO.,LTD",
+        "Hui Zhou Gaoshengda Technology Co.,LTD",
+        "Zhejiang Dahua Technology Co., Ltd.",
+        "Dongguan Wilder Technology Co., Ltd",
+        "Beijing Xiaomi Mobile Software Co., Ltd",
+    ]
+    for razon in muestras:
+        corto = short_vendor(razon) or ""
+        assert not corto.lower().startswith(ciudades), f"{razon} -> {corto}"

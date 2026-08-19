@@ -44,7 +44,8 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   celular).
 - **Dos formas de ver el inventario**: tarjetas o **tabla densa** con columnas ordenables,
   cabecera fija, densidad configurable, **selección múltiple** (Mayús+clic para rangos) y
-  **acciones en lote** (bloquear, desbloquear, vigilar, agrupar).
+  **acciones en lote** (bloquear, desbloquear, vigilar, agrupar) con **deshacer** durante
+  20 segundos que restaura el estado previo de cada equipo.
 - **Gráfica de latencia y barra de presencia de 24 h** por dispositivo, con los tramos sin
   datos marcados como tales (nunca rellenos con ceros) y percentiles p50/p95.
 - **Paleta de comandos** (`Ctrl`+`K`) para saltar a un equipo o lanzar cualquier acción, y
