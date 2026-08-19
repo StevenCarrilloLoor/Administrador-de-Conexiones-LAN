@@ -23,6 +23,7 @@ const state = {
   sortDir: "asc",
   detailChart: null,        // grafica de latencia del detalle
   shortcutsEnabled: true,   // atajos de una tecla (desactivables: WCAG 2.1.4)
+  networkFromUrl: null,
 };
 
 /* ------------------------------- utilidades ------------------------------ */
@@ -277,6 +278,7 @@ const UMBRAL_TABLA = 25;   // a partir de aquí, la tabla rinde más que las tar
 async function loadDevices() {
   try {
     state.devices = await api("/api/devices");
+    populateNetworks();
     if (state.autoLayoutPendiente) {
       state.autoLayoutPendiente = false;
       if (state.devices.length >= UMBRAL_TABLA) { setLayout("table"); return; }
@@ -374,14 +376,69 @@ function renderStats() {
 
 function effectiveType(d) { return d.detected_type || d.device_type || ""; }
 
-function typeBucket(d) {
-  const value = `${effectiveType(d)} ${d.vendor || ""} ${d.detected_manufacturer || ""}`.toLowerCase();
-  if (/c[aá]mara|hikvision|dahua|timbre/.test(value)) return "camera";
-  if (/pc|comput|windows|laptop|desktop|servidor|nas|raspberry|mac\b/.test(value)) return "computer";
-  if (/m[oó]vil|iphone|ipad|android|apple/.test(value)) return "mobile";
-  if (/iot|tv|stream|echo|fire|cast|impresora|audio|consola|hogar/.test(value)) return "iot";
-  if (/router|gateway|red \(|access point|tp-link|huawei \(m[oó]vil\/red/.test(value)) return "network";
-  return "unknown";
+/* Iconografía semántica calculada con toda la evidencia disponible. Así una
+   cámara Dahua no termina como "equipo de red" y consola, TV, impresora o NAS
+   no se pierden dentro de un IoT genérico. */
+function deviceVisual(d) {
+  const services = (d.services || []).map((item) =>
+    `${item.name || ""} ${item.instance || ""}`).join(" ");
+  const identity = [
+    effectiveType(d), d.detected_model, d.display_name, d.detected_name,
+    d.hostname, d.vendor, d.detected_manufacturer,
+  ].filter(Boolean).join(" ").toLowerCase();
+  const value = `${identity} ${services.toLowerCase()}`;
+
+  if (/c[aá]mara|camera|hikvision|dahua|rtsp|onvif|nvr|dvr|timbre|doorbell/.test(value)) {
+    return { key: "camera", bucket: "camera", icon: "📷", label: "Cámara" };
+  }
+  if (/playstation|\bps[345]\b|xbox|nintendo|switch|steam deck|consola|game console/.test(value)) {
+    return { key: "console", bucket: "console", icon: "🎮", label: "Consola" };
+  }
+  if (/impresora|printer|laserjet|deskjet|officejet|epson|brother/.test(value)) {
+    return { key: "printer", bucket: "printer", icon: "🖨️", label: "Impresora" };
+  }
+  // La identidad declarada pesa más que un puerto aislado. Muchos routers
+  // exponen el 5000 y antes acababan etiquetados erróneamente como NAS.
+  if (/router|gateway|access point|\bap\b|switch|mesh|repetidor|extender|red \(|tp-link|cudy/.test(identity)) {
+    return { key: "network", bucket: "network", icon: "📡", label: "Router / red" };
+  }
+  if (/smart tv|\btv\b|televisor|roku|chromecast|fire ?tv|apple ?tv|streaming|airplay|airtunes/.test(value)) {
+    return { key: "tv", bucket: "tv", icon: "📺", label: "TV / multimedia" };
+  }
+  if (/altavoz|speaker|homepod|echo|audio|sonos/.test(value)) {
+    return { key: "speaker", bucket: "iot", icon: "🔊", label: "Audio inteligente" };
+  }
+  if (/iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet/.test(value)) {
+    return { key: "mobile", bucket: "mobile", icon: "📱", label: "Teléfono / tablet" };
+  }
+  if (/laptop|notebook|desktop|comput|windows|\bpc\b|macbook|imac|servidor|raspberry/.test(value)) {
+    return { key: "computer", bucket: "computer", icon: "💻", label: "Computadora" };
+  }
+  if (/\bnas\b|synology|qnap|storage|almacenamiento|servidor de archivos/.test(identity) ||
+      /\bsmb\b|\bnfs\b|synology|qnap/.test(services.toLowerCase())) {
+    return { key: "storage", bucket: "storage", icon: "🗄️", label: "NAS / almacenamiento" };
+  }
+  if (/router|gateway|access point|\bap\b|switch|mesh|repetidor|extender|red \(|tp-link|cudy/.test(value)) {
+    return { key: "network", bucket: "network", icon: "📡", label: "Router / red" };
+  }
+  if (/iot|smart home|tuya|enchufe|sensor|bombilla|termostato|hogar/.test(value)) {
+    return { key: "iot", bucket: "iot", icon: "💡", label: "IoT / hogar" };
+  }
+  return { key: "unknown", bucket: "unknown", icon: "❔", label: "Sin identificar" };
+}
+
+function typeBucket(d) { return deviceVisual(d).bucket; }
+
+function deviceManufacturer(d) {
+  return d.vendor_short || d.detected_manufacturer || d.vendor || "";
+}
+
+function networkIcon(d) {
+  if (d.network_kind === "wifi") return "📶";
+  if (d.network_kind === "ethernet") return "🔌";
+  if (d.network_kind === "routed") return "🛣️";
+  if (d.network_kind === "lan") return "↔";
+  return "◷";
 }
 
 function confidenceLabel(value) {
@@ -407,6 +464,8 @@ function deviceMatchesFilters(d) {
   if ($("#filter-watched").checked && !d.is_watched) return false;
   const tf = $("#type-filter").value;
   if (tf && typeBucket(d) !== tf) return false;
+  const nf = $("#network-filter").value;
+  if (nf && d.network_key !== nf) return false;
   const pf = $("#presence-filter").value;
   if (pf === "recent" && !(d.online && d.recently_connected)) return false;
   if (pf === "new" && !d.is_new_device) return false;
@@ -421,6 +480,7 @@ function deviceMatchesFilters(d) {
   if (gf && (d.device_group || "") !== gf) return false;
   if (!q) return true;
   return [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.device_group,
+    d.network_label, d.network_cidr,
     d.device_type, d.display_name, d.detected_name, d.detected_model, d.detected_type,
     ...(d.services || []).map((item) => item.name)]
     .filter(Boolean).some((v) => String(v).toLowerCase().includes(q));
@@ -441,6 +501,7 @@ const SORTERS = {
     .localeCompare(String(b.detected_manufacturer || b.vendor || ""), "es"),
   type: (a, b) => String(effectiveType(a)).localeCompare(String(effectiveType(b)), "es"),
   group: (a, b) => String(a.device_group || "").localeCompare(String(b.device_group || ""), "es"),
+  network: (a, b) => String(a.network_label || "").localeCompare(String(b.network_label || ""), "es"),
   estado: (a, b) => (a.online === b.online ? 0 : a.online ? -1 : 1),
   recent: (a, b) => Number(new Date(b.connected_since || 0)) - Number(new Date(a.connected_since || 0)),
   duration: (a, b) => Number(b.current_session_seconds || 0) - Number(a.current_session_seconds || 0),
@@ -482,11 +543,14 @@ function renderDevices() {
 
   // Contador anunciado: quien usa lector de pantalla no ve cuántas filas quedaron.
   const total = state.devices.length;
-  $("#result-count").textContent = total
-    ? (shown.length === total
-        ? `${total} dispositivo${total === 1 ? "" : "s"}`
-        : `${shown.length} de ${total} dispositivos`)
-    : "";
+  const shownOnline = shown.filter((d) => d.online).length;
+  const shownOffline = shown.length - shownOnline;
+  $("#result-count").innerHTML = total ? `
+    <span><strong>${shown.length}</strong>${shown.length === total ? "" : ` de ${total}`}
+      dispositivo${shown.length === 1 ? "" : "s"}</span>
+    <span class="result-online"><i></i>${shownOnline} en línea</span>
+    ${shownOffline ? `<span class="result-offline">${shownOffline} fuera de línea</span>` : ""}
+  ` : "";
 
   const esTabla = state.layout === "table";
   $("#device-list").classList.toggle("hidden", esTabla);
@@ -515,19 +579,26 @@ function renderTable(shown) {
   tbody.innerHTML = shown.map((d) => {
     const nombre = esc(d.display_name);
     const marcado = state.selection.has(d.id);
+    const visual = deviceVisual(d);
+    const manufacturer = deviceManufacturer(d);
     return `<tr class="${d.is_blocked ? "row-blocked" : ""}${marcado ? " row-selected" : ""}" data-id="${d.id}">
       <td class="col-sel"><input type="checkbox" class="row-sel" data-id="${d.id}"
         ${marcado ? "checked" : ""} aria-label="Seleccionar ${nombre}" /></td>
       <td><span class="badge ${d.online ? "state-on" : "state-off"}">${d.online ? "● En línea" : "○ Fuera"}</span>
         ${d.is_blocked ? '<span class="badge blocked" title="Internet bloqueado">⛔</span>' : ""}
         ${d.is_watched ? '<span class="badge watched" title="Vigilado">👁️</span>' : ""}</td>
-      <td class="cell-name" title="${nombre}">${nombre}</td>
+      <td class="cell-name" title="${nombre}">
+        <span class="table-device-icon type-${visual.key}" aria-hidden="true">${visual.icon}</span>
+        <span class="table-device-identity"><strong>${nombre}</strong>
+          <small>${esc(manufacturer || visual.label)}</small></span></td>
       <td class="mono"><button class="copy-btn" data-copy="${esc(d.ip || "")}"
         title="Copiar IP">${esc(d.ip || "—")}</button></td>
+      <td><span class="badge network ${esc(d.network_kind || "historical")}"
+        title="${esc(d.network_cidr || "")}">${networkIcon(d)} ${esc(d.network_label || "Red anterior")}</span></td>
       <td class="mono"><button class="copy-btn" data-copy="${esc(d.mac)}"
         title="Copiar MAC">${esc(d.mac)}</button></td>
       <td title="${esc(d.detected_manufacturer || d.vendor || "")}">${esc(d.detected_manufacturer || d.vendor || "—")}</td>
-      <td>${esc(effectiveType(d) || "—")}</td>
+      <td><span class="table-type">${visual.icon} ${esc(visual.label)}</span></td>
       <td>${d.device_group ? `<span class="badge group">${esc(d.device_group)}</span>` : "—"}</td>
       <td class="num">${d.latency_ms != null ? esc(d.latency_ms) + " ms"
         : (d.reachable === false ? '<span class="muted" title="Puede tener ICMP desactivado">sin ping</span>' : "—")}</td>
@@ -578,6 +649,8 @@ const FILTROS = [
     limpiar: (el) => { el.checked = false; } },
   { id: "filter-watched", etiqueta: () => "Solo vigilados", activo: (el) => el.checked,
     limpiar: (el) => { el.checked = false; } },
+  { id: "network-filter", etiqueta: (el) => `Red: ${el.options[el.selectedIndex].text}`,
+    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
   { id: "type-filter", etiqueta: (el) => `Tipo: ${el.options[el.selectedIndex].text}`,
     activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
   { id: "presence-filter", etiqueta: (el) => `Conexión: ${el.options[el.selectedIndex].text}`,
@@ -750,6 +823,7 @@ function syncUrl() {
   if (q) p.set("q", q);
   if (state.layout === "table") p.set("vista", "tabla");
   if ($("#group-filter").value) p.set("grupo", $("#group-filter").value);
+  if ($("#network-filter").value) p.set("red", $("#network-filter").value);
   if ($("#type-filter").value) p.set("tipo", $("#type-filter").value);
   if ($("#presence-filter").value) p.set("presencia", $("#presence-filter").value);
   if ($("#filter-online").checked) p.set("online", "1");
@@ -763,6 +837,7 @@ function restoreFromUrl() {
   const p = new URLSearchParams(location.search);
   if (p.get("q")) $("#search").value = p.get("q");
   if (p.get("grupo")) $("#group-filter").value = p.get("grupo");
+  state.networkFromUrl = p.get("red");
   if (p.get("tipo")) $("#type-filter").value = p.get("tipo");
   if (p.get("presencia")) $("#presence-filter").value = p.get("presencia");
   $("#filter-online").checked = p.get("online") === "1";
@@ -786,16 +861,11 @@ function restoreFromUrl() {
   try { setDensity(localStorage.getItem("acl-density") || "comfortable"); } catch (_) { setDensity("comfortable"); }
 }
 
-/* Distintivos: SOLO lo excepcional.
-   Antes se pintaba uno por cada atributo, incluidos los que valen igual en todas
-   las tarjetas ("En línea" cuando el punto de estado ya lo dice, "Identidad
-   alta · 92%" en casi todas). Un dato que se repite idéntico en las 44 fichas no
-   distingue nada: solo empuja hacia abajo lo que sí importa. Aquí se conserva
-   únicamente lo que separa a ESTE equipo del resto. */
-const MAX_BADGES = 3;
+/* La red se muestra en un lugar fijo. Estos distintivos quedan únicamente para
+   estados excepcionales que requieren atención o una decisión. */
+const MAX_BADGES = 4;
 
 function deviceBadges(d) {
-  // Orden de prioridad: primero lo que exige una decisión del usuario.
   const badges = [];
   if (d.is_blocked) badges.push(`<span class="badge blocked" title="Bloqueo IPv4 activo">⛔ Bloqueado</span>`);
   if (d.is_new_device) badges.push(`<button class="badge presence-new presence-badge" data-id="${d.id}" title="Primera detección en las últimas 24 h">Nuevo</button>`);
@@ -818,21 +888,20 @@ function deviceBadges(d) {
   return badges;
 }
 
-/* Segunda línea: solo lo que VARÍA entre un equipo y otro.
-   Se elimina la línea "Registro: primera vez hace 2 d · visto hace 21s", que era
-   idéntica en las 44 tarjetas porque todas se ven en el mismo escaneo. */
-function deviceContext(d) {
-  const bits = [];
-  if (d.online) {
-    bits.push(`En línea <strong>${esc(elapsedFrom(d.connected_since))}</strong>`);
-  } else {
-    bits.push(`Visto ${esc(relTime(d.last_disconnected || d.last_seen))}`);
+function deviceDetails(d) {
+  const details = [];
+  if (d.detected_model) {
+    details.push(`<span><small>Modelo</small><strong title="${esc(d.detected_model)}">${esc(d.detected_model)}</strong></span>`);
   }
-  if (d.latency_ms != null) bits.push(`${esc(d.latency_ms)} ms`);
-  else if (d.reachable === false) bits.push(`<span title="Responde en la red pero tiene el ping bloqueado">sin ping</span>`);
-  if (d.detected_model) bits.push(esc(d.detected_model));
-  else if (d.hostname && d.hostname !== d.display_name) bits.push(esc(d.hostname));
-  return bits.join(" · ");
+  if (d.hostname && d.hostname !== d.display_name && d.hostname !== d.detected_name) {
+    details.push(`<span><small>Hostname</small><strong title="${esc(d.hostname)}">${esc(d.hostname)}</strong></span>`);
+  }
+  if (!details.length && d.detected_name && d.detected_name !== d.display_name) {
+    details.push(`<span><small>Nombre anunciado</small><strong title="${esc(d.detected_name)}">${esc(d.detected_name)}</strong></span>`);
+  }
+  return details.length
+    ? details.join("")
+    : '<span class="device-no-detail">No publicó modelo ni hostname</span>';
 }
 
 function renderDeviceCard(d) {
@@ -840,15 +909,65 @@ function renderDeviceCard(d) {
   const who = esc(d.display_name);
   const watchLabel = d.is_watched ? "Dejar de vigilar" : "Vigilar (avisar si se cae)";
   const badges = deviceBadges(d);
-  const marca = d.vendor_short || d.detected_manufacturer || d.vendor;
+  const visual = deviceVisual(d);
+  const marca = deviceManufacturer(d);
+  const connectionValue = d.online
+    ? elapsedFrom(d.connected_since)
+    : relTime(d.last_disconnected || d.last_seen);
+  const latencyValue = d.latency_ms != null
+    ? `${d.latency_ms} ms`
+    : (d.reachable === false ? "Sin ping" : "Sin muestra");
+  const identityValue = d.identity_confidence
+    ? `${d.identity_confidence}%`
+    : "Pendiente";
   return `
   <div class="${cls.join(" ")}">
-    <div class="device-head">
-      <div class="device-name">
-        <span class="status-dot ${d.online ? "online" : ""}" aria-hidden="true"></span>
-        <span class="txt" title="${who}${marca ? " — " + esc(marca) : ""}">${who}</span>
+    <div class="device-primary">
+      <button class="device-type-icon type-${visual.key} identity-btn" data-id="${d.id}"
+        title="Ver identidad de ${who}" aria-label="${visual.label}: ${who}">${visual.icon}</button>
+      <div class="device-title-block">
+        <button class="device-name-full identity-btn" data-id="${d.id}"
+          title="Ver identidad y evidencias de ${who}">${who}</button>
+        <div class="device-kind-line">
+          <span>${esc(visual.label)}</span>
+          ${marca ? `<span class="device-maker" title="${esc(d.detected_manufacturer || d.vendor || marca)}">${esc(marca)}</span>` : ""}
+        </div>
       </div>
-      <div class="device-actions">
+      <span class="device-state ${d.online ? "is-online" : "is-offline"}">
+        <i aria-hidden="true"></i>${d.online ? "En línea" : "Fuera"}
+      </span>
+    </div>
+
+    <div class="device-facts">
+      <button class="device-fact copyable" data-copy="${esc(d.ip || "")}" title="Copiar IP">
+        <span>Dirección IP</span><strong>${esc(d.ip || "Sin IP")}</strong>
+      </button>
+      <button class="device-fact copyable" data-copy="${esc(d.mac)}" title="Copiar MAC">
+        <span>Dirección MAC</span><strong>${esc(d.mac)}</strong>
+      </button>
+    </div>
+
+    <div class="device-details">${deviceDetails(d)}</div>
+
+    <div class="device-metrics">
+      <button class="device-metric presence-btn" data-id="${d.id}" title="Abrir historial de conexión">
+        <span>${d.online ? "Conectado" : "Última vez"}</span><strong>${esc(connectionValue)}</strong>
+      </button>
+      <div class="device-metric">
+        <span>Latencia</span><strong>${esc(latencyValue)}</strong>
+      </div>
+      <button class="device-metric identity-btn" data-id="${d.id}" title="Ver confianza y evidencias">
+        <span>Identidad</span><strong>${esc(identityValue)}</strong>
+      </button>
+    </div>
+
+    <div class="device-card-footer">
+      <div class="device-tags">
+        <span class="badge network ${esc(d.network_kind || "historical")}"
+          title="${esc(d.network_cidr || "")}">${networkIcon(d)} ${esc(d.network_label || "Red anterior")}</span>
+        ${badges.join("")}
+      </div>
+      <div class="device-actions" aria-label="Acciones de ${who}">
         <button class="icon-btn watch-btn ${d.is_watched ? "on" : ""}" data-id="${d.id}"
           aria-pressed="${d.is_watched ? "true" : "false"}"
           title="${watchLabel}" aria-label="${watchLabel}: ${who}">👁</button>
@@ -862,13 +981,6 @@ function renderDeviceCard(d) {
           title="Editar nombre y grupo" aria-label="Editar ${who}">✎</button>
       </div>
     </div>
-    <div class="device-ids">
-      <button class="copyable" data-copy="${esc(d.ip || "")}" title="Copiar IP">${esc(d.ip || "sin IP")}</button>
-      <span class="sep" aria-hidden="true">·</span>
-      <button class="copyable" data-copy="${esc(d.mac)}" title="Copiar MAC">${esc(d.mac)}</button>
-    </div>
-    <div class="device-line">${deviceContext(d)}</div>
-    ${badges.length ? `<div class="badges">${badges.join("")}</div>` : ""}
   </div>`;
 }
 
@@ -880,6 +992,30 @@ function populateGroups() {
     groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
   if (groups.includes(cur)) sel.value = cur;
   $("#group-suggestions").innerHTML = groups.map((g) => `<option value="${esc(g)}">`).join("");
+}
+
+function populateNetworks() {
+  const networks = new Map();
+  state.devices.forEach((d) => {
+    if (!d.network_key) return;
+    const current = networks.get(d.network_key) || {
+      label: d.network_label || d.network_key, online: 0, total: 0,
+    };
+    current.total += 1;
+    if (d.online) current.online += 1;
+    networks.set(d.network_key, current);
+  });
+  const sel = $("#network-filter");
+  const cur = state.networkFromUrl || sel.value;
+  const sorted = [...networks.entries()].sort((a, b) => {
+    const ah = a[0].startsWith("historical:");
+    const bh = b[0].startsWith("historical:");
+    return Number(ah) - Number(bh) || a[1].label.localeCompare(b[1].label, "es");
+  });
+  sel.innerHTML = '<option value="">Todas las redes</option>' +
+    sorted.map(([key, item]) => `<option value="${esc(key)}">${esc(item.label)} · ${item.online} en línea / ${item.total}</option>`).join("");
+  if (networks.has(cur)) sel.value = cur;
+  state.networkFromUrl = null;
 }
 
 /* Las alertas llegaban como una lista plana de eventos sueltos. Con un móvil que
@@ -973,19 +1109,43 @@ async function ackAllAlerts() {
 
 const CHART_COLORS = ["#3d8bff","#37d67a","#ffb020","#ff5964","#a07aff","#22c3d6","#f078c8","#8bd450","#ff8a5b","#6f7f99"];
 
+function vendorChartLabel(value) {
+  const raw = String(value || "Desconocido");
+  const known = [
+    [/mac aleatoria|localmente administrada/i, "MAC privada / aleatoria"],
+    [/dahua/i, "Dahua"],
+    [/hikvision/i, "Hikvision"],
+    [/huawei/i, "Huawei"],
+    [/shenzhen cudy/i, "Cudy"],
+    [/tuya/i, "Tuya"],
+    [/tp-?link/i, "TP-Link"],
+    [/apple/i, "Apple"],
+  ];
+  const matched = known.find(([pattern]) => pattern.test(raw));
+  if (matched) return matched[1];
+  const clean = raw
+    .replace(/technolog(?:y|ies)/ig, "")
+    .replace(/\b(co\.?|company|inc\.?|ltd\.?|limited|corp\.?|corporation)\b/ig, "")
+    .replace(/[,\s]+$/g, "").replace(/\s{2,}/g, " ").trim();
+  const label = clean || raw;
+  return label.length > 24 ? label.slice(0, 23) + "…" : label;
+}
+
 function renderVendorChart(data) {
   const canvas = $("#vendor-chart");
   if (!state.chartReady || !window.Chart) { $("#chart-fallback").classList.remove("hidden"); return; }
   if (!data || !data.length) { return; }
   const top = data.slice(0, 8);
   const rest = data.slice(8).reduce((s, x) => s + x.n, 0);
-  const labels = top.map((x) => x.vendor.length > 22 ? x.vendor.slice(0, 21) + "…" : x.vendor);
+  const fullLabels = top.map((x) => x.vendor);
+  const labels = fullLabels.map(vendorChartLabel);
   const values = top.map((x) => x.n);
-  if (rest) { labels.push("Otros"); values.push(rest); }
+  if (rest) { labels.push("Otros"); fullLabels.push("Otros fabricantes"); values.push(rest); }
 
   if (state.vendorChart) {
     state.vendorChart.data.labels = labels;
     state.vendorChart.data.datasets[0].data = values;
+    state.vendorChart.$fullVendorLabels = fullLabels;
     state.vendorChart.update();
     return;
   }
@@ -999,9 +1159,15 @@ function renderVendorChart(data) {
     data: { labels, datasets: [{ data: values, backgroundColor: CHART_COLORS, borderColor, borderWidth: 2 }] },
     options: {
       responsive: true, maintainAspectRatio: false, cutout: "58%",
-      plugins: { legend: { position: "bottom", labels: { color: legendColor, boxWidth: 12, font: { size: 11 } } } },
+      plugins: {
+        legend: { position: "bottom", labels: { color: legendColor, boxWidth: 12, font: { size: 11 } } },
+        tooltip: { callbacks: {
+          label: (context) => `${(state.vendorChart && state.vendorChart.$fullVendorLabels || fullLabels)[context.dataIndex]}: ${context.formattedValue}`,
+        } },
+      },
     },
   });
+  state.vendorChart.$fullVendorLabels = fullLabels;
 }
 
 /* ----------------------- identidad y análisis ---------------------------- */
@@ -1110,8 +1276,16 @@ function renderInsights() {
   $("#health-ranking").innerHTML = html ||
     '<p class="muted small">Pulsa “Medir salud ahora” para crear la primera muestra.</p>';
 
-  const labels = { camera: "Cámaras", computer: "Computadoras/servidores", mobile: "Móviles/Apple", iot: "IoT/multimedia", network: "Infraestructura de red", unknown: "Sin identificar" };
-  const icons = { camera: "📷", computer: "💻", mobile: "📱", iot: "💡", network: "🌐", unknown: "❓" };
+  const labels = {
+    camera: "Cámaras", computer: "Computadoras", mobile: "Teléfonos/tablets",
+    console: "Consolas", tv: "TV/multimedia", printer: "Impresoras",
+    storage: "NAS/almacenamiento", iot: "IoT/hogar",
+    network: "Infraestructura de red", unknown: "Sin identificar",
+  };
+  const icons = {
+    camera: "📷", computer: "💻", mobile: "📱", console: "🎮", tv: "📺",
+    printer: "🖨️", storage: "🗄️", iot: "💡", network: "📡", unknown: "❔",
+  };
   const counts = Object.fromEntries(Object.keys(labels).map((key) => [key, 0]));
   state.devices.forEach((d) => { counts[typeBucket(d)] += 1; });
   $("#type-breakdown").innerHTML = Object.entries(labels).map(([key, label]) =>
@@ -1190,8 +1364,9 @@ function openIdentity(id) {
   const d = state.devices.find((item) => item.id === id);
   if (!d) return;
   state.identityId = id;
-  $("#identity-title").textContent = d.display_name;
-  $("#identity-meta").textContent = `${d.ip || "sin IP"} · ${d.mac}`;
+  const visual = deviceVisual(d);
+  $("#identity-title").textContent = `${visual.icon} ${d.display_name}`;
+  $("#identity-meta").textContent = `${visual.label} · ${d.network_label || "Red anterior"}`;
   const evidence = d.identity_evidence || [];
   const services = d.services || [];
   const serviceDetail = (item) => {
@@ -1205,6 +1380,10 @@ function openIdentity(id) {
   };
   $("#identity-content").innerHTML = `
     <div class="detail-grid">
+      <span class="k">Dirección IP</span><span class="v mono">${esc(d.ip || "Sin IP")}</span>
+      <span class="k">Dirección MAC</span><span class="v mono">${esc(d.mac)}</span>
+      <span class="k">Red</span><span class="v">${networkIcon(d)} ${esc(d.network_label || "Red anterior")}</span>
+      <span class="k">Hostname</span><span class="v">${esc(d.hostname || "No anunciado")}</span>
       <span class="k">Nombre anunciado</span><span class="v">${esc(d.detected_name || "No anunciado")}${confidenceHint(d, "name")}</span>
       <span class="k">Tipo más probable</span><span class="v">${esc(effectiveType(d) || "Sin identificar")}${confidenceHint(d, "type")}</span>
       <span class="k">Fabricante</span><span class="v">${esc(d.detected_manufacturer || d.vendor || "Desconocido")}${confidenceHint(d, "manufacturer")}</span>
@@ -1255,8 +1434,9 @@ function renderPresenceDetail(d) {
   const sourceNote = d.session_source && d.session_source.startsWith("estimated")
     ? "El inicio de la sesión actual fue estimado porque el historial anterior estaba incompleto."
     : "El inicio de la sesión proviene de un evento registrado por el escáner.";
-  $("#presence-title").textContent = d.display_name;
-  $("#presence-meta").textContent = `${d.ip || "sin IP"} · ${d.mac}`;
+  const visual = deviceVisual(d);
+  $("#presence-title").textContent = `${visual.icon} ${d.display_name}`;
+  $("#presence-meta").textContent = `${d.ip || "sin IP"} · ${d.mac} · ${d.network_label || "Red anterior"}`;
   $("#presence-content").innerHTML = `
     <div class="presence-summary">
       <div><span class="k">Sesión actual</span><strong>${esc(currentText)}</strong></div>
@@ -1635,6 +1815,70 @@ function onRuleTypeChange() {
 }
 
 /* ------------------------------- herramientas ---------------------------- */
+async function loadRoutedInterface() {
+  const select = $("#routed-interface-select");
+  const statusBox = $("#routed-interface-status");
+  try {
+    const r = await api("/api/network/routed-interface");
+    const current = String(r.interface_preference || "auto");
+    const recommended = (r.interfaces || []).find((item) => item.recommended);
+    const autoLabel = recommended
+      ? `Automático (recomendado) — ${recommended.name} · ${recommended.local_ip}`
+      : "Automático (recomendado)";
+    select.innerHTML = `<option value="auto">${esc(autoLabel)}</option>` +
+      (r.interfaces || []).map((item) => {
+        const kind = item.is_virtual ? "VPN/virtual" : "física";
+        const mark = item.recommended ? " · recomendada" : "";
+        return `<option value="${item.index}">${esc(item.name)} (IF ${item.index}) · ` +
+          `${esc(item.local_ip)} · ${kind}${mark}</option>`;
+      }).join("");
+    select.value = [...select.options].some((option) => option.value === current)
+      ? current : "auto";
+
+    const route = (r.routes || [])[0];
+    if (!r.enabled) {
+      statusBox.textContent = "No hay una red secundaria configurada.";
+      statusBox.className = "integration-status muted small";
+    } else if (route && route.installed) {
+      statusBox.textContent = `Activa: ${route.cidr} vía ${route.gateway} · ` +
+        `${route.interface_name || "interfaz"} (IF ${route.interface_index}) · ${route.interface_ip}`;
+      statusBox.className = "integration-status good small";
+    } else {
+      statusBox.textContent = `Ruta no disponible: ${(route && route.error) || "sin interfaz compatible"}`;
+      statusBox.className = "integration-status bad small";
+    }
+  } catch (e) {
+    statusBox.textContent = "No se pudo leer la ruta: " + e.message;
+    statusBox.className = "integration-status bad small";
+  }
+}
+
+async function saveRoutedInterface(ev) {
+  ev.preventDefault();
+  const button = $("#routed-interface-apply");
+  button.disabled = true;
+  button.textContent = "Aplicando…";
+  try {
+    const value = $("#routed-interface-select").value || "auto";
+    const r = await api("/api/network/routed-interface", {
+      method: "PUT",
+      body: JSON.stringify({ interface: value }),
+    });
+    const route = (r.routes || [])[0];
+    if (!route || !route.installed) {
+      throw new Error((route && route.error) || "la ruta no pudo instalarse");
+    }
+    toast(`Ruta aplicada por ${route.interface_name} (IF ${route.interface_index})`, "good");
+    await Promise.all([loadRoutedInterface(), loadDevices(), loadStatus()]);
+  } catch (e) {
+    toast("No se pudo cambiar la ruta: " + e.message, "bad");
+    await loadRoutedInterface();
+  } finally {
+    button.disabled = false;
+    button.textContent = "Aplicar y probar";
+  }
+}
+
 async function runSpeedtest() {
   const btn = $("#speed-btn");
   btn.disabled = true; btn.textContent = "Midiendo…";
@@ -1834,7 +2078,7 @@ function connectWS() {
     let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
     if (msg.type === "hello" && msg.data && msg.data.devices) {
       state.devices = msg.data.devices;
-      renderDevices(); renderStats(); populateGroups(); populateRuleTargets(); renderInsights();
+      populateNetworks(); renderDevices(); renderStats(); populateGroups(); populateRuleTargets(); renderInsights();
     } else if (msg.type === "scan") {
       const s = msg.data || {};
       (s.new || []).forEach((x) => toast(
@@ -1992,7 +2236,7 @@ function switchView(name) {
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
   if (name === "reglas") loadRules();
   if (name === "analisis") loadInsights(false);
-  if (name === "herramientas") { loadDefense(); loadNotif(); }
+  if (name === "herramientas") { loadDefense(); loadNotif(); loadRoutedInterface(); }
 }
 
 /* ------------------------------- init ------------------------------------ */
@@ -2007,6 +2251,7 @@ function bindUI() {
   $("#search").addEventListener("input", debounce(renderDevices, 150));
   $("#filter-online").addEventListener("change", renderDevices);
   $("#filter-watched").addEventListener("change", renderDevices);
+  $("#network-filter").addEventListener("change", renderDevices);
   $("#type-filter").addEventListener("change", renderDevices);
   $("#presence-filter").addEventListener("change", renderDevices);
   $("#group-filter").addEventListener("change", renderDevices);
@@ -2057,6 +2302,7 @@ function bindUI() {
   $("#rule-form").addEventListener("submit", createRule);
   $("#rule-type").addEventListener("change", onRuleTypeChange);
   $("#speed-btn").addEventListener("click", runSpeedtest);
+  $("#routed-interface-form").addEventListener("submit", saveRoutedInterface);
   $("#def-refresh").addEventListener("click", loadDefense);
   $("#def-baseline").addEventListener("click", defenseBaseline);
   $("#def-pin").addEventListener("click", defensePin);

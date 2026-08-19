@@ -127,10 +127,62 @@ def _parse_windows_arp(output: str, cidr: str) -> list[dict]:
     return list(found.values())
 
 
+def _parse_windows_neighbors(output: str, cidr: str) -> list[dict]:
+    """Extrae vecinos IPv4 utilizables de ``netsh ... show neighbors``.
+
+    A diferencia de ``arp -a``, ``netsh`` publica el estado NUD de cada entrada.
+    Windows conserva durante un tiempo la MAC de equipos ausentes, pero los marca
+    ``Unreachable``. Contarlos como conectados hacía reaparecer falsos positivos
+    después de un barrido. Solo se aceptan estados que todavía representan un
+    vecino válido en la interfaz consultada.
+    """
+    network = ipaddress.ip_network(cidr, strict=False)
+    pattern = re.compile(
+        r"^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+"
+        r"([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+"
+        r"(\S+)\s*$"
+    )
+    valid_states = {"reachable", "stale", "delay", "probe", "permanent"}
+    found: dict[str, dict] = {}
+    for line in output.splitlines():
+        match = pattern.match(line)
+        if not match or match.group(3).lower() not in valid_states:
+            continue
+        try:
+            address = ipaddress.ip_address(match.group(1))
+        except ValueError:
+            continue
+        mac = normalize_mac(match.group(2))
+        if (
+            address not in network
+            or address in (network.network_address, network.broadcast_address)
+            or not mac
+            or mac in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}
+            or int(mac.split(":", 1)[0], 16) & 1
+        ):
+            continue
+        found[str(address)] = {"ip": str(address), "mac": mac}
+    return list(found.values())
+
+
+def _windows_interface_index(iface: Optional[str]) -> Optional[int]:
+    """Convierte el identificador Npcap/Scapy al índice que espera ``netsh``."""
+    if not iface:
+        return None
+    try:
+        from scapy.all import conf
+        device = conf.ifaces.dev_from_networkname(str(iface))
+        value = getattr(device, "index", None)
+        return int(value) if value is not None else None
+    except Exception:
+        return None
+
+
 def windows_neighbor_scan_subnet(
     cidr: str,
     local_ip: str,
     *,
+    iface: Optional[str] = None,
     settle_seconds: float = 0.8,
 ) -> list[dict]:
     """Descubrimiento auxiliar mediante la pila de red de Windows.
@@ -163,6 +215,26 @@ def windows_neighbor_scan_subnet(
     time.sleep(max(0.0, min(float(settle_seconds), 2.0)))
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    interface_index = _windows_interface_index(iface)
+    if interface_index is not None:
+        result = subprocess.run(
+            [
+                "netsh", "interface", "ipv4", "show", "neighbors",
+                f"interface={interface_index}",
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            check=False,
+            creationflags=creationflags,
+        )
+        # Incluso una lista vacía es un resultado válido: puede significar que
+        # todos los vecinos quedaron ``Unreachable``. Volver entonces a ``arp -a``
+        # reintroduciría precisamente las MAC obsoletas que acabamos de filtrar.
+        if result.returncode == 0:
+            return _parse_windows_neighbors(result.stdout, str(network))
+
     result = subprocess.run(
         ["arp", "-a", "-N", local_ip],
         capture_output=True,
@@ -208,26 +280,31 @@ def discover(
     gateways = {s.gateway for s in subnets if s.gateway}
 
     def escanear(sub: ActiveSubnet) -> tuple[ActiveSubnet, list[dict]]:
-        """Barre una subred y, si el resultado es sospechosamente pobre, reintenta
-        con la pila de Windows. Devuelve la subred junto a lo encontrado."""
+        """Barre una subred y combina Npcap con la pila de Windows.
+
+        Una captura directa puede encontrar el gateway y varios equipos y aun así
+        perder parte del segmento (ocurría sobre todo al barrer Wi-Fi y Ethernet
+        en paralelo). Por eso Windows ya no es solo un último recurso: se combina
+        siempre, pero usando su estado NUD para no aceptar vecinos inalcanzables.
+        """
         try:
             entries = arp_scan_subnet(sub.cidr, iface=sub.iface, timeout=timeout)
         except Exception as exc:
             log.warning("Escaneo ARP directo fallo en %s: %s", sub.cidr, exc)
             entries = []
-        gateway_seen = bool(
-            sub.gateway and any(item.get("ip") == sub.gateway for item in entries)
-        )
-        if sys.platform == "win32" and (len(entries) <= 1 or not gateway_seen):
+        direct_count = len(entries)
+        if sys.platform == "win32":
             try:
-                neighbors = windows_neighbor_scan_subnet(sub.cidr, sub.local_ip)
+                neighbors = windows_neighbor_scan_subnet(
+                    sub.cidr, sub.local_ip, iface=sub.iface,
+                )
                 by_ip = {item["ip"]: item for item in entries}
                 for item in neighbors:
                     by_ip.setdefault(item["ip"], item)
                 entries = list(by_ip.values())
                 log.info(
-                    "Descubrimiento auxiliar de Windows en %s: %d vecino(s)",
-                    sub.cidr, len(neighbors),
+                    "Descubrimiento combinado en %s: directo=%d, Windows=%d, total=%d",
+                    sub.cidr, direct_count, len(neighbors), len(entries),
                 )
             except Exception as exc:
                 log.warning(

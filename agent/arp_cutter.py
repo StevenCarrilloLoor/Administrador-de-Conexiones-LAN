@@ -10,6 +10,8 @@ from __future__ import annotations
 import atexit
 import ipaddress
 import logging
+import subprocess
+import sys
 import threading
 import weakref
 from dataclasses import dataclass, field
@@ -76,8 +78,93 @@ class ArpBackend(Protocol):
 
 
 class ScapyArpBackend:
+    @staticmethod
+    def _parse_windows_neighbor(output: str, ip: str) -> Optional[str]:
+        """Extrae una MAC unicast exacta de ``netsh ... show neighbors``.
+
+        En Windows/Npcap algunas tarjetas Wi-Fi pueden enviar la solicitud ARP
+        de Scapy pero no entregar la respuesta a la captura. La pila de Windows
+        sí conserva el vecino resuelto; se acepta únicamente la fila de la IP
+        exacta y una MAC unicast válida.
+        """
+        for raw_line in (output or "").splitlines():
+            fields = raw_line.split()
+            if len(fields) < 2 or fields[0] != ip:
+                continue
+            mac = normalize_mac(fields[1])
+            if not mac or mac == "00:00:00:00:00:00":
+                return None
+            if int(mac.split(":", 1)[0], 16) & 1:
+                return None
+            return mac
+        return None
+
+    def _windows_neighbor_mac(
+        self,
+        ip: str,
+        iface: str,
+        *,
+        timeout: float,
+        prime: bool,
+    ) -> Optional[str]:
+        if sys.platform != "win32":
+            return None
+        try:
+            from scapy.all import conf
+
+            device = conf.ifaces.dev_from_networkname(iface)
+            interface_index = int(device.index)
+        except Exception:
+            return None
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        def read_neighbor() -> Optional[str]:
+            try:
+                result = subprocess.run(
+                    [
+                        "netsh", "interface", "ipv4", "show", "neighbors",
+                        f"interface={interface_index}",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=max(2.0, timeout + 1.0),
+                    creationflags=flags,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if result.returncode != 0:
+                return None
+            return self._parse_windows_neighbor(result.stdout, ip)
+
+        mac = read_neighbor()
+        if mac is not None or not prime:
+            return mac
+
+        # Aunque el dispositivo rechace ICMP, intentar enviarle un ping obliga
+        # a Windows a resolver primero su vecino de capa 2.
+        try:
+            subprocess.run(
+                ["ping", "-n", "1", "-w", str(max(250, int(timeout * 1000))), ip],
+                capture_output=True,
+                timeout=max(2.0, timeout + 1.0),
+                creationflags=flags,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return read_neighbor()
+
     def resolve_mac(self, ip: str, iface: str, timeout: float = 2.0) -> Optional[str]:
         from scapy.all import ARP, Ether, srp
+
+        # Preferir el vecino que Windows ya verificó. Es especialmente
+        # importante en Wi-Fi, donde Npcap puede no devolver respuestas ARP.
+        cached = self._windows_neighbor_mac(
+            ip, iface, timeout=timeout, prime=False,
+        )
+        if cached is not None:
+            return cached
 
         answered, _ = srp(
             Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=ip),
@@ -86,9 +173,11 @@ class ScapyArpBackend:
             iface=iface,
             verbose=False,
         )
-        if not answered:
-            return None
-        return normalize_mac(str(answered[0][1].hwsrc))
+        if answered:
+            return normalize_mac(str(answered[0][1].hwsrc))
+        return self._windows_neighbor_mac(
+            ip, iface, timeout=timeout, prime=True,
+        )
 
     def interface_mac(self, iface: str) -> str:
         from scapy.all import get_if_hwaddr

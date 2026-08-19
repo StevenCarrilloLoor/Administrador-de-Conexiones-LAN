@@ -65,6 +65,36 @@ def test_scan_error_is_caught(db, monkeypatch):
     assert "error" in out  # no propaga la excepcion
 
 
+def test_routed_presence_refreshes_known_remote_device(db, monkeypatch):
+    class Routed:
+        status = {"routes": [{"cidr": "10.1.1.0/24", "installed": True}]}
+
+        def probe_known(self, rows):
+            assert any(row["mac"] == "7E:1F:B6:D0:30:D1" for row in rows)
+            return [_dev("7E:1F:B6:D0:30:D1", "10.1.1.146",
+                         vendor="MAC aleatoria", dtype=None)]
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    svc = ScannerService(db, routed_presence=Routed(), online_ttl=0)
+    old = datetime.now(timezone.utc) - timedelta(hours=2)
+    svc.devices.upsert_seen(
+        "7E:1F:B6:D0:30:D1", "10.1.1.146", None, "MAC aleatoria", None,
+        True, seen_at=old,
+    )
+    _patch_scan(monkeypatch, [])
+    summary = svc.scan_once()
+    row = svc.devices.get_by_mac("7E:1F:B6:D0:30:D1")
+
+    assert summary["online_count"] == 1
+    assert summary["reconnected"][0]["mac"] == "7E:1F:B6:D0:30:D1"
+    assert row["last_seen"] != old.isoformat()
+
+
 def test_prune_now(db, monkeypatch):
     svc = ScannerService(db, retention_days=30)
     _patch_scan(monkeypatch, [_dev("AA:BB:CC:00:00:01", "192.168.0.5")])
@@ -145,11 +175,49 @@ def test_defense_check_detects_spoof(db, monkeypatch):
     assert res["spoofed"] is True
     assert any(a["alert_type"] == "arp_spoof_detected" for a in svc.alerts.list_recent())
     assert len(notif.sent) >= 1
+    alerts_before = len([
+        item for item in svc.alerts.list_recent()
+        if item["alert_type"] == "arp_spoof_detected"
+    ])
+    svc.defense_check()
+    alerts_after = len([
+        item for item in svc.alerts.list_recent()
+        if item["alert_type"] == "arp_spoof_detected"
+    ])
+    assert alerts_after == alerts_before
 
 
 def test_defense_check_noop_without_module(db, monkeypatch):
     svc = ScannerService(db)  # sin defensa
     assert svc.defense_check() == {}
+
+
+def test_defense_check_covers_every_physical_gateway(db, monkeypatch):
+    class Defense:
+        def __init__(self):
+            self.checked = []
+
+        def check(self, gateway):
+            self.checked.append(gateway)
+            return {
+                "gateway": gateway, "baseline": "AA:BB:CC:DD:EE:FF",
+                "current": "AA:BB:CC:DD:EE:FF", "spoofed": False,
+            }
+
+    defense = Defense()
+    svc = ScannerService(db, defense=defense)
+    subnets = [
+        type("S", (), {"gateway": "10.1.1.1"})(),
+        type("S", (), {"gateway": "192.168.0.1"})(),
+    ]
+    monkeypatch.setattr(ss, "list_active_subnets", lambda include_virtual=False: subnets)
+
+    result = svc.defense_check()
+
+    assert defense.checked == ["10.1.1.1", "192.168.0.1"]
+    assert [item["gateway"] for item in result["gateways"]] == [
+        "10.1.1.1", "192.168.0.1",
+    ]
 
 
 def test_scan_reconciles_control_rules(db, monkeypatch):

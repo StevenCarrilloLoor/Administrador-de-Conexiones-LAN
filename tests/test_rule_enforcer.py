@@ -1,5 +1,5 @@
 """Pruebas de reconciliacion de reglas con un controlador de red simulado."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from agent.rule_enforcer import RuleEnforcer, schedule_is_active
 from db.repositories import DeviceRepository, RuleRepository
@@ -105,6 +105,34 @@ def test_failed_or_unprivileged_control_is_reported_pending(db):
     unavailable = RuleEnforcer(db, cutter=FakeCutter(), control_allowed=False).reconcile()
     assert unavailable["status"] == "unavailable"
     assert "administrador" in unavailable["pending"][0]["reason"]
+
+
+def test_offline_target_stays_pending_without_repeated_network_attempts(db):
+    devices, rules, cutter = DeviceRepository(db), RuleRepository(db), FakeCutter()
+    device_id = _device(devices, "AA:BB:CC:00:00:09", "192.168.1.59")
+    rules.add("block", device_id=device_id)
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    with db.connect() as connection:
+        connection.execute(
+            "UPDATE devices SET last_seen = ? WHERE id = ?", (stale, device_id),
+        )
+
+    service = RuleEnforcer(db, cutter=cutter, online_ttl=90)
+    first = service.reconcile()
+    second = service.reconcile()
+
+    assert first["status"] == "pending"
+    assert "no esta en linea" in first["pending"][0]["reason"]
+    assert second["status"] == "pending"
+    assert cutter.started == []
+
+    devices.upsert_seen(
+        mac="AA:BB:CC:00:00:09", ip="192.168.1.59", hostname=None,
+        vendor=None, device_type=None, is_random_mac=False,
+    )
+    applied = service.reconcile()
+    assert applied["status"] == "applied"
+    assert cutter.started == [("192.168.1.59", "AA:BB:CC:00:00:09")]
 
 
 def test_schedule_boundaries():

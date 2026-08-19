@@ -46,6 +46,7 @@ MDNS_SERVICE_TYPES = (
     "_googlecast._tcp.local",
     "_airplay._tcp.local",
     "_raop._tcp.local",
+    "_apple-mobdev2._tcp.local",
     "_hap._tcp.local",
     "_smb._tcp.local",
     "_ssh._tcp.local",
@@ -79,6 +80,7 @@ COMMON_PORTS = {
     8443: "HTTPS alternativo",
     8883: "MQTT seguro",
     9100: "Impresion RAW",
+    62078: "Apple Lockdown / Wi-Fi Sync",
 }
 
 
@@ -868,6 +870,10 @@ def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optiona
         return "TV / Streaming (Google Cast)", 90
     if "_airplay." in names or "_raop." in names:
         return "Apple / AirPlay", 82
+    if "_apple-mobdev2." in names:
+        return "Apple (iPhone/iPad)", 94
+    if 62078 in port_set:
+        return "Apple (iPhone/iPad probable)", 76
     if "_hap." in names:
         return "IoT / Hogar inteligente", 84
     if 554 in port_set and port_set & {80, 443, 8000, 8080}:
@@ -1171,6 +1177,12 @@ class IdentityService:
             })
 
         type_candidates: list[tuple[int, str, str]] = []
+        custom_type, custom_score = _type_from_text(device.get("custom_name"))
+        if custom_type:
+            type_candidates.append((
+                max(94, custom_score), custom_type,
+                "Nombre asignado por el usuario",
+            ))
         for item in ssdp:
             joined = " ".join(str(item.get(key, "")) for key in
                               ("friendly_name", "model", "device_type", "server"))

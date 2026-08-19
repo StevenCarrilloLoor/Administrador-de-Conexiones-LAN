@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable
 
 from db.database import Database
-from db.repositories import DeviceRepository, RuleRepository
+from db.repositories import DeviceRepository, RuleRepository, parse_iso
 
 from .arp_cutter import ArpCutController, normalize_mac
 
@@ -66,12 +66,14 @@ class RuleEnforcer:
         cutter: ArpCutController | None = None,
         control_allowed: bool | Callable[[], bool] = True,
         now_provider: Callable[[], datetime] = datetime.now,
+        online_ttl: int = 90,
     ):
         self.devices = DeviceRepository(db)
         self.rules = RuleRepository(db)
         self.cutter = cutter or ArpCutController()
         self.control_allowed = control_allowed
         self.now_provider = now_provider
+        self.online_ttl = max(1, int(online_ttl))
         self._lock = threading.RLock()
         self._last_result: dict = {
             "status": "inactive",
@@ -178,6 +180,23 @@ class RuleEnforcer:
                     })
                     continue
 
+                last_seen = parse_iso(device.get("last_seen"))
+                age = (
+                    (datetime.now(timezone.utc) - last_seen).total_seconds()
+                    if last_seen else float("inf")
+                )
+                if age > self.online_ttl:
+                    self.devices.set_blocked(device_id, False)
+                    pending.append({
+                        "device_id": device_id,
+                        "rule_ids": desired[device_id],
+                        "reason": (
+                            "El dispositivo no esta en linea; la regla se aplicara "
+                            "automaticamente cuando vuelva a conectarse."
+                        ),
+                    })
+                    continue
+
                 desired_macs.add(mac)
                 result = self.cutter.start(str(ip), mac)
                 if result.get("status") in {"active", "already_active"}:
@@ -214,6 +233,7 @@ class RuleEnforcer:
                 status = "inactive"
                 message = "No hay reglas de bloqueo activas."
 
+            previous_pending = self._last_result.get("pending")
             self._last_result = {
                 "status": status,
                 "message": message,
@@ -222,7 +242,7 @@ class RuleEnforcer:
                 "pending": pending,
                 "restored": restored,
             }
-            if pending:
+            if pending and pending != previous_pending:
                 log.warning("Reglas pendientes de aplicar: %s", pending)
             return dict(self._last_result)
 

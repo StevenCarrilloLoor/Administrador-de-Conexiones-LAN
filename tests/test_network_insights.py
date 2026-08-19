@@ -44,6 +44,26 @@ def test_health_service_persists_samples(db, monkeypatch):
     assert latest["reachable"] is True and latest["latency_ms"] == 2.5
 
 
+def test_health_service_uses_routed_tcp_fallback(db, monkeypatch):
+    device = DeviceRepository(db).upsert_seen(
+        "7E:1F:B6:D0:30:D1", "10.1.1.146", None, None, None, True,
+        seen_at=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(insights, "ping_probe", lambda ip: {
+        "reachable": False, "latency_ms": None,
+        "packet_loss_pct": 100.0, "source": "icmp",
+    })
+    service = DeviceHealthService(db, fallback_probe=lambda ip: {
+        "reachable": True, "latency_ms": 4.2,
+        "packet_loss_pct": 0.0, "source": "tcp-routed",
+    })
+    result = service.refresh()
+    latest = DeviceMetricRepository(db).latest_map()[device.device_id]
+
+    assert result["results"][0]["source"] == "tcp-routed"
+    assert latest["reachable"] is True and latest["latency_ms"] == 4.2
+
+
 def test_router_monitor_detects_model_but_does_not_invent_bandwidth(monkeypatch):
     subnet = ActiveSubnet("Ethernet", "192.168.1.10", "192.168.1.0/24",
                           "192.168.1.1", 254, "Ethernet LAN")

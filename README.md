@@ -57,6 +57,9 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
 - **Bloqueo IPv4 real** inmediato, por grupo o por horario, con restauración al
   eliminar la regla o cerrar la aplicación.
 - **Notificaciones, Wake-on-LAN, test de velocidad y exportación** CSV/JSON.
+- **Equipos detrás de un segundo router** (opcional): comprueba la presencia de equipos ya
+  conocidos en una LAN enrutada mediante una ruta IPv4 temporal que se retira al salir. No
+  descubre equipos nuevos ni extiende el bloqueo fuera del propio segmento (ver §5.5).
 - **Manejo explícito de errores**: si falta Npcap o privilegios de administrador,
   la app lo detecta y lo explica; no falla en silencio.
 
@@ -136,10 +139,10 @@ Para **escanear la red** necesitas privilegios de administrador:
 
 - **Clic derecho en `run_server.bat` → "Ejecutar como administrador".**
 
-Luego abre en el navegador: **http://localhost:8080/**
+Luego abre en el navegador: **http://localhost:18765/**
 
-La API queda en `http://localhost:8080/api/status` y la documentación interactiva
-(OpenAPI/Swagger) en `http://localhost:8080/docs`.
+La API queda en `http://localhost:18765/api/status` y la documentación interactiva
+(OpenAPI/Swagger) en `http://localhost:18765/docs`.
 
 ### 5.2 Inventario por consola (script de descubrimiento)
 Para ver el inventario directamente en la consola (Entregable Fase 1 #2):
@@ -163,12 +166,52 @@ Ejercita la API, el dashboard y un escaneo real, y escribe `logs\verify.log`.
 ### 5.4 Acceder desde el celular / otra PC de la LAN
 1. Ejecuta **`run_server_lan.bat`** (escucha en `0.0.0.0`).
 2. Averigua la IP de esta PC con `ipconfig` (p. ej. `192.168.0.15`).
-3. En el otro dispositivo abre `http://192.168.0.15:8080/`.
-4. Si no carga, permite el puerto 8080 en el Firewall de Windows para redes privadas.
+3. En el otro dispositivo abre `http://192.168.0.15:18765/`.
+4. Si no carga, permite el puerto 18765 en el Firewall de Windows para redes privadas.
 
-> ⚠️ **Seguridad**: en la Fase 1 el dashboard **no** tiene autenticación (llega en la
-> Fase 3). Exponerlo en la LAN implica que cualquiera en la red puede verlo. Por eso
-> el valor por defecto es `127.0.0.1` (solo esta PC).
+> **Seguridad**: el dashboard **exige inicio de sesión** (`server.auth_required = true`
+> por defecto), y la cuenta de administrador solo puede crearse desde esta misma PC. Desde
+> el resto de la red únicamente se puede iniciar sesión, con freno contra fuerza bruta.
+> El `host` por defecto sigue siendo `127.0.0.1` para que exponerlo sea una decisión
+> consciente. **No pongas `auth_required = false` con `host = 0.0.0.0`**: eso sí deja el
+> panel abierto a cualquiera en la red.
+
+---
+
+### 5.5 Equipos detrás de un segundo router (redes enrutadas)
+
+ARP **no cruza routers**: solo llega hasta el final de tu propio segmento Ethernet. Si tienes
+un segundo router (por ejemplo, un repetidor o un Cudy cuya WAN está en `192.168.0.x` y cuya
+LAN se autoajustó a `10.1.1.x`), sus clientes internos **no pueden responder** al barrido ARP
+y el inventario los daría por desconectados aunque estén funcionando.
+
+Si ese router permite enrutar hacia su LAN, la aplicación puede comprobar su presencia:
+
+```ini
+[scan]
+routed_subnets = 10.1.1.0/24@192.168.0.100
+routed_interface = auto
+```
+
+Mientras la aplicación está abierta crea una **ruta IPv4 temporal** hacia esa red y comprueba
+por TCP los equipos que ya tienen una MAC real guardada. La ruta **se retira al salir**.
+
+**Lo que esta función NO hace, dicho claramente:**
+
+- **No descubre equipos nuevos.** Solo refresca la presencia de filas que ya existen con una
+  MAC real. Nunca crea un dispositivo a partir de una IP suelta, porque al otro lado de un
+  router la MAC que se ve es la del router, no la del cliente: inventarla sería mentir.
+- **No convierte el bloqueo ARP en control remoto.** El corte de internet sigue funcionando
+  solo dentro de tu propio segmento.
+- **Requiere privilegios de administrador**, porque modifica la tabla de rutas de Windows.
+- **Solo cuenta como presente lo que responde `SYN+ACK`.** Un `RST` no basta: muchos routers
+  responden con rechazo usando la IP de destino como origen incluso para direcciones que no
+  existen en su LAN, y eso produciría equipos "vivos" que no están.
+- Depende de que el segundo router **permita el enrutamiento** hacia su LAN. Muchos routers
+  domésticos en modo NAT lo bloquean, y entonces esta opción simplemente no encuentra nada.
+
+Si dejas `routed_subnets` vacío (el valor por defecto), **no se toca la tabla de rutas del
+sistema en ningún momento**.
 
 ---
 
@@ -180,7 +223,7 @@ Copia `config.example.ini` a `config.ini` y ajústalo. Las variables de entorno
 | Sección | Clave | Por defecto | Descripción |
 |---|---|---|---|
 | server | `host` | `127.0.0.1` | `0.0.0.0` para exponer en la LAN (mantén `auth_required=true`). |
-| server | `port` | `8080` | Puerto del dashboard/API. |
+| server | `port` | `18765` | Puerto del dashboard/API. |
 | server | `auth_required` | `true` | Exige inicio de sesión para todo el panel y la API. |
 | scan | `interval` | `30` | Segundos entre escaneos automáticos. |
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
@@ -189,6 +232,8 @@ Copia `config.example.ini` a `config.ini` y ajústalo. Las variables de entorno
 | scan | `retention_days` | `30` | Días de historial de eventos y alertas ya vistas. |
 | scan | `metrics_retention_days` | `7` | Días de mediciones de salud (crecen mucho más rápido). |
 | scan | `health_interval` | `60` | Segundos entre mediciones de latencia/pérdida. |
+| scan | `routed_subnets` | *(vacío)* | Redes detrás de otro router, como `10.1.1.0/24@192.168.0.100`. Separa varias con comas. Ver §5.5. |
+| scan | `routed_interface` | `auto` | Interfaz por la que crear la ruta temporal. `auto` evita VPN y prefiere la LAN física; también admite el índice de Windows. |
 
 Los valores no numéricos se rechazan con un mensaje claro al arrancar y los que quedan fuera de
 rango se acotan (por ejemplo, `interval` nunca baja de 5 s).
@@ -243,7 +288,9 @@ Administrador de Conexiones LAN/
 | POST | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
 | DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
 | GET / POST / DELETE | `/api/rules` | ✅ persistencia + aplicación activa |
-| GET | `/api/alerts`, POST `/api/alerts/{id}/ack` | ✅ |
+| GET | `/api/alerts` | ✅ lista reciente, con tope |
+| POST | `/api/alerts/{id}/ack` | ✅ marca una alerta como vista |
+| POST | `/api/alerts/ack` | ✅ marca muchas de una vez (por ids, por tipo, por equipo o todas) |
 | POST | `/api/network/scan` | ✅ fuerza un escaneo |
 | POST | `/api/network/speedtest` | ✅ mide latencia, descarga y subida |
 | POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
@@ -253,6 +300,7 @@ Administrador de Conexiones LAN/
 | GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
+| GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5) |
 | GET | `/api/status` | ✅ capacidades, contadores, límites |
 | POST | `/api/auth/setup` | ✅ crea el administrador (**solo desde localhost**) |
 | POST | `/api/auth/login` / `logout` | ✅ con freno contra fuerza bruta (429 + `Retry-After`) |
@@ -311,8 +359,9 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 | "Npcap NO detectado" | Instala Npcap (§4.2) en modo compatible con WinPcap. |
 | "NO tiene privilegios de administrador" | Ejecuta `run_server.bat` con clic derecho → *Ejecutar como administrador*. |
 | El escaneo no encuentra nada | Confirma que estás conectado a la LAN correcta. El respaldo de vecinos de Windows cubre adaptadores Wi-Fi donde Npcap no recibe respuestas; un aislamiento de clientes aplicado por el router todavía puede limitar lo visible. |
-| No entro desde el celular | Usa `run_server_lan.bat` y abre el puerto 8080 en el Firewall (redes privadas). |
-| "La cuenta debe crearse desde la propia computadora" | Es intencional: sin cuenta creada, cualquiera en la red podría quedarse con el panel. Abre `http://localhost:8080/` en esta PC, crea el administrador y luego entra desde el resto de la red. |
+| La regla queda pendiente con "No se pudo resolver la MAC" | La aplicación consulta también la tabla de vecinos de Windows cuando Npcap no recibe respuestas ARP en Wi-Fi. Confirma que el dispositivo siga conectado y ejecuta el `.exe` como administrador. |
+| No entro desde el celular | Usa `run_server_lan.bat` y abre el puerto 18765 en el Firewall (redes privadas). |
+| "La cuenta debe crearse desde la propia computadora" | Es intencional: sin cuenta creada, cualquiera en la red podría quedarse con el panel. Abre `http://localhost:18765/` en esta PC, crea el administrador y luego entra desde el resto de la red. |
 | "Demasiados intentos fallidos" | Protección contra fuerza bruta. Espera los segundos que indica el mensaje; un acierto reinicia el contador. |
 | Cambié la contraseña y se cerró la sesión en otros dispositivos | Es intencional: cambiarla revoca todas las sesiones abiertas. |
 | La gráfica de fabricantes no aparece | Chart.js va incluido en la aplicación (`dashboard/vendor/`), sin CDN ni internet. Si falta el archivo, el panel avisa y el resto funciona igual. |

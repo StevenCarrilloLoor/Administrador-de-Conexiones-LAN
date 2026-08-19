@@ -1,6 +1,15 @@
 /* Acceso al panel — script externo (la CSP no permite scripts en linea). */
 "use strict";
 
+/* URL de esta misma aplicacion vista desde la PC que la ejecuta.
+   Se deriva del propio origen en vez de escribir un puerto fijo: si la app
+   escucha en 80 o 443, `location.port` viene VACIO y anadir un numero por
+   defecto mandaba al usuario a un puerto donde no hay nada escuchando. */
+function urlLocalDeEstaApp() {
+  const puerto = location.port ? ":" + location.port : "";
+  return location.protocol + "//localhost" + puerto + "/";
+}
+
 let setupMode = false;
 let localMachine = true;
 const $ = (id) => document.getElementById(id);
@@ -26,8 +35,8 @@ async function init() {
     $("form").hidden = true;
     $("hint").textContent =
       "Todavia no hay cuenta de administrador. Por seguridad debe crearse desde la propia " +
-      "computadora que ejecuta la aplicacion, abriendo http://localhost:" +
-      (location.port || "8080") + "/. Cuando exista, podras entrar desde aqui.";
+      "computadora que ejecuta la aplicacion, abriendo " + urlLocalDeEstaApp() +
+      " . Cuando exista, podras entrar desde aqui.";
     return;
   }
 
