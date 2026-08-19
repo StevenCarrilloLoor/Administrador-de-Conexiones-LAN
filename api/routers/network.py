@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from ..config import Config
 from ..logging_setup import audit
 from ..models import ScanResult
 
@@ -15,6 +16,10 @@ class RouterIntegrationIn(BaseModel):
     base_url: str | None = Field(default=None, max_length=200)
     username: str | None = Field(default=None, max_length=120)
     password: str | None = Field(default=None, max_length=300)
+
+
+class RoutedInterfaceIn(BaseModel):
+    interface: str = Field(default="auto", min_length=1, max_length=80)
 
 
 def _require_local_secret_action(request: Request) -> None:
@@ -41,12 +46,49 @@ def force_scan(request: Request):
 
 @router.get("/subnets")
 def subnets(request: Request):
-    """Subredes activas detectadas (diagnostico, solo lectura)."""
+    """Subredes físicas y rutas privadas configuradas (solo lectura)."""
     from agent.interfaces import list_active_subnets
     try:
-        return [s.as_dict() for s in list_active_subnets()]
+        physical = [{**s.as_dict(), "kind": "physical", "installed": True}
+                    for s in list_active_subnets()]
+        routed = request.app.state.routed_presence.status.get("routes", [])
+        return physical + routed
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/routed-interface")
+def routed_interface_status(request: Request):
+    service = request.app.state.routed_presence
+    return {
+        **service.status,
+        "interfaces": service.interface_options(),
+    }
+
+
+@router.put("/routed-interface")
+def configure_routed_interface(body: RoutedInterfaceIn, request: Request):
+    _require_local_secret_action(request)
+    service = request.app.state.routed_presence
+    try:
+        status = service.set_interface_preference(body.interface)
+        Config.save_routed_interface(status["interface_preference"])
+        request.app.state.config.routed_interface = status["interface_preference"]
+        scan = request.app.state.scanner.scan_once()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"No se pudo guardar la interfaz: {exc}") from exc
+    audit(
+        "routed_interface_updated",
+        interface=status["interface_preference"],
+        installed=status["installed_count"],
+    )
+    return {
+        **status,
+        "interfaces": service.interface_options(),
+        "scan": scan,
+    }
 
 
 @router.post("/speedtest")

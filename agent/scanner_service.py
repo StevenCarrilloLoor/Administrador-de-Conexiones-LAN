@@ -45,6 +45,7 @@ class ScannerService:
         online_ttl: int = 90,
         metrics_retention_days: int = 7,
         health_interval: int = 60,
+        routed_presence=None,
     ):
         self.db = db
         self.interval = max(5, int(interval_seconds))
@@ -53,6 +54,7 @@ class ScannerService:
         self.retention_days = max(1, int(retention_days))
         self.metrics_retention_days = max(1, int(metrics_retention_days))
         self.health_interval = max(15, int(health_interval))
+        self.routed_presence = routed_presence
         self.notifier = notifier
         self.defense = defense
         self.rule_enforcer = rule_enforcer
@@ -71,12 +73,19 @@ class ScannerService:
         self._last_scan_at: Optional[datetime] = None
         self._last_error: Optional[str] = None
         self._scanning = False
+        # Gateways que ya dispararon una alerta en el episodio actual. Evita una
+        # alerta idéntica cada dos minutos mientras la tabla ARP siga alterada.
+        self._spoofed_gateways: set[str] = set()
 
     # -- ciclo de vida -------------------------------------------------------
     def start(self, *, scan_enabled: bool = True) -> None:
         if self._scheduler is not None:
             return
         self._load_online_baseline()
+        if self.routed_presence is not None:
+            # Debe ocurrir antes del primer escaneo inmediato: las sondas TCP
+            # necesitan que Windows conozca el siguiente salto de la red remota.
+            self.routed_presence.start()
         self._scheduler = BackgroundScheduler(daemon=True)
         if scan_enabled:
             self._scheduler.add_job(
@@ -154,17 +163,34 @@ class ScannerService:
         if self.defense is None:
             return {}
         try:
-            gw = next((s.gateway for s in list_active_subnets() if s.gateway), None)
-            if not gw:
+            gateways = list(dict.fromkeys(
+                str(subnet.gateway)
+                for subnet in list_active_subnets()
+                if subnet.gateway
+            ))
+            if not gateways:
                 return {}
-            res = self.defense.check(gw)
-            if res.get("spoofed"):
-                msg = (f"Posible ARP spoofing del gateway {gw}: la MAC cambio de "
-                       f"{res.get('baseline')} a {res.get('current')}.")
-                self.alerts.add("arp_spoof_detected", msg, severity="critical")
-                self._notify("ALERTA de seguridad", msg)
-                log.warning(msg)
-            return res
+            results = []
+            for gateway in gateways:
+                result = self.defense.check(gateway)
+                results.append(result)
+                if result.get("spoofed") and gateway not in self._spoofed_gateways:
+                    msg = (
+                        f"Posible ARP spoofing del gateway {gateway}: la MAC cambio "
+                        f"de {result.get('baseline')} a {result.get('current')}."
+                    )
+                    self.alerts.add("arp_spoof_detected", msg, severity="critical")
+                    self._notify("ALERTA de seguridad", msg)
+                    log.warning(msg)
+                    self._spoofed_gateways.add(gateway)
+                elif not result.get("spoofed"):
+                    self._spoofed_gateways.discard(gateway)
+            # Conserva los campos históricos para clientes que esperaban un solo
+            # gateway y añade el detalle completo para equipos con cable + Wi-Fi.
+            response = dict(results[0])
+            response["spoofed"] = any(item.get("spoofed") for item in results)
+            response["gateways"] = results
+            return response
         except Exception as exc:
             log.exception("Fallo en defense_check: %s", exc)
             return {"error": str(exc)}
@@ -175,6 +201,8 @@ class ScannerService:
             self._scheduler = None
         if self.rule_enforcer is not None:
             self.rule_enforcer.stop_all()
+        if self.routed_presence is not None:
+            self.routed_presence.stop()
         log.info("ScannerService detenido")
 
     def enforce_rules(self) -> dict:
@@ -198,13 +226,16 @@ class ScannerService:
 
     @property
     def status(self) -> dict:
-        return {
+        result = {
             "interval_seconds": self.interval,
             "last_scan_at": self._last_scan_at.isoformat() if self._last_scan_at else None,
             "online_count": len(self._online_macs),
             "last_error": self._last_error,
             "scanning": self._scanning,
         }
+        if self.routed_presence is not None:
+            result["routed_presence"] = self.routed_presence.status
+        return result
 
     # -- escaneo -------------------------------------------------------------
     def scan_once(self) -> dict:
@@ -235,12 +266,22 @@ class ScannerService:
 
     def _do_scan(self) -> dict:
         subnets = list_active_subnets()
+        known_rows = self.devices.all()
         discovered: list[DiscoveredDevice] = discover(
             subnets=subnets, timeout=self.scan_timeout
         )
+        if self.routed_presence is not None:
+            # Una red enrutada no publica las MAC de sus clientes en la WAN.
+            # Solo refrescamos filas cuya MAC ya se obtuvo en un escaneo local
+            # anterior y preferimos siempre una observacion ARP local real.
+            local_macs = {item.mac for item in discovered}
+            for item in self.routed_presence.probe_known(known_rows):
+                if item.mac not in local_macs:
+                    discovered.append(item)
+                    local_macs.add(item.mac)
         now = datetime.now(timezone.utc)
         self._load_online_baseline(now)
-        previous_by_mac = {str(row["mac"]): row for row in self.devices.all()}
+        previous_by_mac = {str(row["mac"]): row for row in known_rows}
         self._last_scan_at = now
         self._last_error = None
 
@@ -248,7 +289,10 @@ class ScannerService:
         summary = {
             "new": [], "reconnected": [], "disconnected": [],
             "ip_changed": [], "online_count": 0,
-            "scanned_subnets": [s.as_dict() for s in subnets],
+            "scanned_subnets": [s.as_dict() for s in subnets] + (
+                self.routed_presence.status.get("routes", [])
+                if self.routed_presence is not None else []
+            ),
             "timestamp": now.isoformat(),
         }
 

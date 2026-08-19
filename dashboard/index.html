@@ -56,6 +56,7 @@
 
     <main class="layout">
       <section class="col-main">
+        <div class="inventory-controls">
         <div class="toolbar">
           <div class="search-wrap">
             <span class="search-ico" aria-hidden="true">🔎</span>
@@ -80,12 +81,19 @@
           <div class="filters">
             <label class="chk"><input type="checkbox" id="filter-online" /> Solo en línea</label>
             <label class="chk"><input type="checkbox" id="filter-watched" /> Solo vigilados</label>
+            <select id="network-filter" title="Filtrar por conexión">
+              <option value="">Todas las redes</option>
+            </select>
             <select id="type-filter" title="Filtrar por tipo">
               <option value="">Todos los tipos</option>
               <option value="camera">Cámaras</option>
               <option value="computer">Computadoras/servidores</option>
               <option value="mobile">Móviles/Apple</option>
-              <option value="iot">IoT y multimedia</option>
+              <option value="console">Consolas</option>
+              <option value="tv">TV y multimedia</option>
+              <option value="printer">Impresoras</option>
+              <option value="storage">NAS y almacenamiento</option>
+              <option value="iot">IoT y hogar inteligente</option>
               <option value="network">Red</option>
               <option value="unknown">Sin identificar</option>
             </select>
@@ -114,6 +122,7 @@
              lista, y se quitan de uno en uno sin abrir el panel. -->
         <div id="active-filters" class="active-filters" hidden></div>
         <p id="result-count" class="result-count muted small" role="status" aria-live="polite"></p>
+        </div>
 
         <!-- Barra de acciones en lote: aparece al seleccionar en la vista de tabla -->
         <div id="bulk-bar" class="bulk-bar" role="region" aria-label="Acciones sobre la selección" hidden>
@@ -140,6 +149,7 @@
                 <th scope="col" data-sort="estado">Estado</th>
                 <th scope="col" data-sort="name">Nombre</th>
                 <th scope="col" data-sort="ip">IP</th>
+                <th scope="col" data-sort="network">Red</th>
                 <th scope="col" data-sort="mac">MAC</th>
                 <th scope="col" data-sort="vendor">Fabricante</th>
                 <th scope="col" data-sort="type">Tipo</th>
@@ -321,6 +331,26 @@
   <!-- ================= VISTA: HERRAMIENTAS ================= -->
   <section class="view" id="view-herramientas">
     <div class="tools-grid">
+      <div class="panel">
+        <h3>🛣️ Ruta a redes secundarias</h3>
+        <p class="muted small">Elige por dónde alcanzar equipos situados detrás de otro
+          router. Automático evita VPN y prioriza Ethernet/Wi‑Fi físicos; el modo manual
+          permite fijar un adaptador concreto.</p>
+        <form id="routed-interface-form" class="form">
+          <label>Interfaz de salida
+            <select id="routed-interface-select">
+              <option value="auto">Automático (recomendado)</option>
+            </select>
+          </label>
+          <div id="routed-interface-status" class="integration-status muted small">
+            Comprobando la ruta…
+          </div>
+          <button id="routed-interface-apply" type="submit" class="btn btn-primary">
+            Aplicar y probar
+          </button>
+        </form>
+      </div>
+
       <div class="panel">
         <h3>📤 Exportar datos</h3>
         <p class="muted small">Descargá el inventario y el historial en formato abierto.</p>

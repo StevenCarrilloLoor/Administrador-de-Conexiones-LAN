@@ -151,6 +151,21 @@ def test_service_inference_is_honest_for_unknown_device(db, monkeypatch):
     assert profile["confidence"] == 0
 
 
+def test_open_apple_lockdown_port_is_probable_not_exact_model():
+    label, confidence = identity._type_from_services([], [62078])
+    assert label == "Apple (iPhone/iPad probable)"
+    assert 60 < confidence < 90
+
+
+def test_apple_mobdev_bonjour_is_stronger_than_port_alone():
+    label, confidence = identity._type_from_services(
+        [{"name": "_apple-mobdev2._tcp.local"}],
+        [],
+    )
+    assert label == "Apple (iPhone/iPad)"
+    assert confidence >= 90
+
+
 def test_vendor_hint_does_not_claim_an_exact_apple_device(db, monkeypatch):
     result = DeviceRepository(db).upsert_seen(
         "D4:A3:3D:00:00:52", "192.168.1.52", None,

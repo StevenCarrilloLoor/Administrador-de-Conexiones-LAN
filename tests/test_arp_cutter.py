@@ -1,5 +1,5 @@
 """Pruebas del control ARP sin enviar paquetes a la red real."""
-from agent.arp_cutter import ArpCutController
+from agent.arp_cutter import ArpCutController, ScapyArpBackend
 from agent.interfaces import ActiveSubnet
 
 
@@ -91,3 +91,27 @@ def test_refuses_stale_ip_when_mac_no_longer_matches():
     assert result["status"] == "error"
     assert "ahora pertenece" in result["message"]
     assert ctl.active_targets() == {}
+
+
+def test_windows_neighbor_parser_accepts_only_exact_unicast_mac():
+    output = """
+Internet Address                              Physical Address   Type
+10.1.1.13                                     36-d8-37-3a-df-13  Reachable
+10.1.1.130                                    36-d8-37-d0-1b-20  Reachable
+10.1.1.255                                    ff-ff-ff-ff-ff-ff  Permanent
+"""
+    parse = ScapyArpBackend._parse_windows_neighbor
+    assert parse(output, "10.1.1.130") == "36:D8:37:D0:1B:20"
+    assert parse(output, "10.1.1.13") == "36:D8:37:3A:DF:13"
+    assert parse(output, "10.1.1.255") is None
+    assert parse(output, "10.1.1.1") is None
+
+
+def test_windows_neighbor_parser_rejects_unreachable_and_zero_mac():
+    output = """
+10.1.1.100                                    Unreachable        Unreachable
+10.1.1.114                                    00-00-00-00-00-00  Unreachable
+"""
+    parse = ScapyArpBackend._parse_windows_neighbor
+    assert parse(output, "10.1.1.100") is None
+    assert parse(output, "10.1.1.114") is None

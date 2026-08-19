@@ -52,6 +52,13 @@ class DeviceOut(BaseModel):
     session_source: Optional[str] = None
     presence_accuracy_seconds: int = 30
     disconnection_delay_seconds: int = 120
+    # Segmento desde el que se ve el equipo. No se persiste: se deriva de las
+    # interfaces físicas activas para distinguir Wi-Fi, cable y redes antiguas.
+    network_key: Optional[str] = None
+    network_kind: str = "historical"
+    network_label: str = "Red anterior"
+    network_cidr: Optional[str] = None
+    network_active: bool = False
 
 
 class ConnectionEventOut(BaseModel):

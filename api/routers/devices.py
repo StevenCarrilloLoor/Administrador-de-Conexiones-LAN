@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import ipaddress
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_history import analyze_presence
 from db.repositories import parse_iso
@@ -29,6 +31,93 @@ _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
 # inicio de una sesion abierta hace mas tiempo. El detalle de un dispositivo sigue
 # leyendo su historial completo. [rendimiento]
 PRESENCE_WINDOW_DAYS = 8
+
+
+def current_networks(request: Request | None = None) -> list[ActiveSubnet]:
+    """Interfaces físicas y redes enrutadas activas para presentación.
+
+    Las redes remotas se añaden solo a este contexto visual. No entran en
+    ``list_active_subnets`` ni en el controlador ARP, porque un equipo situado
+    detrás de otro router no puede bloquearse de forma segura mediante ARP.
+    """
+    try:
+        networks = list_active_subnets()
+        state = getattr(getattr(request, "app", None), "state", None)
+        service = getattr(state, "routed_presence", None)
+        if service is not None:
+            for spec in service.active_specs():
+                networks.append(ActiveSubnet(
+                    iface=f"routed:{spec.gateway}",
+                    local_ip="",
+                    cidr=str(spec.network),
+                    gateway=spec.gateway,
+                    host_count=max(0, spec.network.num_addresses - 2),
+                    description="Red enrutada",
+                ))
+        return networks
+    except Exception:
+        return []
+
+
+def _short_network(cidr: str) -> str:
+    try:
+        network = ipaddress.ip_network(cidr, strict=False)
+        if isinstance(network, ipaddress.IPv4Network) and network.prefixlen == 24:
+            return ".".join(str(network.network_address).split(".")[:3]) + ".x"
+        return str(network)
+    except ValueError:
+        return str(cidr)
+
+
+def network_context(ip: str | None, subnets: list[ActiveSubnet]) -> dict:
+    """Clasifica una IP por el adaptador físico que alcanza su segmento."""
+    address = None
+    try:
+        address = ipaddress.ip_address(ip) if ip else None
+    except ValueError:
+        pass
+
+    if address is not None:
+        for subnet in subnets:
+            try:
+                network = ipaddress.ip_network(subnet.cidr, strict=False)
+            except ValueError:
+                continue
+            if address not in network:
+                continue
+            description = f"{subnet.description} {subnet.iface}".lower()
+            if "red enrutada" in description or "routed:" in description:
+                kind, prefix = "routed", "Enrutada"
+            elif any(token in description for token in ("wi-fi", "wifi", "wireless")):
+                kind, prefix = "wifi", "Wi-Fi"
+            elif "ether" in description:
+                kind, prefix = "ethernet", "Cable"
+            else:
+                kind, prefix = "lan", "LAN"
+            cidr = str(network)
+            return {
+                "network_key": cidr,
+                "network_kind": kind,
+                "network_label": f"{prefix} · {_short_network(cidr)}",
+                "network_cidr": cidr,
+                "network_active": True,
+            }
+
+    # Un equipo de otra subred no se borra del inventario: queda identificado
+    # explícitamente como histórico en lugar de confundirse con los conectados.
+    historical_cidr = None
+    if isinstance(address, ipaddress.IPv4Address):
+        historical_cidr = str(ipaddress.ip_network(f"{address}/24", strict=False))
+    return {
+        "network_key": f"historical:{historical_cidr or 'unknown'}",
+        "network_kind": "historical",
+        "network_label": (
+            f"Red anterior · {_short_network(historical_cidr)}"
+            if historical_cidr else "Red anterior"
+        ),
+        "network_cidr": historical_cidr,
+        "network_active": False,
+    }
 
 
 def usable_hostname(value: str | None) -> str | None:
@@ -95,7 +184,8 @@ _TIPO_REDUNDANTE = {"red", "pc", "otro", "desconocido"}
 
 def to_device_out(row: dict, ttl: int, profile: dict | None = None,
                   metric: dict | None = None, events: list[dict] | None = None,
-                  scan_interval: int = 30, presence: dict | None = None) -> dict:
+                  scan_interval: int = 30, presence: dict | None = None,
+                  networks: list[ActiveSubnet] | None = None) -> dict:
     out = dict(row)
     out["hostname"] = usable_hostname(row.get("hostname"))
     out["is_random_mac"] = bool(row.get("is_random_mac"))
@@ -152,6 +242,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
         disconnection_delay_seconds=ttl + scan_interval,
     )
     out.update({key: value for key, value in presence.items() if key != "sessions"})
+    out.update(network_context(row.get("ip"), networks or []))
     return out
 
 
@@ -162,9 +253,11 @@ def list_devices(request: Request):
     profiles = st.profile_repo.map_all()
     metrics = st.metric_repo.latest_map()
     events = st.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
+    networks = current_networks(request)
     return [to_device_out(
                 r, ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
                 events.get(int(r["id"]), []), st.config.scan_interval,
+                networks=networks,
             )
             for r in st.device_repo.all()]
 
@@ -184,7 +277,7 @@ def get_device(device_id: int, request: Request):
     out = to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id), events,
-        st.config.scan_interval, presence,
+        st.config.scan_interval, presence, current_networks(request),
     )
     out["history"] = events[:200]
     out["sessions"] = presence["sessions"][:100]
@@ -278,6 +371,7 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
+        networks=current_networks(request),
     )
 
 
@@ -298,6 +392,7 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
         st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
+        networks=current_networks(request),
     )
 
 

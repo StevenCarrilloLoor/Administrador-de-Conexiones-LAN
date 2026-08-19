@@ -37,13 +37,21 @@ def _install_console_close_handler() -> None:
         from ctypes import wintypes
 
         from agent.arp_cutter import restore_all_sessions
+        from agent.routed_presence import remove_all_routes
 
         handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
 
         def _handler(event):  # CTRL_C=0 BREAK=1 CLOSE=2 LOGOFF=5 SHUTDOWN=6
             if event in (0, 1, 2, 5, 6):
+                # Los dos efectos que sobreviven al proceso: bloqueos ARP y rutas
+                # temporales. Cada uno en su try para que el fallo de uno no
+                # impida deshacer el otro.
                 try:
                     restore_all_sessions()
+                except Exception:
+                    pass
+                try:
+                    remove_all_routes()
                 except Exception:
                     pass
             return False

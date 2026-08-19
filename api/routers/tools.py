@@ -34,14 +34,16 @@ def _attachment(content: str, filename: str, media: str) -> Response:
 
 
 def _enriched_devices(request: Request) -> list[dict]:
-    from .devices import PRESENCE_WINDOW_DAYS, to_device_out
+    from .devices import PRESENCE_WINDOW_DAYS, current_networks, to_device_out
     st = request.app.state
     profiles = st.profile_repo.map_all()
     metrics = st.metric_repo.latest_map()
     events = st.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
+    networks = current_networks()
     return [to_device_out(
         row, st.config.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
         events.get(int(row["id"]), []), st.config.scan_interval,
+        networks=networks,
     ) for row in st.device_repo.all()]
 
 
@@ -58,7 +60,8 @@ def export_devices_csv(request: Request):
     for row in rows:
         row["services"] = _json.dumps(row.get("services") or [], ensure_ascii=False)
         row["open_ports"] = ",".join(str(value) for value in row.get("open_ports") or [])
-    fields = ["id", "mac", "ip", "hostname", "vendor", "device_type", "custom_name",
+    fields = ["id", "mac", "ip", "network_label", "network_cidr", "network_active",
+              "hostname", "vendor", "device_type", "custom_name",
               "device_group", "is_random_mac", "first_seen", "last_seen",
               "is_blocked", "detected_name", "detected_manufacturer", "detected_model",
               "detected_type", "identity_confidence", "services", "open_ports",

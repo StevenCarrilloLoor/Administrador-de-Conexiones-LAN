@@ -19,7 +19,7 @@
 
 1. Verifica si Npcap está instalado. Si falta, te guía para instalarlo (punto 2 de arriba).
 2. Levanta el servidor local.
-3. **Abre el navegador automáticamente** en `http://localhost:8080`.
+3. **Abre el navegador automáticamente** en `http://localhost:18765`.
 4. Deja un **ícono en la bandeja del sistema** (junto al reloj) con dos opciones: **“Abrir dashboard”** y **“Salir”**. Así no dependés de ninguna ventana de consola.
 
 Para **cerrar** el programa: ícono de la bandeja → **Salir**.
@@ -35,7 +35,7 @@ Para **cerrar** el programa: ícono de la bandeja → **Salir**.
   necesitas reiniciarla o moverla.
 - **Acceso desde el celular u otra PC**: copia `config.example.ini` como `config.ini`
   junto al `.exe`, usa `host = 0.0.0.0`, conserva `auth_required = true`, permite el
-  puerto 8080 en el firewall privado y abre `http://IP-DE-LA-PC:8080/login`.
+  puerto 18765 en el firewall privado y abre `http://IP-DE-LA-PC:18765/login`.
 - **Bloqueo de Internet**: afecta IPv4 dentro de la misma LAN, requiere ejecutar como
   administrador y permanece mientras la aplicación esté abierta. Eliminar la regla o
   usar **Salir** restaura la conexión.

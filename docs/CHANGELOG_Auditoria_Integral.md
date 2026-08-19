@@ -6,8 +6,11 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **212 pruebas en verde** (antes 155; +57 nuevas).
-Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13.14).
+Suite de pruebas: **298 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
+
+El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter y §6.quater
+son las tres entregas posteriores (capacidades, rediseño de interfaz y redes enrutadas).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -361,6 +364,98 @@ varía, y distintivos solo para lo excepcional, con tope de 3 y desbordamiento e
 - **Contraste**: barrido automático de **778 elementos de texto** en las cuatro vistas.
   Se detectaron y corrigieron tres incumplimientos de WCAG 1.4.3 introducidos por el propio
   rediseño (el nivel de texto terciario daba 3,77:1). **Resultado final: 0 incumplimientos.**
+
+---
+
+## 6.quater Cuarta entrega: redes enrutadas, puerto propio y cierre seguro de rutas
+
+### Presencia de equipos detrás de un segundo router
+ARP no cruza routers. Con un segundo router en la instalación (WAN en `192.168.0.x`, LAN
+autoajustada a `10.1.1.x`), sus clientes no podían responder al barrido y el inventario los
+daba por desconectados aunque estuvieran funcionando.
+
+`agent/routed_presence.py` crea una **ruta IPv4 temporal** hacia esa red mientras la aplicación
+está abierta y comprueba por TCP los equipos que ya tienen MAC conocida. Se configura con
+`scan.routed_subnets` (formato `CIDR@gateway`) y `scan.routed_interface`.
+
+Tres decisiones de honestidad que van en el propio diseño:
+
+- **No descubre equipos nuevos.** Detrás de un router la MAC visible es la del router; asignarla
+  a un cliente sería inventar el dato que da identidad al inventario entero. Solo refresca filas
+  que ya tienen una MAC real.
+- **Solo `SYN+ACK` prueba presencia.** Un `RST` no basta: muchos routers responden con rechazo
+  usando la IP de destino como origen incluso para direcciones que no existen en su LAN, lo que
+  produciría equipos "vivos" que no están.
+- **No convierte el bloqueo ARP en control remoto.** El corte sigue limitado al propio segmento.
+
+### Puerto por defecto propio: 8080 → 18765
+El 8080 es de los puertos más disputados en una máquina de desarrollo (servidores de prueba,
+proxies, paneles de otras aplicaciones). Un choque se manifestaba como "el panel no abre" sin
+más pista. 18765 está en el rango efímero alto y no lo reclama ningún servicio conocido.
+
+### Corrección: las rutas temporales podían sobrevivir al proceso
+**Defecto encontrado en esta revisión.** `RoutedPresenceService.stop()` solo se invocaba desde el
+apagado ordenado del planificador. Si el proceso moría sin pasar por ahí —cierre forzado, error
+fatal, cierre de la ventana de consola, corte de energía— la ruta **quedaba instalada en la tabla
+del sistema operativo**. El equipo seguiría enviando tráfico hacia un gateway que ya no lo
+atiende, sin ninguna pista de dónde salió esa configuración.
+
+Es el mismo riesgo que ya tenían los bloqueos ARP, y se resolvió igual:
+
+- Registro global de servicios vivos (`weakref.WeakSet`) y `remove_all_routes()` enganchada a
+  **`atexit`**.
+- `launcher.emergency_restore()`, que corre en un `finally`, ahora deshace **los dos** efectos
+  que sobreviven al proceso: bloqueos ARP y rutas temporales, cada uno en su propio `try` para
+  que el fallo de uno no impida deshacer el otro.
+- El manejador de `CTRL_CLOSE_EVENT` de `main.py` hace lo mismo al cerrar la consola.
+- **Nunca borra una ruta que no instaló la aplicación**: si la ruta ya existía porque la puso el
+  usuario, no se marca como propia y se deja intacta.
+
+Cubierto por `tests/test_rutas_cierre_seguro.py` (9 pruebas), incluidas la idempotencia, el
+fallo al borrar durante el apagado y el respeto por la configuración ajena. Las correcciones
+de `config.ini` van cubiertas por `tests/test_config_robusta.py` (10 pruebas).
+
+### Cinco defectos más, encontrados por revisión adversarial de esta entrega
+
+Se pasó el trabajo sin commitear por una revisión en cinco dimensiones. De los cinco hallazgos,
+**los cinco resultaron reales** al comprobarlos contra el código:
+
+1. **La documentación afirmaba que el panel NO tiene autenticación.** Tanto
+   `run_server_lan.bat` como el README §5.4 seguían diciendo *"en la Fase 1 el dashboard no
+   tiene autenticación (llega en la Fase 3)"*. Es falso desde hace tres entregas: la
+   autenticación existe, está **activada por defecto** y el alta solo se permite desde el
+   propio equipo. Decirle al usuario que su panel está desprotegido cuando sí lo está es tan
+   dañino como lo contrario: destruye la confianza en lo que la aplicación afirma.
+
+2. **Un `%` en cualquier valor de `config.ini` reventaba el arranque.** `configparser` trata
+   `%` como sintaxis de interpolación, así que una ruta tan corriente como
+   `%APPDATA%/AdministradorLAN` o una carpeta llamada `100% datos` producía un
+   `InterpolationSyntaxError` con traza cruda — exactamente lo contrario del "error claro y
+   accionable" que el propio módulo promete. Corregido con `interpolation=None`, ya que la
+   aplicación no usa interpolación en ningún sitio.
+
+3. **Guardar la interfaz desde el panel borraba todos los comentarios del `config.ini`.**
+   `ConfigParser.write()` reescribe el archivo sin comentarios: bastaba con cambiar un
+   desplegable para que el usuario perdiera las explicaciones de la plantilla y sus propias
+   notas. Ahora se edita **solo la línea concreta** y se respeta todo lo demás, incluido no
+   confundir una línea comentada que mencione la clave con la clave real.
+
+4. **El mensaje de alta de administrador mandaba a un puerto equivocado.** Si la aplicación
+   escuchara en 80 o 443, `location.port` viene vacío y el texto añadía `:18765` por defecto,
+   enviando al usuario a un puerto donde no hay nada. Ahora la URL se deriva del propio origen.
+
+5. **Las rutas temporales podían sobrevivir al proceso** (descrito arriba, es el defecto de
+   mayor gravedad de esta entrega).
+
+### Documentación puesta al día
+- README §5.5 nueva: qué hace la función, cómo se configura y —con detalle— **qué no hace**.
+- Tabla de configuración del README: `routed_subnets` y `routed_interface`, que existían en
+  `config.example.ini` pero no estaban documentadas.
+- Tabla de endpoints: `GET/PUT /api/network/routed-interface` y `POST /api/alerts/ack`.
+- `LIMITATIONS_ES` (la lista que se ve **dentro del panel**): tres limitaciones nuevas sobre
+  redes enrutadas, la ruta temporal y el alcance real del bloqueo.
+- `.gitignore`: `.release_staging/` y `.release_routed/`, dos carpetas de compilación paralela
+  de **226 MB cada una** que estaban sin ignorar y habrían entrado al repositorio.
 
 ---
 

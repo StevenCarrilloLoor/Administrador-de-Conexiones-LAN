@@ -24,6 +24,7 @@ from agent.rule_enforcer import RuleEnforcer
 from agent.identity_service import IdentityService
 from agent.network_insights import DeviceHealthService, RouterMonitor
 from agent.router_integration import RouterIdentityService
+from agent.routed_presence import RoutedPresenceService, parse_routed_subnets
 from db.database import Database
 from db.repositories import (
     AlertRepository,
@@ -114,12 +115,20 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.defense = ArpDefense(st.settings_repo)
     st.capabilities = check_capabilities()
     st.arp_control = ArpCutController()
+    st.routed_presence = RoutedPresenceService(
+        parse_routed_subnets(cfg.routed_subnets),
+        interface_preference=cfg.routed_interface,
+    )
     st.rule_enforcer = RuleEnforcer(
         db,
         cutter=st.arp_control,
         control_allowed=lambda: st.capabilities.can_control,
+        online_ttl=cfg.online_ttl,
     )
-    st.health_service = DeviceHealthService(db, online_ttl=cfg.online_ttl)
+    st.health_service = DeviceHealthService(
+        db, online_ttl=cfg.online_ttl,
+        fallback_probe=st.routed_presence.probe_ip,
+    )
     st.router_monitor = RouterMonitor()
     def _active_gateway():
         try:
@@ -147,6 +156,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         online_ttl=cfg.online_ttl,
         metrics_retention_days=cfg.metrics_retention_days,
         health_interval=cfg.health_interval,
+        routed_presence=st.routed_presence,
     )
 
     for msg in st.capabilities.messages:
@@ -276,10 +286,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             events = await run_in_threadpool(
                 st.event_repo.map_by_device, devices_router.PRESENCE_WINDOW_DAYS,
             )
+            networks = await run_in_threadpool(devices_router.current_networks)
             await ws.send_json({"type": "hello", "data": {
                 "devices": [devices_router.to_device_out(
                     r, cfg.online_ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
                     events.get(int(r["id"]), []), cfg.scan_interval,
+                    networks=networks,
                 ) for r in rows],
                 "scanner": st.scanner.status,
             }})
@@ -323,6 +335,14 @@ LIMITATIONS_ES = [
     "y no guarda la contraseña en disco.",
     "El consumo por dispositivo requiere contadores reales y autenticados del router. Una PC conectada por "
     "cable no puede observar de forma fiable el trafico entre el router y los demas equipos.",
+    "Las redes enrutadas (scan.routed_subnets) NO descubren equipos nuevos: solo refrescan la presencia "
+    "de equipos que ya tienen una MAC real guardada. Detras de un router la MAC visible es la del propio "
+    "router, y asignarsela a un cliente seria inventar un dato.",
+    "Comprobar una red enrutada crea una ruta IPv4 TEMPORAL en Windows mientras la aplicacion esta abierta "
+    "(requiere administrador) y la retira al salir. Sin routed_subnets configurado no se toca la tabla de "
+    "rutas del sistema en ningun momento.",
+    "El bloqueo de internet sigue funcionando solo dentro del propio segmento: alcanzar una red enrutada "
+    "para comprobar presencia no convierte el corte ARP en control remoto.",
 ]
 
 

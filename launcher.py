@@ -5,7 +5,7 @@ Flujo al iniciar (el .exe pide elevacion via manifiesto requireAdministrator):
   2. Si falta: descargar el instalador OFICIAL de npcap.com y lanzarlo; esperar a
      que el usuario complete los 2-3 clics estandar y continuar automaticamente.
   3. Arrancar el servidor FastAPI (API + WebSocket + dashboard) en un hilo.
-  4. Abrir el navegador en http://localhost:8080 cuando el servidor este listo.
+  4. Abrir el navegador en http://localhost:18765 cuando el servidor este listo.
   5. Mostrar un icono en la bandeja del sistema con 'Abrir dashboard' y 'Salir'.
 
 Modo de prueba no interactivo:  AdministradorLAN.exe --selftest
@@ -285,7 +285,12 @@ def shutdown_server(server, thread, timeout: float = 12.0) -> bool:
 
 
 def emergency_restore() -> None:
-    """Ultima linea de defensa: restaura cualquier bloqueo ARP que siga vivo."""
+    """Ultima linea de defensa: deshace TODO lo que la aplicacion cambio fuera de si.
+
+    Son dos efectos que sobreviven al proceso si nadie los revierte: los bloqueos
+    ARP (dejarian a un equipo sin internet) y las rutas IPv4 temporales de las
+    redes enrutadas (desviarian trafico hacia un gateway que ya no las atiende).
+    """
     try:
         from agent.arp_cutter import restore_all_sessions
         restored = restore_all_sessions()
@@ -293,6 +298,13 @@ def emergency_restore() -> None:
             log.info("Restauracion de emergencia: %d bloqueo(s) ARP revertido(s).", restored)
     except Exception:
         log.exception("Fallo la restauracion de emergencia de los bloqueos ARP")
+    try:
+        from agent.routed_presence import remove_all_routes
+        limpiados = remove_all_routes()
+        if limpiados:
+            log.info("Retirada de emergencia: rutas temporales de %d servicio(s).", limpiados)
+    except Exception:
+        log.exception("Fallo la retirada de emergencia de las rutas temporales")
 
 
 def install_console_close_handler(on_close) -> None:

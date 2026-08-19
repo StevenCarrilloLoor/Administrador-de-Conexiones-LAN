@@ -56,10 +56,12 @@ def ping_probe(ip: str, *, count: int = 2, timeout_ms: int = 650) -> dict:
 
 
 class DeviceHealthService:
-    def __init__(self, db: Database, *, online_ttl: int = 90):
+    def __init__(self, db: Database, *, online_ttl: int = 90,
+                 fallback_probe=None):
         self.devices = DeviceRepository(db)
         self.metrics = DeviceMetricRepository(db)
         self.online_ttl = max(30, int(online_ttl))
+        self.fallback_probe = fallback_probe
         self._lock = threading.Lock()
         self._last_refresh: Optional[str] = None
         self._last_error: Optional[str] = None
@@ -89,9 +91,17 @@ class DeviceHealthService:
                     continue
                 rows.append(row)
 
+            def measure(row: dict) -> dict:
+                result = ping_probe(str(row["ip"]))
+                if not result.get("reachable") and self.fallback_probe is not None:
+                    fallback = self.fallback_probe(str(row["ip"]))
+                    if fallback.get("reachable"):
+                        return fallback
+                return result
+
             results = []
             with ThreadPoolExecutor(max_workers=min(16, max(1, len(rows)))) as pool:
-                futures = {pool.submit(ping_probe, str(row["ip"])): row for row in rows}
+                futures = {pool.submit(measure, row): row for row in rows}
                 for future in as_completed(futures):
                     row = futures[future]
                     result = future.result()
