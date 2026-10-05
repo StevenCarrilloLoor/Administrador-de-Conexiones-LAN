@@ -26,7 +26,7 @@ router = APIRouter(prefix="/api", tags=["overview"])
 
 # Titulo corto por tipo de alerta para la lista "requiere atencion".
 ALERT_TITLES = {
-    "arp_spoof_detected": "Posible suplantacion del router",
+    "arp_spoof_detected": "Posible suplantación del router",
     "device_down": "Equipo vigilado caido",
     "new_device": "Equipo nuevo en la red",
 }

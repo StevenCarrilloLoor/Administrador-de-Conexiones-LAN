@@ -238,7 +238,7 @@ class RuleEnforcer:
                     pending.append({
                         "device_id": device_id,
                         "rule_ids": desired[device_id],
-                        "reason": "El control activo requiere ejecutar la aplicacion como administrador.",
+                        "reason": "El control activo requiere ejecutar la aplicación como administrador.",
                     })
                 self._last_result = {
                     "status": "unavailable" if desired else "inactive",
@@ -295,8 +295,8 @@ class RuleEnforcer:
                         "device_id": device_id,
                         "rule_ids": desired[device_id],
                         "reason": (
-                            "El dispositivo no esta en linea; la regla se aplicara "
-                            "automaticamente cuando vuelva a conectarse."
+                            "El dispositivo no está en línea; la regla se aplicará "
+                            "automáticamente cuando vuelva a conectarse."
                         ),
                     })
                     continue

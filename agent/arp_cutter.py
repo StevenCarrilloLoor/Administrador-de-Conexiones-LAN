@@ -371,7 +371,7 @@ class ArpCutController:
                     self.stop(target_mac=expected_mac)
                     raise RuntimeError(
                         f"La IP {target_ip} ahora pertenece a {resolved_mac}, no a {expected_mac}; "
-                        "se cancelo el bloqueo para no afectar otro equipo."
+                        "se canceló el bloqueo para no afectar a otro equipo."
                     )
             elif expected_mac is not None:
                 self._ownership_pending.pop(expected_mac, None)

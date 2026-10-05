@@ -122,7 +122,7 @@ def test_offline_target_stays_pending_without_repeated_network_attempts(db):
     second = service.reconcile()
 
     assert first["status"] == "pending"
-    assert "no esta en linea" in first["pending"][0]["reason"]
+    assert "no está en línea" in first["pending"][0]["reason"]
     assert second["status"] == "pending"
     assert cutter.started == []
 

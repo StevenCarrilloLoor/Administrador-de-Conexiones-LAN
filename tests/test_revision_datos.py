@@ -311,8 +311,8 @@ class _Cortador:
 
 
 MOTIVO_ROUTER = "No se puede bloquear el router/gateway."
-MOTIVO_AUSENTE = "El dispositivo no esta en linea"
-MOTIVO_ADMIN = "requiere ejecutar la aplicacion como administrador"
+MOTIVO_AUSENTE = "El dispositivo no está en línea"
+MOTIVO_ADMIN = "requiere ejecutar la aplicación como administrador"
 
 
 def _con_control(app, rechazos=None):
