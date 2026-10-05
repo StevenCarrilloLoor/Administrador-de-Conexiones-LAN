@@ -2164,8 +2164,30 @@ async function saveEdit(ev) {
 /* Cientos de avisos casi idénticos (un móvil que entra y sale, MAC privadas que
    rotan) enterraban los importantes. Se agrupan por asunto: equipo + tipo, todas
    las MAC privadas nuevas juntas, y cada gateway por separado. */
+const INVENTARIO_RE = /^Inventario inicial de (\S+): (\d+) equipo\(s\)(?:, (\d+) con MAC privada)?/;
+
+/* El resumen "Inventario inicial de <red>" es un new_device sin equipo: avisa de
+   que esta PC entró en una red nueva, no de una MAC privada. */
+function isInventoryAlert(a) {
+  return a.alert_type === "new_device" && a.device_id == null;
+}
+/* ¿El equipo nuevo usa una MAC privada? Lo dice el servidor en cada alerta
+   (is_random_mac). La gravedad NO sirve para decidirlo: el resumen de inventario
+   también es "info". Solo si el equipo ya se borró (el servidor manda null) queda
+   la gravedad con la que se emitió el aviso. */
+function alertIsPrivateMac(a) {
+  if (typeof a.is_random_mac === "boolean") return a.is_random_mac;
+  const dev = a.device_id != null ? state.byId.get(a.device_id) : null;
+  if (dev && dev.is_random_mac != null) return !!dev.is_random_mac;
+  return a.severity === "info";
+}
 function alertGroupKey(a) {
-  if (a.alert_type === "new_device") return `new_device|${a.severity}`;
+  if (isInventoryAlert(a)) {
+    // Un asunto por red: cada inventario es un hecho distinto.
+    const m = INVENTARIO_RE.exec(a.message || "");
+    return `new_device|inventario${m ? `|${m[1]}` : ""}`;
+  }
+  if (a.alert_type === "new_device") return `new_device|${alertIsPrivateMac(a) ? "privada" : "fabrica"}`;
   if (a.alert_type === "arp_spoof_detected") {
     const m = /gateway\s+([\d.]+)/i.exec(a.message || "");
     return `arp|${m ? m[1] : "?"}`;
@@ -2233,8 +2255,22 @@ function describeAlertGroup(g) {
       device: dev,
     };
   }
+  if (g.tipo === "new_device" && g.key.startsWith("new_device|inventario")) {
+    const m = INVENTARIO_RE.exec(g.message || "");
+    const privadas = m && m[3] ? Number(m[3]) : 0;
+    return {
+      title: m ? `Inventario inicial de ${m[1]}` : "Inventario inicial de una red nueva",
+      // Sin el patrón conocido se enseña el texto del servidor entero, sin recortar.
+      lead: m ? `${plural(Number(m[2]), "equipo encontrado", "equipos encontrados")} al entrar en esta red` +
+        `${privadas ? `, ${privadas} con MAC privada` : ""}.` : g.message,
+      explain: "Al entrar en una red nueva no se avisa equipo por equipo: todo lo que había se resume en este aviso. " +
+        "Los equipos que aparezcan a partir de ahora sí generan su propia alerta.",
+      device: null,
+      inventory: true,
+    };
+  }
   if (g.tipo === "new_device") {
-    const privada = g.severity === "info";
+    const privada = g.key === "new_device|privada";
     return {
       title: privada ? "Equipos nuevos con MAC privada" : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
       lead: privada
@@ -2303,11 +2339,13 @@ function renderAlertDetail(g) {
   const info = describeAlertGroup(g);
   const SEVTXT = { critical: "Crítica", warning: "Aviso", info: "Información" };
   const items = [...g.items].sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
-  const multi = g.tipo === "new_device";
+  const multi = g.tipo === "new_device" && !info.inventory;
   const occ = items.slice(0, 80).map((a) => {
     const dev = state.byId.get(a.device_id);
+    // El resumen de inventario es un único aviso cuyo texto ES el contenido: va entero.
     const label = multi && dev ? `<button type="button" class="inline-link" data-dev="${dev.id}">${esc(dev.display_name)}</button> <span class="mono">${esc(dev.ip || "")}</span>`
-      : esc(g.tipo === "device_down" ? "Desconexión" : g.tipo === "arp_spoof_detected" ? "Cambio detectado" : (a.message || "").slice(0, 80));
+      : esc(g.tipo === "device_down" ? "Desconexión" : g.tipo === "arp_spoof_detected" ? "Cambio detectado"
+        : info.inventory ? (a.message || "") : (a.message || "").slice(0, 80));
     return `<li><span>${label}${a.acknowledged ? "" : ' <span class="tag accent">Nueva</span>'}</span><span class="t">${esc(cuando(a.timestamp))}</span></li>`;
   }).join("") + (items.length > 80 ? `<li><span class="muted">y ${items.length - 80} más</span><span></span></li>` : "");
   const actions = [];
