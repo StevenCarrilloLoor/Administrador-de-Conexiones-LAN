@@ -29,6 +29,7 @@ from db.database import Database
 from db.repositories import (
     AlertRepository,
     ConnectionEventRepository,
+    DailyPresenceRepository,
     DeviceRepository,
     DeviceMetricRepository,
     DeviceProfileRepository,
@@ -111,6 +112,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.profile_repo = DeviceProfileRepository(db)
     st.metric_repo = DeviceMetricRepository(db)
     st.event_repo = ConnectionEventRepository(db)
+    st.daily_repo = DailyPresenceRepository(db)
     st.alert_repo = AlertRepository(db)
     st.rule_repo = RuleRepository(db)
     st.settings_repo = SettingsRepository(db)
@@ -188,6 +190,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         routed_presence=st.routed_presence,
         down_grace=cfg.down_grace,
         down_rearm=cfg.down_rearm,
+        daily_retention_days=cfg.daily_retention_days,
     )
 
     for msg in st.capabilities.messages:
