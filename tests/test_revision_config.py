@@ -736,3 +736,86 @@ def test_la_subrutina_de_autotest_de_build_bat(tmp_path, modo, esperado):
     else:
         assert len(carpetas) == 1, "si falla, se conserva para poder revisarla"
         assert "ERROR: el autotest del ejecutable fallo" in registro
+
+
+# --------------------------------------------------------------------------- #
+# Guiones .bat: un parentesis suelto dentro de un bloque lo cierra antes de tiempo
+# --------------------------------------------------------------------------- #
+def _echo_con_parentesis_suelto(texto: str) -> list[tuple[int, str]]:
+    """Lineas `echo` dentro de un bloque ( ... ) con un parentesis sin escapar.
+
+    cmd.exe analiza el bloque entero antes de evaluar su condicion: un `)` sin
+    `^` en un `echo` lo cierra ahi, y lo que queda de la linea es un error de
+    sintaxis que ABORTA el guion, se cumpla o no la condicion.
+    """
+    encontradas = []
+    profundidad = 0
+    for numero, cruda in enumerate(texto.replace("\r\n", "\n").split("\n"), 1):
+        linea = cruda.strip()
+        if linea.lower().startswith("echo"):
+            if profundidad > 0:
+                resto = re.sub(r'"[^"]*"', "", linea.replace("^(", "").replace("^)", ""))
+                if "(" in resto or ")" in resto:
+                    encontradas.append((numero, linea))
+            continue
+        if linea.lower().startswith(("rem", "::")):
+            continue
+        if linea.startswith(")"):
+            profundidad = max(0, profundidad - 1)
+        if linea.endswith("("):
+            profundidad += 1
+    return encontradas
+
+
+def test_el_detector_de_parentesis_sueltos_reconoce_el_caso_real():
+    """La linea tal como estaba en setup.bat, y sus variantes correctas."""
+    mala = 'if not exist "x" (\n  echo Descargando Chart.js (opcional) ... >> "%LOG%"\n)\n'
+    assert _echo_con_parentesis_suelto(mala) == [
+        (2, 'echo Descargando Chart.js (opcional) ... >> "%LOG%"')]
+    assert _echo_con_parentesis_suelto(mala.replace("(opcional)", "^(opcional^)")) == []
+    assert _echo_con_parentesis_suelto('echo fuera de bloque (vale)\n') == []
+    assert _echo_con_parentesis_suelto('if x (\n  echo "entre comillas (vale)"\n)\n') == []
+
+
+@pytest.mark.parametrize("guion", sorted(p.name for p in RAIZ.glob("*.bat")))
+def test_ningun_bat_cierra_un_bloque_con_un_parentesis_suelto(guion):
+    """setup.bat tenia `echo ... (opcional) ...` dentro de un `if ( )`: cmd
+    abortaba ahi con "... was unexpected at this time." en CADA ejecucion, justo
+    despues de instalar las dependencias, y nunca llegaba a escribir RESULTADO."""
+    texto = (RAIZ / guion).read_bytes().decode("latin-1")
+    assert _echo_con_parentesis_suelto(texto) == []
+
+
+def test_setup_bat_ya_no_promete_un_cdn():
+    texto = (RAIZ / "setup.bat").read_bytes().decode("ascii")
+    assert "se usara CDN" not in texto
+    assert "dashboard\\vendor\\chart.umd.min.js" in texto
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="setup.bat es un guion de cmd.exe")
+def test_el_bloque_de_chart_js_de_setup_bat_no_aborta_el_guion(tmp_path):
+    """Ejecuta con cmd.exe el bloque REAL de setup.bat y comprueba que el guion
+    sigue despues de el. El archivo ya existe, asi que no se descarga nada."""
+    import subprocess
+
+    lineas = (RAIZ / "setup.bat").read_bytes().decode("ascii").replace("\r\n", "\n").split("\n")
+    inicio = next(i for i, l in enumerate(lineas) if l.startswith("rem --- Chart.js"))
+    fin = next(i for i in range(inicio, len(lineas)) if lineas[i] == ")")
+    bloque = lineas[inicio:fin + 1]
+    assert any("chart.umd.min.js" in l for l in bloque)
+
+    (tmp_path / "dashboard" / "vendor").mkdir(parents=True)
+    (tmp_path / "dashboard" / "vendor" / "chart.umd.min.js").write_bytes(b"// doble")
+    guion = tmp_path / "bloque.bat"
+    guion.write_bytes("\r\n".join(
+        ["@echo off", "setlocal enabledelayedexpansion", 'cd /d "%~dp0"',
+         'set "LOG=%~dp0bloque.log"', 'echo antes> "%LOG%"']
+        + bloque
+        + ['echo despues>> "%LOG%"', "endlocal", "exit /b 0", ""]).encode("ascii"))
+    resultado = subprocess.run(
+        ["cmd.exe", "/d", "/c", str(guion)], cwd=str(tmp_path), capture_output=True,
+        timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    registro = (tmp_path / "bloque.log").read_text(encoding="ascii", errors="replace")
+    assert resultado.returncode == 0, resultado.stderr
+    assert "despues" in registro, "el guion debe continuar tras el bloque"
+    assert (tmp_path / "dashboard" / "vendor" / "chart.umd.min.js").read_bytes() == b"// doble"
