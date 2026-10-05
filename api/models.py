@@ -151,6 +151,28 @@ class AlertOut(BaseModel):
     severity: str = "info"
     timestamp: str
     acknowledged: bool = False
+    # Nombre visible actual del equipo (None si la alerta no tiene equipo o ya
+    # no existe). Evita que la interfaz cruce cada alerta con el inventario.
+    device_name: Optional[str] = None
+    is_random_mac: Optional[bool] = None
+
+
+class AlertGroupOut(BaseModel):
+    """Alertas repetidas resumidas en una fila (GET /api/alerts?group=...)."""
+    key: str
+    alert_type: str
+    device_id: Optional[int] = None
+    device_ids: list[int] = Field(default_factory=list)
+    device_name: Optional[str] = None
+    severity: str = "info"
+    count: int = 0
+    unread: int = 0
+    first_at: str
+    last_at: str
+    last_message: str = ""
+    last_alert_id: int
+    alert_ids: list[int] = Field(default_factory=list)
+    random_mac: bool = False
 
 
 class RuleOut(BaseModel):
