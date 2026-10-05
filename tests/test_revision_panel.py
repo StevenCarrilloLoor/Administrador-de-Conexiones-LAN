@@ -90,7 +90,7 @@ const ctx = {
   console, document: doc,
   location: { hash: "", href: "", pathname: "/", search: "", protocol: "http:", host: "localhost" },
   localStorage: { getItem: () => null, setItem() {} },
-  history: { replaceState() {} }, navigator: {},
+  history: { replaceState() {} }, navigator: {}, addEventListener() {},
   setTimeout: (fn, ms) => { temporizadores.push({ fn, ms }); return temporizadores.length; },
   clearTimeout() {}, setInterval: () => 0, clearInterval() {},
   URLSearchParams,
@@ -573,7 +573,7 @@ def test_si_cambia_el_contador_de_sin_leer_se_ponen_al_dia_bandeja_y_portada(js)
         const trasCambio = rutas();
         // 3) Cambio, pero bandeja y portada se acaban de pedir: no se repiten.
         __respuestas["GET /api/status"] = estado(6);
-        loadAlerts(); loadOverview();
+        await loadAlerts(); await loadOverview();
         __peticiones.length = 0;
         await loadStatus();
         disparar();
@@ -858,6 +858,80 @@ def test_todo_icono_usado_existe_en_el_sprite():
     usados |= set(re.findall(r"""\bico(?:n)?:\s*["']([\w-]+)["']""", APP_JS))
     assert len(usados) > 40
     assert sorted(usados - simbolos) == []
+
+
+@con_node
+def test_todas_las_vistas_se_pintan_sin_errores_con_datos_de_todas_las_correcciones(js):
+    """Humo: enlaza la interfaz y pinta cada vista y el detalle con un estado que
+    ejercita lo nuevo (regla en franja sin aplicar, bloqueo pendiente, inventario,
+    critica fuera de lo cargado, equipo sin conexion con latencia vieja)."""
+    equipos = [
+        equipo(1, display_name="EC220-G5 AC1300 MU-MIMO Wi-Fi Router", ip="192.168.0.1", latency_ms=2.0),
+        equipo(2, display_name="Tablet", device_group="Peques", is_watched=True),
+        equipo(3, display_name="Telefono X", online=False, latency_ms=60.0, reachable=True, is_random_mac=True),
+    ]
+    alertas = [
+        alerta(1, message=INVENTARIO),
+        alerta(2, device_id=3, is_random_mac=True, message="Nueva direccion MAC privada en la red: Telefono X."),
+        alerta(3, alert_type="device_down", device_id=2, severity="warning", message="Equipo vigilado caido"),
+    ]
+    reglas = [dict(HORARIO, device_id=None, device_group="Peques", active=True), dict(REGLA_BLOQUEO)]
+    estado = {
+        "version": "0.0.0", "capabilities": {"can_scan": True, "is_admin": False, "can_control": False},
+        "config": {"auth_enabled": True, "exposed_on_lan": False}, "counts": {"alerts_unack": 4},
+        "scanner": {"last_scan_at": "2026-10-05T18:00:00+00:00", "interval_seconds": 30},
+        "limitations": ["Limite de prueba"],
+        "rule_enforcement": aplicacion(aplicados=[], estado="unavailable",
+                                       pendientes=[(2, SIN_ADMIN)]),
+    }
+    estado["rule_enforcement"]["pending"].append({"device_id": 1, "rule_ids": [7], "reason": ROUTER})
+    portada = dict(PORTADA_621, alerts_unread={"total": 4, "critical": 1, "warning": 1, "info": 2})
+    r = js(f"""
+        const errores = [];
+        bindUI();
+        state.subnets = [{{ cidr: "192.168.0.0/24", gateway: "192.168.0.1", installed: true }}];
+        state.rules = {json.dumps(reglas)};
+        state.alerts = {json.dumps(alertas)};
+        state.status = {json.dumps(estado)};
+        state.overview = {json.dumps(portada)};
+        __equipos({json.dumps(equipos)});
+        renderStatus();
+        for (const vista of VIEWS) {{
+          try {{ switchView(vista); renderView(); }} catch (e) {{ errores.push(`${{vista}}: ${{e.stack}}`); }}
+        }}
+        try {{ switchView("dispositivos"); setLayout("cards"); setLayout("table"); setSort("latency"); setSort("latency"); }}
+        catch (e) {{ errores.push(`lista: ${{e.stack}}`); }}
+        try {{ openDrawer(1); selectDrawerTab("reglas", false); openDrawer(2, "reglas"); }}
+        catch (e) {{ errores.push(`detalle: ${{e.stack}}`); }}
+        try {{ switchView("reglas"); switchView("alertas"); switchView("resumen"); }}
+        catch (e) {{ errores.push(`vuelta: ${{e.stack}}`); }}
+        return {{
+          errores,
+          red: __el("#nc-gw").innerHTML,
+          reglas: __el("#rule-list").innerHTML,
+          detalleReglas: __el("#dwp-reglas").innerHTML,
+          cabecera: __el("#dw-status").innerHTML,
+          asuntos: __el("#alert-groups").innerHTML,
+          kpis: __el("#kpis").innerHTML,
+          atencion: __el("#attention").innerHTML,
+          tabla: __el("#device-tbody").innerHTML,
+          cuenta: __el("#aj-cuenta").hidden,
+        }};
+    """)
+    assert r["errores"] == []
+    assert 'title="Gateway EC220-G5 AC1300 MU-MIMO Wi-Fi Router"' in r["red"]
+    assert "En horario, sin bloquear" in r["reglas"] and SIN_ADMIN in r["reglas"]
+    assert "Pendiente de aplicar" in r["reglas"] and ROUTER in r["reglas"]
+    assert "Bloqueando" not in r["reglas"]
+    # El detalle de la tablet (grupo Peques) ensena el horario de su grupo, sin aplicar.
+    assert "En horario, sin bloquear" in r["detalleReglas"] and "Bloqueo pendiente" in r["cabecera"]
+    assert "Inventario inicial de 10.10.10.0/24" in r["asuntos"]
+    assert "Equipos nuevos con MAC privada" in r["asuntos"]
+    assert "1 crítica" in r["kpis"]
+    assert "Posible suplantacion del router" in r["atencion"]
+    # El telefono sin conexion no ensena su latencia vieja (60 ms) en la tabla.
+    assert "60 ms" not in r["tabla"] and "2 ms" in r["tabla"]
+    assert r["cuenta"] is False
 
 
 # --------------------------------------------------------------------------- #
