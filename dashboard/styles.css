@@ -597,6 +597,14 @@ td.c-num{font-variant-numeric:tabular-nums}
   border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--surface);color:var(--text);font-size:var(--fs-md);width:100%}
 .field input:focus,.field select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .field input[type="time"]{font-variant-numeric:tabular-nums}
+/* Campo de contraseña con botón de mostrar, como en la página de acceso. La
+   regla del relleno repite los :not() de arriba para ganarle en especificidad. */
+.pw-wrap{position:relative;display:block}
+.field .pw-wrap input:not([type="checkbox"]):not([type="radio"]){padding-right:42px}
+.pw-reveal{position:absolute;top:1px;right:1px;bottom:1px;width:38px;display:grid;place-items:center;padding:0;border:0;
+  border-radius:0 var(--r-sm) var(--r-sm) 0;background:transparent;color:var(--muted)}
+.pw-reveal:hover{color:var(--text)}
+.pw-reveal[aria-pressed="true"] .eye-open,.pw-reveal[aria-pressed="false"] .eye-closed{display:none}
 .check{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--text);cursor:pointer}
 .check input{width:16px;height:16px;margin:0;accent-color:var(--accent-fill)}
 .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}

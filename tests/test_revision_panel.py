@@ -837,3 +837,130 @@ def test_el_fallo_de_un_bloqueo_ya_no_recarga_solo_los_equipos():
     captura = cuerpo[cuerpo.index("} catch (e) {"):]
     assert "loadRules()" in captura and "loadStatus()" in captura and "loadDevices()" in captura
     assert "Motivo del primer fallo" not in APP_JS
+
+
+# --------------------------------------------------------------------------- #
+# Coherencia entre app.js e index.html (no hay navegador que lo delate)
+# --------------------------------------------------------------------------- #
+def test_todo_id_que_usa_app_js_existe_en_el_html():
+    en_html = set(re.findall(r'\bid="([^"]+)"', INDEX))
+    creados_en_js = set(re.findall(r'\bid="([A-Za-z][\w-]*)"', APP_JS))
+    usados = set(re.findall(r"""\$\(\s*["'`]#([A-Za-z][\w-]*)["'`]\s*[,)]""", APP_JS))
+    usados |= set(re.findall(r"""getElementById\(\s*["']([A-Za-z][\w-]*)["']\s*\)""", APP_JS))
+    assert len(usados) > 150, "el patron dejo de reconocer los selectores"
+    assert sorted(usados - en_html - creados_en_js) == []
+
+
+def test_todo_icono_usado_existe_en_el_sprite():
+    simbolos = set(re.findall(r'<symbol id="i-([\w-]+)"', INDEX))
+    usados = set(re.findall(r'href="#i-([\w-]+)"', INDEX))
+    usados |= set(re.findall(r"""\bicon\(\s*["']([\w-]+)["']""", APP_JS))
+    usados |= set(re.findall(r"""\bico(?:n)?:\s*["']([\w-]+)["']""", APP_JS))
+    assert len(usados) > 40
+    assert sorted(usados - simbolos) == []
+
+
+# --------------------------------------------------------------------------- #
+# contrato-CO4: la contrasena se puede cambiar desde Ajustes > Cuenta
+# --------------------------------------------------------------------------- #
+def test_ajustes_tiene_la_seccion_cuenta_con_su_formulario():
+    seccion = re.search(r'<section class="panel" id="aj-cuenta"[^>]*>(.*?)</section>', INDEX, re.S)
+    assert seccion, "falta la seccion Cuenta"
+    # Nace oculta: solo se ensena con la autenticacion activa.
+    assert re.search(r'<section class="panel" id="aj-cuenta"[^>]*\bhidden\b', INDEX)
+    assert re.search(r'<a href="#aj-cuenta" id="aj-cuenta-link" hidden>Cuenta</a>', INDEX)
+    cuerpo = seccion.group(1)
+    assert '<form id="password-form"' in cuerpo
+    campos = dict(re.findall(r'<input id="(pw-[\w-]+)" type="password" autocomplete="([\w-]+)"', cuerpo))
+    assert campos == {"pw-old": "current-password", "pw-new": "new-password", "pw-new2": "new-password"}
+    # Un boton de mostrar por campo, sin manejadores en linea (CSP script-src 'self').
+    assert sorted(re.findall(r'class="pw-reveal" data-reveal="([\w-]+)" aria-pressed="false"', cuerpo)) == \
+        ["pw-new", "pw-new2", "pw-old"]
+    assert not re.search(r"\son\w+=", cuerpo)
+    assert "se cierran las sesiones" in cuerpo
+    # Y el panel llama de verdad al endpoint: no puede volver a quedar huerfano.
+    assert '"/api/auth/password"' in APP_JS
+    assert "old_password: actual, new_password: nueva" in APP_JS
+
+
+@con_node
+def test_la_seccion_cuenta_solo_se_ve_con_la_autenticacion_activa(js):
+    r = js("""
+        const ver = (auth) => {
+          state.status = { capabilities: {}, config: { auth_enabled: auth }, counts: {} };
+          renderStatus();
+          return [__el("#aj-cuenta").hidden, __el("#aj-cuenta-link").hidden, __el("#logout-btn").hidden,
+                  comandosGlobales().some((c) => c.texto === "Cambiar la contraseña del panel")];
+        };
+        return { con: ver(true), sin: ver(false) };
+    """)
+    assert r == {"con": [False, False, False, True], "sin": [True, True, True, False]}
+
+
+@con_node
+def test_el_formulario_de_contrasena_valida_antes_de_enviar(js):
+    r = js("""
+        const ev = { preventDefault() {} };
+        const probar = async (actual, nueva, repetida) => {
+          __el("#pw-old").value = actual; __el("#pw-new").value = nueva; __el("#pw-new2").value = repetida;
+          await changePassword(ev);
+          return [__el("#pw-status").textContent, __el("#pw-status").className, document.activeElement.id];
+        };
+        return {
+          vacia: await probar("", "nueva-clave-1", "nueva-clave-1"),
+          corta: await probar("actual", "corta", "corta"),
+          distintas: await probar("actual", "nueva-clave-1", "nueva-clave-2"),
+          peticiones: __peticiones.length,
+          // Repetir la actual se permite: es la forma de cerrar las demas sesiones.
+          misma: passwordFormError("la-misma-clave", "la-misma-clave", "la-misma-clave"),
+        };
+    """)
+    assert r["vacia"] == ["Escribe la contraseña actual.", "status-line bad", "pw-old"]
+    assert r["corta"] == ["La contraseña nueva debe tener al menos 8 caracteres.", "status-line bad", "pw-new"]
+    assert r["distintas"] == ["Las dos contraseñas nuevas no coinciden.", "status-line bad", "pw-new2"]
+    assert r["peticiones"] == 0 and r["misma"] is None
+
+
+@con_node
+def test_cambiar_la_contrasena_envia_el_contrato_y_trata_422_y_429(js):
+    r = js("""
+        const ev = { preventDefault() {} };
+        const rellenar = () => { __el("#pw-old").value = "clave-actual"; __el("#pw-new").value = "clave-nueva-9"; __el("#pw-new2").value = "clave-nueva-9"; };
+        const estado = () => [__el("#pw-status").textContent, __el("#pw-status").className];
+        // 422: la actual no coincide.
+        rellenar();
+        __respuestas["POST /api/auth/password"] = { status: 422, body: { detail: "La contraseña actual no coincide." } };
+        await changePassword(ev);
+        const mal = { estado: estado(), foco: document.activeElement.id, conserva: __el("#pw-new").value };
+        // 422: la nueva es debil.
+        __respuestas["POST /api/auth/password"] = { status: 422, body: { detail: "Esa contraseña es demasiado comun. Elige otra." } };
+        await changePassword(ev);
+        const debil = { estado: estado(), foco: document.activeElement.id };
+        // 429 con Retry-After.
+        __respuestas["POST /api/auth/password"] = { status: 429, headers: { "Retry-After": "60" },
+          body: { detail: "Demasiados intentos fallidos. Espera 60 segundos." } };
+        await changePassword(ev);
+        const frenado = estado();
+        // Servidor sin la ruta.
+        __respuestas["POST /api/auth/password"] = { status: 404, body: { detail: "Not Found" } };
+        await changePassword(ev);
+        const sinRuta = estado();
+        // Correcto.
+        __respuestas["POST /api/auth/password"] = { body: { ok: true, sessions_revoked: true } };
+        await changePassword(ev);
+        return { mal, debil, frenado, sinRuta, bien: estado(), cuerpo: __peticiones[__peticiones.length - 1],
+                 campos: ["#pw-old", "#pw-new", "#pw-new2"].map((s) => __el(s).value),
+                 boton: __el("#pw-submit").disabled, avisos: __avisos };
+    """)
+    assert r["mal"] == {"estado": ["La contraseña actual no coincide.", "status-line bad"],
+                        "foco": "pw-old", "conserva": "clave-nueva-9"}
+    assert r["debil"] == {"estado": ["Esa contraseña es demasiado comun. Elige otra.", "status-line bad"], "foco": "pw-new"}
+    # El aviso del servidor ya dice cuanto esperar: no se repite el "reintenta en".
+    assert r["frenado"] == ["Demasiados intentos fallidos. Espera 60 segundos.", "status-line bad"]
+    assert r["sinRuta"] == ["Este servidor no permite cambiar la contraseña desde el panel.", "status-line bad"]
+    assert r["bien"][1] == "status-line good"
+    assert "Las sesiones abiertas en otros navegadores y equipos se han cerrado" in r["bien"][0]
+    assert r["cuerpo"] == {"metodo": "POST", "ruta": "/api/auth/password",
+                           "cuerpo": {"old_password": "clave-actual", "new_password": "clave-nueva-9"}}
+    assert r["campos"] == ["", "", ""] and r["boton"] is False
+    assert r["avisos"] == [["Contraseña cambiada", "good"]]
