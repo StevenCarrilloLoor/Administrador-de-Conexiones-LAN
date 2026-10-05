@@ -13,6 +13,7 @@ import logging
 import subprocess
 import sys
 import threading
+import time
 import weakref
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
@@ -242,11 +243,18 @@ class ArpCutController:
         subnet_provider: Callable[[], list[ActiveSubnet]] = list_active_subnets,
         interval_seconds: float = 1.5,
         restore_repetitions: int = 5,
+        restore_spacing_seconds: float = 0.05,
+        sleeper: Callable[[float], None] = time.sleep,
     ):
         self.backend = backend or ScapyArpBackend()
         self.subnet_provider = subnet_provider
         self.interval = max(0.1, float(interval_seconds))
         self.restore_repetitions = max(1, int(restore_repetitions))
+        # Separar los envios de la rafaga de restauracion un poco para que no se
+        # pierdan en un mismo instante y los switches intermedios tengan tiempo de
+        # actualizar su tabla. Acotado: pocas repeticiones * decenas de ms.
+        self.restore_spacing = max(0.0, float(restore_spacing_seconds))
+        self._sleep = sleeper
         self._sessions: dict[str, CutSession] = {}
         self._lock = threading.RLock()
         # Alta en el registro global para la restauracion de emergencia al salir.
@@ -410,21 +418,48 @@ class ArpCutController:
                         self._sessions.pop(session.target_mac, None)
 
     def _restore(self, session: CutSession) -> None:
-        for _ in range(self.restore_repetitions):
-            self.backend.send_reply(
+        # Los dos anuncios correctivos: el objetivo vuelve a apuntar al gateway
+        # real y el gateway vuelve a apuntar al objetivo real.
+        sides = (
+            dict(
                 iface=session.iface,
                 destination_ip=session.target_ip,
                 destination_mac=session.target_mac,
                 claimed_ip=session.gateway_ip,
                 claimed_mac=session.gateway_mac,
-            )
-            self.backend.send_reply(
+            ),
+            dict(
                 iface=session.iface,
                 destination_ip=session.gateway_ip,
                 destination_mac=session.gateway_mac,
                 claimed_ip=session.target_ip,
                 claimed_mac=session.target_mac,
-            )
+            ),
+        )
+        attempted = 0
+        failed = 0
+        last_exc: Optional[BaseException] = None
+        for repetition in range(self.restore_repetitions):
+            for side in sides:
+                attempted += 1
+                try:
+                    self.backend.send_reply(**side)
+                except Exception as exc:
+                    # Un envio que falla NO debe abortar el resto de la rafaga: lo
+                    # importante es que la entrada correcta se reanuncie al menos
+                    # una vez por ambos lados.
+                    failed += 1
+                    last_exc = exc
+                    log.warning(
+                        "Fallo un envio de restauracion ARP para %s (%d/%d): %s",
+                        session.target_ip, attempted, self.restore_repetitions * 2, exc,
+                    )
+            if repetition < self.restore_repetitions - 1 and self.restore_spacing > 0:
+                self._sleep(self.restore_spacing)
+        # Solo es un fallo real de restauracion si NINGUN envio salio: con al menos
+        # uno, la red del dispositivo ya quedo restaurada.
+        if attempted and failed == attempted and last_exc is not None:
+            raise last_exc
 
     def stop(self, *, target_mac: str | None = None, target_ip: str | None = None) -> dict:
         mac = normalize_mac(target_mac)
