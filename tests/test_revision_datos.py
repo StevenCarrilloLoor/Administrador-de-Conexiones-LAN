@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import io
 import ipaddress
+import sqlite3
 import threading
 import time
 import types
@@ -1403,3 +1404,182 @@ def test_una_red_conocida_no_vuelve_a_inventario_por_tener_otro_proceso(db, monk
 
     assert [a["severity"] for a in _alertas(db, "new_device")] == ["info", "warning"]
     assert len(avisos.enviadas) == 1
+
+
+# --------------------------------------------------------------------------- #
+# DA2: un silencio breve no es una ausencia, tampoco en la presencia diaria
+# --------------------------------------------------------------------------- #
+def _diario(db, mac, dia=HOY):
+    """(en linea, observado, conexiones) del dia en device_daily, o None."""
+    with db.connect() as c:
+        row = c.execute(
+            "SELECT dd.online_ms, dd.observed_ms, dd.connections FROM device_daily dd"
+            " JOIN devices d ON d.id = dd.device_id WHERE d.mac = ? AND dd.day = ?",
+            (mac, dia)).fetchone()
+    return tuple(row) if row else None
+
+
+def _en_marcha(db, monkeypatch, inicio=MARCA):
+    """Router y movil en linea: primer ciclo y dos mas (60 s contabilizados)."""
+    tiempo = _Tiempo(monkeypatch, inicio)
+    _red(monkeypatch, [ROUTER, MOVIL])
+    svc = _servicio(db)
+    svc.scan_once()
+    _ciclos(svc, tiempo, 2)
+    return svc, tiempo
+
+
+def _silencio(svc, tiempo, monkeypatch, ciclos):
+    """El movil deja de contestar `ciclos` barridos y vuelve en el siguiente."""
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, ciclos)
+    _red(monkeypatch, [ROUTER, MOVIL])
+    _ciclos(svc, tiempo)
+
+
+async def test_un_movil_que_duerme_el_wifi_cuadra_en_las_tres_vistas(client, api_fija,
+                                                                    monkeypatch):
+    """La reproduccion del hallazgo: silencios de 2-3 min. Antes, para el mismo
+    equipo y las mismas horas: sesiones y barra de 24 h '1 sesion, 100 %', y la
+    presencia diaria '93,8 % con 30 min ausente y 20 conexiones'."""
+    st = api_fija.state
+    svc, tiempo = _en_marcha(st.db, monkeypatch, MARCA - timedelta(minutes=40))
+    for ciclos in (4, 5, 6, 4, 5, 6):          # 120, 150 y 180 s sin contestar
+        _silencio(svc, tiempo, monkeypatch, ciclos)
+        _ciclos(svc, tiempo, 5)
+    _ciclos(svc, tiempo, int((MARCA - tiempo.ahora).total_seconds()) // 30)
+    assert tiempo.ahora == MARCA
+    movil = svc.devices.get_by_mac(MOVIL.mac)["id"]
+
+    detalle = (await client.get(f"/api/devices/{movil}")).json()
+    linea = (await client.get(f"/api/devices/{movil}/timeline?hours=24")).json()
+    diario = (await client.get(f"/api/devices/{movil}/presence?days=1")).json()["series"][-1]
+
+    assert sum(1 for tipo, _, _ in _eventos(st.db, MOVIL.mac) if tipo == "disconnected") == 6
+    assert len(detalle["sessions"]) == 1 and detalle["connections_24h"] == 1
+    assert detalle["last_disconnected"] is None
+    assert linea["presence_pct"] == 100.0 and len(linea["segments"]) == 1
+    assert diario["presence_pct"] == 100.0, "antes: 93,8 %"
+    assert diario["absent_seconds"] == 0 and diario["connections"] == 0
+    assert diario["online_seconds"] == diario["observed_seconds"] == 2400
+    assert linea["online_observed_seconds"] == linea["observed_seconds"] == 2400
+    assert svc._held == {}, "nada queda retenido una vez resuelto"
+
+
+def test_una_ausencia_de_verdad_se_escribe_como_ausencia_con_retraso(db, monkeypatch):
+    """Caso bueno: pasada la ventana de fusion, lo retenido era ausencia y el
+    resultado es el de siempre; solo llega dos minutos mas tarde."""
+    svc, tiempo = _en_marcha(db, monkeypatch)                    # visto hasta t = 60 s
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 4)                                      # t = 180: baja confirmada
+    assert _eventos(db, MOVIL.mac)[-1][0] == "disconnected"
+    assert _diario(db, MOVIL.mac) == (150000, 150000, 0), "el TTL de gracia cuenta en linea"
+    _ciclos(svc, tiempo, 4)                                      # t = 300: aun en la ventana
+    assert _diario(db, MOVIL.mac) == (150000, 150000, 0), "retenido, sin escribir"
+    assert svc._held[MOVIL.mac]["days"] == {HOY: 150000}
+
+    _ciclos(svc, tiempo)                                         # t = 330: la supera
+    assert _diario(db, MOVIL.mac) == (150000, 330000, 0)
+    assert svc._held == {}
+    _ciclos(svc, tiempo, 2)                                      # y sigue ciclo a ciclo
+    assert _diario(db, MOVIL.mac) == (150000, 390000, 0)
+
+    _red(monkeypatch, [ROUTER, MOVIL])
+    _ciclos(svc, tiempo)
+    assert _diario(db, MOVIL.mac) == (180000, 420000, 1), "esta vuelta si es una conexion"
+    assert len(_sesiones(db, MOVIL.mac, tiempo.ahora)) == 2
+    assert _diario(db, ROUTER.mac) == (420000, 420000, 0)
+
+
+@pytest.mark.parametrize("ausente,sesiones,esperado", [
+    # Baja a los 120 s de silencio; la vuelta llega `ausente` ciclos despues del
+    # ultimo avistamiento. Entre la baja y el alta: 120 s (se funden) o 150 s.
+    (8, 1, (300000, 300000, 0)),
+    (9, 2, (180000, 330000, 1)),
+])
+def test_el_limite_es_el_mismo_que_el_de_las_sesiones(db, monkeypatch, ausente, sesiones,
+                                                     esperado):
+    """Caso limite: justo en la ventana (TTL + un intervalo = 120 s) las dos
+    vistas dicen 'siguio conectado'; un ciclo mas alla, las dos dicen que no."""
+    svc, tiempo = _en_marcha(db, monkeypatch)
+    _silencio(svc, tiempo, monkeypatch, ausente - 1)
+
+    assert len(_sesiones(db, MOVIL.mac, tiempo.ahora)) == sesiones
+    assert _diario(db, MOVIL.mac) == esperado
+    assert svc._held == {}
+
+
+def test_lo_retenido_que_se_pierde_al_cerrar_queda_sin_datos(db, monkeypatch):
+    """Caso limite: no se inventa nada. Ni ausencia ni presencia para el tramo
+    que estaba retenido cuando la aplicacion se cerro."""
+    svc, tiempo = _en_marcha(db, monkeypatch)
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 6)                                      # baja + 90 s retenidos
+    assert svc._held[MOVIL.mac]["days"] == {HOY: 90000}
+    svc.stop()
+
+    tiempo.avanzar(30)
+    otro = _servicio(db)                                         # la app vuelve a abrirse
+    otro.scan_once()
+    _ciclos(otro, tiempo, 2)
+    assert otro._held == {}
+    # 150 s en linea (con la gracia), y de ausencia solo lo que vio el proceso nuevo.
+    assert _diario(db, MOVIL.mac) == (150000, 210000, 0)
+
+
+def test_lo_retenido_se_escribe_en_el_dia_en_que_ocurrio(db, monkeypatch):
+    """Caso limite: el silencio cruza la medianoche local (05:00 UTC en Quito)."""
+    medianoche = datetime.fromisoformat("2026-10-05T05:00:00+00:00")
+    svc, tiempo = _en_marcha(db, monkeypatch, medianoche - timedelta(seconds=210))
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 5)                    # baja a las 04:59:30; ciclo de las 00:00:00
+    assert svc._held[MOVIL.mac]["days"] == {"2026-10-04": 30000, HOY: 30000}
+    _red(monkeypatch, [ROUTER, MOVIL])
+    _ciclos(svc, tiempo)                       # vuelve a las 00:00:30: silencio breve
+
+    assert _diario(db, MOVIL.mac, "2026-10-04") == (180000, 180000, 0)
+    assert _diario(db, MOVIL.mac, HOY) == (60000, 60000, 0)
+    assert _diario(db, ROUTER.mac, "2026-10-04") == (180000, 180000, 0)
+
+
+def test_si_falla_la_contabilidad_del_ciclo_de_la_vuelta_no_se_pierde_ni_se_duplica(
+        db, monkeypatch):
+    """Caso limite: el paso de presencia se deshace justo cuando el equipo
+    vuelve. Lo retenido sigue en memoria y se resuelve con la hora de la vuelta."""
+    svc, tiempo = _en_marcha(db, monkeypatch)
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 7)                    # baja a los 180 s; 120 s retenidos
+    assert svc._held[MOVIL.mac]["days"] == {HOY: 120000}
+    original = DailyPresenceRepository.add_cycle
+
+    def falla(self, rows):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    _red(monkeypatch, [ROUTER, MOVIL])
+    with monkeypatch.context() as parche:
+        parche.setattr(DailyPresenceRepository, "add_cycle", falla)
+        _ciclos(svc, tiempo)                   # vuelve a los 120 s de la baja: breve
+    assert _diario(db, MOVIL.mac) == (150000, 150000, 0), "el paso entero se deshizo"
+    assert svc._held[MOVIL.mac]["returned_at"] == tiempo.ahora
+    assert DailyPresenceRepository.add_cycle is original
+
+    _ciclos(svc, tiempo, 2)                    # el siguiente recupera el intervalo
+    assert _diario(db, MOVIL.mac) == (360000, 360000, 0)
+    assert _diario(db, ROUTER.mac) == (360000, 360000, 0)
+    assert svc._held == {}
+
+
+def test_un_hueco_durante_la_retencion_no_convierte_la_ausencia_en_presencia(db,
+                                                                            monkeypatch):
+    """Caso limite: PC suspendida con una ausencia retenida. Al reanudar la
+    ventana ya paso: lo retenido se observo como ausencia y asi se escribe."""
+    svc, tiempo = _en_marcha(db, monkeypatch)
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 5)                    # baja + 60 s retenidos
+    tiempo.avanzar(3600)
+    _red(monkeypatch, [ROUTER, MOVIL])         # al reanudar el movil esta de vuelta
+    svc.scan_once()
+
+    assert _diario(db, MOVIL.mac) == (150000, 210000, 0), "y tras un hueco no hay conexion"
+    assert len(_sesiones(db, MOVIL.mac, tiempo.ahora)) == 2
+    assert svc._held == {}
