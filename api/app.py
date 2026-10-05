@@ -43,6 +43,7 @@ from .routers import alerts as alerts_router
 from .routers import auth as auth_router
 from .routers import devices as devices_router
 from .routers import network as network_router
+from .routers import overview as overview_router
 from .routers import rules as rules_router
 from .routers import tools as tools_router
 from .ws import ConnectionManager
@@ -232,6 +233,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(rules_router.router)
     app.include_router(alerts_router.router)
     app.include_router(network_router.router)
+    app.include_router(overview_router.router)
     app.include_router(tools_router.router)
 
     @app.get("/api/status", tags=["status"])
