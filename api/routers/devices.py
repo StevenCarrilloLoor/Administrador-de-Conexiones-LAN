@@ -21,9 +21,11 @@ from agent.presence_daily import (
     gaps_between,
     last_days,
     local_day,
+    merge_spans,
     overlap_seconds,
     presence_report,
     ranking_report,
+    uncovered,
 )
 from agent.presence_history import analyze_presence
 from db.repositories import parse_iso
@@ -50,6 +52,9 @@ _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
 # inicio de una sesion abierta hace mas tiempo. El detalle de un dispositivo sigue
 # leyendo su historial completo. [rendimiento]
 PRESENCE_WINDOW_DAYS = 8
+# Rutas de exportacion (api/routers/tools.py): piden la misma lista, pero con el
+# historial completo (ver build_device_list).
+EXPORT_PREFIX = "/api/export/"
 
 
 # --------------------------------------------------------------------------- #
@@ -471,11 +476,29 @@ def is_identified(row: dict, profile: dict | None = None) -> bool:
 _TIPO_REDUNDANTE = {"red", "pc", "otro", "desconocido"}
 
 
+def metric_window_minutes(health_interval: int | None) -> int:
+    """Minutos durante los que la ultima muestra de salud describe el presente.
+
+    Tres rondas de `health_interval`, con un minimo de 10 minutos: el mismo
+    criterio con el que la portada calcula la latencia de la red.
+    """
+    return max(10, -(-3 * int(health_interval or 60) // 60))
+
+
+def _metric_is_recent(metric: dict, health_interval: int | None) -> bool:
+    taken = parse_iso(metric.get("timestamp"))
+    if taken is None:
+        return False
+    limit = timedelta(minutes=metric_window_minutes(health_interval))
+    return datetime.now(timezone.utc) - taken < limit
+
+
 def to_device_out(row: dict, ttl: int, profile: dict | None = None,
                   metric: dict | None = None, events: list[dict] | None = None,
                   scan_interval: int = 30, presence: dict | None = None,
                   networks: list[ActiveSubnet] | None = None, *,
-                  local_macs: frozenset[str] | None = None) -> dict:
+                  local_macs: frozenset[str] | None = None,
+                  health_interval: int | None = None) -> dict:
     out = dict(row)
     out["hostname"] = usable_hostname(row.get("hostname"))
     out["is_random_mac"] = bool(row.get("is_random_mac"))
@@ -506,9 +529,15 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["open_ports"] = profile.get("open_ports") or []
     out["last_identified"] = profile.get("last_identified")
     metric = metric or {}
-    out["reachable"] = metric.get("reachable")
-    out["latency_ms"] = metric.get("latency_ms")
-    out["packet_loss_pct"] = metric.get("packet_loss_pct")
+    # La ultima muestra solo se publica como estado ACTUAL si el equipo esta en
+    # linea o si es reciente. `latest_map` devuelve la ultima que exista, y un
+    # equipo apagado hace dias salia con "reachable: true" y su ultimo ping en
+    # la columna de latencia, mezclado con los vivos al ordenar. `metric_at`
+    # se conserva: dice de cuando es lo ultimo que se midio.
+    vigente = out["online"] or _metric_is_recent(metric, health_interval)
+    out["reachable"] = metric.get("reachable") if vigente else None
+    out["latency_ms"] = metric.get("latency_ms") if vigente else None
+    out["packet_loss_pct"] = metric.get("packet_loss_pct") if vigente else None
     out["metric_at"] = metric.get("timestamp")
     presence = presence or analyze_presence(
         row, events or [], online=out["online"],
@@ -524,18 +553,40 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     return out
 
 
-def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
+def _is_export(request: Request | None) -> bool:
+    try:
+        return str(request.url.path).startswith(EXPORT_PREFIX)
+    except AttributeError:
+        return False
+
+
+def build_device_list(state: Any, request: Request | None = None, *,
+                      full_history: bool | None = None) -> list[dict]:
     """Inventario enriquecido completo (lo que devuelve GET /api/devices).
 
     Una sola implementacion para la API, el saludo y las diferencias del
     WebSocket y la exportacion: antes cada camino montaba su propia lista y dos
     de ellos olvidaban las redes enrutadas.
+
+    `full_history=True` reconstruye las sesiones con TODO el historial retenido
+    en vez de con la ventana de PRESENCE_WINDOW_DAYS. La ventana basta para lo
+    que pinta el panel ("conectado desde", conexiones de 24 h y 7 dias), pero
+    los TOTALES que salen de ella no son totales: `connection_count`,
+    `last_disconnected` y `last_session_seconds` de un equipo cuya ultima sesion
+    acabo hace mas de 8 dias quedaban en 0 y vacios, mientras su detalle daba 16
+    conexiones y una fecha (95 de 98 equipos en la base real). La exportacion
+    es un volcado, no un refresco: paga leer el historial entero para que sus
+    columnas digan lo mismo que el detalle. Sin indicarlo (None) se activa
+    sola en las rutas de exportacion.
     """
     cfg = state.config
     rows = state.device_repo.all()
     profiles = state.profile_repo.map_all()
     metrics = state.metric_repo.latest_map()
-    events = state.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
+    if full_history is None:
+        full_history = _is_export(request)
+    events = state.event_repo.map_by_device(
+        window_days=None if full_history else PRESENCE_WINDOW_DAYS)
     networks = current_networks(request, state=state)
     macs = local_mac_addresses()
     return [
@@ -543,6 +594,7 @@ def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
             row, cfg.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
             events.get(int(row["id"]), []), cfg.scan_interval,
             networks=networks, local_macs=macs,
+            health_interval=getattr(cfg, "health_interval", None),
         )
         for row in rows
     ]
@@ -697,6 +749,7 @@ def get_device(device_id: int, request: Request):
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id), events,
         st.config.scan_interval, presence, current_networks(request),
+        health_interval=getattr(st.config, "health_interval", None),
     )
     out["history"] = events[:200]
     out["sessions"] = presence["sessions"][:100]
@@ -767,12 +820,15 @@ def device_timeline(device_id: int, request: Request,
     enrutada que no contesta. Antes esas horas se pintaban como ausencia. Es el
     mismo criterio con el que el escaner suma la presencia diaria (red local
     observada e identificada por la MAC de su gateway, o un avistamiento), asi
-    que esta barra y la de 30/90 dias no se contradicen. Solo se calcula desde
-    el primer tramo de escaneo registrado: de lo anterior no se sabe si la app
-    escaneaba, y mientras no haya ninguno la lista queda vacia. Con una ventana
-    mayor que ``scan.retention_days``, lo anterior a la retencion sale tambien
-    como ``unobserved`` porque sus tramos y eventos ya se purgaron: para
-    periodos largos esta ``/presence``.
+    que esta barra y la de 30/90 dias no se contradicen. Lo OBSERVADO solo se
+    calcula desde el primer tramo de escaneo registrado. De lo anterior no se
+    sabe si la app escaneaba: si ese inicio cae dentro de la ventana, el tiempo
+    previo que no cubre ninguna sesion sale tambien en ``unobserved`` (es "sin
+    datos", no ausencia), sin sumar nada a lo observado. Mientras no haya
+    ningun tramo registrado la lista queda vacia. Con una ventana mayor que
+    ``scan.retention_days``, lo anterior a la retencion sale tambien como
+    ``unobserved`` porque sus tramos y eventos ya se purgaron: para periodos
+    largos esta ``/presence``.
 
     ``observed_seconds`` es lo observado de este equipo,
     ``online_observed_seconds`` el tiempo en linea DENTRO de ello (null mientras
@@ -824,12 +880,18 @@ def device_timeline(device_id: int, request: Request,
     # reciente (el tope que el escaner acepta entre dos ciclos, TTL + 2
     # intervalos): si no, la barra acabaria siempre en unos segundos sin datos
     # que el ciclo siguiente va a confirmar.
-    sin_observar: list[dict] = []
+    huecos: list[tuple[datetime, datetime]] = []
     observado = 0.0
     presencia_pct = None
     en_linea_observado = None
     escaneo_desde = parse_iso(st.daily_repo.state()["runs_since"])
     desde_runs = max(conocido_desde, escaneo_desde) if escaneo_desde else None
+    if escaneo_desde is not None and escaneo_desde > conocido_desde:
+        # El registro de tramos empieza DENTRO de la ventana (el primer dia
+        # tras estrenarlo: 22 de las 24 horas en la base real). De lo anterior
+        # no se sabe si la app escaneaba: lo que no cubre una sesion es "sin
+        # datos". Antes quedaba en blanco y la barra lo pintaba como ausencia.
+        huecos.extend(uncovered(tramos, conocido_desde, min(escaneo_desde, now)))
     if desde_runs is not None and desde_runs < now:
         cubierto = device_coverage(
             st.daily_repo.runs_between(desde_runs, now), tramos, desde_runs, now,
@@ -837,11 +899,7 @@ def device_timeline(device_id: int, request: Request,
             live_seconds=st.config.online_ttl + 2 * st.config.scan_interval,
         )
         observado = sum((fin - inicio).total_seconds() for inicio, fin in cubierto)
-        sin_observar = [
-            {"from": inicio.isoformat(), "to": fin.isoformat(),
-             "seconds": int((fin - inicio).total_seconds())}
-            for inicio, fin in gaps_between(cubierto, desde_runs, now)
-        ]
+        huecos.extend(gaps_between(cubierto, desde_runs, now))
         # Solo cuenta el tiempo en linea que cae dentro de lo observado: una
         # sesion que cruza una suspension de la PC sigue abierta, pero de esas
         # horas no se sabe nada.
@@ -849,6 +907,13 @@ def device_timeline(device_id: int, request: Request,
         en_linea_observado = int(visto)
         if observado >= 600:
             presencia_pct = round(100.0 * visto / observado, 1)
+    # Los dos trozos pueden tocarse en el inicio del registro: se unen para que
+    # la barra reciba un solo tramo.
+    sin_observar = [
+        {"from": inicio.isoformat(), "to": fin.isoformat(),
+         "seconds": int((fin - inicio).total_seconds())}
+        for inicio, fin in merge_spans(huecos)
+    ]
     return {
         "device_id": device_id,
         "hours": hours,
@@ -880,6 +945,7 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
         networks=current_networks(request),
+        health_interval=getattr(st.config, "health_interval", None),
     )
 
 
@@ -901,10 +967,27 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
         networks=current_networks(request),
+        health_interval=getattr(st.config, "health_interval", None),
     )
 
 
 _BULK_ACTIONS = {"block", "unblock", "watch", "unwatch", "group"}
+
+
+def _pending_reasons(report: dict | None) -> dict[int, str]:
+    """{device_id: motivo} de los equipos cuyo bloqueo quedo sin aplicar.
+
+    El reconciliador explica en ``pending`` por que no pudo cortar a CADA
+    equipo ("No se puede bloquear el router/gateway.", "El dispositivo no esta
+    en linea; ..."). Su ``message`` general solo dice que algo quedo pendiente:
+    como motivo de un equipo concreto no informa de nada.
+    """
+    reasons: dict[int, str] = {}
+    for item in (report or {}).get("pending") or []:
+        device_id, reason = item.get("device_id"), item.get("reason")
+        if device_id is not None and reason:
+            reasons.setdefault(int(device_id), str(reason))
+    return reasons
 
 
 @router.post("/bulk", response_model=BulkResultOut)
@@ -956,6 +1039,7 @@ def bulk_action(body: BulkActionIn, request: Request):
             fallidos.append({"device_id": device_id, "reason": str(exc)})
 
     enforcement = None
+    guardadas = 0
     if body.action in {"block", "unblock"}:
         enforcement = st.rule_enforcer.reconcile()
         activos = set(enforcement.get("active_device_ids", []))
@@ -963,11 +1047,17 @@ def bulk_action(body: BulkActionIn, request: Request):
         # fuera de la LAN...). Solo se cuenta como exito lo que de verdad se aplico.
         if body.action == "block":
             aplicados = [device_id for device_id in ok if device_id in activos]
+            # El motivo es el de ESE equipo; el mensaje general del
+            # reconciliador ("Algunas reglas se aplicaron y otras quedaron
+            # pendientes.") solo queda como respaldo.
+            motivos = _pending_reasons(enforcement)
             for device_id in ok:
                 if device_id not in activos:
+                    guardadas += 1
                     fallidos.append({
                         "device_id": device_id,
-                        "reason": enforcement.get("message", "No se pudo aplicar el bloqueo."),
+                        "reason": motivos.get(device_id) or enforcement.get(
+                            "message", "No se pudo aplicar el bloqueo."),
                     })
             ok = aplicados
         else:
@@ -983,16 +1073,25 @@ def bulk_action(body: BulkActionIn, request: Request):
     # ese nombre como clave adicional choca con el propio argumento.
     audit("bulk_action", kind=body.action, requested=len(solicitados),
           succeeded=len(ok), failed=len(fallidos))
+    mensaje = (
+        f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
+        if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
+    )
+    if guardadas:
+        # Sin esto el aviso era "0 de N procesado(s)" y nadie sabia que quedaban
+        # N reglas guardadas que se aplicaran solas (al abrir como administrador,
+        # cuando el equipo vuelva...).
+        mensaje += (
+            f" {guardadas} regla(s) de bloqueo quedaron guardadas sin aplicar: "
+            "se aplicarán solas cuando sea posible, o puedes borrarlas en Reglas."
+        )
     return {
         "action": body.action,
         "requested": len(solicitados),
         "succeeded": ok,
         "failed": fallidos,
         "enforcement": enforcement,
-        "message": (
-            f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
-            if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
-        ),
+        "message": mensaje,
     }
 
 
@@ -1013,8 +1112,14 @@ def block_device(device_id: int, request: Request):
     audit("block_requested", device_id=device_id, ip=row["ip"], rule_id=rule_id,
           result=report.get("status"))
     if device_id not in report.get("active_device_ids", []):
+        # El panel muestra detail.message: tiene que llevar el motivo de ESTE
+        # equipo, que antes se quedaba en enforcement.pending sin verse.
+        motivo = _pending_reasons(report).get(device_id) or report.get("message")
         raise HTTPException(status_code=503, detail={
-            "message": "La regla se guardo, pero no se pudo aplicar el bloqueo.",
+            "message": (
+                "La regla quedó guardada, pero el bloqueo no se aplicó"
+                + (f": {motivo}" if motivo else ".")
+            ),
             "enforcement": report,
         })
     return {"status": "active", "message": f"Internet bloqueado para {row['ip']}.",

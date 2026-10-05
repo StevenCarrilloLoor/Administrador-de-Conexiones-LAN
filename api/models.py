@@ -1,9 +1,16 @@
 """Modelos Pydantic para la API (entrada/salida)."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Annotated, Optional
 
 from pydantic import BaseModel, Field
+
+from db.repositories import SQLITE_INT_MAX, SQLITE_INT_MIN
+
+# Identificador que SQLite puede guardar (64 bits con signo). Un valor mayor en
+# el cuerpo de una peticion no es un id real: se rechaza con 422 en vez de
+# llegar a la consulta y reventar con OverflowError (500).
+DbId = Annotated[int, Field(ge=SQLITE_INT_MIN, le=SQLITE_INT_MAX)]
 
 
 class DeviceOut(BaseModel):
@@ -40,6 +47,11 @@ class DeviceOut(BaseModel):
     packet_loss_pct: Optional[float] = None
     metric_at: Optional[str] = None
     connected_since: Optional[str] = None
+    # OJO: last_disconnected, last_session_seconds y connection_count salen de
+    # las sesiones que se reconstruyen. En la LISTA (GET /api/devices y el
+    # WebSocket) eso es la ventana de 8 dias mas un evento de arrastre; en el
+    # detalle y en la exportacion, todo el historial retenido. Solo estos dos
+    # ultimos son totales.
     last_disconnected: Optional[str] = None
     current_session_seconds: Optional[int] = None
     last_session_seconds: Optional[int] = None
@@ -124,7 +136,7 @@ class WatchIn(BaseModel):
 class BulkActionIn(BaseModel):
     """Accion aplicada a varios dispositivos de una vez."""
     action: str = Field(description="'block' | 'unblock' | 'watch' | 'unwatch' | 'group'")
-    device_ids: list[int] = Field(min_length=1, max_length=500)
+    device_ids: list[DbId] = Field(min_length=1, max_length=500)
     device_group: Optional[str] = Field(default=None, max_length=60)
 
 
@@ -278,8 +290,10 @@ class RuleOut(BaseModel):
 
 class RuleIn(BaseModel):
     rule_type: str = Field(description="'block' | 'bandwidth_limit' | 'schedule'")
-    device_id: Optional[int] = None
-    device_group: Optional[str] = None
+    device_id: Optional[DbId] = None
+    # Mismo tope que el grupo de un equipo (DeviceUpdateIn): uno mas largo no
+    # puede coincidir con ninguno.
+    device_group: Optional[str] = Field(default=None, max_length=60)
     limit_kbps: Optional[int] = None
     schedule_start: Optional[str] = None
     schedule_end: Optional[str] = None
