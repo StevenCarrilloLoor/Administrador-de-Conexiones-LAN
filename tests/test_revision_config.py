@@ -269,7 +269,8 @@ def test_guardar_la_interfaz_no_añade_bom_si_no_lo_habia(ini):
 @pytest.mark.parametrize("datos", [
     "; configuración\r\n[server]\r\nhost = 127.0.0.1\r\n".encode("cp1252"),
     "[server]\r\nhost = 127.0.0.1\r\n".encode("utf-16"),
-], ids=["ansi-con-tilde", "utf-16"])
+    "[server]\r\nhost = 127.0.0.1\r\n".encode("utf-16-le"),     # sin BOM: bytes nulos
+], ids=["ansi-con-tilde", "utf-16", "utf-16-sin-bom"])
 def test_archivo_que_no_es_utf8_lo_dice_con_claridad(ini, datos):
     ini.write_bytes(datos)
     with pytest.raises(ValueError) as exc:

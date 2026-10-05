@@ -1,5 +1,16 @@
 """Tests de configuracion (env override, defaults, exposed_on_lan)."""
+import pytest
+
+import api.config as config_module
 from api.config import DEFAULT_PORT, Config
+
+
+@pytest.fixture(autouse=True)
+def _sin_config_ini_local(tmp_path, monkeypatch):
+    """Estas pruebas hablan de valores por defecto y de variables de entorno: no
+    pueden depender del config.ini que el README pide crear en la raiz (con
+    `host = 0.0.0.0` o un puerto propio ahi, fallaban sin que nada estuviera mal)."""
+    monkeypatch.setattr(config_module, "CONFIG_FILE", tmp_path / "no-existe.ini")
 
 
 def test_defaults(monkeypatch):

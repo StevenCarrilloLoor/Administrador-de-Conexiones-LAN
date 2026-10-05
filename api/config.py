@@ -40,13 +40,20 @@ def _read_config_text() -> tuple[str, bool]:
         data = CONFIG_FILE.read_bytes()
     except OSError as exc:
         raise ValueError(f"No se pudo leer {CONFIG_FILE.name}: {exc}") from exc
+    consejo = "Abrelo con el Bloc de notas y guardalo con codificacion UTF-8."
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ValueError(
-            f"{CONFIG_FILE.name} no esta guardado en UTF-8 (byte {exc.start}). "
-            "Abrelo con el Bloc de notas y guardalo con codificacion UTF-8."
+            f"{CONFIG_FILE.name} no esta guardado en UTF-8 (byte {exc.start}). {consejo}"
         ) from exc
+    if "\x00" in text:
+        # UTF-16 sin BOM: cada letra va seguida de un byte nulo, que es UTF-8
+        # valido pero no es texto. Sin esto configparser se queja de lineas
+        # sueltas con un caracter invisible, que no orienta a nadie.
+        raise ValueError(
+            f"{CONFIG_FILE.name} no esta guardado en UTF-8 (parece UTF-16). {consejo}"
+        )
     # Saltos de linea uniformes, como los deja el modo texto al leer.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     return text, data.startswith(codecs.BOM_UTF8)
