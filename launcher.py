@@ -72,7 +72,20 @@ def ensure_std_streams() -> None:
         return
     stream = None
     try:
-        stream = open(apppaths.log_dir() / "console.log", "a", encoding="utf-8", buffering=1)
+        console_path = apppaths.log_dir() / "console.log"
+        # [EM6] console.log se abre en modo append y no rota: en el .exe crecia sin
+        # techo (duplica app.log/audit.log y recoge Uvicorn y tracebacks). Rotar a
+        # console.log.1 al superar ~1 MB le pone un limite sencillo sin perder lo
+        # ultimo. app.log/audit.log ya estan acotados por RotatingFileHandler.
+        try:
+            if console_path.exists() and console_path.stat().st_size > 1_000_000:
+                backup = console_path.with_name("console.log.1")
+                if backup.exists():
+                    backup.unlink()
+                console_path.rename(backup)
+        except Exception:
+            pass
+        stream = open(console_path, "a", encoding="utf-8", buffering=1)
     except Exception:
         try:
             import os
@@ -199,9 +212,26 @@ def start_server(cfg):
     return server, thread
 
 
+def _probe_host(cfg) -> str:
+    """Direccion a la que sondear el servidor que Uvicorn enlaza en cfg.host. [EM5]
+
+    Uvicorn enlaza cfg.host; sondear siempre 127.0.0.1 daba por 'caido' un
+    servidor que escuchaba en una IP concreta de la LAN (p. ej. host=192.168.0.15),
+    lo apagaba tras 40 s y mostraba 'El servidor no respondio a tiempo'. Las
+    direcciones comodin (0.0.0.0, ::, vacio, localhost) si son accesibles por el
+    loopback; una IP concreta hay que sondearla tal cual.
+    """
+    host = (getattr(cfg, "host", "") or "").strip()
+    if host in ("", "0.0.0.0", "localhost"):
+        return "127.0.0.1"
+    if host == "::":
+        return "[::1]"
+    return host
+
+
 def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
     """Espera el endpoint publico; /api/status requiere sesion en Fase 3."""
-    url = f"http://127.0.0.1:{cfg.port}/api/auth/status"
+    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -215,7 +245,7 @@ def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
 
 def existing_instance(cfg) -> bool:
     """Distingue una instancia de AdministradorLAN de cualquier otro servicio."""
-    url = f"http://127.0.0.1:{cfg.port}/api/auth/status"
+    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"
     try:
         with urllib.request.urlopen(url, timeout=1.5) as resp:
             if resp.status != 200:
@@ -233,10 +263,15 @@ def free_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def loopback_port_in_use(port: int) -> bool:
-    """Comprueba conflictos antes de lanzar Uvicorn y evita una bandeja sin servidor."""
+def loopback_port_in_use(cfg) -> bool:
+    """Comprueba conflictos antes de lanzar Uvicorn y evita una bandeja sin servidor.
+
+    Sondea la misma direccion a la que Uvicorn enlazara (cfg.host), no siempre el
+    loopback: asi detecta una instancia ya abierta en una IP concreta de la LAN. [EM5]
+    """
+    host = _probe_host(cfg).strip("[]")
     try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5):
+        with socket.create_connection((host, int(cfg.port)), timeout=0.5):
             return True
     except OSError:
         return False
@@ -305,6 +340,15 @@ def emergency_restore() -> None:
             log.info("Retirada de emergencia: rutas temporales de %d servicio(s).", limpiados)
     except Exception:
         log.exception("Fallo la retirada de emergencia de las rutas temporales")
+    # [CI2] Entradas ARP estaticas fijadas por la defensa: tambien sobreviven al
+    # proceso si nadie las quita y pueden dejar este equipo sin salida.
+    try:
+        from agent.arp_defense import remove_all_pins
+        retiradas = remove_all_pins()
+        if retiradas:
+            log.info("Retirada de emergencia: %d entrada(s) ARP fijada(s).", retiradas)
+    except Exception:
+        log.exception("Fallo la retirada de emergencia de las entradas ARP fijadas")
 
 
 def install_console_close_handler(on_close) -> None:
@@ -442,7 +486,7 @@ def main() -> int:
             log.info("Ya existe una instancia en el puerto %s; abriendo su dashboard.", cfg.port)
             webbrowser.open(dashboard_url(cfg))
             return 0
-        if loopback_port_in_use(cfg.port):
+        if loopback_port_in_use(cfg):
             message_box(
                 f"El puerto {cfg.port} ya esta siendo usado por otro programa.\n\n"
                 "Cierra ese programa o cambia el puerto en config.ini y vuelve a intentarlo.",
