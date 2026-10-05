@@ -175,6 +175,76 @@ class AlertGroupOut(BaseModel):
     random_mac: bool = False
 
 
+class SeverityCountsOut(BaseModel):
+    total: int = 0
+    critical: int = 0
+    warning: int = 0
+    info: int = 0
+
+
+class OverviewCountsOut(BaseModel):
+    total: int = 0
+    online: int = 0
+    new_24h: int = 0
+    watched: int = 0
+    watched_offline: int = 0
+    blocked: int = 0
+    unidentified: int = 0
+    random_mac: int = 0
+
+
+class OverviewNetworkOut(BaseModel):
+    label: str
+    kind: str
+    cidr: Optional[str] = None
+    gateway: Optional[str] = None
+    local_ip: Optional[str] = None
+    interface: Optional[str] = None
+    description: Optional[str] = None
+
+
+class OverviewScannerOut(BaseModel):
+    auto_scan: bool = False
+    interval_seconds: int = 30
+    last_scan_at: Optional[str] = None
+    scanning: bool = False
+    online_count: int = 0
+    last_error: Optional[str] = None
+
+
+class AttentionItemOut(BaseModel):
+    kind: str = Field(description="'watched_down' | 'new_unidentified' | 'critical_alert'")
+    device_id: Optional[int] = None
+    title: str
+    detail: str = ""
+    at: Optional[str] = None
+    severity: str = "warning"
+    alert_id: Optional[int] = None
+
+
+class ActivityItemOut(BaseModel):
+    id: int
+    device_id: int
+    event_type: str
+    detail: Optional[str] = None
+    at: str
+    device_name: str
+    online: bool = False
+    is_self: bool = False
+
+
+class OverviewOut(BaseModel):
+    generated_at: str
+    counts: OverviewCountsOut
+    network: Optional[OverviewNetworkOut] = None
+    networks: list[OverviewNetworkOut] = Field(default_factory=list)
+    scanner: OverviewScannerOut
+    alerts_unread: SeverityCountsOut
+    attention: list[AttentionItemOut] = Field(default_factory=list)
+    recent_activity: list[ActivityItemOut] = Field(default_factory=list)
+    self_device_ids: list[int] = Field(default_factory=list)
+
+
 class RuleOut(BaseModel):
     id: int
     device_id: Optional[int] = None
