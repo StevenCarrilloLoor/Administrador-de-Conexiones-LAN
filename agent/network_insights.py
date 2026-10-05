@@ -22,6 +22,7 @@ from db.repositories import (
     utcnow,
 )
 
+from .http_fingerprint import HardDeadline, read_bounded
 from .interfaces import list_active_subnets
 
 log = logging.getLogger("lanmanager.insights")
@@ -399,6 +400,14 @@ def parse_huawei_login_page(html: str) -> dict:
 class RouterMonitor:
     """Detecta el gateway y declara honestamente qué telemetría puede obtener."""
 
+    CACHE_TTL = 300.0
+    # Un fallo (sin gateway, error) se recuerda poco: suele ser transitorio
+    # (arranque, cambio de red) y no debe ocultar el router durante 5 minutos.
+    FAILURE_TTL = 30.0
+    WEB_TIMEOUT = 2.0
+    WEB_TOTAL_TIMEOUT = 4.0
+    WEB_LIMIT = 256 * 1024
+
     def __init__(self):
         self._lock = threading.Lock()
         self._cached: Optional[dict] = None
@@ -406,7 +415,9 @@ class RouterMonitor:
 
     def status(self, *, force: bool = False) -> dict:
         with self._lock:
-            if not force and self._cached and time.monotonic() - self._cached_at < 300:
+            ttl = (self.CACHE_TTL if (self._cached or {}).get("status") == "detected"
+                   else self.FAILURE_TTL)
+            if not force and self._cached and time.monotonic() - self._cached_at < ttl:
                 return dict(self._cached)
             result = self._inspect()
             self._cached = result
@@ -433,21 +444,28 @@ class RouterMonitor:
             }
             try:
                 # Conexion directa al gateway: http.client no sigue redirecciones.
-                connection = http.client.HTTPConnection(gateway, 80, timeout=2.0)
+                connection = http.client.HTTPConnection(
+                    gateway, 80, timeout=self.WEB_TIMEOUT,
+                )
+                deadline = time.monotonic() + self.WEB_TOTAL_TIMEOUT
                 try:
-                    connection.request("GET", "/", headers={
-                        "Host": gateway,
-                        "User-Agent": "LANManager/2.0",
-                        "Accept-Encoding": "identity",
-                        "Connection": "close",
-                    })
-                    response = connection.getresponse()
-                    raw = response.read(256 * 1024 + 1)
+                    # Tope TOTAL: el lock de status() se mantiene durante la
+                    # inspeccion y un router que gotea bytes bloqueaba la API.
+                    with HardDeadline(connection, self.WEB_TOTAL_TIMEOUT):
+                        connection.request("GET", "/", headers={
+                            "Host": gateway,
+                            "User-Agent": "LANManager/2.0",
+                            "Accept-Encoding": "identity",
+                            "Connection": "close",
+                        })
+                        response = connection.getresponse()
+                        raw = read_bounded(response, self.WEB_LIMIT, deadline)
                 finally:
                     connection.close()
-                if len(raw) <= 256 * 1024:
+                if len(raw) <= self.WEB_LIMIT:
                     info.update(parse_huawei_login_page(raw.decode("utf-8", "replace")))
             except Exception as exc:
+                log.debug("Pagina del router no disponible", exc_info=True)
                 info["web_probe_error"] = str(exc)
             if info.get("model"):
                 info["reason"] = (

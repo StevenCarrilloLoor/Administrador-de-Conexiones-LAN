@@ -70,7 +70,12 @@ def test_router_monitor_detects_model_but_does_not_invent_bandwidth(monkeypatch)
     monkeypatch.setattr(insights, "list_active_subnets", lambda: [subnet])
 
     class Response:
-        def read(self, size): return b"var ProductName='EG8145V5'; var CfgMode='NETLIFE2';"
+        # Flujo real: entrega la pagina una vez y despues fin de datos.
+        body = b"var ProductName='EG8145V5'; var CfgMode='NETLIFE2';"
+
+        def read(self, size):
+            chunk, self.body = self.body[:size], self.body[size:]
+            return chunk
 
     class Connection:
         def __init__(self, *args, **kwargs): pass

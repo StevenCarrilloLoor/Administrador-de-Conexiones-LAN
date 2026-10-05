@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import http.client
 import logging
+import select
 import socket
 import ssl
 import struct
@@ -27,7 +28,7 @@ from db.repositories import (
     DeviceRepository,
     parse_iso,
 )
-from .http_fingerprint import fingerprint_web_services
+from .http_fingerprint import HardDeadline, fingerprint_web_services, read_bounded
 from .oui import normalize_mac
 
 log = logging.getLogger("lanmanager.identity")
@@ -35,6 +36,21 @@ log = logging.getLogger("lanmanager.identity")
 MDNS_GROUP = ("224.0.0.251", 5353)
 SSDP_GROUP = ("239.255.255.250", 1900)
 WSD_GROUP = ("239.255.255.250", 3702)
+
+# Tope de respuestas multicast por ronda: un equipo que inunda la red no debe
+# convertir una ronda de 1,2 s en una cola de parseo sin fin.
+MAX_MULTICAST_RESPONSES = 2048
+# Las interfaces se consultan una vez y se comparten entre mDNS, SSDP y WSD,
+# que arrancan a la vez.
+MULTICAST_IFACE_TTL = 30.0
+
+UPNP_DESCRIPTION_LIMIT = 512 * 1024
+UPNP_DESCRIPTION_TOTAL = 3.0
+# Una descripcion UPnP es estatica: se reutiliza durante 30 min (la
+# identificacion periodica corre cada 15). Un fallo se recuerda solo 2 min.
+UPNP_CACHE_TTL = 30 * 60
+UPNP_CACHE_FAIL_TTL = 2 * 60
+UPNP_CACHE_MAX = 512
 
 MDNS_SERVICE_TYPES = (
     "_device-info._tcp.local",
@@ -131,15 +147,22 @@ def parse_upnp_description(xml_data: bytes | str) -> dict[str, str]:
 
 
 def _fetch_local_description(location: str, expected_ip: str,
-                             timeout: float = 1.2) -> dict[str, str]:
+                             timeout: float = 1.2,
+                             total_timeout: float = UPNP_DESCRIPTION_TOTAL) -> dict[str, str]:
+    """Descarga la descripcion UPnP del propio equipo que respondio al SSDP.
+
+    Solo se acepta un LOCATION con la IP literal del que respondio: un nombre
+    de host obligaba a resolver por DNS (sin limite de tiempo y filtrando a un
+    servidor externo nombres que dicta cualquier equipo de la LAN). El
+    intercambio completo tiene un tope de ``total_timeout`` segundos.
+    """
     parsed = urlparse(location)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return {}
     try:
         expected = ipaddress.ip_address(expected_ip)
-        resolved = {ipaddress.ip_address(item[4][0]) for item in
-                    socket.getaddrinfo(parsed.hostname, parsed.port or 80)}
-        if expected not in resolved or not expected.is_private:
+        host = ipaddress.ip_address(parsed.hostname)
+        if host != expected or not expected.is_private:
             return {}
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         target = parsed.path or "/"
@@ -154,28 +177,213 @@ def _fetch_local_description(location: str, expected_ip: str,
             )
         else:
             connection = http.client.HTTPConnection(expected_ip, port, timeout=timeout)
+        total = max(timeout, total_timeout)
+        deadline = time.monotonic() + total
         try:
-            connection.request("GET", target, headers={
-                "Host": parsed.hostname,
-                "User-Agent": "LANManager/2.0",
-                "Accept-Encoding": "identity",
-                "Connection": "close",
-            })
-            response = connection.getresponse()
-            if response.status < 200 or response.status >= 300:
-                return {}
-            data = response.read(512 * 1024 + 1)
+            with HardDeadline(connection, total) as guard:
+                connection.request("GET", target, headers={
+                    "Host": expected_ip + (f":{parsed.port}" if parsed.port else ""),
+                    "User-Agent": "LANManager/2.0",
+                    "Accept-Encoding": "identity",
+                    "Connection": "close",
+                })
+                response = connection.getresponse()
+                if response.status < 200 or response.status >= 300:
+                    return {}
+                data = read_bounded(response, UPNP_DESCRIPTION_LIMIT, deadline)
         finally:
             connection.close()
-        if len(data) > 512 * 1024:
+        if (len(data) > UPNP_DESCRIPTION_LIMIT or guard.fired
+                or time.monotonic() >= deadline):
+            log.debug("Descripcion UPnP truncada o lenta en %s", location)
             return {}
         return parse_upnp_description(data)
+    except ValueError:
+        # LOCATION con nombre de host, puerto invalido o IP mal formada.
+        return {}
     except Exception:
+        log.debug("Descripcion UPnP no disponible en %s", location, exc_info=True)
         return {}
 
 
+_upnp_cache: dict[tuple[str, str, str], tuple[float, dict[str, str]]] = {}
+_upnp_cache_lock = threading.Lock()
+
+
+def _usn_uuid(usn: str | None) -> str:
+    """Parte ``uuid:...`` del USN: identifica al equipo en todas sus respuestas."""
+    return str(usn or "").split("::", 1)[0].strip().lower()
+
+
+def _describe_cached(ip: str, location: str, usn: str | None = None) -> dict[str, str]:
+    """Descripcion UPnP con cache por (IP, LOCATION, uuid).
+
+    El uuid entra en la clave para que otro equipo que herede la IP y publique
+    la misma ruta generica ("/rootDesc.xml") no reciba la ficha del anterior.
+    """
+    key = (ip, location, _usn_uuid(usn))
+    now = time.monotonic()
+    with _upnp_cache_lock:
+        hit = _upnp_cache.get(key)
+        if hit is not None and hit[0] > now:
+            return dict(hit[1])
+    result = _fetch_local_description(location, ip)
+    expires = time.monotonic() + (UPNP_CACHE_TTL if result else UPNP_CACHE_FAIL_TTL)
+    with _upnp_cache_lock:
+        if len(_upnp_cache) >= UPNP_CACHE_MAX:
+            current = time.monotonic()
+            for stale in [k for k, (until, _) in _upnp_cache.items() if until <= current]:
+                del _upnp_cache[stale]
+            while len(_upnp_cache) >= UPNP_CACHE_MAX:
+                del _upnp_cache[min(_upnp_cache, key=lambda k: _upnp_cache[k][0])]
+        _upnp_cache[key] = (expires, dict(result))
+    return result
+
+
+def clear_upnp_cache() -> None:
+    with _upnp_cache_lock:
+        _upnp_cache.clear()
+
+
+# --------------------------------------------------------------------------- #
+# Multicast por cada interfaz
+# --------------------------------------------------------------------------- #
+# Windows envia el multicast solo por la interfaz de menor metrica. En un PC
+# con dos redes (cable + Wi-Fi), mDNS, SSDP y WS-Discovery quedaban ciegos en
+# la otra: en la captura real, 9 camaras Dahua de 192.168.0.x no volvieron a
+# aportar evidencia WS-Discovery desde el 26-07 aunque se re-identificaron a
+# diario, mientras 10.1.1.x si respondia. Ahora la consulta sale por cada
+# interfaz fisica activa (sin VPN ni adaptadores virtuales) y se escuchan
+# todas a la vez durante la misma ventana.
+_iface_cache: tuple[float, tuple[str, ...]] | None = None
+_iface_lock = threading.Lock()
+
+
+def _udp_socket() -> socket.socket:
+    return socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+
+
+def _wait_readable(sockets: list, timeout: float) -> list:
+    readable, _, _ = select.select(sockets, [], [], timeout)
+    return readable
+
+
+def _multicast_interfaces() -> tuple[str, ...]:
+    """IPv4 locales de las interfaces fisicas activas, con cache corta."""
+    global _iface_cache
+    with _iface_lock:
+        now = time.monotonic()
+        if _iface_cache is not None and _iface_cache[0] > now:
+            return _iface_cache[1]
+        addresses: list[str] = []
+        try:
+            from .interfaces import list_active_subnets
+            for subnet in list_active_subnets():
+                value = str(getattr(subnet, "local_ip", "") or "")
+                try:
+                    address = ipaddress.ip_address(value)
+                except ValueError:
+                    continue
+                if (address.version == 4 and address.is_private
+                        and not address.is_loopback and value not in addresses):
+                    addresses.append(value)
+        except Exception:
+            log.debug("No se pudieron listar las interfaces para multicast",
+                      exc_info=True)
+        _iface_cache = (now + MULTICAST_IFACE_TTL, tuple(addresses))
+        return _iface_cache[1]
+
+
+def _open_multicast_sockets(ttl: Optional[int]) -> list:
+    sockets = []
+    for local_ip in _multicast_interfaces():
+        sock = None
+        try:
+            sock = _udp_socket()
+            sock.bind((local_ip, 0))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF,
+                            socket.inet_aton(local_ip))
+            if ttl:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, ttl)
+            sockets.append(sock)
+        except OSError:
+            log.debug("Interfaz %s no disponible para multicast", local_ip,
+                      exc_info=True)
+            if sock is not None:
+                sock.close()
+    if not sockets:
+        # Sin interfaces conocidas: un socket por defecto (comportamiento previo).
+        sock = _udp_socket()
+        if ttl:
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, ttl)
+            except OSError:
+                log.debug("No se pudo fijar el TTL multicast", exc_info=True)
+        sockets.append(sock)
+    return sockets
+
+
+def _multicast_exchange(payloads: Iterable[bytes], group: tuple[str, int],
+                        timeout: float, *, ttl: Optional[int] = None
+                        ) -> list[tuple[bytes, tuple]]:
+    """Envia ``payloads`` al grupo por cada interfaz y recoge las respuestas.
+
+    Devuelve ``(payload, direccion)`` en orden de llegada. Las respuestas se
+    procesan DESPUES de la ventana de escucha: nada lento (descargas, parseo)
+    puede comerse el tiempo de recepcion y perder equipos.
+    """
+    payloads = list(payloads)
+    responses: list[tuple[bytes, tuple]] = []
+    sockets: list = []
+    try:
+        sockets = _open_multicast_sockets(ttl)
+        active = []
+        for sock in sockets:
+            sent = False
+            for payload in payloads:
+                try:
+                    sock.sendto(payload, group)
+                    sent = True
+                except OSError:
+                    log.debug("Envio multicast a %s fallido", group, exc_info=True)
+            if sent:
+                active.append(sock)
+        deadline = time.monotonic() + max(0.1, timeout)
+        while active and len(responses) < MAX_MULTICAST_RESPONSES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                readable = _wait_readable(active, min(remaining, 0.25))
+            except (OSError, ValueError):
+                log.debug("Espera multicast interrumpida", exc_info=True)
+                break
+            for sock in readable:
+                try:
+                    payload, address = sock.recvfrom(65535)
+                except OSError:
+                    # Windows entrega aqui un ICMP "port unreachable" previo.
+                    continue
+                responses.append((payload, address))
+    except OSError:
+        log.debug("Multicast no disponible para %s", group, exc_info=True)
+    finally:
+        for sock in sockets:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return responses
+
+
 def ssdp_discover(timeout: float = 1.2) -> dict[str, list[dict]]:
-    """Descubre equipos UPnP y obtiene su descripcion XML local de forma acotada."""
+    """Descubre equipos UPnP y obtiene su descripcion XML local de forma acotada.
+
+    Antes la descripcion se descargaba DENTRO del bucle de recepcion: cada
+    equipo lento consumia la ventana de 1,2 s y las respuestas que quedaban en
+    cola al vencer se perdian. Ahora se escucha la ventana completa y despues
+    se descargan las descripciones en paralelo (maximo 8) y con cache.
+    """
     request = (
         "M-SEARCH * HTTP/1.1\r\n"
         "HOST: 239.255.255.250:1900\r\n"
@@ -185,37 +393,42 @@ def ssdp_discover(timeout: float = 1.2) -> dict[str, list[dict]]:
     ).encode("ascii")
     results: dict[str, list[dict]] = {}
     seen: set[tuple[str, str]] = set()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-    try:
-        sock.settimeout(0.15)
-        sock.sendto(request, SSDP_GROUP)
-        deadline = time.monotonic() + max(0.1, timeout)
-        while time.monotonic() < deadline:
-            try:
-                payload, address = sock.recvfrom(65535)
-            except socket.timeout:
-                continue
-            ip = address[0]
-            headers = parse_ssdp_headers(payload)
-            location = headers.get("location", "")
-            marker = (ip, location or headers.get("usn", ""))
-            if marker in seen:
-                continue
-            seen.add(marker)
-            item = {
-                "server": _clean(headers.get("server")),
-                "service_type": _clean(headers.get("st") or headers.get("nt")),
-                "usn": _clean(headers.get("usn")),
-                "location": location or None,
+    pending: dict[tuple[str, str], tuple[str, list[dict]]] = {}
+    for payload, address in _multicast_exchange([request], SSDP_GROUP, timeout):
+        ip = address[0]
+        headers = parse_ssdp_headers(payload)
+        location = headers.get("location", "")
+        marker = (ip, location or headers.get("usn", ""))
+        if marker in seen:
+            continue
+        seen.add(marker)
+        item = {
+            "server": _clean(headers.get("server")),
+            "service_type": _clean(headers.get("st") or headers.get("nt")),
+            "usn": _clean(headers.get("usn")),
+            "location": location or None,
+        }
+        results.setdefault(ip, []).append(item)
+        if location:
+            pending.setdefault((ip, location), (headers.get("usn", ""), []))[1].append(item)
+    if pending:
+        with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
+            futures = {
+                pool.submit(_describe_cached, ip, location, usn): items
+                for (ip, location), (usn, items) in pending.items()
             }
-            if location:
-                item.update(_fetch_local_description(location, ip))
-            results.setdefault(ip, []).append({k: v for k, v in item.items() if v})
-    except OSError:
-        log.debug("SSDP no disponible", exc_info=True)
-    finally:
-        sock.close()
-    return results
+            for future in as_completed(futures):
+                try:
+                    description = future.result()
+                except Exception:
+                    log.debug("Descripcion UPnP descartada", exc_info=True)
+                    continue
+                for item in futures[future]:
+                    item.update(description)
+    return {
+        ip: [{k: v for k, v in item.items() if v} for item in items]
+        for ip, items in results.items()
+    }
 
 
 def _dns_name(data: bytes, offset: int, depth: int = 0) -> tuple[str, int]:
@@ -360,103 +573,100 @@ def mdns_discover(timeout: float = 1.2) -> dict[str, dict]:
     by_ip: dict[str, dict] = {}
     instance_services: dict[str, str] = {}
     instance_targets: dict[str, tuple[str, int]] = {}
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-    try:
-        sock.settimeout(0.15)
-        sock.sendto(packet, MDNS_GROUP)
-        deadline = time.monotonic() + max(0.1, timeout)
-        while time.monotonic() < deadline:
-            try:
-                payload, address = sock.recvfrom(65535)
-            except socket.timeout:
-                continue
-            source_ip = address[0]
-            records = parse_dns_records(payload)
-            ip_for_host = {
-                str(record["name"]).lower(): str(record["value"])
-                for record in records if record["type"] == 1
-            }
-            srv_for_instance = {
-                str(record["name"]).lower(): record["value"]
-                for record in records
-                if record["type"] == 33 and isinstance(record["value"], dict)
-            }
-            txt_for_instance = {
-                str(record["name"]).lower(): parse_dns_sd_txt(record["value"])
-                for record in records
-                if record["type"] == 16 and isinstance(record["value"], list)
-            }
-            entry = by_ip.setdefault(source_ip, {"names": set(), "services": {}})
-            for record in records:
-                name, value, rtype = str(record["name"]), record["value"], record["type"]
-                if rtype == 12 and isinstance(value, str):
-                    service = name.lower()
-                    instance_key = value.lower()
-                    instance_services[instance_key] = service
-                    instance_name = value.split("._", 1)[0].replace("\\032", " ")
-                    srv = srv_for_instance.get(instance_key, {})
-                    target = str(srv.get("target", "")).lower()
-                    target_ip = ip_for_host.get(
-                        target, instance_targets.get(instance_key, (source_ip, 0))[0]
-                    )
-                    port = int(srv.get("port") or
-                               instance_targets.get(instance_key, ("", 0))[1] or 0)
-                    if target:
-                        instance_targets[instance_key] = (target_ip, port)
-                    target_entry = by_ip.setdefault(
-                        target_ip, {"names": set(), "services": {}}
-                    )
-                    if instance_name:
-                        target_entry["names"].add(instance_name)
-                    _mdns_service(
-                        target_entry, service, instance_name, port,
-                        txt_for_instance.get(instance_key),
-                    )
-                elif rtype == 33 and isinstance(value, dict):
-                    instance_key = name.lower()
-                    target = str(value.get("target", "")).lower()
-                    target_ip = ip_for_host.get(target, source_ip)
-                    port = int(value.get("port") or 0)
-                    instance_targets[instance_key] = (target_ip, port)
-                    target_entry = by_ip.setdefault(target_ip, {"names": set(), "services": {}})
-                    host_name = target.removesuffix(".local")
-                    if host_name:
-                        target_entry["names"].add(host_name)
-                    service = instance_services.get(instance_key) or _service_from_instance(name)
-                    if service:
-                        instance_name = name.split("._", 1)[0].replace("\\032", " ")
-                        _mdns_service(
-                            target_entry, service, instance_name, port,
-                            txt_for_instance.get(instance_key),
-                        )
-                elif rtype == 16 and isinstance(value, list):
-                    instance_key = name.lower()
-                    properties = parse_dns_sd_txt(value)
-                    target_ip, port = instance_targets.get(instance_key, (source_ip, 0))
-                    target_entry = by_ip.setdefault(
-                        target_ip, {"names": set(), "services": {}}
-                    )
-                    service = instance_services.get(instance_key) or _service_from_instance(name)
-                    if service:
-                        instance_name = name.split("._", 1)[0].replace("\\032", " ")
-                        _mdns_service(
-                            target_entry, service, instance_name, port, properties,
-                        )
-                elif rtype == 1 and isinstance(value, str):
-                    host_name = name.removesuffix(".local")
-                    target_entry = by_ip.setdefault(value, {"names": set(), "services": {}})
-                    if host_name:
-                        target_entry["names"].add(host_name)
-        return {
-            ip: {"names": sorted(data["names"]),
-                 "services": sorted(data["services"].values(), key=lambda item: item["name"])}
-            for ip, data in by_ip.items()
-        }
-    except OSError:
-        log.debug("mDNS no disponible", exc_info=True)
-        return {}
-    finally:
-        sock.close()
+    for payload, address in _multicast_exchange([packet], MDNS_GROUP, timeout):
+        try:
+            _process_mdns_packet(payload, address[0], by_ip,
+                                 instance_services, instance_targets)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            # Un anuncio malformado se descarta solo; antes anulaba la ronda entera.
+            log.debug("Respuesta mDNS invalida de %s", address[0], exc_info=True)
+    return {
+        ip: {"names": sorted(data["names"]),
+             "services": sorted(data["services"].values(), key=lambda item: item["name"])}
+        for ip, data in by_ip.items()
+    }
+
+
+def _process_mdns_packet(payload: bytes, source_ip: str, by_ip: dict[str, dict],
+                         instance_services: dict[str, str],
+                         instance_targets: dict[str, tuple[str, int]]) -> None:
+    """Incorpora una respuesta mDNS al mapa por IP (estado compartido de la ronda)."""
+    records = parse_dns_records(payload)
+    ip_for_host = {
+        str(record["name"]).lower(): str(record["value"])
+        for record in records if record["type"] == 1
+    }
+    srv_for_instance = {
+        str(record["name"]).lower(): record["value"]
+        for record in records
+        if record["type"] == 33 and isinstance(record["value"], dict)
+    }
+    txt_for_instance = {
+        str(record["name"]).lower(): parse_dns_sd_txt(record["value"])
+        for record in records
+        if record["type"] == 16 and isinstance(record["value"], list)
+    }
+    entry = by_ip.setdefault(source_ip, {"names": set(), "services": {}})
+    for record in records:
+        name, value, rtype = str(record["name"]), record["value"], record["type"]
+        if rtype == 12 and isinstance(value, str):
+            service = name.lower()
+            instance_key = value.lower()
+            instance_services[instance_key] = service
+            instance_name = value.split("._", 1)[0].replace("\\032", " ")
+            srv = srv_for_instance.get(instance_key, {})
+            target = str(srv.get("target", "")).lower()
+            target_ip = ip_for_host.get(
+                target, instance_targets.get(instance_key, (source_ip, 0))[0]
+            )
+            port = int(srv.get("port") or
+                       instance_targets.get(instance_key, ("", 0))[1] or 0)
+            if target:
+                instance_targets[instance_key] = (target_ip, port)
+            target_entry = by_ip.setdefault(
+                target_ip, {"names": set(), "services": {}}
+            )
+            if instance_name:
+                target_entry["names"].add(instance_name)
+            _mdns_service(
+                target_entry, service, instance_name, port,
+                txt_for_instance.get(instance_key),
+            )
+        elif rtype == 33 and isinstance(value, dict):
+            instance_key = name.lower()
+            target = str(value.get("target", "")).lower()
+            target_ip = ip_for_host.get(target, source_ip)
+            port = int(value.get("port") or 0)
+            instance_targets[instance_key] = (target_ip, port)
+            target_entry = by_ip.setdefault(target_ip, {"names": set(), "services": {}})
+            host_name = target.removesuffix(".local")
+            if host_name:
+                target_entry["names"].add(host_name)
+            service = instance_services.get(instance_key) or _service_from_instance(name)
+            if service:
+                instance_name = name.split("._", 1)[0].replace("\\032", " ")
+                _mdns_service(
+                    target_entry, service, instance_name, port,
+                    txt_for_instance.get(instance_key),
+                )
+        elif rtype == 16 and isinstance(value, list):
+            instance_key = name.lower()
+            properties = parse_dns_sd_txt(value)
+            target_ip, port = instance_targets.get(instance_key, (source_ip, 0))
+            target_entry = by_ip.setdefault(
+                target_ip, {"names": set(), "services": {}}
+            )
+            service = instance_services.get(instance_key) or _service_from_instance(name)
+            if service:
+                instance_name = name.split("._", 1)[0].replace("\\032", " ")
+                _mdns_service(
+                    target_entry, service, instance_name, port, properties,
+                )
+        elif rtype == 1 and isinstance(value, str):
+            host_name = name.removesuffix(".local")
+            target_entry = by_ip.setdefault(value, {"names": set(), "services": {}})
+            if host_name:
+                target_entry["names"].add(host_name)
 
 
 def build_wsd_probe(legacy: bool = False, message_id: str | None = None) -> bytes:
@@ -555,39 +765,25 @@ def wsd_discover(timeout: float = 1.2) -> dict[str, list[dict]]:
     """Descubre WSD/DPWS y ONVIF por multicast local, sin autenticarse."""
     results: dict[str, list[dict]] = {}
     seen: set[tuple[str, str]] = set()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-    try:
-        sock.settimeout(0.15)
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-        sock.sendto(build_wsd_probe(legacy=False), WSD_GROUP)
-        sock.sendto(build_wsd_probe(legacy=True), WSD_GROUP)
-        deadline = time.monotonic() + max(0.1, timeout)
-        while time.monotonic() < deadline:
-            try:
-                payload, address = sock.recvfrom(65535)
-            except socket.timeout:
+    probes = [build_wsd_probe(legacy=False), build_wsd_probe(legacy=True)]
+    for payload, address in _multicast_exchange(probes, WSD_GROUP, timeout, ttl=2):
+        ip = address[0]
+        try:
+            if not ipaddress.ip_address(ip).is_private:
                 continue
-            ip = address[0]
-            try:
-                if not ipaddress.ip_address(ip).is_private:
-                    continue
-            except ValueError:
+        except ValueError:
+            continue
+        for item in parse_wsd_response(payload):
+            marker = (
+                ip,
+                str(item.get("endpoint") or
+                    " ".join(item.get("xaddrs", [])) or
+                    " ".join(item.get("types", []))),
+            )
+            if marker in seen:
                 continue
-            for item in parse_wsd_response(payload):
-                marker = (
-                    ip,
-                    str(item.get("endpoint") or
-                        " ".join(item.get("xaddrs", [])) or
-                        " ".join(item.get("types", []))),
-                )
-                if marker in seen:
-                    continue
-                seen.add(marker)
-                results.setdefault(ip, []).append(item)
-    except OSError:
-        log.debug("WS-Discovery no disponible", exc_info=True)
-    finally:
-        sock.close()
+            seen.add(marker)
+            results.setdefault(ip, []).append(item)
     return results
 
 
@@ -1346,6 +1542,8 @@ class IdentityService:
                             result[3] if len(result) >= 4 else {},
                         )
                     except Exception:
+                        log.warning("Sondeo de identidad fallido para el equipo %s",
+                                    device_id, exc_info=True)
                         probes[device_id] = (None, [], {}, {})
 
             identified = 0
@@ -1392,7 +1590,10 @@ class IdentityService:
             ports = pool.submit(probe_open_ports, ip)
             snmp = pool.submit(snmp_system_info, ip)
             nb_result, port_result, snmp_result = nb.result(), ports.result(), snmp.result()
-        return (
-            nb_result, port_result, snmp_result,
-            fingerprint_web_services(ip, port_result),
-        )
+        try:
+            web = fingerprint_web_services(ip, port_result)
+        except Exception:
+            # Antes un fallo aqui descartaba tambien NetBIOS, puertos y SNMP.
+            log.warning("Huella web fallida en %s", ip, exc_info=True)
+            web = {}
+        return nb_result, port_result, snmp_result, web

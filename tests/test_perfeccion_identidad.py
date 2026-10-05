@@ -1,0 +1,382 @@
+"""Perfeccionamiento de la identificacion: robustez de red, eficiencia y potencia.
+
+Ninguna prueba emite paquetes: sockets, HTTP y multicast se sustituyen por
+dobles. Los casos se inspiran en la captura real (NVR y camaras Dahua, malla
+Cudy M1300, TV Konka, PC con dos tarjetas), sin MAC completas reales.
+"""
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from datetime import datetime, timezone
+
+import pytest
+
+import agent.http_fingerprint as web
+import agent.identity_service as identity
+from agent.identity_service import IdentityService
+from db.repositories import DeviceProfileRepository, DeviceRepository
+
+
+@pytest.fixture(autouse=True)
+def sin_red(monkeypatch):
+    """Cualquier intento de abrir un socket real hace fallar la prueba."""
+    def prohibido(*args, **kwargs):
+        raise AssertionError("la prueba intento abrir un socket real")
+
+    monkeypatch.setattr(identity, "_udp_socket", prohibido)
+    monkeypatch.setattr(identity, "_multicast_interfaces", lambda: ())
+    identity.clear_upnp_cache()
+    yield
+    identity.clear_upnp_cache()
+
+
+# --------------------------------------------------------------------------- #
+# HTTP acotado
+# --------------------------------------------------------------------------- #
+class _Respuesta:
+    def __init__(self, body: bytes, status: int = 200, goteo: float = 0.0):
+        self._body = body
+        self.status = status
+        self._goteo = goteo
+
+    def getheaders(self):
+        return [("Server", "Webs"), ("Set-Cookie", "secreto=1"),
+                ("Content-Type", "text/html")]
+
+    def read1(self, size):
+        if self._goteo:
+            time.sleep(self._goteo)
+            size = 1
+        chunk, self._body = self._body[:size], self._body[size:]
+        return chunk
+
+
+def test_probe_http_no_envia_range_que_rompia_a_dahua(monkeypatch):
+    enviados = {}
+
+    class Conexion:
+        def __init__(self, ip, port, timeout=None, **kwargs):
+            self.sock = None
+
+        def request(self, method, path, headers=None):
+            enviados.update(headers or {})
+
+        def getresponse(self):
+            return _Respuesta(b"<title>WEB SERVICE</title>")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(web.http.client, "HTTPConnection", Conexion)
+    result = web._probe_http("192.168.0.102", 80, 0.5)
+    # Las camaras/NVR Dahua contestaban 416 a "Range: bytes=0-32767".
+    assert "Range" not in enviados
+    assert result["metadata"]["status"] == 200
+    assert result["metadata"]["title"] == "WEB SERVICE"
+
+
+def test_read_bounded_respeta_limite_y_plazo():
+    assert web.read_bounded(_Respuesta(b"x" * 100), 10, time.monotonic() + 5) == b"x" * 11
+    lento = _Respuesta(b"y" * 1000, goteo=0.02)
+    inicio = time.monotonic()
+    parcial = web.read_bounded(lento, 1000, time.monotonic() + 0.1)
+    assert time.monotonic() - inicio < 0.5
+    assert 0 < len(parcial) < 1000
+
+
+def test_hard_deadline_corta_un_socket_bloqueado():
+    cortado = threading.Event()
+
+    class Sock:
+        def shutdown(self, how):
+            assert how == socket.SHUT_RDWR
+            cortado.set()
+
+    class Conexion:
+        sock = Sock()
+
+    with web.HardDeadline(Conexion(), 0.05) as guard:
+        assert cortado.wait(2.0)
+    assert guard.fired is True
+    with web.HardDeadline(Conexion(), 5.0) as rapido:
+        pass
+    assert rapido.fired is False
+
+
+def test_huella_web_tolera_un_fallo_inesperado_en_un_puerto(monkeypatch):
+    def probe(ip, port, timeout):
+        if port == 80:
+            raise RuntimeError("firmware imprevisto")
+        return {"metadata": {"status": 200, "server": "Microsoft-IIS/10.0",
+                             "title": "IIS Windows Server"}, "body": b"", "tls": {}}
+
+    monkeypatch.setattr(web, "_probe_http", probe)
+    result = web.fingerprint_web_services("192.168.0.100", [80, 443])
+    assert [item["port"] for item in result["services"]] == [443]
+
+
+def test_probe_one_conserva_netbios_y_puertos_si_falla_la_huella_web(monkeypatch):
+    monkeypatch.setattr(identity, "netbios_name", lambda ip: "PRINCIPALTI")
+    monkeypatch.setattr(identity, "probe_open_ports", lambda ip: [80, 443])
+    monkeypatch.setattr(identity, "snmp_system_info", lambda ip: {})
+
+    def roto(ip, ports):
+        raise RuntimeError("fallo imprevisto")
+
+    monkeypatch.setattr(identity, "fingerprint_web_services", roto)
+    assert IdentityService._probe_one("192.168.0.100") == (
+        "PRINCIPALTI", [80, 443], {}, {},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Descripcion UPnP: sin DNS, con plazo total y con cache
+# --------------------------------------------------------------------------- #
+def test_descripcion_upnp_rechaza_nombres_de_host_sin_resolver_dns(monkeypatch):
+    def dns(*args, **kwargs):
+        raise AssertionError("no debe resolverse ningun nombre por DNS")
+
+    monkeypatch.setattr(identity.socket, "getaddrinfo", dns)
+    assert identity._fetch_local_description(
+        "http://camara.example.com/desc.xml", "192.168.0.102") == {}
+    # IP literal distinta de la que respondio: tampoco.
+    assert identity._fetch_local_description(
+        "http://192.168.0.1/desc.xml", "192.168.0.102") == {}
+    # Puerto imposible en la URL: se descarta sin excepcion.
+    assert identity._fetch_local_description(
+        "http://192.168.0.102:99999/desc.xml", "192.168.0.102") == {}
+
+
+def test_descripcion_upnp_valida_con_ip_literal(monkeypatch):
+    xml = (b'<root xmlns="urn:schemas-upnp-org:device-1-0"><device>'
+           b"<friendlyName>M1300</friendlyName><manufacturer>Cudy</manufacturer>"
+           b"<modelName>M1300</modelName></device></root>")
+    cabeceras = {}
+
+    class Conexion:
+        def __init__(self, ip, port, timeout=None, **kwargs):
+            self.sock = None
+            cabeceras["destino"] = (ip, port)
+
+        def request(self, method, path, headers=None):
+            cabeceras.update(headers or {})
+
+        def getresponse(self):
+            return _Respuesta(xml)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(identity.http.client, "HTTPConnection", Conexion)
+    result = identity._fetch_local_description(
+        "http://10.1.1.1:5000/rootDesc.xml", "10.1.1.1")
+    assert result == {"friendly_name": "M1300", "manufacturer": "Cudy", "model": "M1300"}
+    assert cabeceras["destino"] == ("10.1.1.1", 5000)
+    assert cabeceras["Host"] == "10.1.1.1:5000"
+
+
+def _respuesta_ssdp(ip: str, uuid: str) -> tuple[bytes, tuple]:
+    payload = (
+        "HTTP/1.1 200 OK\r\n"
+        f"LOCATION: http://{ip}:49152/desc.xml\r\n"
+        f"USN: uuid:{uuid}::upnp:rootdevice\r\n"
+        "ST: upnp:rootdevice\r\nSERVER: Linux UPnP/1.0\r\n\r\n"
+    ).encode()
+    return payload, (ip, 1900)
+
+
+def test_ssdp_describe_todos_los_equipos_en_paralelo_y_cachea(monkeypatch):
+    respuestas = [_respuesta_ssdp(f"192.168.0.{10 + i}", f"dev-{i}") for i in range(10)]
+    # Un mismo equipo responde varias veces (una por tipo de servicio).
+    respuestas.append(_respuesta_ssdp("192.168.0.10", "dev-0"))
+    monkeypatch.setattr(identity, "_multicast_exchange",
+                        lambda payloads, group, timeout, ttl=None: list(respuestas))
+    descargas = []
+
+    def describir(location, ip, *args, **kwargs):
+        descargas.append(ip)
+        time.sleep(0.05)
+        return {"manufacturer": "Dahua", "model": "DH-IPC-HFW1239S1-LED-S5"}
+
+    monkeypatch.setattr(identity, "_fetch_local_description", describir)
+    inicio = time.monotonic()
+    result = identity.ssdp_discover()
+    transcurrido = time.monotonic() - inicio
+    assert len(result) == 10
+    assert all(items[0]["model"] == "DH-IPC-HFW1239S1-LED-S5" for items in result.values())
+    assert sorted(descargas) == sorted(f"192.168.0.{10 + i}" for i in range(10))
+    assert transcurrido < 0.4  # 10 x 0,05 s en serie serian 0,5 s
+    # Segunda ronda: la descripcion es estatica y sale de la cache.
+    descargas.clear()
+    identity.ssdp_discover()
+    assert descargas == []
+
+
+def test_cache_upnp_no_mezcla_equipos_que_heredan_la_ip(monkeypatch):
+    llamadas = []
+
+    def describir(location, ip, *args, **kwargs):
+        llamadas.append(ip)
+        return {"model": f"modelo-{len(llamadas)}"}
+
+    monkeypatch.setattr(identity, "_fetch_local_description", describir)
+    primero = identity._describe_cached("192.168.0.20", "http://192.168.0.20/d.xml",
+                                        "uuid:a::upnp:rootdevice")
+    otro = identity._describe_cached("192.168.0.20", "http://192.168.0.20/d.xml",
+                                     "uuid:b::upnp:rootdevice")
+    repetido = identity._describe_cached("192.168.0.20", "http://192.168.0.20/d.xml",
+                                         "uuid:a::urn:schemas-upnp-org:device:Basic:1")
+    assert primero != otro
+    assert repetido == primero
+    assert len(llamadas) == 2
+
+
+# --------------------------------------------------------------------------- #
+# Multicast por cada interfaz
+# --------------------------------------------------------------------------- #
+class _SocketFalso:
+    creados: list["_SocketFalso"] = []
+
+    def __init__(self, respuestas=None):
+        self.opciones = {}
+        self.enviados = []
+        self.local = None
+        self.cerrado = False
+        self.respuestas = list(respuestas or [])
+        _SocketFalso.creados.append(self)
+
+    def bind(self, address):
+        self.local = address
+
+    def setsockopt(self, level, option, value):
+        self.opciones[option] = value
+
+    def sendto(self, payload, group):
+        self.enviados.append((payload, group))
+
+    def recvfrom(self, size):
+        if not self.respuestas:
+            raise ConnectionResetError("ICMP previo")
+        return self.respuestas.pop(0)
+
+    def close(self):
+        self.cerrado = True
+
+
+def test_multicast_sale_por_cada_interfaz_y_une_respuestas(monkeypatch):
+    _SocketFalso.creados = []
+    por_interfaz = {
+        "192.168.0.104": [(b"camara", ("192.168.0.102", 3702))],
+        "10.1.1.150": [(b"nvr", ("10.1.1.172", 3702))],
+    }
+    pendientes = list(por_interfaz)
+
+    def fabrica():
+        return _SocketFalso(por_interfaz[pendientes.pop(0)])
+
+    monkeypatch.setattr(identity, "_multicast_interfaces",
+                        lambda: ("192.168.0.104", "10.1.1.150"))
+    monkeypatch.setattr(identity, "_udp_socket", fabrica)
+    monkeypatch.setattr(identity, "_wait_readable",
+                        lambda socks, timeout: [s for s in socks if s.respuestas])
+
+    respuestas = identity._multicast_exchange([b"probe"], identity.WSD_GROUP, 0.2, ttl=2)
+    assert sorted(payload for payload, _ in respuestas) == [b"camara", b"nvr"]
+    creados = _SocketFalso.creados
+    assert [s.local for s in creados] == [("192.168.0.104", 0), ("10.1.1.150", 0)]
+    assert [s.opciones[socket.IP_MULTICAST_IF] for s in creados] == [
+        socket.inet_aton("192.168.0.104"), socket.inet_aton("10.1.1.150"),
+    ]
+    assert all(s.opciones[socket.IP_MULTICAST_TTL] == 2 for s in creados)
+    assert all(s.enviados == [(b"probe", identity.WSD_GROUP)] for s in creados)
+    assert all(s.cerrado for s in creados)
+
+
+def test_multicast_sin_interfaces_conocidas_usa_un_socket_por_defecto(monkeypatch):
+    _SocketFalso.creados = []
+    monkeypatch.setattr(identity, "_udp_socket", lambda: _SocketFalso())
+    monkeypatch.setattr(identity, "_wait_readable", lambda socks, timeout: [])
+    assert identity._multicast_exchange([b"q"], identity.MDNS_GROUP, 0.05) == []
+    assert len(_SocketFalso.creados) == 1
+    assert _SocketFalso.creados[0].local is None
+    assert _SocketFalso.creados[0].cerrado
+
+
+def test_multicast_interfaz_rota_no_impide_las_demas(monkeypatch):
+    _SocketFalso.creados = []
+
+    class Roto(_SocketFalso):
+        def bind(self, address):
+            raise OSError("adaptador desconectado")
+
+    fabricas = [Roto, lambda: _SocketFalso([(b"ok", ("192.168.0.1", 1900))])]
+    monkeypatch.setattr(identity, "_multicast_interfaces",
+                        lambda: ("169.254.1.1", "192.168.0.104"))
+    monkeypatch.setattr(identity, "_udp_socket", lambda: fabricas.pop(0)())
+    monkeypatch.setattr(identity, "_wait_readable",
+                        lambda socks, timeout: [s for s in socks if s.respuestas])
+    respuestas = identity._multicast_exchange([b"q"], identity.SSDP_GROUP, 0.1)
+    assert respuestas == [(b"ok", ("192.168.0.1", 1900))]
+    assert all(s.cerrado for s in _SocketFalso.creados)
+
+
+def test_mdns_descarta_solo_el_anuncio_malformado(monkeypatch):
+    nombre = identity._encode_dns_name("m1300.local")
+    import struct
+    valido = struct.pack("!HHHHHH", 0, 0x8400, 0, 1, 0, 0)
+    valido += nombre + struct.pack("!HHIH", 1, 1, 120, 4) + bytes([10, 1, 1, 121])
+    monkeypatch.setattr(identity, "_multicast_exchange", lambda *a, **k: [
+        (b"basura", ("10.1.1.50", 5353)),
+        (valido, ("10.1.1.121", 5353)),
+    ])
+    original = identity._process_mdns_packet
+
+    def proceso(payload, *args):
+        if payload == b"basura":
+            raise ValueError("paquete roto")
+        return original(payload, *args)
+
+    monkeypatch.setattr(identity, "_process_mdns_packet", proceso)
+    result = identity.mdns_discover()
+    assert result["10.1.1.121"]["names"] == ["m1300"]
+
+
+# --------------------------------------------------------------------------- #
+# Router: parseo lineal y cache de fallos corta
+# --------------------------------------------------------------------------- #
+def test_parseo_de_clientes_del_router_es_lineal_ante_basura():
+    from agent.router_integration import parse_huawei_user_devices
+    fila = ('new USERDevice("InternetGatewayDevice.LANDevice.1.Hosts.Host.1",'
+            '"192.168.100.139","aa-bb-cc-00-00-01","WiFi","SSID1","Online","DHCP",'
+            '"01:20:30","EQUIPO-1","1","0","Phone","Alias","Smartphone","3600");')
+    basura = (" new XUser((" + "x" * 50) * 15000  # ~0,9 MB sin cerrar
+    inicio = time.monotonic()
+    filas = parse_huawei_user_devices(basura + " " * 20000 + fila)
+    # Antes: ~178 s de CPU para este tamano. Ahora debe ser inmediato y la fila
+    # valida situada despues de la basura se sigue leyendo.
+    assert time.monotonic() - inicio < 3.0
+    assert [item["hostname"] for item in filas] == ["EQUIPO-1"]
+
+
+def test_router_monitor_recuerda_poco_un_fallo(monkeypatch):
+    import agent.network_insights as insights
+    llamadas = []
+
+    def inspeccion(self):
+        llamadas.append(1)
+        return {"status": "unavailable", "reason": "sin gateway"}
+
+    monkeypatch.setattr(insights.RouterMonitor, "_inspect", inspeccion)
+    monitor = insights.RouterMonitor()
+    monitor.status()
+    monitor.status()
+    assert len(llamadas) == 1  # dentro del plazo corto, cacheado
+    monitor._cached_at -= insights.RouterMonitor.FAILURE_TTL + 1
+    monitor.status()
+    assert len(llamadas) == 2  # un fallo no se arrastra 5 minutos
+    monitor._cached = {"status": "detected"}
+    monitor._cached_at = time.monotonic() - insights.RouterMonitor.FAILURE_TTL - 1
+    assert monitor.status()["status"] == "detected"
+    assert len(llamadas) == 2  # un exito se conserva su TTL largo
