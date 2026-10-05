@@ -10,6 +10,7 @@ propia maquina (`arp -a` / `arp -s`) y observa la red.
 """
 from __future__ import annotations
 
+import atexit
 import logging
 import re
 import subprocess
@@ -20,6 +21,13 @@ from typing import Callable, Optional
 log = logging.getLogger("lanmanager.arp_defense")
 
 _ARP_LINE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9A-Fa-f]{2}(?:[-:][0-9A-Fa-f]{2}){5})")
+
+
+def _no_window_kwargs() -> dict:
+    """creationflags para que los subprocesos de consola (arp, ...) no abran una
+    ventana visible en el .exe windowed (console=False), que no hereda consola y
+    donde Windows crearia una nueva para cada hijo. [EM2]"""
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def _norm(mac: Optional[str]) -> Optional[str]:
@@ -79,9 +87,10 @@ def local_interface_macs() -> set[str]:
 def read_arp_table() -> dict[str, str]:
     """Lee la tabla ARP local (`arp -a`). Devuelve {ip: MAC_normalizada}."""
     try:
-        out = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=10)
+        out = subprocess.run(["arp", "-a"], capture_output=True, text=True,
+                             errors="replace", timeout=10, **_no_window_kwargs())
         table: dict[str, str] = {}
-        for line in out.stdout.splitlines():
+        for line in (out.stdout or "").splitlines():
             m = _ARP_LINE.search(line)
             if m:
                 ip = m.group(1)
@@ -97,15 +106,74 @@ def gateway_mac(gateway_ip: str) -> Optional[str]:
     return read_arp_table().get(gateway_ip)
 
 
+# --------------------------------------------------------------------------- #
+# Entradas ARP estaticas fijadas por la defensa (arp -s)
+# --------------------------------------------------------------------------- #
+# Una entrada estatica es un cambio PERSISTENTE del sistema: sobrevive al cierre
+# del proceso y, si el gateway cambia de MAC de forma legitima (router nuevo,
+# failover HSRP/VRRP, nueva NIC), deja a ESTE equipo sin salida. Por eso se
+# registra lo fijado y se retira en el cierre ordenado, en la restauracion de
+# emergencia y en atexit, igual que los cortes ARP y las rutas temporales. [CI2]
+_PINNED_GATEWAYS: dict[str, str] = {}
+_PINNED_LOCK = threading.Lock()
+
+
+def pinned_mac(gateway_ip: str) -> Optional[str]:
+    """MAC fijada estaticamente para ``gateway_ip`` en este proceso, o None."""
+    with _PINNED_LOCK:
+        return _PINNED_GATEWAYS.get(gateway_ip)
+
+
 def pin_gateway(gateway_ip: str, mac: str) -> tuple[bool, str]:
     """Fija una entrada ARP estatica local para el gateway (requiere admin)."""
     try:
         mac_dash = mac.replace(":", "-").lower()
         subprocess.run(["arp", "-s", gateway_ip, mac_dash],
-                       capture_output=True, text=True, timeout=10, check=True)
+                       capture_output=True, text=True, errors="replace",
+                       timeout=10, check=True, **_no_window_kwargs())
+        with _PINNED_LOCK:
+            _PINNED_GATEWAYS[gateway_ip] = _norm(mac) or mac
         return True, f"ARP fijada: {gateway_ip} -> {mac}"
     except Exception as exc:
         return False, str(exc)
+
+
+def unpin_gateway(gateway_ip: str) -> tuple[bool, str]:
+    """Retira la entrada ARP estatica del gateway (`arp -d`). Requiere admin."""
+    try:
+        subprocess.run(["arp", "-d", gateway_ip],
+                       capture_output=True, text=True, errors="replace",
+                       timeout=10, check=True, **_no_window_kwargs())
+        with _PINNED_LOCK:
+            _PINNED_GATEWAYS.pop(gateway_ip, None)
+        return True, f"ARP desfijada: {gateway_ip}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def remove_all_pins() -> int:
+    """Retira TODAS las entradas ARP estaticas fijadas por la defensa.
+
+    Idempotente (sin nada fijado no hace nada) y nunca lanza: corre en el cierre
+    y en atexit, donde una excepcion dejaria el sistema a medio restaurar.
+    """
+    with _PINNED_LOCK:
+        gateways = list(_PINNED_GATEWAYS)
+    removed = 0
+    for gateway_ip in gateways:
+        try:
+            ok, _ = unpin_gateway(gateway_ip)
+            if ok:
+                removed += 1
+        except Exception:  # pragma: no cover - camino de apagado
+            try:
+                log.exception("Fallo al retirar la ARP fijada de %s durante el apagado", gateway_ip)
+            except Exception:
+                pass
+    return removed
+
+
+atexit.register(remove_all_pins)
 
 
 class ArpDefense:
@@ -161,13 +229,19 @@ class ArpDefense:
                 self._pending.pop(gateway_ip, None)
         return mac
 
-    def check(self, gateway_ip: str) -> dict:
+    def check(self, gateway_ip: str, observe: bool = True) -> dict:
         """Compara la MAC actual del gateway con la de referencia.
 
         Devuelve siempre {gateway, baseline, current, spoofed, first_run} y
         ademas {current_is_local, self_inflicted, pending_confirmation,
         observations, detail}. Si no hay referencia, la establece con la MAC
         actual (primer arranque), salvo que esa MAC sea propia.
+
+        Con ``observe=False`` la llamada es de SOLO LECTURA: compara y devuelve el
+        estado sin avanzar el contador de confirmacion ni fijar la referencia. La
+        usa el panel (GET /api/defense), para que abrir Ajustes o pulsar
+        "Comprobar ahora" no adelante la confirmacion que dispara la alerta: solo
+        las rondas del escaner cuentan para confirmar. [contrato-CO7]
         """
         current = _norm(gateway_mac(gateway_ip))
         local = self._local_macs()
@@ -192,7 +266,8 @@ class ArpDefense:
                 # Primer arranque: fijar referencia, pero NUNCA con una MAC propia
                 # (seria registrar un bloqueo nuestro como "el router de verdad").
                 if current and not current_is_local:
-                    self.settings.set(self._key(gateway_ip), current)
+                    if observe:
+                        self.settings.set(self._key(gateway_ip), current)
                     baseline = current
                     detail = ""
                 elif current_is_local:
@@ -200,19 +275,22 @@ class ArpDefense:
                               "equipo; no se fija como referencia.")
                 else:
                     detail = "No se pudo leer la MAC del gateway."
-                self._pending.pop(gateway_ip, None)
+                if observe:
+                    self._pending.pop(gateway_ip, None)
                 return result(baseline=baseline, current=current, spoofed=False,
                               first_run=True, detail=detail)
 
             # Ya hay referencia.
             if not current or current == baseline:
-                self._pending.pop(gateway_ip, None)
+                if observe:
+                    self._pending.pop(gateway_ip, None)
                 return result(baseline=baseline, current=current, spoofed=False,
                               first_run=False)
 
             if current_is_local:
                 # Auto-envenenamiento o equipo multi-interfaz: no es un ataque.
-                self._pending.pop(gateway_ip, None)
+                if observe:
+                    self._pending.pop(gateway_ip, None)
                 return result(
                     baseline=baseline, current=current, spoofed=False, first_run=False,
                     self_inflicted=True,
@@ -223,16 +301,33 @@ class ArpDefense:
 
             # MAC ajena distinta de la referencia: confirmar antes de alertar.
             candidate, count = self._pending.get(gateway_ip, (None, 0))
-            count = count + 1 if candidate == current else 1
-            self._pending[gateway_ip] = (current, count)
-            confirmed = count >= self.confirm_reads
-            if confirmed:
-                detail = (f"La MAC del gateway cambio de {baseline} a {current} y se "
-                          f"confirmo en {count} lecturas.")
+            if observe:
+                count = count + 1 if candidate == current else 1
+                self._pending[gateway_ip] = (current, count)
+                confirmed = count >= self.confirm_reads
+                if confirmed:
+                    detail = (f"La MAC del gateway cambio de {baseline} a {current} y se "
+                              f"confirmo en {count} lecturas.")
+                else:
+                    detail = (f"Cambio de MAC del gateway a {current} sin confirmar "
+                              f"({count}/{self.confirm_reads} lecturas).")
+                return result(
+                    baseline=baseline, current=current, spoofed=confirmed, first_run=False,
+                    pending_confirmation=not confirmed, observations=count, detail=detail,
+                )
+            # observe=False: NO se avanza el contador. Se refleja el estado ya
+            # alcanzado por las rondas del escaner (si ya confirmaron, se informa),
+            # pero esta lectura del panel no suma ni reinicia observaciones.
+            if candidate == current:
+                confirmed = count >= self.confirm_reads
+                observations = count
             else:
-                detail = (f"Cambio de MAC del gateway a {current} sin confirmar "
-                          f"({count}/{self.confirm_reads} lecturas).")
+                confirmed = False
+                observations = 0
+            detail = (f"Lectura del panel: la MAC del gateway ({current}) difiere de "
+                      f"la referencia ({baseline}); esta consulta no cuenta para la "
+                      f"confirmacion.")
             return result(
                 baseline=baseline, current=current, spoofed=confirmed, first_run=False,
-                pending_confirmation=not confirmed, observations=count, detail=detail,
+                pending_confirmation=not confirmed, observations=observations, detail=detail,
             )
