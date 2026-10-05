@@ -14,7 +14,6 @@ de filas que ya tienen una MAC real guardada.
 from __future__ import annotations
 
 import atexit
-import errno
 import ipaddress
 import json
 import logging
@@ -276,12 +275,18 @@ def tcp_presence_probe(
     ports: tuple[int, ...] = (62078, 443, 80),
     timeout: float = 0.35,
 ) -> dict:
-    """Comprueba presencia TCP; un RST tambien demuestra que el host existe.
+    """Comprueba presencia TCP; solo una conexion aceptada prueba el host.
 
     En Windows se intenta primero mediante Npcap. Algunas VPN insertan filtros
-    en la pila Winsock: el ``connect_ex`` termina en timeout aunque el RST real
-    del equipo haya regresado por Ethernet. Scapy/Npcap observa esa respuesta
-    en la interfaz correcta y evita el falso negativo.
+    en la pila Winsock: el ``connect_ex`` termina en timeout aunque la respuesta
+    real del equipo haya regresado por Ethernet. Scapy/Npcap observa esa
+    respuesta en la interfaz correcta y evita el falso negativo.
+
+    Un rechazo (RST, ``ECONNREFUSED``) NO cuenta como presencia en ninguno de
+    los dos caminos: el router intermedio puede fabricarlo para direcciones que
+    no existen en su LAN (ver ``_tcp_flags_prove_host``). Antes el camino
+    Winsock si lo aceptaba, y un equipo que ya se habia ido de la red enrutada
+    seguia "presente" mientras el router contestara por el.
     """
     started = time.perf_counter()
     if sys.platform == "win32":
@@ -289,7 +294,6 @@ def tcp_presence_probe(
         if raw.get("reachable") or not raw.get("unavailable"):
             return raw
 
-    refused = {errno.ECONNREFUSED, 10061}
     last_error: Optional[int] = None
     for port in ports:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -297,7 +301,7 @@ def tcp_presence_probe(
             sock.settimeout(max(0.1, float(timeout)))
             code = int(sock.connect_ex((str(ip), int(port))))
             last_error = code
-            if code == 0 or code in refused:
+            if code == 0:
                 elapsed = max(0.1, (time.perf_counter() - started) * 1000)
                 return {
                     "reachable": True,
@@ -305,7 +309,7 @@ def tcp_presence_probe(
                     "packet_loss_pct": 0.0,
                     "source": "tcp-routed",
                     "port": int(port),
-                    "result": "open" if code == 0 else "refused",
+                    "result": "open",
                 }
         except OSError as exc:
             last_error = getattr(exc, "winerror", None) or exc.errno
@@ -496,6 +500,8 @@ class RoutedPresenceService:
         interfaces_provider: InterfaceProvider = list_route_interfaces,
         interface_preference: str = "auto",
         platform: Optional[str] = None,
+        interfaces_ttl: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.specs = list(specs)
         self.runner = runner
@@ -508,8 +514,57 @@ class RoutedPresenceService:
         self._installed: set[tuple[str, str]] = set()
         self._bindings: dict[tuple[str, str], RouteInterface] = {}
         self._errors: dict[tuple[str, str], str] = {}
+        # start/stop/cambio de interfaz pueden llegar a la vez desde la API, el
+        # arranque y la retirada de emergencia. Sin exclusion, dos cambios de
+        # interfaz seguidos podian intercalar PRINT/ADD/DELETE y dejar
+        # `_bindings` apuntando a otra interfaz que la de la ruta real: el
+        # DELETE posterior fallaba y la ruta sobrevivia al proceso.
+        self._routes_lock = threading.RLock()
+        # Enumerar adaptadores lanza PowerShell (Get-NetIPAddress + Get-NetAdapter)
+        # y tarda 2,3-2,9 s medido en la PC real; GET /api/network/routed-interface
+        # lo hacia en CADA peticion. Se recuerda `interfaces_ttl` segundos y se
+        # invalida cuando el usuario cambia la preferencia (puede acabar de
+        # activar el adaptador que elige). Instalar o retirar las rutas propias no
+        # cambia la lista de adaptadores ni la recomendacion (solo cuentan los
+        # segmentos directos), y "selected" se calcula siempre en vivo.
+        self._interfaces_ttl = max(0.0, float(interfaces_ttl))
+        self._clock = clock
+        self._cache_lock = threading.Lock()
+        self._interfaces_cache: Optional[tuple[float, list[RouteInterface]]] = None
+        self._recommended_cache: Optional[tuple[float, Optional[RouteInterface]]] = None
         # Alta para la retirada de emergencia al salir (ver remove_all_routes).
         _LIVE_SERVICES.add(self)
+
+    def invalidate_interfaces(self) -> None:
+        """Olvida la enumeracion de adaptadores guardada."""
+        with self._cache_lock:
+            self._interfaces_cache = None
+            self._recommended_cache = None
+
+    def _interfaces(self) -> list[RouteInterface]:
+        with self._cache_lock:
+            cached = self._interfaces_cache
+            if cached is not None and cached[0] > self._clock():
+                return list(cached[1])
+        items = list(self.interfaces_provider())
+        if items:
+            # Una lista vacia suele ser un fallo pasajero de PowerShell: no se
+            # guarda, para no esconder los adaptadores durante todo el plazo.
+            with self._cache_lock:
+                self._interfaces_cache = (self._clock() + self._interfaces_ttl, items)
+        return list(items)
+
+    def _recommended(self) -> Optional[RouteInterface]:
+        if not self.specs:
+            return None
+        with self._cache_lock:
+            cached = self._recommended_cache
+            if cached is not None and cached[0] > self._clock():
+                return cached[1]
+        recommended = self.interface_resolver(self.specs[0])
+        with self._cache_lock:
+            self._recommended_cache = (self._clock() + self._interfaces_ttl, recommended)
+        return recommended
 
     @staticmethod
     def _normalise_preference(value: str | int | None) -> str:
@@ -518,9 +573,11 @@ class RoutedPresenceService:
 
     def _select_interface(self, spec: RoutedSubnet) -> Optional[RouteInterface]:
         if self.interface_preference == "auto":
+            if self.specs and spec == self.specs[0]:
+                return self._recommended()
             return self.interface_resolver(spec)
         wanted = self.interface_preference.casefold()
-        for item in self.interfaces_provider():
+        for item in self._interfaces():
             if (
                 str(item.index) == wanted
                 or item.name.casefold() == wanted
@@ -530,9 +587,7 @@ class RoutedPresenceService:
         return None
 
     def interface_options(self) -> list[dict]:
-        recommended = None
-        if self.specs:
-            recommended = self.interface_resolver(self.specs[0])
+        recommended = self._recommended()
         selected_binding = next(iter(self._bindings.values()), None)
         return [
             {
@@ -540,23 +595,27 @@ class RoutedPresenceService:
                 "recommended": bool(recommended and item.index == recommended.index),
                 "selected": bool(selected_binding and item.index == selected_binding.index),
             }
-            for item in self.interfaces_provider()
+            for item in self._interfaces()
         ]
 
     def set_interface_preference(self, value: str | int | None) -> dict:
         preference = self._normalise_preference(value)
+        # El usuario puede acabar de activar el adaptador que elige: se valida
+        # contra una enumeracion fresca, que luego aprovecha start().
+        self.invalidate_interfaces()
         if preference != "auto":
             try:
                 wanted_index = int(preference)
             except ValueError as exc:
                 raise ValueError("Selecciona 'auto' o el indice numerico de un adaptador.") from exc
-            if not any(item.index == wanted_index for item in self.interfaces_provider()):
+            if not any(item.index == wanted_index for item in self._interfaces()):
                 raise ValueError(f"La interfaz IF {wanted_index} no esta activa.")
             preference = str(wanted_index)
-        self.stop()
-        self.interface_preference = preference
-        self._errors.clear()
-        self.start()
+        with self._routes_lock:
+            self.stop()
+            self.interface_preference = preference
+            self._errors.clear()
+            self.start()
         return self.status
 
     @staticmethod
@@ -567,6 +626,10 @@ class RoutedPresenceService:
         return self.runner(command, timeout=timeout, **_hidden_subprocess_kwargs())
 
     def start(self) -> None:
+        with self._routes_lock:
+            self._start_locked()
+
+    def _start_locked(self) -> None:
         if not self.specs:
             return
         if self.platform != "win32":
@@ -616,8 +679,13 @@ class RoutedPresenceService:
         return len(self._owned)
 
     def stop(self) -> None:
+        with self._routes_lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
         if self.platform != "win32":
             return
+        survivors: set[tuple[str, str]] = set()
         for spec in self.specs:
             key = self._key(spec)
             if key not in self._owned:
@@ -633,16 +701,38 @@ class RoutedPresenceService:
                 deleted = self._run(command)
                 if deleted.returncode == 0:
                     log.info("Ruta temporal retirada: %s via %s", *key)
-                else:
-                    log.warning(
-                        "No se pudo retirar la ruta temporal %s via %s: %s",
-                        *key, (deleted.stderr or deleted.stdout or "error").strip(),
-                    )
+                    continue
+                log.warning(
+                    "No se pudo retirar la ruta temporal %s via %s: %s",
+                    *key, (deleted.stderr or deleted.stdout or "error").strip(),
+                )
             except Exception:
                 log.exception("Fallo al retirar la ruta temporal %s via %s", *key)
-        self._owned.clear()
+            if self._still_installed(spec, binding):
+                survivors.add(key)
+        # Antes se olvidaban TODAS, tambien las que no se pudieron borrar: la
+        # retirada de emergencia (atexit) ya no las veia y la ruta sobrevivia
+        # al proceso. Las que siguen puestas se conservan como propias para que
+        # el siguiente stop() o la retirada al salir lo vuelvan a intentar.
+        self._owned = survivors
         self._installed.clear()
-        self._bindings.clear()
+        self._bindings = {key: self._bindings[key] for key in survivors
+                          if key in self._bindings}
+        if survivors:
+            log.warning("Quedan %d ruta(s) temporal(es) por retirar; se reintentara",
+                        len(survivors))
+
+    def _still_installed(self, spec: RoutedSubnet,
+                         binding: Optional[RouteInterface]) -> bool:
+        """Comprueba si una ruta cuyo borrado fallo sigue en la tabla."""
+        try:
+            check = self._run(["route", "PRINT", str(spec.network.network_address)])
+            return _route_line_matches(
+                check.stdout, spec, binding.local_ip if binding else None,
+            )
+        except Exception:
+            # Sin poder comprobarlo, lo prudente es seguir considerandola propia.
+            return True
 
     def matching_spec(self, ip: str | None) -> Optional[RoutedSubnet]:
         try:
@@ -660,7 +750,23 @@ class RoutedPresenceService:
         return self.probe(str(ip))
 
     def probe_known(self, rows: Iterable[dict]) -> list[DiscoveredDevice]:
-        candidates = [row for row in rows if self.matching_spec(row.get("ip")) is not None]
+        # Varias filas pueden compartir la ultima IP conocida (en la base real,
+        # 8 IPs con 17 filas: moviles que rotaron la MAC y DHCP que reasigno la
+        # direccion). La sonda solo prueba que ALGO contesta en esa IP: se
+        # atribuye a la fila vista mas recientemente, la unica cuya relacion
+        # IP-MAC sigue vigente. Antes se refrescaban todas y las MAC viejas
+        # "reconectaban" como fantasmas mientras la IP siguiera viva.
+        latest_by_ip: dict[str, dict] = {}
+        for row in rows:
+            ip = row.get("ip")
+            if self.matching_spec(ip) is None:
+                continue
+            current = latest_by_ip.get(str(ip))
+            if current is None or str(row.get("last_seen") or "") > str(
+                current.get("last_seen") or ""
+            ):
+                latest_by_ip[str(ip)] = row
+        candidates = list(latest_by_ip.values())
         if not candidates:
             return []
 

@@ -186,6 +186,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         metrics_retention_days=cfg.metrics_retention_days,
         health_interval=cfg.health_interval,
         routed_presence=st.routed_presence,
+        down_grace=cfg.down_grace,
+        down_rearm=cfg.down_rearm,
     )
 
     for msg in st.capabilities.messages:
