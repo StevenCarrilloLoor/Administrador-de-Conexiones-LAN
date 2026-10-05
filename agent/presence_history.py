@@ -6,8 +6,9 @@ por el intervalo de escaneo y el TTL configurado.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Union
 
 from db.repositories import parse_iso
 
@@ -16,8 +17,11 @@ def _seconds(start: datetime, end: datetime) -> int:
     return max(0, int((end - start).total_seconds()))
 
 
-def _as_utc(value: Optional[str]) -> Optional[datetime]:
-    parsed = parse_iso(value)
+def _as_utc(value: Union[str, datetime, None]) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        parsed = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    else:
+        parsed = parse_iso(value)
     return parsed.astimezone(timezone.utc) if parsed else None
 
 
@@ -29,13 +33,32 @@ def analyze_presence(
     now: Optional[datetime] = None,
     connection_accuracy_seconds: int = 30,
     disconnection_delay_seconds: int = 120,
+    observations: Iterable[Union[str, datetime]] = (),
 ) -> dict:
     """Normaliza eventos consecutivos y devuelve resumen + sesiones.
 
-    Eventos ``connected`` duplicados (por ejemplo, de versiones antiguas al
-    reiniciar la aplicacion) se colapsan dentro de la misma sesion. Tambien se
-    fusionan cortes menores o iguales al TTL de desconexion: corresponden a una
-    ausencia que el escaner actual ya considera demasiado breve para confirmar.
+    REGLA DE OBSERVACION: una sesion no puede extenderse sobre un periodo en el
+    que nadie observo el equipo. El escaner solo registra ``connected`` cuando el
+    equipo pasa de ausente a presente, asi que dos ``connected`` seguidos sin
+    ``disconnected`` en medio prueban que entre ambos hubo un hueco sin
+    observaciones (tipicamente la aplicacion estuvo cerrada). Antes se
+    colapsaban en una sola sesion: un televisor visto el 26/7 y de nuevo el 1/8
+    aparecia "conectado" casi seis dias seguidos aunque la aplicacion estuvo
+    cerrada casi todo ese tiempo.
+
+    Ahora la sesion abierta se cierra en su ULTIMA OBSERVACION CONOCIDA anterior
+    al nuevo ``connected``: el propio inicio, cualquier evento intermedio (un
+    cambio de IP tambien es una observacion) y, si se aportan, las marcas de
+    ``observations``. Una muestra de salud sirve como observacion porque el
+    servicio de salud solo mide equipos cuyo ``last_seen`` ARP esta dentro del
+    TTL; su resultado ICMP (alcanzable o no) no se usa para nada aqui.
+
+    Los duplicados legitimos siguen colapsandose: si el hueco entre esa ultima
+    observacion y el nuevo ``connected`` no supera la ventana de confirmacion,
+    la fusion de microcortes de abajo vuelve a unir ambos tramos en una sola
+    sesion (marcada como inferida). Tambien se fusionan cortes menores o iguales
+    al TTL de desconexion: corresponden a una ausencia que el escaner actual ya
+    considera demasiado breve para confirmar.
 
     Rendimiento: se ejecuta una vez por equipo en CADA refresco de la lista, asi
     que las sesiones se construyen y fusionan sobre ``datetime`` y solo se pasan
@@ -53,21 +76,41 @@ def analyze_presence(
                 str(event.get("event_type") or "").lower(),
             ))
     parsed_events.sort(key=lambda item: (item[0], item[1]))
+    seen_marks = sorted(
+        mark for mark in (_as_utc(value) for value in observations) if mark is not None
+    )
+
+    def last_observation(start: datetime, before: datetime, evidence: datetime) -> datetime:
+        """Ultima observacion conocida en [start, before): evento o muestra."""
+        index = bisect_left(seen_marks, before) - 1
+        if index >= 0 and seen_marks[index] >= start:
+            return max(evidence, seen_marks[index])
+        return evidence
 
     # Sesion interna: [inicio, fin (None si sigue activa), activa, inferida].
     sessions: list[list] = []
     open_start: Optional[datetime] = None
+    open_evidence: Optional[datetime] = None
     last_disconnected: Optional[datetime] = None
 
     for timestamp, _, event_type in parsed_events:
         if event_type == "connected":
             if open_start is None:
-                open_start = timestamp
+                open_start = open_evidence = timestamp
+            else:
+                # Alta sin baja previa: hubo un hueco sin observar (ver REGLA).
+                end = last_observation(open_start, timestamp, open_evidence)
+                sessions.append([open_start, end, False, True])
+                open_start = open_evidence = timestamp
         elif event_type == "disconnected":
             last_disconnected = timestamp
             if open_start is not None:
                 sessions.append([open_start, max(timestamp, open_start), False, False])
-                open_start = None
+                open_start = open_evidence = None
+        elif open_start is not None:
+            # Cualquier otro evento (p. ej. ip_changed) solo se registra al VER
+            # el equipo: cuenta como observacion de la sesion abierta.
+            open_evidence = timestamp
 
     session_source = "event"
     if online:
