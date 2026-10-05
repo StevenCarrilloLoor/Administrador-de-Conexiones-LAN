@@ -726,3 +726,114 @@ def test_el_aviso_al_crear_una_regla_habla_de_esa_regla(js):
     assert r["bloqueoOk"] == {"text": "Internet bloqueado.", "kind": "good"}
     assert r["bloqueoMal"] == {"text": f"La regla quedó guardada, pero no se aplicó: {SIN_ADMIN}", "kind": "warn"}
     assert r["sinDatos"] == {"text": "Horario creado.", "kind": "good"}
+
+
+# --------------------------------------------------------------------------- #
+# contrato-CO2: un bloqueo guardado pero no aplicado se ve, con su motivo
+# --------------------------------------------------------------------------- #
+ROUTER = "No se puede bloquear el router/gateway."
+REGLA_BLOQUEO = {"id": 7, "rule_type": "block", "device_id": 1, "device_group": None, "active": True}
+# Un 503 de POST /api/devices/1/block y lo que el servidor responde despues.
+TRAS_503 = f"""
+    __equipos({json.dumps([equipo(1, display_name="Router")])});
+    state.drawerId = 1;
+    state.drawerTab = "resumen";
+    const informe = {json.dumps(aplicacion(regla=7, pendientes=[(1, ROUTER)]))};
+    __respuestas["GET /api/devices"] = {{ body: {json.dumps([equipo(1, display_name="Router")])} }};
+    __respuestas["GET /api/rules"] = {{ body: [{json.dumps(REGLA_BLOQUEO)}] }};
+    __respuestas["GET /api/status"] = {{ body: {{ counts: {{ alerts_unack: 0 }}, capabilities: {{}}, config: {{}}, rule_enforcement: informe }} }};
+"""
+
+
+@con_node
+def test_bloqueo_503_muestra_el_motivo_y_recarga_reglas_y_estado(js):
+    r = js(TRAS_503 + """
+        // Contrato 4: el servidor ya compone el mensaje con el motivo del equipo.
+        __respuestas["POST /api/devices/1/block"] = { status: 503, body: { detail: {
+          message: "La regla quedo guardada pero no se aplico: No se puede bloquear el router/gateway.", enforcement: informe } } };
+        await toggleBlock(1);
+        return { avisos: __avisos, rutas: __peticiones.map((p) => `${p.metodo} ${p.ruta}`), pestana: state.drawerTab,
+                 reglas: __el("#dwp-reglas").innerHTML, cabecera: __el("#dw-status").innerHTML, n: state.rules.length };
+    """)
+    # El motivo no se duplica cuando el mensaje del servidor ya lo trae.
+    assert r["avisos"] == [["La regla quedo guardada pero no se aplico: No se puede bloquear el router/gateway.", "bad"]]
+    assert r["rutas"][0] == "POST /api/devices/1/block"
+    assert set(r["rutas"][1:]) == {"GET /api/devices", "GET /api/rules", "GET /api/status"}
+    # El detalle pasa a Reglas y ensena la regla pendiente con su boton de borrar.
+    assert r["pestana"] == "reglas" and r["n"] == 1
+    assert "Ninguna regla afecta a este equipo" not in r["reglas"]
+    assert "Pendiente de aplicar" in r["reglas"] and ROUTER in r["reglas"]
+    assert 'data-del-rule="7"' in r["reglas"]
+    assert "Bloqueo pendiente" in r["cabecera"] and f'title="{ROUTER}"' in r["cabecera"]
+
+
+@con_node
+def test_bloqueo_503_de_un_servidor_anterior_saca_el_motivo_del_informe(js):
+    r = js(TRAS_503 + """
+        const viejo = { message: "La regla se guardo, pero no se pudo aplicar el bloqueo.", enforcement: informe };
+        __respuestas["POST /api/devices/1/block"] = { status: 503, body: { detail: viejo } };
+        await toggleBlock(1);
+        const conMotivo = __avisos.pop();
+        // Otros errores (p. ej. 400 sin IP) se muestran tal cual y no cambian de pestana.
+        state.drawerTab = "resumen";
+        __respuestas["POST /api/devices/1/block"] = { status: 400, body: { detail: "El dispositivo no tiene una dirección IP asignada actualmente." } };
+        await toggleBlock(1);
+        return { conMotivo, otro: __avisos.pop(), pestana: state.drawerTab,
+                 sinInforme: blockFailureText({ message: "Fallo.", detail: "Fallo." }, 1),
+                 otroEquipo: blockFailureText({ message: "Fallo.", detail: viejo }, 99) };
+    """)
+    assert r["conMotivo"] == [f"La regla se guardo, pero no se pudo aplicar el bloqueo: {ROUTER}", "bad"]
+    assert r["otro"] == ["El dispositivo no tiene una dirección IP asignada actualmente.", "bad"]
+    assert r["pestana"] == "resumen"
+    assert r["sinInforme"] == "Fallo." and r["otroEquipo"] == "Fallo."
+
+
+@con_node
+def test_marca_de_bloqueo_pendiente_solo_cuando_hay_una_regla_sin_aplicar(js):
+    r = js(f"""
+        const d = (extra) => Object.assign({json.dumps(equipo(1, device_group="Peques"))}, extra || {{}});
+        const horario = {json.dumps(dict(HORARIO, device_id=None, device_group="Peques", active=True))};
+        state.rules = [];
+        const sinReglas = pendingBlockFor(d());
+        state.rules = [{json.dumps(REGLA_BLOQUEO)}];
+        const conBloqueo = pendingBlockFor(d());
+        const yaBloqueado = pendingBlockFor(d({{ is_blocked: true }}));
+        state.rules = [Object.assign({{}}, {json.dumps(REGLA_BLOQUEO)}, {{ active: false }})];
+        const inactiva = pendingBlockFor(d());
+        // Horario de su grupo: solo cuenta dentro de la franja.
+        state.rules = [horario];
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(en_franja=False, aplicados=[]))} }};
+        const fueraDeFranja = pendingBlockFor(d());
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(aplicados=[]))} }};
+        return {{ sinReglas, conBloqueo, yaBloqueado, inactiva, fueraDeFranja, enFranja: pendingBlockFor(d()) }};
+    """)
+    assert r == {"sinReglas": False, "conBloqueo": True, "yaBloqueado": False, "inactiva": False,
+                 "fueraDeFranja": False, "enFranja": True}
+
+
+@con_node
+def test_el_lote_dice_el_motivo_de_cada_equipo(js):
+    apagado = "El dispositivo no esta en linea; la regla se aplicara automaticamente cuando vuelva a conectarse."
+    r = js(f"""
+        __equipos({json.dumps([equipo(1, display_name="Router"), equipo(2, display_name="Tablet"),
+                               equipo(3, display_name="Consola")])});
+        const fallos = [
+          {{ device_id: 1, reason: {json.dumps(ROUTER)} }},
+          {{ device_id: 2, reason: {json.dumps(apagado)} }},
+          {{ device_id: 3, reason: {json.dumps(apagado)} }},
+          {{ device_id: 44, reason: null }},
+        ];
+        const muchos = [1, 2, 3, 4, 5].map((i) => ({{ device_id: i, reason: `motivo ${{i}}` }}));
+        return {{ lineas: bulkFailureLines(fallos), vacio: bulkFailureLines([]), muchos: bulkFailureLines(muchos) }};
+    """)
+    assert r["lineas"] == [f"Router: {ROUTER}", f"Tablet, Consola: {apagado}", "Equipo #44: Sin motivo informado."]
+    assert r["vacio"] == []
+    # Nunca mas de tres avisos, pero se dice que hay mas motivos.
+    assert len(r["muchos"]) == 3 and r["muchos"][2] == "Y otros 3 motivos distintos en el resto de equipos."
+
+
+def test_el_fallo_de_un_bloqueo_ya_no_recarga_solo_los_equipos():
+    cuerpo = APP_JS[APP_JS.index("async function toggleBlock("):APP_JS.index("function deviceBlockReason(")]
+    captura = cuerpo[cuerpo.index("} catch (e) {"):]
+    assert "loadRules()" in captura and "loadStatus()" in captura and "loadDevices()" in captura
+    assert "Motivo del primer fallo" not in APP_JS

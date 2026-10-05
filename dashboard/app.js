@@ -104,13 +104,17 @@ async function api(path, opts) {
   }
   if (!res.ok && res.status !== 501) {
     let msg = res.statusText;
-    try { msg = detailToText((await res.json()).detail, msg); } catch (_) {}
+    let detail = null;
+    try { detail = (await res.json()).detail; msg = detailToText(detail, msg); } catch (_) {}
     if (res.status === 429) {
       const wait = res.headers.get("Retry-After");
       if (wait) msg = `${msg} (reintenta en ${wait} s)`;
     }
     const err = new Error(msg);
     err.status = res.status;
+    // El `detail` tal cual: a veces trae más que el mensaje (p. ej. el informe
+    // de aplicación de las reglas, con el motivo de cada equipo).
+    err.detail = detail;
     throw err;
   }
   if (res.status === 204) return null;
@@ -563,7 +567,10 @@ async function loadRules() {
   try {
     state.rules = await api("/api/rules");
     if (state.view === "reglas") renderRulesView();
-    if (state.drawerId != null && state.drawerTab === "reglas") renderDrawerRules();
+    if (state.drawerId != null) {
+      renderDrawerHead();   // la marca "Bloqueo pendiente" depende de las reglas
+      if (state.drawerTab === "reglas") renderDrawerRules();
+    }
   } catch (e) { console.error("rules", e); }
 }
 async function loadInsights(refreshRouter) {
@@ -787,6 +794,11 @@ function renderStatus() {
   renderSubtitle();
   if (state.view === "reglas") renderRulesView();
   if (state.view === "resumen") renderOverview();
+  // El detalle abierto también enseña el estado de las reglas y su motivo.
+  if (state.drawerId != null && state.byId.has(state.drawerId)) {
+    renderDrawerHead();
+    if (state.drawerTab === "reglas") renderDrawerRules();
+  }
 }
 
 /* Línea del gateway en la tarjeta de red. El nombre va en UNA línea y se corta
@@ -1477,7 +1489,7 @@ async function runBulk(action) {
     });
     const fallos = r.failed || [];
     toast(r.message + (fallos.length ? ` · ${fallos.length} sin aplicar` : ""), fallos.length ? "warn" : "good");
-    if (fallos.length) toast(`Motivo del primer fallo: ${fallos[0].reason}`, "warn");
+    bulkFailureLines(fallos).forEach((linea) => toast(linea, "bad"));
     const aplicados = r.succeeded || [];
     const cambiaron = aplicados.filter((id) => {
       const previo = estadoPrevio.get(id);
@@ -1510,10 +1522,30 @@ async function runBulk(action) {
         () => api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: inversa, device_ids: cambiaron }) }));
     }
     state.selection = new Set(fallos.map((f) => f.device_id));
-    await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+    // El estado también: trae el motivo por equipo que enseñan las reglas pendientes.
+    await Promise.all([loadDevices(), loadRules(), loadAlerts(), loadStatus()]);
   } catch (e) {
     toast(`No se pudo ${BULK_LABEL[action] || action} la selección: ${e.message}`, "bad");
   }
+}
+/* Fallos de una acción en lote, un aviso por MOTIVO distinto con los equipos a
+   los que afecta. Cada fallo trae el motivo de ESE equipo (contrato 4): enseñar
+   solo "el del primero" escondía, por ejemplo, que uno era el router y otro
+   estaba sin conexión. Como mucho tres líneas. */
+function bulkFailureLines(fallos) {
+  const porMotivo = new Map();
+  (fallos || []).forEach((f) => {
+    if (!f) return;
+    const motivo = String(f.reason || "Sin motivo informado.");
+    if (!porMotivo.has(motivo)) porMotivo.set(motivo, []);
+    porMotivo.get(motivo).push(f.device_id);
+  });
+  const lineas = [...porMotivo.entries()].map(([motivo, ids]) => {
+    const nombres = ids.slice(0, 3).map((id) => (state.byId.get(id) || {}).display_name || `Equipo #${id}`).join(", ");
+    return `${nombres}${ids.length > 3 ? ` y ${ids.length - 3} más` : ""}: ${motivo}`;
+  });
+  if (lineas.length <= 3) return lineas;
+  return [...lineas.slice(0, 2), `Y otros ${lineas.length - 2} motivos distintos en el resto de equipos.`];
 }
 
 /* ------------------------------ vista y densidad ------------------------------ */
@@ -1671,8 +1703,11 @@ async function fetchDrawerDetail(id) {
 function renderDrawerHead() {
   const d = state.byId.get(state.drawerId);
   if (!d) return;
-  $("#dw-icon").innerHTML = icon(visualOf(d).icon);
-  $("#dw-title").textContent = d.display_name;
+  // Con paint(): la cabecera se repasa también en cada sondeo de estado, y
+  // reescribir el mismo DOM hacía perder la selección de texto del título.
+  paint($("#dw-icon"), icon(visualOf(d).icon));
+  const title = $("#dw-title");
+  if (title.textContent !== String(d.display_name)) title.textContent = d.display_name;
   const model = d.detected_model && !String(d.display_name).includes(d.detected_model) ? d.detected_model : "";
   $("#dw-sub").textContent = [makerOf(d), model || visualOf(d).label].filter(Boolean).join(" · ");
   const parts = [statusCell(d)];
@@ -1681,7 +1716,11 @@ function renderDrawerHead() {
     : `visto ${relTime(d.last_seen)}`)}</span>`);
   if (isSelf(d)) parts.push('<span class="tag accent">Este equipo</span>');
   if (d.is_watched) parts.push(`<span class="tag">${icon("eye")}Vigilado</span>`);
-  $("#dw-status").innerHTML = parts.join("");
+  // Una regla guardada que no se está aplicando: que se vea sin abrir Reglas.
+  if (pendingBlockFor(d)) {
+    parts.push(`<span class="tag warn" title="${esc(deviceBlockReason(d.id) || "Hay una regla de bloqueo guardada que ahora no se está aplicando.")}">${icon("ban")}Bloqueo pendiente</span>`);
+  }
+  paint($("#dw-status"), parts.join(""));
   const block = $("#dw-block");
   block.querySelector("span").textContent = d.is_blocked ? "Desbloquear" : "Bloquear internet";
   block.classList.toggle("btn-danger-ghost", !d.is_blocked);
@@ -2211,14 +2250,50 @@ async function toggleBlock(id) {
   }
   const btn = $("#dw-block");
   btn.classList.add("is-busy");
+  const bloqueando = !d.is_blocked;
   try {
-    const r = await api(`/api/devices/${id}/${d.is_blocked ? "unblock" : "block"}`, { method: "POST" });
-    toast(r.message || (d.is_blocked ? "Desbloqueado" : "Bloqueado"), "good");
+    const r = await api(`/api/devices/${id}/${bloqueando ? "block" : "unblock"}`, { method: "POST" });
+    toast(r.message || (bloqueando ? "Bloqueado" : "Desbloqueado"), "good");
     await Promise.all([loadDevices(), loadRules(), loadStatus()]);
   } catch (e) {
-    toast(e.message, "bad");
-    await loadDevices();
+    // 503 al bloquear: la regla SÍ quedó guardada y el corte no se aplicó. Se
+    // dice el motivo de este equipo y se recargan reglas y estado: antes el
+    // detalle seguía con "Ninguna regla afecta a este equipo" con la regla ya
+    // en el servidor, y no había forma de retirarla desde aquí.
+    const guardada = bloqueando && e.status === 503;
+    toast(guardada ? blockFailureText(e, id) : e.message, "bad");
+    await Promise.all([loadDevices(), loadRules(), loadStatus()]);
+    if (guardada && state.drawerId === id) selectDrawerTab("reglas", false);
   } finally { btn.classList.remove("is-busy"); }
+}
+/* Motivo por el que el corte de UN equipo no se aplicó, según el informe de
+   aplicación que se le pase (o el último de /api/status). */
+function deviceBlockReason(deviceId, enforcement) {
+  const enf = enforcement || (state.status && state.status.rule_enforcement);
+  const pend = enf && Array.isArray(enf.pending) ? enf.pending : [];
+  const p = pend.find((x) => x && x.device_id === deviceId && x.reason);
+  return p ? String(p.reason) : "";
+}
+/* Texto del 503 de un bloqueo. El motivo concreto del equipo llega en
+   detail.message (contrato 4); un servidor anterior solo lo deja en
+   detail.enforcement.pending, y de ahí se saca para no perderlo. */
+function blockFailureText(err, deviceId) {
+  const msg = String((err && err.message) || "La regla se guardó, pero no se pudo aplicar el bloqueo.");
+  const enf = err && err.detail && typeof err.detail === "object" ? err.detail.enforcement : null;
+  const motivo = enf ? deviceBlockReason(deviceId, enf) : "";
+  if (!motivo || msg.includes(motivo)) return msg;
+  return `${msg.replace(/[.\s]+$/, "")}: ${motivo}`;
+}
+/* ¿Hay una regla que ahora mismo debería estar cortando a este equipo y no lo
+   hace? (bloqueo guardado sin aplicar, o un horario en su franja) */
+function pendingBlockFor(d) {
+  if (d.is_blocked) return false;
+  return rulesForDevice(d).some((r) => {
+    if (r.active === false) return false;
+    if (r.rule_type === "block") return true;
+    const sch = r.rule_type === "schedule" ? enforcementFor(r) : null;
+    return !!(sch && sch.currently_blocking);
+  });
 }
 async function wakeDevice(id) {
   const d = state.byId.get(id);
