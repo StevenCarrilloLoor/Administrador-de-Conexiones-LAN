@@ -63,6 +63,32 @@ class DeviceOut(BaseModel):
     is_self: bool = False
 
 
+class RelatedDeviceRefOut(BaseModel):
+    id: int
+    display_name: str
+    mac: Optional[str] = None
+    ip: Optional[str] = None
+    online: bool = False
+    is_random_mac: bool = False
+    is_self: bool = False
+    last_seen: Optional[str] = None
+
+
+class RelatedGroupOut(BaseModel):
+    key: str
+    reason: str = ""
+    confidence: int = 0
+    device_ids: list[int] = Field(default_factory=list)
+    devices: list[RelatedDeviceRefOut] = Field(default_factory=list)
+
+
+class RelatedDevicesOut(BaseModel):
+    """Grupos de 'probablemente el mismo equipo' (ver GET /api/devices/related)."""
+    available: bool = False
+    groups: list[RelatedGroupOut] = Field(default_factory=list)
+    detail: Optional[str] = None
+
+
 class ConnectionEventOut(BaseModel):
     id: int
     device_id: int
