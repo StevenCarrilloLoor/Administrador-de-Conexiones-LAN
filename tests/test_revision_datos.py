@@ -110,3 +110,65 @@ def test_los_repositorios_no_pasan_a_sqlite_un_id_que_no_cabe(db):
         assert alerts.acknowledge_many(alert_ids=[valor]) == 0
     # Caso bueno: un id normal sigue funcionando igual.
     assert alerts.acknowledge_many(alert_ids=[alerta, ENORME]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# control-CO6: HH:MM exacto y grupo de regla acotado y no en blanco
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("campo,valor", [
+    ("schedule_start", "22:00\n"),       # el `$` de re.match casaba antes del salto
+    ("schedule_end", "07:00\n"),
+    ("schedule_start", " 22:00"),
+    ("schedule_end", "07:00 "),
+    ("schedule_start", "22:00\r\n"),
+])
+async def test_un_horario_con_salto_de_linea_o_espacios_se_rechaza(client, app, seed,
+                                                                  campo, valor):
+    dev = seed(app).device_id
+    cuerpo = {"rule_type": "schedule", "device_id": dev,
+              "schedule_start": "22:00", "schedule_end": "07:00", campo: valor}
+
+    respuesta = await client.post("/api/rules", json=cuerpo)
+
+    assert respuesta.status_code == 422
+    assert campo in respuesta.json()["detail"]
+    assert app.state.rule_repo.all() == []
+
+
+@pytest.mark.parametrize("grupo", ["   ", "\t", "\n", "x" * 61, "x" * 5000])
+@pytest.mark.parametrize("tipo", ["block", "schedule"])
+async def test_un_grupo_en_blanco_o_demasiado_largo_no_crea_la_regla(client, app,
+                                                                    grupo, tipo):
+    """Antes se guardaba una regla que no casa con ningun equipo y quedaba
+    pendiente para siempre en el estado del control."""
+    cuerpo = {"rule_type": tipo, "device_group": grupo,
+              "schedule_start": "22:00", "schedule_end": "07:00"}
+
+    respuesta = await client.post("/api/rules", json=cuerpo)
+
+    assert respuesta.status_code == 422
+    assert app.state.rule_repo.all() == []
+
+
+async def test_los_horarios_y_grupos_validos_se_siguen_aceptando(client, app, seed):
+    """Caso bueno y limites: 00:00, 23:59 y un grupo de 60 caracteres justos."""
+    dev = seed(app).device_id
+    for inicio, fin in (("00:00", "23:59"), ("22:00", "07:00")):
+        creada = await client.post("/api/rules", json={
+            "rule_type": "schedule", "device_id": dev,
+            "schedule_start": inicio, "schedule_end": fin, "days_of_week": "0,6"})
+        assert creada.status_code == 201, creada.text
+        assert (creada.json()["schedule_start"], creada.json()["schedule_end"]) == (inicio, fin)
+    grupo = "g" * 60
+    por_grupo = await client.post("/api/rules", json={"rule_type": "block",
+                                                     "device_group": grupo})
+    assert por_grupo.status_code == 201 and por_grupo.json()["device_group"] == grupo
+    # Un grupo con espacios por dentro o alrededor es un nombre valido: no se toca.
+    con_espacios = await client.post("/api/rules", json={"rule_type": "block",
+                                                        "device_group": " Sala de estar "})
+    assert con_espacios.status_code == 201
+    assert con_espacios.json()["device_group"] == " Sala de estar "
+    # device_group "" junto a device_id significa "sin grupo", como hasta ahora.
+    sin_grupo = await client.post("/api/rules", json={"rule_type": "block", "device_id": dev,
+                                                     "device_group": ""})
+    assert sin_grupo.status_code == 201

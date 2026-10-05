@@ -12,7 +12,9 @@ from ..models import RuleIn, RuleOut
 router = APIRouter(prefix="/api/rules", tags=["rules"])
 
 _VALID = {"block", "bandwidth_limit", "schedule"}
-_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+# Se comprueba con fullmatch: con match, el `$` de Python tambien casa ANTES de
+# un salto de linea final y "22:00\n" pasaba la validacion y se guardaba asi.
+_HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 
 def _to_out(row: dict, enforcement: dict | None = None) -> dict:
@@ -42,6 +44,11 @@ def create_rule(body: RuleIn, request: Request):
             detail=("El limite de ancho de banda aun no esta implementado. "
                     "No se guardo una regla que la aplicacion no pueda cumplir."),
         )
+    if body.device_group and not body.device_group.strip():
+        # Un grupo de solo espacios no es el de ningun equipo: la regla quedaba
+        # guardada y pendiente para siempre.
+        raise HTTPException(status_code=422,
+                            detail="device_group no puede estar en blanco.")
     if body.device_id is None and not body.device_group:
         raise HTTPException(status_code=422,
                             detail="Indica device_id o device_group para la regla.")
@@ -60,7 +67,7 @@ def create_rule(body: RuleIn, request: Request):
                                 detail="La regla 'schedule' requiere schedule_start y schedule_end.")
         for label, val in (("schedule_start", body.schedule_start),
                            ("schedule_end", body.schedule_end)):
-            if not _HHMM.match(val):
+            if not _HHMM.fullmatch(val):
                 raise HTTPException(status_code=422,
                                     detail=f"{label} debe tener formato HH:MM (00:00-23:59).")
         if body.days_of_week:
