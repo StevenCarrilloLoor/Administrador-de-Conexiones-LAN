@@ -4,8 +4,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import ipaddress
+import re
 import threading
 import time
+import uuid
 from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -46,6 +48,9 @@ PRESENCE_WINDOW_DAYS = 8
 # adaptadores cambian muy rara vez; el TTL acota cuanto tarda en verse un cambio
 # (conectar el cable, cambiar de Wi-Fi) sin pagarlo en cada refresco. [rendimiento]
 NETWORKS_TTL_SECONDS = 15.0
+LOCAL_MACS_TTL_SECONDS = 60.0
+
+_MAC_RE = re.compile(r"^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$")
 
 
 class TtlCache:
@@ -80,6 +85,62 @@ class TtlCache:
 
 
 _networks_cache = TtlCache(NETWORKS_TTL_SECONDS)
+_local_macs_cache = TtlCache(LOCAL_MACS_TTL_SECONDS)
+
+
+def normalize_mac(value: Any) -> str | None:
+    """'b8-f7-75-d0-6c-db' -> 'B8:F7:75:D0:6C:DB'; None si no es una MAC util."""
+    if not value:
+        return None
+    texto = str(value).strip().upper().replace("-", ":")
+    if not _MAC_RE.match(texto) or texto in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}:
+        return None
+    return texto
+
+
+def _read_local_macs() -> frozenset[str]:
+    """MAC de TODOS los adaptadores de esta PC (fisicos, virtuales y apagados).
+
+    Se incluyen todos a proposito: la PC aparece en el inventario con la MAC del
+    adaptador por el que la vio el escaner, y ese puede no ser el activo ahora
+    (cable y Wi-Fi a la vez, o una red anterior).
+    """
+    macs: set[str] = set()
+    try:
+        from scapy.arch.windows import get_windows_if_list  # solo Windows
+        for item in get_windows_if_list():
+            mac = normalize_mac(item.get("mac"))
+            if mac:
+                macs.add(mac)
+    except Exception:
+        try:
+            from scapy.all import get_if_hwaddr, get_if_list
+            for name in get_if_list():
+                try:
+                    mac = normalize_mac(get_if_hwaddr(name))
+                except Exception:
+                    continue
+                if mac:
+                    macs.add(mac)
+        except Exception:
+            pass
+    if not macs:
+        # Ultimo recurso: la MAC que conoce el propio Python. Si el bit de
+        # multidifusion esta activo, getnode() la invento al azar y no sirve.
+        node = uuid.getnode()
+        if not (node >> 40) & 1:
+            mac = normalize_mac(":".join(f"{(node >> s) & 0xFF:02X}" for s in range(40, -1, -8)))
+            if mac:
+                macs.add(mac)
+    return frozenset(macs)
+
+
+def local_mac_addresses() -> frozenset[str]:
+    """MAC locales con cache (TTL de LOCAL_MACS_TTL_SECONDS). Nunca lanza."""
+    try:
+        return _local_macs_cache.get(_read_local_macs)
+    except Exception:
+        return frozenset()
 
 
 def _physical_subnets() -> list[ActiveSubnet]:
@@ -263,7 +324,8 @@ _TIPO_REDUNDANTE = {"red", "pc", "otro", "desconocido"}
 def to_device_out(row: dict, ttl: int, profile: dict | None = None,
                   metric: dict | None = None, events: list[dict] | None = None,
                   scan_interval: int = 30, presence: dict | None = None,
-                  networks: list[ActiveSubnet] | None = None) -> dict:
+                  networks: list[ActiveSubnet] | None = None, *,
+                  local_macs: frozenset[str] | None = None) -> dict:
     out = dict(row)
     out["hostname"] = usable_hostname(row.get("hostname"))
     out["is_random_mac"] = bool(row.get("is_random_mac"))
@@ -321,6 +383,10 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     )
     out.update({key: value for key, value in presence.items() if key != "sessions"})
     out.update(network_context(row.get("ip"), networks or []))
+    # La propia PC aparece en el inventario (una vez por adaptador con el que la
+    # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
+    macs = local_macs if local_macs is not None else local_mac_addresses()
+    out["is_self"] = normalize_mac(row.get("mac")) in macs
     return out
 
 
@@ -337,11 +403,12 @@ def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
     metrics = state.metric_repo.latest_map()
     events = state.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
     networks = current_networks(request, state=state)
+    macs = local_mac_addresses()
     return [
         to_device_out(
             row, cfg.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
             events.get(int(row["id"]), []), cfg.scan_interval,
-            networks=networks,
+            networks=networks, local_macs=macs,
         )
         for row in rows
     ]
