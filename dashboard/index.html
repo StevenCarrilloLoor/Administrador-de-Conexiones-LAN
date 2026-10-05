@@ -637,7 +637,9 @@
                 <header class="panel-head stacked"><h2 id="aj-acerca-t">Acerca de</h2>
                   <p>Uso exclusivo en redes propias o administradas con autorización.</p></header>
                 <div class="panel-body btn-row">
-                  <a class="btn btn-sm" href="/docs" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>API (OpenAPI)</a>
+                  <!-- /openapi.json y no /docs: la interfaz de Swagger carga scripts de un CDN y
+                       en línea, que la CSP de la propia aplicación bloquea (salía en blanco). -->
+                  <a class="btn btn-sm" href="/openapi.json" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>API (OpenAPI)</a>
                   <a class="btn btn-sm" href="/api/status" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>Estado en JSON</a>
                   <span class="status-line" id="about-version"></span>
                 </div>
