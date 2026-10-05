@@ -20,6 +20,7 @@ import api.routers.devices as devices_router
 import db.repositories as repositories
 from agent.discovery import DiscoveredDevice
 from agent.interfaces import ActiveSubnet
+from agent.presence_history import analyze_presence
 from agent.rule_enforcer import RuleEnforcer
 from agent.scanner_service import ScannerService
 from db.repositories import (
@@ -974,3 +975,191 @@ def test_una_lectura_de_la_defensa_que_coincide_con_el_cierre_no_alerta(db, monk
     svc.defense_check()
 
     assert _filas_de(db, "alerts") == 0 and avisos.enviadas == []
+
+
+# --------------------------------------------------------------------------- #
+# DA1: tras un hueco sin ciclos, la baja se fecha en la ultima observacion
+# --------------------------------------------------------------------------- #
+INFERIDO_HUECO = "Inferido: ultima observacion antes de un hueco sin escaneo"
+INFERIDO_CIEGA = "Inferido: su red no se pudo observar"
+
+
+def _sesiones(db, mac, ahora, ttl=90, intervalo=30):
+    row = DeviceRepository(db).get_by_mac(mac)
+    eventos = ConnectionEventRepository(db).list_for_device(row["id"], limit=2000)
+    en_linea = (ahora - datetime.fromisoformat(row["last_seen"])).total_seconds() <= ttl
+    return analyze_presence(row, eventos, online=en_linea, now=ahora,
+                            connection_accuracy_seconds=intervalo,
+                            disconnection_delay_seconds=ttl + intervalo)["sessions"]
+
+
+def _casa_en_marcha(db, monkeypatch, **kwargs):
+    """Router, TV y movil vistos durante 5 ciclos (120 s) desde MARCA."""
+    tiempo = _Tiempo(monkeypatch)
+    _red(monkeypatch, [ROUTER, TV, MOVIL])
+    svc = _servicio(db, **kwargs)
+    svc.scan_once()
+    _ciclos(svc, tiempo, 4)
+    return svc, tiempo
+
+
+def test_tras_una_suspension_la_baja_se_fecha_en_la_ultima_observacion(db, monkeypatch):
+    """La reproduccion del hallazgo: PC suspendida 8 h con el movil en linea;
+    el movil se fue de noche. Antes: sesion de 28920 s (8 h 2 min) para un
+    equipo observado 120 s, y de 120 s si en vez de reanudar se reiniciaba."""
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+    ultima = tiempo.ahora                               # MARCA + 120 s
+    tiempo.avanzar(8 * 3600)                            # en Windows el monotono sigue contando
+    _red(monkeypatch, [ROUTER, TV])
+
+    resumen = svc.scan_once()
+
+    assert [(b["mac"], b.get("inferred")) for b in resumen["disconnected"]] == [
+        (MOVIL.mac, True)]
+    assert _eventos(db, MOVIL.mac) == [
+        ("connected", MARCA, f"IP {MOVIL.ip}"), ("disconnected", ultima, INFERIDO_HUECO)]
+    sesion = _sesiones(db, MOVIL.mac, tiempo.ahora)[0]
+    assert sesion["duration_seconds"] == 120, "antes: 28920"
+    assert sesion["disconnected_at"] == iso(ultima)
+    # Los que siguen contestando conservan su sesion abierta, sin eventos nuevos.
+    assert [tipo for tipo, _, _ in _eventos(db, TV.mac)] == ["connected"]
+
+
+def test_una_siesta_corta_se_detecta_con_el_tiempo_despierto(db, monkeypatch):
+    """Caso limite: 100 s entre ciclos caben en el tope de 150 s, pero la PC
+    durmio 70 de ellos. La baja que se decide ahi tambien va a lo observado."""
+    despierto = {"t": 500.0}
+    monkeypatch.setattr(ss, "awake_clock", lambda: despierto["t"])
+    tiempo = _Tiempo(monkeypatch)
+    _red(monkeypatch, [ROUTER, TV, MOVIL])
+    svc = _servicio(db)
+    svc.scan_once()
+    for _ in range(4):
+        tiempo.avanzar(30)
+        despierto["t"] += 30
+        svc.scan_once()
+    ultima = tiempo.ahora
+    tiempo.avanzar(100)
+    despierto["t"] += 30
+    _red(monkeypatch, [ROUTER, TV])
+    svc.scan_once()
+
+    assert _eventos(db, MOVIL.mac)[-1] == ("disconnected", ultima, INFERIDO_HUECO)
+
+
+def test_si_el_primer_barrido_tras_el_hueco_sale_ciego_tambien(db, monkeypatch):
+    """Wi-Fi aun sin asociar al reanudar: la baja es 'red sin observar', y
+    antes se fechaba igualmente al reanudar (sesiones de 8 h para todos)."""
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+    ultima = tiempo.ahora
+    tiempo.avanzar(8 * 3600)
+    _red(monkeypatch, [], subnets=())
+
+    resumen = svc.scan_once()
+
+    assert {b["mac"] for b in resumen["disconnected"]} == {ROUTER.mac, TV.mac, MOVIL.mac}
+    assert all(b["unobserved"] for b in resumen["disconnected"])
+    for equipo in (ROUTER, TV, MOVIL):
+        assert _eventos(db, equipo.mac)[-1] == ("disconnected", ultima, INFERIDO_CIEGA)
+    # La TV vuelve en el barrido siguiente: dos sesiones, ninguna cruza el hueco.
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo)
+    sesiones = _sesiones(db, TV.mac, tiempo.ahora)
+    assert [(s["connected_at"], s["disconnected_at"]) for s in sesiones] == [
+        (iso(tiempo.ahora), None), (iso(MARCA), iso(ultima))]
+
+
+def test_fallar_solo_el_primer_barrido_al_reanudar_no_estira_la_sesion(db, monkeypatch):
+    """Caso limite: el equipo sigue ahi pero aun no ha vuelto al Wi-Fi."""
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+    ultima = tiempo.ahora
+    tiempo.avanzar(3600)
+    _red(monkeypatch, [ROUTER, MOVIL])                  # la TV no contesta al primero
+    svc.scan_once()
+    _red(monkeypatch, [ROUTER, TV, MOVIL])
+    _ciclos(svc, tiempo)
+
+    assert [(tipo, cuando) for tipo, cuando, _ in _eventos(db, TV.mac)] == [
+        ("connected", MARCA), ("disconnected", ultima), ("connected", tiempo.ahora)]
+    assert [s["duration_seconds"] for s in _sesiones(db, TV.mac, tiempo.ahora)] == [0, 120]
+
+
+def test_en_regimen_la_baja_se_sigue_fechando_al_confirmarla(db, monkeypatch):
+    """Caso bueno: sin huecos nada cambia. La baja lleva la hora del ciclo que
+    la confirma (TTL + un ciclo tras la ultima respuesta) y ningun detalle."""
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo, 4)                             # 120 s sin ver al movil
+
+    assert _eventos(db, MOVIL.mac)[-1] == ("disconnected", tiempo.ahora, None)
+    resumen = svc.scan_once()
+    assert resumen["disconnected"] == []
+
+    # Caso limite: un ciclo que tarda 100 s (por debajo del tope) no es un hueco.
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, paso=100)
+    assert _eventos(db, TV.mac)[-1] == ("disconnected", tiempo.ahora, None)
+
+
+def test_un_ciclo_saltado_mas_alla_del_tope_si_es_un_hueco(db, monkeypatch):
+    """Caso limite: 200 s sin ciclos (el planificador salto varios) superan
+    TTL + 2 intervalos; de lo que paso en medio no responde el escaner."""
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+    ultima = tiempo.ahora
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo, paso=200)
+
+    assert _eventos(db, MOVIL.mac)[-1] == ("disconnected", ultima, INFERIDO_HUECO)
+
+
+def test_que_falle_la_presencia_diaria_no_convierte_cada_ciclo_en_un_hueco(db, monkeypatch):
+    """Caso limite: los ciclos son regulares pero su contabilidad diaria falla
+    (su intervalo ya supera el tope). El hueco se mide entre ciclos GUARDADOS."""
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+
+    def falla(self, *args):
+        raise RuntimeError("disk I/O error")
+
+    monkeypatch.setattr(ScannerService, "_record_daily", falla)
+    _ciclos(svc, tiempo, 6)                             # 180 s sin contabilizar
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo, 4)
+
+    assert _eventos(db, MOVIL.mac)[-1] == ("disconnected", tiempo.ahora, None)
+
+
+def test_la_baja_del_primer_ciclo_tras_arrancar_va_a_la_ultima_observacion(db, monkeypatch):
+    """Caso limite: al arrancar el equipo estaba dentro del TTL (sigue en
+    linea, sin reconciliar) y el primer barrido, segundos despues, ya no."""
+    tiempo = _Tiempo(monkeypatch)
+    visto = MARCA - timedelta(seconds=70)
+    dev = DeviceRepository(db).upsert_seen(MOVIL.mac, MOVIL.ip, None, None, None, False,
+                                           seen_at=visto).device_id
+    ConnectionEventRepository(db).add(dev, "connected", ts=MARCA - timedelta(hours=1))
+    svc = _servicio(db)
+    svc._load_online_baseline(MARCA)                    # lo que hace start()
+    assert MOVIL.mac in svc.online_macs()
+    tiempo.avanzar(25)                                  # el primer barrido tarda en llegar
+    _red(monkeypatch, [ROUTER])
+    svc.scan_once()
+
+    assert _eventos(db, MOVIL.mac)[-1] == ("disconnected", visto, INFERIDO_HUECO)
+
+
+def test_el_aviso_de_un_vigilado_espera_su_gracia_desde_que_se_confirma(db, monkeypatch):
+    """La baja se fecha atras, pero el aviso no sale antes de tiempo: la gracia
+    cuenta desde el barrido que la confirmo y dice desde cuando no responde."""
+    avisos = _Avisos()
+    svc, tiempo = _casa_en_marcha(db, monkeypatch, notifier=avisos, down_grace=180,
+                                  down_rearm=600)
+    svc.devices.set_watched(svc.devices.get_by_mac(MOVIL.mac)["id"], True)
+    tiempo.avanzar(3600)
+    _red(monkeypatch, [ROUTER, TV])
+    svc.scan_once()
+    assert svc.status["down_alerts"]["pending"][0]["confirmed_at"] == iso(tiempo.ahora)
+    _ciclos(svc, tiempo, 5)
+    assert avisos.enviadas == [], "150 s: aun dentro de la gracia"
+    _ciclos(svc, tiempo)
+
+    assert len(avisos.enviadas) == 1 and avisos.enviadas[0][0] == "Equipo vigilado caido"
+    assert "sin respuesta desde hace 63 min" in avisos.enviadas[0][1]
