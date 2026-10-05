@@ -683,9 +683,10 @@ def _rutas_reales(app) -> set[tuple[str, str]]:
 
 
 # Rutas acordadas con otro frente de esta revision (contrato 1) que se documentan
-# ya, aunque en este arbol todavia pueden no existir. Cuando esten fusionadas,
-# este conjunto debe quedar vacio.
-RUTAS_PENDIENTES_DE_FUSION = {("POST", "/api/defense/unpin")}
+# antes de existir. Ya estan todas fusionadas (POST /api/defense/unpin incluida),
+# asi que el conjunto esta vacio: la tabla del README y las rutas reales coinciden
+# exactamente.
+RUTAS_PENDIENTES_DE_FUSION: set = set()
 
 
 def test_la_tabla_de_api_del_readme_coincide_con_las_rutas_reales(app):
