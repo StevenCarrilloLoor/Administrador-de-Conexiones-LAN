@@ -278,3 +278,105 @@ def test_las_demas_columnas_siguen_ordenando_igual(js):
         }};
     """)
     assert r == {"asc": [2, 3, 1], "desc": [1, 3, 2], "rara": 3}
+
+
+# --------------------------------------------------------------------------- #
+# contrato-CO5 / DA8: el resumen de inventario tiene su propio asunto
+# --------------------------------------------------------------------------- #
+INVENTARIO = ("Inventario inicial de 10.10.10.0/24: 2 equipo(s). No se avisa uno por uno; "
+              "los equipos que aparezcan a partir de ahora si generaran su propia alerta.")
+
+
+def alerta(id_, **campos) -> dict:
+    """Una alerta con la forma de GET /api/alerts."""
+    base = {"id": id_, "alert_type": "new_device", "device_id": None, "message": "",
+            "severity": "info", "timestamp": f"2026-10-05T18:{id_ % 60:02d}:00+00:00",
+            "acknowledged": False, "device_name": None, "is_random_mac": None}
+    base.update(campos)
+    return base
+
+
+@con_node
+def test_el_inventario_no_cae_en_el_asunto_de_mac_privada(js):
+    alertas = [
+        alerta(1, message=INVENTARIO),
+        alerta(2, device_id=7, is_random_mac=True,
+               message="Nueva direccion MAC privada en la red: Telefono (10.10.10.7 / F2:00:00:00:00:07)."),
+        alerta(3, device_id=8, is_random_mac=True, message="Nueva direccion MAC privada en la red: otro."),
+        alerta(4, device_id=9, is_random_mac=False, severity="warning",
+               message="Dispositivo nuevo detectado: Router (10.10.10.1 / 30:DE:4B:D0:2B:03)"),
+    ]
+    r = js(f"""
+        const grupos = groupAlerts({json.dumps(alertas)});
+        return grupos.map((g) => {{
+          const info = describeAlertGroup(g);
+          return {{ key: g.key, n: g.ids.length, title: info.title, lead: info.lead, explain: info.explain }};
+        }});
+    """)
+    por_clave = {g["key"]: g for g in r}
+    assert set(por_clave) == {"new_device|inventario|10.10.10.0/24", "new_device|privada", "new_device|fabrica"}
+    inventario = por_clave["new_device|inventario|10.10.10.0/24"]
+    assert inventario["n"] == 1
+    assert inventario["title"] == "Inventario inicial de 10.10.10.0/24"
+    assert inventario["lead"] == "2 equipos encontrados al entrar en esta red."
+    assert "MAC privada" not in inventario["title"] + inventario["explain"]
+    assert "iOS" not in inventario["explain"]
+    privadas = por_clave["new_device|privada"]
+    assert privadas["n"] == 2 and privadas["title"] == "Equipos nuevos con MAC privada"
+    assert privadas["lead"].startswith("2 direcciones privadas")
+
+
+@con_node
+def test_solo_el_inventario_no_titula_mac_privada_y_cuenta_las_privadas(js):
+    # El caso peor de la revision: una red sin MAC privadas donde el resumen es el UNICO aviso.
+    con_privadas = INVENTARIO.replace("2 equipo(s)", "5 equipo(s), 1 con MAC privada")
+    r = js(f"""
+        const uno = groupAlerts({json.dumps([alerta(1, message=con_privadas)])});
+        const raro = groupAlerts({json.dumps([alerta(2, message="Inventario de la red terminado sin el formato de siempre.")])});
+        return [uno, raro].map((gs) => ({{ n: gs.length, key: gs[0].key, ...describeAlertGroup(gs[0]) }}));
+    """)
+    assert r[0]["n"] == 1 and r[0]["title"] == "Inventario inicial de 10.10.10.0/24"
+    assert r[0]["lead"] == "5 equipos encontrados al entrar en esta red, 1 con MAC privada."
+    # Texto que no casa con el patron: asunto propio igualmente y el mensaje ENTERO.
+    assert r[1]["key"] == "new_device|inventario"
+    assert r[1]["title"] == "Inventario inicial de una red nueva"
+    assert r[1]["lead"] == "Inventario de la red terminado sin el formato de siempre."
+
+
+@con_node
+def test_privada_se_decide_con_is_random_mac_y_no_con_la_gravedad(js):
+    r = js(f"""
+        __equipos({json.dumps([equipo(20, is_random_mac=True), equipo(21, is_random_mac=False)])});
+        return {{
+          // "info" pero con MAC de fabrica: antes caia en "MAC privada" por la gravedad.
+          infoDeFabrica: alertGroupKey({json.dumps(alerta(1, device_id=9, is_random_mac=False))}),
+          avisoPrivado: alertGroupKey({json.dumps(alerta(2, device_id=9, is_random_mac=True, severity="warning"))}),
+          // Servidor sin el campo: se mira el inventario cargado.
+          sinCampoPrivado: alertGroupKey({json.dumps(alerta(3, device_id=20))}),
+          sinCampoFabrica: alertGroupKey({json.dumps(alerta(4, device_id=21))}),
+          // Equipo ya borrado (null): solo queda la gravedad con la que se emitio.
+          borradoInfo: alertGroupKey({json.dumps(alerta(5, device_id=99))}),
+          borradoAviso: alertGroupKey({json.dumps(alerta(6, device_id=99, severity="warning"))}),
+        }};
+    """)
+    assert r == {
+        "infoDeFabrica": "new_device|fabrica", "avisoPrivado": "new_device|privada",
+        "sinCampoPrivado": "new_device|privada", "sinCampoFabrica": "new_device|fabrica",
+        "borradoInfo": "new_device|privada", "borradoAviso": "new_device|fabrica",
+    }
+
+
+@con_node
+def test_el_detalle_del_inventario_muestra_el_texto_completo(js):
+    assert len(INVENTARIO) > 80
+    r = js(f"""
+        state.view = "alertas";
+        state.alerts = {json.dumps([alerta(1, message=INVENTARIO)])};
+        renderAlertsView();
+        return {{ lista: __el("#alert-groups").innerHTML, detalle: __el("#alert-detail").innerHTML }};
+    """)
+    assert "Inventario inicial de 10.10.10.0/24" in r["lista"]
+    assert "Equipos nuevos con MAC privada" not in r["lista"] + r["detalle"]
+    # Antes se cortaba en 80 caracteres ("...No se avisa uno por uno; los e").
+    assert INVENTARIO in r["detalle"]
+    assert "Avisos de este asunto" in r["detalle"]
