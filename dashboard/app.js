@@ -1,43 +1,75 @@
-/* Administrador de Conexiones LAN — lógica del dashboard */
+/* Administrador LAN — lógica del panel
+   ---------------------------------------------------------------------------
+   Vanilla JS sin dependencias ni compilación (la CSP solo admite scripts del
+   propio origen). Organización:
+     utilidades · tema · diálogos · datos · navegación · Resumen · Dispositivos ·
+     panel de detalle · Alertas · Reglas · Análisis · Ajustes · paleta · WebSocket
+   Regla de oro del renderizado: cada vista se pinta solo si está visible y solo
+   si su HTML cambió; así el refresco periódico no roba el foco ni la selección. */
 "use strict";
 
 const DOW = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+const DOW_LARGO = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+const VIEWS = ["resumen", "dispositivos", "alertas", "reglas", "analisis", "ajustes"];
+const PAGE_SIZE = 200;   // filas por tanda: con miles de equipos la tabla sigue fluida
 
 const state = {
   devices: [],
+  byId: new Map(),
   alerts: [],
   rules: [],
   status: null,
-  vendorChart: null,
-  chartReady: false,
-  editingId: null,
-  identityId: null,
-  presenceId: null,
+  subnets: [],
   health: { summaries: [], samples: [] },
   router: null,
-  view: "inventario",
-  layout: "cards",          // "cards" | "table"
-  density: "comfortable",   // "comfortable" | "compact"
-  selection: new Set(),     // ids marcados para las acciones en lote
-  sortColumn: "ip",         // columna activa en la vista de tabla
-  sortDir: "asc",
-  detailChart: null,        // grafica de latencia del detalle
-  shortcutsEnabled: true,   // atajos de una tecla (desactivables: WCAG 2.1.4)
+  overview: null,
+  overviewSupported: null,     // null = sin comprobar; false = el servidor no lo ofrece
+  related: new Map(),          // id de equipo -> grupo de "probablemente el mismo equipo"
+  view: "resumen",
+  segment: "all",
+  layout: "table",
+  density: "comfortable",
+  selection: new Set(),
+  sortColumn: "seen",
+  sortDir: "desc",
+  shownLimit: PAGE_SIZE,
+  shortcutsEnabled: true,
   networkFromUrl: null,
+  drawerId: null,
+  drawerTab: "resumen",
+  drawerDetail: null,
+  detailChart: null,
+  alertState: "unread",
+  alertSev: new Set(),
+  alertSel: null,
+  rendered: {},                // última versión pintada de cada contenedor
 };
 
-/* ------------------------------- utilidades ------------------------------ */
-const $ = (sel) => document.querySelector(sel);
-const $$ = (sel) => document.querySelectorAll(sel);
+/* ================================ utilidades ================================ */
+const $ = (sel, root) => (root || document).querySelector(sel);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-/* Convierte el `detail` de FastAPI en un texto legible.
-   Varios endpoints devuelven un objeto ({message, enforcement}) en vez de una
-   cadena; al interpolarlo tal cual el usuario veía "[object Object]". */
+function icon(name, cls) {
+  return `<svg class="ico${cls ? " " + cls : ""}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+}
+
+/* Pinta un contenedor solo si el HTML cambió. Reescribir el mismo DOM cada 30 s
+   hacía perder el foco del teclado, la selección de texto y el desplazamiento. */
+function paint(el, html) {
+  if (!el) return false;
+  const key = el.id || el.dataset.paintKey;
+  if (key && state.rendered[key] === html) return false;
+  el.innerHTML = html;
+  if (key) state.rendered[key] = html;
+  return true;
+}
+
+/* Convierte el `detail` de FastAPI en texto legible (a veces es un objeto). */
 function detailToText(detail, fallback) {
   if (detail == null) return fallback;
   if (typeof detail === "string") return detail;
@@ -47,7 +79,7 @@ function detailToText(detail, fallback) {
   }
   if (typeof detail === "object") {
     if (detail.message) return String(detail.message);
-    if (detail.msg) return String(detail.msg);        // errores de validación de FastAPI
+    if (detail.msg) return String(detail.msg);
     try { return JSON.stringify(detail); } catch (_) { return fallback; }
   }
   return String(detail);
@@ -58,12 +90,10 @@ async function api(path, opts) {
   try {
     res = await fetch(path, Object.assign({ headers: { "Content-Type": "application/json" } }, opts));
   } catch (netErr) {
-    // El servidor no respondió: avisar en la interfaz en vez de fallar en silencio.
     setBackendReachable(false, "No se pudo contactar con el servidor local.");
     throw new Error("Sin conexión con el servidor de la aplicación.");
   }
   setBackendReachable(true);
-  // Sesión expirada o ausente: el middleware responde 401 -> volver al login.
   if (res.status === 401) {
     location.href = "/login";
     throw new Error("No autenticado");
@@ -75,19 +105,52 @@ async function api(path, opts) {
       const wait = res.headers.get("Retry-After");
       if (wait) msg = `${msg} (reintenta en ${wait} s)`;
     }
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
   }
   if (res.status === 204) return null;
   return res.json();
 }
 
+const FMT_DIA = new Intl.DateTimeFormat("es", { day: "numeric", month: "short" });
+const FMT_HORA = new Intl.DateTimeFormat("es", { hour: "2-digit", minute: "2-digit", hour12: false });
+const FMT_FECHA_LARGA = new Intl.DateTimeFormat("es", { weekday: "long", day: "numeric", month: "long" });
+
+function toDate(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return isNaN(d) ? null : d;
+}
+function hhmm(iso) { const d = toDate(iso); return d ? FMT_HORA.format(d) : "—"; }
+function diaCorto(iso) { const d = toDate(iso); return d ? FMT_DIA.format(d).replace(".", "") : "—"; }
+function esHoy(d) { const n = new Date(); return d.toDateString() === n.toDateString(); }
+function esAyer(d) { const n = new Date(); n.setDate(n.getDate() - 1); return d.toDateString() === n.toDateString(); }
+/* "17:30", "ayer, 21:13" o "22 jul, 21:13": la hora sola basta para hoy. */
+function cuando(iso) {
+  const d = toDate(iso);
+  if (!d) return "—";
+  if (esHoy(d)) return FMT_HORA.format(d);
+  if (esAyer(d)) return `ayer, ${FMT_HORA.format(d)}`;
+  return `${FMT_DIA.format(d).replace(".", "")}, ${FMT_HORA.format(d)}`;
+}
+function rango(desde, hasta) {
+  const a = toDate(desde), b = toDate(hasta);
+  if (!a || !b) return cuando(desde || hasta);
+  if (Math.abs(b - a) < 60000) return cuando(desde);
+  if (a.toDateString() === b.toDateString()) return `${cuando(desde)} – ${FMT_HORA.format(b)}`;
+  return `${cuando(desde)} – ${cuando(hasta)}`;
+}
+function absTime(iso) {
+  const d = toDate(iso);
+  return d ? d.toLocaleString("es") : "—";
+}
 function relTime(iso) {
-  if (!iso) return "nunca";
-  const then = new Date(iso).getTime();
-  if (isNaN(then)) return "—";
-  const s = Math.round((Date.now() - then) / 1000);
+  const then = toDate(iso);
+  if (!then) return "nunca";
+  const s = Math.round((Date.now() - then.getTime()) / 1000);
   if (s < 5) return "ahora";
-  if (s < 60) return `hace ${s}s`;
+  if (s < 60) return `hace ${s} s`;
   const m = Math.round(s / 60);
   if (m < 60) return `hace ${m} min`;
   const h = Math.round(m / 60);
@@ -95,45 +158,59 @@ function relTime(iso) {
   const d = Math.round(h / 24);
   return `hace ${d} d`;
 }
-
-function absTime(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return isNaN(d) ? "—" : d.toLocaleString();
-}
-
 function durationText(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds || 0)));
-  if (total < 60) return `${total}s`;
+  if (total < 60) return `${total} s`;
   const minutes = Math.floor(total / 60);
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
-  const remMinutes = minutes % 60;
-  if (hours < 24) return `${hours} h${remMinutes ? ` ${remMinutes} min` : ""}`;
+  const rem = minutes % 60;
+  if (hours < 24) return `${hours} h${rem ? ` ${rem} min` : ""}`;
   const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return `${days} d${remHours ? ` ${remHours} h` : ""}`;
+  const remH = hours % 24;
+  return `${days} d${remH ? ` ${remH} h` : ""}`;
+}
+function elapsedFrom(iso) {
+  const d = toDate(iso);
+  return d ? durationText((Date.now() - d.getTime()) / 1000) : "—";
+}
+const FMT_NUM1 = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });
+function fmtMs(v) {
+  if (v == null || !isFinite(Number(v))) return "—";
+  const n = Number(v);
+  return `${n >= 10 ? Math.round(n) : FMT_NUM1.format(n)} ms`;
+}
+function plural(n, uno, varios) { return `${n} ${n === 1 ? uno : varios}`; }
+function median(values) {
+  const v = values.filter((x) => x != null && isFinite(x)).map(Number).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const mid = Math.floor(v.length / 2);
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+function debounce(fn, wait) {
+  let timer = null;
+  return function debounced(...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), wait);
+  };
+}
+function ipSortKey(ip) {
+  const p = String(ip || "").split(".").map(Number);
+  return p.length === 4 && p.every((n) => !isNaN(n)) ? p[0] * 2 ** 24 + p[1] * 2 ** 16 + p[2] * 256 + p[3] : 2 ** 32;
 }
 
-function elapsedFrom(iso, endIso) {
-  if (!iso) return "—";
-  const start = new Date(iso).getTime();
-  const end = endIso ? new Date(endIso).getTime() : Date.now();
-  if (isNaN(start) || isNaN(end)) return "—";
-  return durationText(Math.max(0, (end - start) / 1000));
-}
-
+/* ---------------------------------- avisos --------------------------------- */
 function toast(msg, kind) {
   const box = $("#toast-container");
-  // Un mismo aviso repetido (p. ej. 5 equipos nuevos a la vez) se agrupa en vez de
-  // apilar tarjetas idénticas que tapan la pantalla.
   const previous = box.lastElementChild;
+  // El mismo aviso repetido (5 equipos nuevos a la vez) se agrupa con un contador.
   if (previous && previous.dataset.msg === msg) {
     const n = Number(previous.dataset.count || "1") + 1;
     previous.dataset.count = String(n);
     previous.querySelector(".toast-text").textContent = `${msg} (×${n})`;
     return;
   }
+  while (box.children.length >= 4) box.firstElementChild.remove();
   const el = document.createElement("div");
   el.className = "toast " + (kind || "");
   el.dataset.msg = msg;
@@ -145,109 +222,80 @@ function toast(msg, kind) {
   close.type = "button";
   close.className = "toast-close";
   close.setAttribute("aria-label", "Descartar aviso");
-  close.textContent = "✕";
+  close.innerHTML = icon("x", "ico-sm");
   close.addEventListener("click", () => el.remove());
   el.append(text, close);
   box.appendChild(el);
-  // Los errores permanecen más tiempo: son los que el usuario necesita leer.
-  const life = kind === "bad" ? 8000 : 4000;
-  setTimeout(() => { el.classList.add("toast-out"); }, life);
-  setTimeout(() => el.remove(), life + 500);
+  const life = kind === "bad" ? 8000 : 4500;   // los errores necesitan leerse
+  setTimeout(() => el.classList.add("toast-out"), life);
+  setTimeout(() => el.remove(), life + 400);
 }
 
-/* Aviso persistente cuando el backend deja de responder. Sin esto la interfaz
-   seguía mostrando datos viejos como si estuvieran vigentes. */
 let backendReachable = true;
 function setBackendReachable(ok, detail) {
   if (ok === backendReachable) return;
   backendReachable = ok;
   const banner = $("#offline-banner");
-  if (!banner) return;
-  if (ok) {
-    banner.hidden = true;
-  } else {
-    banner.textContent = (detail || "Sin conexión con el servidor.") +
-      " Los datos que ves pueden estar desactualizados. Reintentando…";
-    banner.hidden = false;
-  }
+  if (ok) { banner.hidden = true; return; }
+  banner.textContent = (detail || "Sin conexión con el servidor.") +
+    " Los datos que ves pueden estar desactualizados. Reintentando…";
+  banner.hidden = false;
 }
 
-/* ------------------------------- tema ----------------------------------- */
-const THEME_KEY = "acl-theme";       // "auto" | "light" | "dark"
-const THEME_ORDER = ["auto", "light", "dark"];
-const THEME_LABEL = { auto: "Tema: automático", light: "Tema: claro", dark: "Tema: oscuro" };
-const THEME_ICON = { auto: "◐", light: "☀", dark: "☾" };
+/* ----------------------------------- tema ---------------------------------- */
+const THEME_KEY = "acl-theme";
+const THEME_ORDER = ["auto", "dark", "light"];
 
 function readTheme() {
   try { return localStorage.getItem(THEME_KEY) || "auto"; } catch (_) { return "auto"; }
 }
-
 function applyTheme(mode) {
   const value = THEME_ORDER.includes(mode) ? mode : "auto";
-  // "auto" quita el atributo y deja mandar a prefers-color-scheme del sistema.
   if (value === "auto") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", value);
   try { localStorage.setItem(THEME_KEY, value); } catch (_) {}
-  const btn = $("#theme-btn");
-  if (btn) {
-    btn.textContent = THEME_ICON[value];
-    btn.title = THEME_LABEL[value] + " (clic para cambiar)";
-    btn.setAttribute("aria-label", THEME_LABEL[value]);
-  }
-  // Chart.js no reacciona solo al cambio de tema: se vuelve a pintar.
-  if (state.vendorChart) { state.vendorChart.destroy(); state.vendorChart = null; loadVendors(); }
+  $$("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeSet === value)));
+  // Chart.js no lee las variables CSS en vivo: se vuelve a dibujar con el tema nuevo.
+  if (state.detailChart && state.drawerDetail) drawLatencyChart(state.drawerDetail.metrics);
 }
-
 function cycleTheme() {
   const next = THEME_ORDER[(THEME_ORDER.indexOf(readTheme()) + 1) % THEME_ORDER.length];
   applyTheme(next);
+  toast({ auto: "Tema: el del sistema", dark: "Tema oscuro", light: "Tema claro" }[next], "good");
 }
 
-/* --------------------------- modales accesibles -------------------------- */
-/* Un diálogo debe recibir el foco al abrirse, no dejar escapar el tabulador
-   mientras está abierto y devolver el foco al botón de origen al cerrarse.
-   Sin esto, quien navega con teclado o lector de pantalla seguía "dentro" de la
-   página de fondo mientras el modal tapaba la pantalla. (WCAG 2.4.3 / 4.1.2) */
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
+/* ------------------------------ diálogos accesibles ------------------------------
+   Un diálogo recibe el foco al abrirse, no deja escapar el tabulador y devuelve
+   el foco al control de origen al cerrarse (WCAG 2.4.3 / 4.1.2). */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
   'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-let lastFocused = null;
+const modalStack = [];
 
 function focusableIn(root) {
-  return Array.from(root.querySelectorAll(FOCUSABLE))
-    .filter((el) => !el.hidden && el.offsetParent !== null);
+  return $$(FOCUSABLE, root).filter((el) => !el.closest("[hidden]") && el.offsetParent !== null);
 }
-
 function openModal(sel, focusSel) {
   const el = $(sel);
-  if (!el) return;
-  lastFocused = document.activeElement;
-  el.classList.remove("hidden");
-  el.setAttribute("aria-hidden", "false");
-  const preferred = focusSel ? el.querySelector(focusSel) : null;
-  const target = preferred || focusableIn(el)[0];
+  if (!el || !el.hidden) return;
+  modalStack.push({ el, back: document.activeElement });
+  el.hidden = false;
+  const target = (focusSel && $(focusSel, el)) || focusableIn(el)[0];
   if (target) target.focus();
 }
-
 function closeModal(sel) {
   const el = $(sel);
-  if (!el) return;
-  el.classList.add("hidden");
-  el.setAttribute("aria-hidden", "true");
-  if (lastFocused && document.contains(lastFocused)) {
-    try { lastFocused.focus(); } catch (_) {}
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  const idx = modalStack.findIndex((m) => m.el === el);
+  const entry = idx >= 0 ? modalStack.splice(idx, 1)[0] : null;
+  if (entry && entry.back && document.contains(entry.back)) {
+    try { entry.back.focus(); } catch (_) {}
   }
-  lastFocused = null;
 }
-
-function openModalElement() {
-  return Array.from($$(".modal")).find((m) => !m.classList.contains("hidden")) || null;
-}
-
+function topModal() { return modalStack.length ? modalStack[modalStack.length - 1].el : null; }
 function trapFocus(ev) {
   if (ev.key !== "Tab") return;
-  const modal = openModalElement();
+  const modal = topModal();
   if (!modal) return;
   const items = focusableIn(modal);
   if (!items.length) return;
@@ -257,459 +305,880 @@ function trapFocus(ev) {
   else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
 }
 
-function debounce(fn, wait) {
-  let timer = null;
-  return function debounced(...args) {
-    clearTimeout(timer);
-    timer = setTimeout(() => fn.apply(this, args), wait);
-  };
+/* Confirmación o texto con el estilo de la app. Sustituye a confirm()/prompt(),
+   que bloquean el navegador, ignoran el tema y no admiten explicación.
+   Devuelve una promesa: true / el texto escrito, o null si se cancela. */
+let dialogResolver = null;
+function dialogo({ titulo, texto, confirmar = "Aceptar", peligro = false, entrada = null }) {
+  if (dialogResolver) dialogResolver(null);
+  $("#dlg-title").textContent = titulo;
+  $("#dlg-text").textContent = texto || "";
+  const ok = $("#dlg-ok");
+  ok.textContent = confirmar;
+  ok.className = "btn " + (peligro ? "btn-danger" : "btn-primary");
+  const wrap = $("#dlg-input-wrap");
+  wrap.hidden = !entrada;
+  if (entrada) {
+    $("#dlg-input-label").textContent = entrada.etiqueta || "";
+    $("#dlg-input").value = entrada.valor || "";
+  }
+  openModal("#dialog-modal", entrada ? "#dlg-input" : (peligro ? "#dlg-cancel" : "#dlg-ok"));
+  return new Promise((resolve) => {
+    dialogResolver = (value) => {
+      dialogResolver = null;
+      closeModal("#dialog-modal");
+      resolve(value);
+    };
+  });
 }
 
-/* ------------------------------- carga de datos -------------------------- */
+async function copyToClipboard(text) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`Copiado: ${text}`, "good");
+  } catch (_) {
+    toast("El navegador no permitió copiar. Selecciónalo a mano.", "warn");
+  }
+}
+
+/* ============================= modelo de equipos ============================= */
+function effectiveType(d) { return d.detected_type || d.device_type || ""; }
+
+/* Categoría e icono a partir de TODA la evidencia, para que una cámara Dahua no
+   acabe como "equipo de red" ni una consola dentro de un IoT genérico. */
+const VISUAL = {
+  camera: { icon: "camera", label: "Cámara" },
+  console: { icon: "gamepad", label: "Consola" },
+  printer: { icon: "printer", label: "Impresora" },
+  network: { icon: "router", label: "Router / red" },
+  tv: { icon: "tv", label: "TV / multimedia" },
+  speaker: { icon: "speaker", label: "Audio inteligente", bucket: "iot" },
+  mobile: { icon: "phone", label: "Teléfono / tablet" },
+  computer: { icon: "laptop", label: "Computadora" },
+  storage: { icon: "storage", label: "NAS / almacenamiento" },
+  iot: { icon: "bulb", label: "IoT / hogar" },
+  unknown: { icon: "unknown", label: "Sin identificar" },
+};
+const BUCKET_LABEL = {
+  unknown: "Sin identificar", mobile: "Teléfonos y tablets", camera: "Cámaras", network: "Router y red",
+  computer: "Computadoras", tv: "TV y multimedia", iot: "IoT y hogar", console: "Consolas",
+  printer: "Impresoras", storage: "NAS y almacenamiento",
+};
+
+function classify(d) {
+  const services = (d.services || []).map((s) => `${s.name || ""} ${s.instance || ""}`).join(" ").toLowerCase();
+  const identity = [effectiveType(d), d.detected_model, d.display_name, d.detected_name, d.hostname,
+    d.vendor, d.detected_manufacturer].filter(Boolean).join(" ").toLowerCase();
+  const v = `${identity} ${services}`;
+  if (/c[aá]mara|camera|hikvision|dahua|rtsp|onvif|nvr|dvr|timbre|doorbell/.test(v)) return "camera";
+  if (/playstation|\bps[345]\b|xbox|nintendo|steam deck|consola|game console/.test(v)) return "console";
+  if (/impresora|printer|laserjet|deskjet|officejet|epson|brother/.test(v)) return "printer";
+  // La identidad declarada pesa más que un puerto suelto: muchos routers exponen el 5000.
+  if (/router|gateway|access point|\bap\b|switch|mesh|repetidor|extender|red \(|tp-link|cudy/.test(identity)) return "network";
+  if (/smart tv|\btv\b|televisor|roku|chromecast|fire ?tv|apple ?tv|streaming|airplay|airtunes|google ?cast/.test(v)) return "tv";
+  if (/altavoz|speaker|homepod|echo|sonos/.test(v)) return "speaker";
+  if (/iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet/.test(v)) return "mobile";
+  if (/laptop|notebook|desktop|comput|windows|\bpc\b|macbook|imac|servidor|raspberry/.test(v)) return "computer";
+  if (/\bnas\b|synology|qnap|storage|almacenamiento|servidor de archivos/.test(identity) || /\bsmb\b|\bnfs\b/.test(services)) return "storage";
+  if (/router|gateway|mesh|repetidor|extender/.test(v)) return "network";
+  if (/iot|smart home|tuya|enchufe|sensor|bombilla|termostato|hogar/.test(v)) return "iot";
+  return "unknown";
+}
+function visualOf(d) { return VISUAL[d._kind] || VISUAL.unknown; }
+function typeBucket(d) { return (VISUAL[d._kind] && VISUAL[d._kind].bucket) || d._kind || "unknown"; }
+
+function makerOf(d) {
+  if (d.is_random_mac && (!d.vendor_short || /aleatoria/i.test(d.vendor_short))) return "MAC privada";
+  return d.vendor_short || d.detected_manufacturer || "";
+}
+function subLine(d) {
+  const maker = makerOf(d);
+  const kind = d._kind === "unknown" ? (maker ? "sin identificar" : "Sin identificar") : visualOf(d).label;
+  return [maker, kind].filter(Boolean).join(" · ");
+}
+function isSelf(d) {
+  if (d.is_self === true) return true;
+  const ids = state.overview && state.overview.self_device_ids;
+  return Array.isArray(ids) && ids.includes(d.id);
+}
+
+/* Normaliza cada equipo una vez al llegar: categoría y texto de búsqueda
+   precalculados. Antes se recalculaban en cada pulsación del buscador. */
+function prepareDevices(list) {
+  for (const d of list) {
+    d._kind = classify(d);
+    d._seen = d.online ? 8.64e15 : (toDate(d.last_seen) || new Date(0)).getTime();
+    d._hay = [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.vendor_short, d.device_group,
+      d.network_label, d.network_cidr, d.device_type, d.display_name, d.detected_name, d.detected_model,
+      d.detected_type, d.detected_manufacturer, visualOf(d).label, makerOf(d),
+      ...(d.services || []).map((s) => s.name)]
+      .filter(Boolean).join(" ").toLowerCase();
+  }
+  return list;
+}
+
+function setDevices(list) {
+  state.devices = prepareDevices(list || []);
+  state.byId = new Map(state.devices.map((d) => [d.id, d]));
+  // La selección no puede apuntar a equipos que ya no existen.
+  for (const id of [...state.selection]) if (!state.byId.has(id)) state.selection.delete(id);
+  populateFilters();
+  populateRuleTargets();
+  renderChrome();
+  renderView();
+  if (state.drawerId != null) {
+    if (state.byId.has(state.drawerId)) renderDrawerHead();
+    else closeDrawer();
+  }
+}
+
+/* ================================ carga de datos ================================ */
 async function loadStatus() {
   try {
     state.status = await api("/api/status");
     renderStatus();
   } catch (e) { console.error("status", e); }
 }
-
-const UMBRAL_TABLA = 25;   // a partir de aquí, la tabla rinde más que las tarjetas
-
 async function loadDevices() {
-  try {
-    state.devices = await api("/api/devices");
-    populateNetworks();
-    if (state.autoLayoutPendiente) {
-      state.autoLayoutPendiente = false;
-      if (state.devices.length >= UMBRAL_TABLA) { setLayout("table"); return; }
-    }
-    renderDevices();
-    renderStats();
-    populateGroups();
-    populateRuleTargets();
-    renderInsights();
-  } catch (e) { console.error("devices", e); }
+  try { setDevices(await api("/api/devices")); } catch (e) { console.error("devices", e); }
 }
-
 async function loadAlerts() {
   try {
-    state.alerts = await api("/api/alerts?limit=40");
-    renderAlerts();
+    state.alerts = await api("/api/alerts?limit=500");
+    renderChrome();
+    if (state.view === "alertas" || state.view === "resumen") renderView();
   } catch (e) { console.error("alerts", e); }
 }
-
-async function loadVendors() {
-  try {
-    const data = await api("/api/stats/vendors");
-    renderVendorChart(data);
-  } catch (e) { console.error("vendors", e); }
-}
-
 async function loadRules() {
   try {
     state.rules = await api("/api/rules");
-    renderRules();
-    renderCalendar();
+    if (state.view === "reglas") renderRulesView();
+    if (state.drawerId != null && state.drawerTab === "reglas") renderDrawerRules();
   } catch (e) { console.error("rules", e); }
 }
-
 async function loadInsights(refreshRouter) {
   try {
     const [health, router] = await Promise.all([
       api("/api/network/health?hours=24"),
       api(`/api/network/router${refreshRouter ? "?refresh=true" : ""}`),
     ]);
-    state.health = health;
+    state.health = health || { summaries: [] };
     state.router = router;
-    renderInsights();
+    if (state.view === "analisis" || state.view === "resumen") renderView();
+    renderNetCard();
   } catch (e) { console.error("insights", e); }
 }
+async function loadSubnets() {
+  try { state.subnets = await api("/api/network/subnets"); renderNetCard(); } catch (_) {}
+}
+/* Portada en un solo viaje cuando el servidor lo ofrece; si no, se calcula aquí
+   con lo que ya está cargado (sin inventar nada: solo se omite lo que falta). */
+async function loadOverview() {
+  if (state.overviewSupported === false) return;
+  try {
+    state.overview = await api("/api/overview");
+    state.overviewSupported = true;
+    if (state.view === "resumen") renderOverview();
+  } catch (e) {
+    if (e.status === 404 || e.status === 405) state.overviewSupported = false;
+  }
+}
+let relatedSupported = null;
+async function loadRelated() {
+  if (relatedSupported === false) return;
+  try {
+    const r = await api("/api/devices/related");
+    const clusters = Array.isArray(r) ? r : (r && (r.clusters || r.groups)) || [];
+    if (r && r.available === false) relatedSupported = false;
+    else relatedSupported = true;
+    const map = new Map();
+    clusters.forEach((c) => (c.device_ids || []).forEach((id) => map.set(id, c)));
+    state.related = map;
+    renderView();
+  } catch (e) {
+    // 422: un servidor sin este endpoint interpreta "related" como /api/devices/{id}.
+    if (e.status === 404 || e.status === 405 || e.status === 422) relatedSupported = false;
+  }
+}
 
-/* ------------------------------- render ---------------------------------- */
+let refreshTimer = null;
+/* Varias novedades seguidas (escaneo + reglas + alertas) se agrupan en una sola
+   recarga. Si el servidor ya difunde los cambios de equipos por WebSocket
+   (devices_delta), la lista no se vuelve a pedir entera: solo lo demás. */
+function scheduleRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    const loads = [loadStatus(), loadAlerts(), loadOverview()];
+    if (!state.deltaSeen) loads.push(loadDevices());
+    Promise.all(loads).catch(() => {});
+  }, 400);
+}
+
+/* Aplica un devices_delta ({rev, changed: [equipo completo], removed: [id]}):
+   se sustituyen por id solo los equipos que cambiaron. */
+function applyDevicesDelta(delta) {
+  const map = new Map(state.devices.map((d) => [d.id, d]));
+  (delta.changed || []).forEach((d) => { if (d && d.id != null) map.set(d.id, d); });
+  (delta.removed || []).forEach((id) => map.delete(id));
+  setDevices([...map.values()]);
+}
+
+/* ================================== navegación ================================== */
+function viewFromHash() {
+  const h = location.hash.replace(/^#/, "").split("?")[0];
+  return VIEWS.includes(h) ? h : null;
+}
+function navigate(view, extra) {
+  if (!VIEWS.includes(view)) return;
+  if (extra && extra.segment) setSegment(extra.segment, false);
+  if (location.hash !== `#${view}`) location.hash = view;   // deja historial: Atrás funciona
+  else switchView(view);
+}
+function switchView(name) {
+  if (!VIEWS.includes(name)) return;
+  state.view = name;
+  $$(".nav-item").forEach((a) => {
+    if (a.dataset.view === name) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  $$(".view").forEach((v) => { v.hidden = v.id !== `view-${name}`; });
+  $$("[data-view-only]").forEach((b) => { b.hidden = b.dataset.viewOnly !== name; });
+  $("#page-title").textContent = $(`#view-${name}`).dataset.title;
+  document.title = `${$(`#view-${name}`).dataset.title} · Administrador LAN`;
+  if (name === "reglas") loadRules();
+  if (name === "analisis") loadInsights(false);
+  if (name === "ajustes") { loadDefense(); loadNotif(); loadRoutedInterface(); }
+  if (name === "resumen" && state.overviewSupported !== false) loadOverview();
+  renderView();
+  syncUrl();
+}
+
+function renderView() {
+  renderSubtitle();
+  switch (state.view) {
+    case "resumen": renderOverview(); break;
+    case "dispositivos": renderDevices(); break;
+    case "alertas": renderAlertsView(); break;
+    case "reglas": renderRulesView(); break;
+    case "analisis": renderInsights(); break;
+    default: break;
+  }
+}
+
+function renderSubtitle() {
+  const sub = $("#page-sub");
+  const devs = state.devices;
+  const online = devs.filter((d) => d.online).length;
+  let text = "";
+  if (state.view === "resumen") {
+    const last = state.status && state.status.scanner && state.status.scanner.last_scan_at;
+    const hoy = FMT_FECHA_LARGA.format(new Date());
+    text = `${hoy.charAt(0).toUpperCase()}${hoy.slice(1)}${last ? ` · último escaneo ${cuando(last)}` : ""}`;
+  } else if (state.view === "dispositivos") {
+    const redes = new Set(devs.map((d) => d.network_key).filter(Boolean)).size;
+    text = devs.length ? `${plural(devs.length, "registrado", "registrados")} en ${plural(redes, "red", "redes")} · ${online} en línea` : "";
+  } else if (state.view === "alertas") {
+    const unread = state.alerts.filter((a) => !a.acknowledged);
+    const grupos = groupAlerts(unread).length;
+    text = unread.length ? `${unread.length} sin leer, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : "Nada pendiente";
+  } else if (state.view === "reglas") {
+    text = "Quita internet a un equipo o a un grupo, al momento o según un horario";
+  } else if (state.view === "analisis") {
+    text = "Qué hay en la red, quién es quién y cómo responde · las cifras sin datos no se estiman";
+  } else if (state.view === "ajustes") {
+    text = "Red, router, avisos, defensa y datos · todo se guarda en esta PC";
+  }
+  sub.textContent = text;
+}
+
+/* Contadores de la navegación y de los segmentos: baratos, siempre al día. */
+function renderChrome() {
+  const devs = state.devices;
+  $("#nav-count-devices").textContent = devs.length || "";
+  const unack = state.status && state.status.counts ? state.status.counts.alerts_unack
+    : state.alerts.filter((a) => !a.acknowledged).length;
+  const badge = $("#nav-badge-alerts");
+  badge.hidden = !unack;
+  badge.textContent = unack > 999 ? "999+" : String(unack || "");
+  const crit = state.alerts.some((a) => !a.acknowledged && a.severity === "critical");
+  badge.classList.toggle("quiet", !crit);
+  badge.title = crit ? "Hay alertas críticas sin leer" : "Alertas sin leer";
+  const counts = segmentCounts();
+  Object.entries(counts).forEach(([k, n]) => { const el = $(`#seg-n-${k}`); if (el) el.textContent = n; });
+}
+
+/* ===================================== estado ===================================== */
 function renderStatus() {
   const st = state.status;
   if (!st) return;
-  const caps = st.capabilities;
-
-  // Botón de salir: solo si la autenticación está activa.
-  $("#logout-btn").classList.toggle("hidden", !(st.config && st.config.auth_enabled));
+  const caps = st.capabilities || {};
+  $("#logout-btn").hidden = !(st.config && st.config.auth_enabled);
+  if (st.version) {
+    $("#app-version").textContent = `Versión ${st.version}`;
+    $("#about-version").textContent = `Administrador LAN ${st.version}`;
+  }
 
   const banner = $("#cap-banner");
-  if (!caps.can_scan) {
-    banner.className = "banner banner-error";
-    banner.innerHTML = "<b>⚠ Requisitos incompletos para escanear.</b><ul>" +
-      caps.messages.map((m) => `<li>${esc(m)}</li>`).join("") + "</ul>";
-    banner.classList.remove("hidden");
+  if (caps.can_scan === false) {
+    banner.className = "banner banner-crit";
+    banner.innerHTML = "<b>Faltan requisitos para escanear.</b><ul>" +
+      (caps.messages || []).map((m) => `<li>${esc(m)}</li>`).join("") + "</ul>";
+    banner.hidden = false;
   } else if (caps.is_admin === false) {
     banner.className = "banner banner-warn";
-    banner.innerHTML = "<b>Escaneo activo.</b> Estás sin privilegios de administrador: " +
-      "el inventario y las alertas funcionan; fijar la ARP de defensa requiere administrador.";
-    banner.classList.remove("hidden");
+    banner.innerHTML = "<b>Sin privilegios de administrador.</b> El inventario y las alertas funcionan; " +
+      "bloquear internet y fijar la ARP de defensa requieren ejecutar la aplicación como administrador.";
+    banner.hidden = false;
   } else {
-    banner.classList.add("hidden");
+    banner.hidden = true;
   }
 
-  // Banner de exposición/autenticación
   const ab = $("#auth-banner");
-  if (st.config.exposed_on_lan && !st.config.auth_enabled) {
-    ab.innerHTML = "<b>El dashboard está expuesto en la LAN sin autenticación.</b> " +
-      "Activá la autenticación (server.auth_required) o serví en 127.0.0.1.";
-    ab.classList.remove("hidden");
-  } else { ab.classList.add("hidden"); }
+  if (st.config && st.config.exposed_on_lan && !st.config.auth_enabled) {
+    ab.innerHTML = "<b>El panel está expuesto en la red sin contraseña.</b> Activa la autenticación " +
+      "(server.auth_required) o sírvelo solo en 127.0.0.1.";
+    ab.hidden = false;
+  } else { ab.hidden = true; }
 
-  const ul = $("#limitations");
-  ul.innerHTML = (st.limitations || []).map((l) => `<li>${esc(l)}</li>`).join("");
+  const lims = st.limitations || [];
+  paint($("#limitations"), lims.map((l) => `<li>${esc(l)}</li>`).join(""));
+  $("#lim-count").textContent = lims.length ? plural(lims.length, "límite documentado", "límites documentados") : "";
 
-  $("#stat-lastscan").textContent = relTime(st.scanner.last_scan_at);
-  $("#stat-alerts").textContent = st.counts.alerts_unack;
+  const rb = $("#rules-banner");
+  // Si falta el administrador ya lo dice el aviso general; aquí solo otros motivos.
+  if (caps.can_control === false && caps.is_admin !== false) {
+    rb.innerHTML = "<b>Las reglas se guardan pero ahora no pueden aplicarse.</b> " +
+      "El control de red no está disponible en este equipo.";
+    rb.hidden = false;
+  } else { rb.hidden = true; }
+
+  renderNetCard();
+  renderChrome();
+  renderSubtitle();
+  if (state.view === "reglas") renderRulesView();
+  if (state.view === "resumen") renderOverview();
 }
 
-function renderStats() {
-  const online = state.devices.filter((d) => d.online).length;
-  $("#stat-online").textContent = online;
-  $("#stat-total").textContent = state.devices.length;
-  const dayAgo = Date.now() - 86400e3;
-  const recent = state.devices.filter((d) => d.first_seen && new Date(d.first_seen).getTime() >= dayAgo).length;
-  $("#stat-new").textContent = recent;
-  $("#stat-watched").textContent = state.devices.filter((d) => d.is_watched).length;
+/* Tarjeta de red de la barra lateral: la red actual es el contexto de todo. */
+function renderNetCard() {
+  const st = state.status;
+  const active = state.devices.find((d) => d.network_active && d.network_label) ||
+    state.devices.find((d) => d.online && d.network_label);
+  const subnet = (state.subnets || []).find((s) => s.installed) || (state.subnets || [])[0];
+  const name = active ? active.network_label.replace(/\.x$/, ".0/24") : (subnet ? subnet.cidr : "Sin red detectada");
+  $("#nc-name").textContent = name;
+  const gwIp = (subnet && subnet.gateway) || (state.router && state.router.router_ip) || null;
+  if (gwIp) {
+    const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
+    // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
+    const gwName = gwDev ? String(gwDev.display_name).replace(/\s·\s\.\d{1,3}$/, "") : "";
+    $("#nc-gw").innerHTML = `Gateway ${gwName ? esc(gwName) + " · " : ""}<span class="mono">${esc(gwIp)}</span>`;
+  } else {
+    $("#nc-gw").textContent = subnet && subnet.description ? subnet.description : "";
+  }
+  const scanner = st && st.scanner;
+  const dot = $("#nc-dot");
+  let text = "Esperando el primer escaneo";
+  dot.className = "dot";
+  if (scanner) {
+    if (scanner.scanning) { text = "Escaneando ahora…"; dot.className = "dot busy"; }
+    else if (scanner.last_error) { text = "El último escaneo falló"; dot.className = "dot crit"; }
+    else if (scanner.last_scan_at) {
+      text = `Escaneo cada ${scanner.interval_seconds || "?"} s · último ${cuando(scanner.last_scan_at)}`;
+      dot.className = "dot on";
+    } else if (st.config && st.config.auto_scan === false) { text = "Escaneo automático desactivado"; }
+  }
+  $("#nc-scan-text").textContent = text;
 }
 
-function effectiveType(d) { return d.detected_type || d.device_type || ""; }
+/* ===================================== RESUMEN ===================================== */
+function renderOverview() {
+  const devs = state.devices;
+  const online = devs.filter((d) => d.online);
+  const nuevos = devs.filter((d) => d.is_new_device);
+  const nuevosPrivados = nuevos.filter((d) => d.is_random_mac).length;
+  const vigilados = devs.filter((d) => d.is_watched);
+  const vigiladosCaidos = vigilados.filter((d) => !d.online);
+  const unread = state.alerts.filter((a) => !a.acknowledged);
+  const unack = state.status && state.status.counts ? state.status.counts.alerts_unack : unread.length;
+  const criticas = unread.filter((a) => a.severity === "critical").length;
+  const redesOnline = new Set(online.map((d) => d.network_label).filter(Boolean));
 
-/* Iconografía semántica calculada con toda la evidencia disponible. Así una
-   cámara Dahua no termina como "equipo de red" y consola, TV, impresora o NAS
-   no se pierden dentro de un IoT genérico. */
-function deviceVisual(d) {
-  const services = (d.services || []).map((item) =>
-    `${item.name || ""} ${item.instance || ""}`).join(" ");
-  const identity = [
-    effectiveType(d), d.detected_model, d.display_name, d.detected_name,
-    d.hostname, d.vendor, d.detected_manufacturer,
-  ].filter(Boolean).join(" ").toLowerCase();
-  const value = `${identity} ${services.toLowerCase()}`;
+  // Latencia: la del servidor (24 h) si la ofrece; si no, la mediana actual de
+  // los equipos que responden. Nunca un promedio inflado por un único pico.
+  const ov = state.overview || {};
+  let latV = null, latNote = "";
+  if (ov.latency && ov.latency.median_ms != null) {
+    latV = ov.latency.median_ms;
+    const win = Number(ov.latency.window_minutes || 0);
+    const ventana = !win ? "" : win < 60 ? ` · últimos ${win} min` : win % 60 === 0 ? ` · últimas ${win / 60} h` : ` · últimos ${win} min`;
+    latNote = `${ov.latency.samples ? `Mediana de ${plural(ov.latency.samples, "medición", "mediciones")}` : "Mediana"}${ventana}`;
+  } else {
+    const vals = online.map((d) => d.latency_ms).filter((v) => v != null);
+    latV = median(vals);
+    latNote = vals.length ? `Mediana actual de ${plural(vals.length, "equipo", "equipos")} que responden` : "Ningún equipo responde a ping ahora";
+  }
 
-  if (/c[aá]mara|camera|hikvision|dahua|rtsp|onvif|nvr|dvr|timbre|doorbell/.test(value)) {
-    return { key: "camera", bucket: "camera", icon: "📷", label: "Cámara" };
-  }
-  if (/playstation|\bps[345]\b|xbox|nintendo|switch|steam deck|consola|game console/.test(value)) {
-    return { key: "console", bucket: "console", icon: "🎮", label: "Consola" };
-  }
-  if (/impresora|printer|laserjet|deskjet|officejet|epson|brother/.test(value)) {
-    return { key: "printer", bucket: "printer", icon: "🖨️", label: "Impresora" };
-  }
-  // La identidad declarada pesa más que un puerto aislado. Muchos routers
-  // exponen el 5000 y antes acababan etiquetados erróneamente como NAS.
-  if (/router|gateway|access point|\bap\b|switch|mesh|repetidor|extender|red \(|tp-link|cudy/.test(identity)) {
-    return { key: "network", bucket: "network", icon: "📡", label: "Router / red" };
-  }
-  if (/smart tv|\btv\b|televisor|roku|chromecast|fire ?tv|apple ?tv|streaming|airplay|airtunes/.test(value)) {
-    return { key: "tv", bucket: "tv", icon: "📺", label: "TV / multimedia" };
-  }
-  if (/altavoz|speaker|homepod|echo|audio|sonos/.test(value)) {
-    return { key: "speaker", bucket: "iot", icon: "🔊", label: "Audio inteligente" };
-  }
-  if (/iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet/.test(value)) {
-    return { key: "mobile", bucket: "mobile", icon: "📱", label: "Teléfono / tablet" };
-  }
-  if (/laptop|notebook|desktop|comput|windows|\bpc\b|macbook|imac|servidor|raspberry/.test(value)) {
-    return { key: "computer", bucket: "computer", icon: "💻", label: "Computadora" };
-  }
-  if (/\bnas\b|synology|qnap|storage|almacenamiento|servidor de archivos/.test(identity) ||
-      /\bsmb\b|\bnfs\b|synology|qnap/.test(services.toLowerCase())) {
-    return { key: "storage", bucket: "storage", icon: "🗄️", label: "NAS / almacenamiento" };
-  }
-  if (/router|gateway|access point|\bap\b|switch|mesh|repetidor|extender|red \(|tp-link|cudy/.test(value)) {
-    return { key: "network", bucket: "network", icon: "📡", label: "Router / red" };
-  }
-  if (/iot|smart home|tuya|enchufe|sensor|bombilla|termostato|hogar/.test(value)) {
-    return { key: "iot", bucket: "iot", icon: "💡", label: "IoT / hogar" };
-  }
-  return { key: "unknown", bucket: "unknown", icon: "❔", label: "Sin identificar" };
+  const kpi = (go, k, v, small, note, noteCls) => `
+    <button type="button" class="kpi" data-go="${go}">
+      <span class="kpi-k">${esc(k)}</span>
+      <span class="kpi-v"><b>${esc(v)}</b>${small ? `<small>${esc(small)}</small>` : ""}</span>
+      <span class="kpi-n ${noteCls || ""}">${esc(note || "")}</span>
+    </button>`;
+  paint($("#kpis"), [
+    kpi("seg:online", "En línea", online.length, `de ${devs.length} registrados`,
+      redesOnline.size === 1 ? `Todos en ${[...redesOnline][0]}` : (redesOnline.size ? `En ${redesOnline.size} redes` : "Ninguno ahora")),
+    kpi("seg:new", "Nuevos · 24 h", nuevos.length, "",
+      nuevos.length ? (nuevosPrivados ? (nuevosPrivados === nuevos.length ? `Los ${nuevos.length === 1 ? "" : nuevos.length + " "}con MAC privada`.replace("Los con", "Con") : `${nuevosPrivados} con MAC privada`) : "Con MAC de fábrica") : "Ninguno"),
+    kpi("seg:watched", "Vigilados", vigilados.length, "",
+      vigilados.length ? (vigiladosCaidos.length ? `${vigiladosCaidos.length} sin conexión` : "Todos en línea") : "Ninguno",
+      vigiladosCaidos.length ? "warn" : (vigilados.length ? "ok" : "")),
+    kpi("view:alertas", "Alertas sin leer", unack, "",
+      criticas ? plural(criticas, "crítica", "críticas") : (unack ? "Ninguna crítica" : "Al día"), criticas ? "crit" : ""),
+    kpi("view:analisis", "Latencia en la LAN", latV == null ? "—" : fmtMs(latV).replace(" ms", ""), latV == null ? "" : "ms", latNote),
+  ].join(""));
+
+  renderAttention({ online, nuevos, vigiladosCaidos, unread });
+  renderOnlineNow(online);
+  renderActivity();
+  renderNetworks();
 }
 
-function typeBucket(d) { return deviceVisual(d).bucket; }
+function renderAttention({ nuevos, vigiladosCaidos, unread }) {
+  const items = [];
+  // 1) Alertas críticas sin leer, agrupadas: lo primero que hay que mirar.
+  groupAlerts(unread).filter((g) => g.severity === "critical").forEach((g) => {
+    const info = describeAlertGroup(g);
+    items.push({
+      sev: "crit", ico: "shield", title: info.title, badge: "Crítica",
+      text: info.lead, meta: `${plural(g.ids.length, "aviso", "avisos")} · ${rango(g.primera, g.ultima)}`,
+      actions: [{ label: "Revisar", go: `alert:${g.key}` }],
+    });
+  });
+  // 2) Equipos vigilados que no están: para eso se vigilan.
+  vigiladosCaidos.slice(0, 4).forEach((d) => {
+    const twin = relatedOnline(d);
+    items.push({
+      sev: "warn", ico: "eye", title: `${d.display_name} está vigilado y sin conexión`,
+      text: `${d.ip || "sin IP"} · ${d.network_label || "red anterior"} · visto por última vez ${cuando(d.last_seen)}`,
+      meta: twin ? `Un registro relacionado está en línea como ${twin.ip}${twin.mac !== d.mac ? ", con otra MAC" : ""}` : "",
+      actions: [{ label: "Ver equipo", go: `dev:${d.id}` }],
+    });
+  });
+  if (vigiladosCaidos.length > 4) {
+    items.push({ sev: "warn", ico: "eye", title: `${vigiladosCaidos.length - 4} vigilados más sin conexión`,
+      text: "", actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
+  }
+  // 3) Bloqueos activos: que nadie olvide que un equipo está sin internet.
+  const bloqueados = state.devices.filter((d) => d.is_blocked);
+  if (bloqueados.length) {
+    items.push({ sev: "crit", ico: "ban", title: `${plural(bloqueados.length, "equipo", "equipos")} con internet bloqueado`,
+      text: bloqueados.slice(0, 3).map((d) => d.display_name).join(", ") + (bloqueados.length > 3 ? "…" : ""),
+      actions: [{ label: "Ver", go: "seg:blocked" }] });
+  }
+  // 4) Sin identificar: se puede hacer algo al respecto con un clic.
+  const desconocidos = state.devices.filter((d) => d._kind === "unknown").length;
+  if (desconocidos) {
+    items.push({ sev: "info", ico: "unknown", title: `${plural(desconocidos, "equipo", "equipos")} sin identificar`,
+      text: "No anuncian nombre ni servicios y su fabricante no basta para saber qué son.",
+      actions: [{ label: "Identificar ahora", run: "identify" }, { label: "Ver", go: "seg:unknown", ghost: true }] });
+  }
+  // 5) Nuevos en 24 h.
+  if (nuevos.length) {
+    const priv = nuevos.filter((d) => d.is_random_mac).length;
+    const ejemplos = nuevos.slice(0, 3).map((d) => `${d.display_name} (${d.ip || "sin IP"})`).join(", ");
+    items.push({ sev: "info", ico: "plus-circle", title: `${plural(nuevos.length, "equipo nuevo", "equipos nuevos")} en 24 h`,
+      text: ejemplos + (nuevos.length > 3 ? "…" : "") +
+        (priv ? `. ${priv === nuevos.length ? "Todos usan" : priv + " usan"} MAC privada: suelen ser móviles que cambian de MAC.` : "."),
+      actions: [{ label: "Revisar", go: "seg:new" }] });
+  }
 
-function deviceManufacturer(d) {
-  return d.vendor_short || d.detected_manufacturer || d.vendor || "";
+  $("#att-count").textContent = items.length || "";
+  if (!items.length) {
+    paint($("#attention"), `<li class="all-clear"><span class="att-ico">${icon("check")}</span>
+      <span>Nada pendiente: sin alertas críticas, vigilados en línea y equipos identificados.</span></li>`);
+    return;
+  }
+  paint($("#attention"), items.map((it) => `
+    <li class="att">
+      <span class="att-ico ${it.sev}">${icon(it.ico)}</span>
+      <div class="att-body">
+        <span class="att-title">${esc(it.title)}${it.badge ? `<span class="att-sev crit">${esc(it.badge)}</span>` : ""}</span>
+        ${it.text ? `<span class="att-text">${esc(it.text)}</span>` : ""}
+        ${it.meta ? `<span class="att-meta">${esc(it.meta)}</span>` : ""}
+      </div>
+      <div class="att-act">${(it.actions || []).map((a) => `<button type="button" class="btn btn-sm${a.ghost ? "" : ""}"
+        ${a.go ? `data-go="${esc(a.go)}"` : ""} ${a.run ? `data-run="${esc(a.run)}"` : ""}>${esc(a.label)}</button>`).join("")}</div>
+    </li>`).join(""));
 }
 
-function networkIcon(d) {
-  if (d.network_kind === "wifi") return "📶";
-  if (d.network_kind === "ethernet") return "🔌";
-  if (d.network_kind === "routed") return "🛣️";
-  if (d.network_kind === "lan") return "↔";
-  return "◷";
+/* Otro registro que parece el mismo equipo y sí está en línea (p. ej. el mismo
+   iPhone con otra MAC privada en la red Wi-Fi nueva). */
+function relatedOnline(d) {
+  const c = state.related.get(d.id);
+  if (c) {
+    const otro = (c.device_ids || []).map((id) => state.byId.get(id)).find((x) => x && x.id !== d.id && x.online);
+    if (otro) return otro;
+  }
+  // Con el servidor de vínculos activo manda su criterio (sabe que 18 móviles
+  // rotulados "Telefono X" NO son el mismo equipo). Sin él, un nombre solo vale
+  // como pista si lo comparten exactamente dos registros.
+  if (relatedSupported) return null;
+  const name = (d.custom_name || d.detected_name || d.hostname || "").trim().toLowerCase();
+  if (!name || name.length < 4) return null;
+  const mismos = state.devices.filter((x) => x.id !== d.id &&
+    [x.custom_name, x.detected_name, x.hostname].some((n) => n && n.trim().toLowerCase() === name));
+  return mismos.length === 1 && mismos[0].online ? mismos[0] : null;
 }
 
-function confidenceLabel(value) {
-  const n = Number(value || 0);
-  if (n >= 85) return "alta";
-  if (n >= 65) return "media";
-  if (n > 0) return "baja";
-  return "sin datos";
+function devIcon(d) { return `<span class="dev-ico">${icon(visualOf(d).icon)}</span>`; }
+function latencyText(d) {
+  if (d.latency_ms != null) return { text: fmtMs(d.latency_ms), dim: false };
+  if (d.online && d.reachable === false) return { text: "no responde a ping", dim: true };
+  return { text: "—", dim: true };
 }
 
-function fieldConfidence(d, field) {
-  return Number((d.identity_confidence_by_field || {})[field] || 0);
+function renderOnlineNow(online) {
+  const list = [...online].sort((a, b) => ipSortKey(a.ip) - ipSortKey(b.ip));
+  $("#online-count").textContent = list.length || "";
+  if (!list.length) {
+    paint($("#online-now"), `<li class="more-row muted">Ningún equipo en línea en este momento.</li>`);
+    return;
+  }
+  const max = 10;
+  paint($("#online-now"), list.slice(0, max).map((d) => {
+    const lat = latencyText(d);
+    return `<li><button type="button" class="mini" data-dev="${d.id}">
+      ${devIcon(d)}
+      <span class="mini-id"><span class="mini-name"><span>${esc(d.display_name)}</span>${isSelf(d) ? '<span class="tag accent">Este equipo</span>' : ""}</span>
+        <span class="mini-sub mono">${esc(d.ip || "sin IP")}</span></span>
+      <span class="mini-val${lat.dim ? " dim" : ""}">${esc(lat.text)}</span></button></li>`;
+  }).join("") + (list.length > max
+    ? `<li class="more-row"><a href="#dispositivos" data-seg="online">y ${list.length - max} más</a></li>` : ""));
 }
 
-function confidenceHint(d, field) {
-  const value = fieldConfidence(d, field);
-  return value ? `<small class="field-confidence">${esc(value)}% · ${esc(confidenceLabel(value))}</small>` : "";
+function renderActivity() {
+  let items = [];
+  const ov = state.overview;
+  if (ov && Array.isArray(ov.activity) && ov.activity.length) {
+    $("#act-note").textContent = "Conexiones, desconexiones y cambios de IP";
+    items = ov.activity.slice(0, 9).map((e) => {
+      const type = e.event_type || e.type;
+      const verb = type === "disconnected" ? "se desconectó" : type === "ip_changed" ? "cambió de IP" : "se conectó";
+      const dev = state.byId.get(e.device_id);
+      return {
+        at: e.timestamp || e.at, id: e.device_id, name: e.name || e.display_name || (dev && dev.display_name) || `#${e.device_id}`,
+        ip: e.ip || (dev && dev.ip) || "", verb, off: type === "disconnected", info: type === "ip_changed",
+        note: type === "ip_changed" && e.detail
+          ? ((/^\s*(\S+)\s*->\s*\S+/.exec(e.detail) || [])[1] ? `Antes: ${/^\s*(\S+)\s*->/.exec(e.detail)[1]}` : e.detail)
+          : "",
+      };
+    });
+  } else {
+    // Sin el endpoint de actividad, se deriva de lo que dicen los propios equipos:
+    // inicio de la sesión actual y última desconexión de las últimas 24 h.
+    $("#act-note").textContent = "Conexiones y desconexiones · 24 h";
+    const desde = Date.now() - 86400e3;
+    state.devices.forEach((d) => {
+      if (d.online && d.connected_since && toDate(d.connected_since) > desde) {
+        items.push({ at: d.connected_since, id: d.id, name: d.display_name, ip: d.ip, verb: "se conectó" });
+      }
+      if (!d.online && d.last_disconnected && toDate(d.last_disconnected) > desde) {
+        items.push({ at: d.last_disconnected, id: d.id, name: d.display_name, ip: d.ip, verb: "se desconectó", off: true });
+      }
+    });
+    items.sort((a, b) => (toDate(b.at) || 0) - (toDate(a.at) || 0));
+    items = items.slice(0, 9);
+  }
+  if (!items.length) {
+    paint($("#activity"), `<li class="more-row muted">Sin conexiones ni desconexiones registradas en las últimas 24 h.</li>`);
+    return;
+  }
+  paint($("#activity"), items.map((e) => `
+    <li class="act">
+      <span class="act-time">${esc(cuando(e.at))}</span>
+      <span class="act-dot${e.off ? " off" : e.info ? " info" : ""}" aria-hidden="true"></span>
+      <div class="act-body">
+        <button type="button" class="act-link" data-dev="${esc(e.id)}"><b>${esc(e.name)}</b>
+          <span class="act-verb">${esc(e.verb)}</span> <span class="mono">${esc(e.ip || "")}</span></button>
+        ${e.note ? `<span class="act-note">${esc(e.note)}</span>` : ""}
+      </div>
+    </li>`).join(""));
 }
 
-function deviceMatchesFilters(d) {
-  const q = $("#search").value.trim().toLowerCase();
-  if ($("#filter-online").checked && !d.online) return false;
-  if ($("#filter-watched").checked && !d.is_watched) return false;
+function networkGroups() {
+  const nets = new Map();
+  state.devices.forEach((d) => {
+    const key = d.network_key || "sin-red";
+    const n = nets.get(key) || { key, label: d.network_label || "Red desconocida", total: 0, online: 0, active: false, kind: d.network_kind };
+    n.total += 1;
+    if (d.online) n.online += 1;
+    if (d.network_active) n.active = true;
+    nets.set(key, n);
+  });
+  return [...nets.values()].sort((a, b) => Number(b.active) - Number(a.active) || b.online - a.online || b.total - a.total);
+}
+
+function renderNetworks() {
+  const nets = networkGroups();
+  if (!nets.length) { paint($("#networks"), `<li class="more-row muted">Todavía no hay equipos registrados.</li>`); return; }
+  paint($("#networks"), nets.map((n) => {
+    const pct = n.total ? Math.round((n.online / n.total) * 100) : 0;
+    const ico = n.kind === "wifi" ? "wifi" : n.kind === "routed" ? "route" : n.active ? "wifi" : "";
+    return `<li class="net">
+      <div class="net-top">${ico && n.active ? icon(ico, "ico-sm") : ""}<b>${esc(n.label)}</b>
+        ${n.active ? '<span class="tag ok">Actual</span>' : ""}
+        <span class="net-n">${n.online ? `${n.online} de ${n.total} en línea` : plural(n.total, "equipo", "equipos")}</span></div>
+      <div class="meter" aria-hidden="true"><i style="width:${pct}%"></i></div>
+    </li>`;
+  }).join(""));
+}
+
+/* =================================== DISPOSITIVOS =================================== */
+const SEGMENTS = {
+  all: () => true,
+  online: (d) => !!d.online,
+  new: (d) => !!d.is_new_device,
+  watched: (d) => !!d.is_watched,
+  unknown: (d) => d._kind === "unknown",
+  blocked: (d) => !!d.is_blocked,
+};
+function segmentCounts() {
+  const out = {};
+  Object.entries(SEGMENTS).forEach(([k, fn]) => { out[k] = state.devices.filter(fn).length; });
+  return out;
+}
+function setSegment(seg, render = true) {
+  state.segment = SEGMENTS[seg] ? seg : "all";
+  $$("#segments [data-seg]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.seg === state.segment)));
+  state.shownLimit = PAGE_SIZE;
+  if (render) { renderDevices(); syncUrl(); }
+}
+
+function searchTokens() {
+  return $("#search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+function deviceMatches(d, tokens) {
+  if (!SEGMENTS[state.segment](d)) return false;
   const tf = $("#type-filter").value;
   if (tf && typeBucket(d) !== tf) return false;
   const nf = $("#network-filter").value;
   if (nf && d.network_key !== nf) return false;
+  const gf = $("#group-filter").value;
+  if (gf && (gf === "__none" ? !!d.device_group : (d.device_group || "") !== gf)) return false;
   const pf = $("#presence-filter").value;
   if (pf === "recent" && !(d.online && d.recently_connected)) return false;
-  if (pf === "new" && !d.is_new_device) return false;
   if (pf === "long" && !(d.online && d.long_connection)) return false;
-  if (pf === "online" && !d.online) return false;
-  if (pf === "offline" && d.online) return false;
   if (pf === "offline_recent") {
-    const lastDown = d.last_disconnected && new Date(d.last_disconnected).getTime();
-    if (d.online || !lastDown || Date.now() - lastDown > 86400e3) return false;
+    const down = toDate(d.last_disconnected);
+    if (d.online || !down || Date.now() - down.getTime() > 86400e3) return false;
   }
-  const gf = $("#group-filter").value;
-  if (gf && (d.device_group || "") !== gf) return false;
-  if (!q) return true;
-  return [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.device_group,
-    d.network_label, d.network_cidr,
-    d.device_type, d.display_name, d.detected_name, d.detected_model, d.detected_type,
-    ...(d.services || []).map((item) => item.name)]
-    .filter(Boolean).some((v) => String(v).toLowerCase().includes(q));
+  // Cada palabra debe aparecer en algún campo: "dahua 192.168.0" acota de verdad.
+  return tokens.every((t) => d._hay.includes(t));
 }
 
-function ipSortKey(ip) {
-  const p = String(ip || "").split(".").map(Number);
-  return p.length === 4 && p.every((n) => !isNaN(n)) ? p[0] * 2 ** 24 + p[1] * 2 ** 16 + p[2] * 256 + p[3] : 2 ** 32;
-}
-
-/* Comparadores por columna. Se comparten entre el desplegable de orden de las
-   tarjetas y las cabeceras ordenables de la tabla. */
 const SORTERS = {
   ip: (a, b) => ipSortKey(a.ip) - ipSortKey(b.ip),
-  name: (a, b) => String(a.display_name).localeCompare(String(b.display_name), "es"),
+  name: (a, b) => String(a.display_name).localeCompare(String(b.display_name), "es", { numeric: true }),
   mac: (a, b) => String(a.mac || "").localeCompare(String(b.mac || "")),
-  vendor: (a, b) => String(a.detected_manufacturer || a.vendor || "")
-    .localeCompare(String(b.detected_manufacturer || b.vendor || ""), "es"),
-  type: (a, b) => String(effectiveType(a)).localeCompare(String(effectiveType(b)), "es"),
-  group: (a, b) => String(a.device_group || "").localeCompare(String(b.device_group || ""), "es"),
   network: (a, b) => String(a.network_label || "").localeCompare(String(b.network_label || ""), "es"),
-  estado: (a, b) => (a.online === b.online ? 0 : a.online ? -1 : 1),
-  recent: (a, b) => Number(new Date(b.connected_since || 0)) - Number(new Date(a.connected_since || 0)),
-  duration: (a, b) => Number(b.current_session_seconds || 0) - Number(a.current_session_seconds || 0),
-  confidence: (a, b) => Number(b.identity_confidence || 0) - Number(a.identity_confidence || 0),
-  // Un equipo sin medición va al final, no delante de los que sí respondieron.
-  latency: (a, b) => Number(a.latency_ms ?? Infinity) - Number(b.latency_ms ?? Infinity),
+  group: (a, b) => String(a.device_group || "~").localeCompare(String(b.device_group || "~"), "es"),
+  estado: (a, b) => (Number(!!b.is_blocked) - Number(!!a.is_blocked)) || (Number(!!b.online) - Number(!!a.online)),
+  seen: (a, b) => a._seen - b._seen,
+  recent: (a, b) => Number(toDate(a.connected_since) || 0) - Number(toDate(b.connected_since) || 0),
+  duration: (a, b) => Number(a.current_session_seconds || 0) - Number(b.current_session_seconds || 0),
+  confidence: (a, b) => Number(a.identity_confidence || 0) - Number(b.identity_confidence || 0),
+  // Un equipo sin medición va al final en ambos sentidos, no delante de los que responden.
+  latency: (a, b) => Number(a.latency_ms ?? 1e9) - Number(b.latency_ms ?? 1e9),
 };
+const SORT_DEFAULT_DIR = { seen: "desc", recent: "desc", duration: "desc", confidence: "desc", estado: "asc" };
 
-/* Lista filtrada y ordenada. Es la fuente única de las dos vistas y de las
-   acciones en lote, para que "seleccionar todo" nunca abarque algo invisible. */
+/* Lista filtrada y ordenada: fuente única de la tabla, las tarjetas, la selección
+   en lote y la navegación J/K, para que "todos" nunca abarque algo invisible. */
 function visibleDevices() {
-  const filtered = state.devices.filter(deviceMatchesFilters);
-  if (state.layout === "table" && state.sortColumn) {
-    const cmp = SORTERS[state.sortColumn] || SORTERS.ip;
-    const dir = state.sortDir === "desc" ? -1 : 1;
-    // Desempate estable por IP: sin él, dos filas iguales bailan en cada refresco.
-    return filtered.sort((a, b) => (cmp(a, b) * dir) || SORTERS.ip(a, b));
+  const tokens = searchTokens();
+  const list = state.devices.filter((d) => deviceMatches(d, tokens));
+  const cmp = SORTERS[state.sortColumn] || SORTERS.seen;
+  const dir = state.sortDir === "desc" ? -1 : 1;
+  return list.sort((a, b) => (cmp(a, b) * dir) || SORTERS.ip(a, b));
+}
+
+function statusCell(d) {
+  if (d.is_blocked) return `<span class="st blk"><i></i>Bloqueado</span>`;
+  return d.online ? `<span class="st on"><i></i>En línea</span>` : `<span class="st off"><i></i>Sin conexión</span>`;
+}
+function connCell(d) {
+  if (d.online) return d.connected_since ? `<span title="En línea desde ${esc(absTime(d.connected_since))}">${esc(elapsedFrom(d.connected_since))}</span>` : "—";
+  return `<span class="cell-dim" title="${esc(absTime(d.last_seen))}">${esc(relTime(d.last_seen))}</span>`;
+}
+function nameTags(d) {
+  const tags = [];
+  if (isSelf(d)) tags.push('<span class="tag accent">Este equipo</span>');
+  if (d.is_new_device) tags.push('<span class="tag warn">Nuevo</span>');
+  if (d.is_watched) tags.push(`<span class="ico-inline" title="Vigilado">${icon("eye")}<span class="sr-only">Vigilado</span></span>`);
+  const c = state.related.get(d.id);
+  if (c && (c.device_ids || []).length > 1) {
+    tags.push(`<span class="ico-inline" title="Parece el mismo equipo que otros ${c.device_ids.length - 1} registro(s): ${esc(c.reason || "")}">${icon("link")}<span class="tnum small">${c.device_ids.length}</span></span>`);
   }
-  const sort = $("#sort-devices").value;
-  const cmp = SORTERS[sort] || SORTERS.ip;
-  return filtered.sort((a, b) =>
-    (a.online === b.online ? 0 : a.online ? -1 : 1) || cmp(a, b) || SORTERS.ip(a, b));
+  return tags.join("");
 }
 
 function renderDevices() {
+  if (state.view !== "dispositivos") return;
   const shown = visibleDevices();
-  const es = $("#empty-state");
-  if (state.devices.length === 0) {
-    es.innerHTML = '<p>No hay dispositivos en el inventario todavía.</p>' +
-      '<p class="muted">Ejecutá un escaneo. Si no encuentra nada, revisá Npcap y tu conexión a la LAN.</p>';
-    es.classList.remove("hidden");
-  } else if (shown.length === 0) {
-    es.innerHTML = '<p>Sin resultados para el filtro actual.</p>' +
-      '<p class="muted">Probá con otro texto de búsqueda, grupo, o quitá los filtros.</p>';
-    es.classList.remove("hidden");
-  } else {
-    es.classList.add("hidden");
-  }
-
-  // Contador anunciado: quien usa lector de pantalla no ve cuántas filas quedaron.
   const total = state.devices.length;
-  const shownOnline = shown.filter((d) => d.online).length;
-  const shownOffline = shown.length - shownOnline;
-  $("#result-count").innerHTML = total ? `
-    <span><strong>${shown.length}</strong>${shown.length === total ? "" : ` de ${total}`}
-      dispositivo${shown.length === 1 ? "" : "s"}</span>
-    <span class="result-online"><i></i>${shownOnline} en línea</span>
-    ${shownOffline ? `<span class="result-offline">${shownOffline} fuera de línea</span>` : ""}
-  ` : "";
+  const empty = $("#empty-state");
+  if (!total) {
+    paint(empty, `<b>Todavía no hay equipos en el inventario.</b>
+      <p>Pulsa “Escanear ahora”. Si no aparece nada, revisa que Npcap esté instalado, que la aplicación tenga
+      permisos de administrador y que esta PC esté conectada a la red local.</p>`);
+  } else if (!shown.length) {
+    paint(empty, `<b>Ningún equipo cumple estos filtros.</b><p>Prueba otro texto o
+      <button type="button" class="inline-link" data-act="clear-filters">quita los filtros</button>.</p>`);
+  }
+  empty.hidden = !!shown.length;
 
   const esTabla = state.layout === "table";
-  $("#device-list").classList.toggle("hidden", esTabla);
-  $("#device-table-wrap").classList.toggle("hidden", !esTabla);
-  if (esTabla) renderTable(shown); else renderCards(shown);
-  updateBulkBar();
+  $("#device-table-wrap").hidden = !esTabla || !shown.length;
+  $("#device-list").hidden = esTabla || !shown.length;
+  $("#sort-wrap").hidden = esTabla;
+
+  const page = shown.slice(0, state.shownLimit);
+  if (esTabla) renderTable(page, shown); else renderCards(page, shown);
+
+  const online = shown.filter((d) => d.online).length;
+  $("#result-count").innerHTML = total
+    ? `<b>${shown.length}</b>${shown.length === total ? "" : ` de ${total}`} · ${online} en línea` +
+      (shown.length > page.length ? ` · mostrando ${page.length} <button type="button" class="inline-link" data-act="more">mostrar ${Math.min(PAGE_SIZE, shown.length - page.length)} más</button>` : "")
+    : "";
   renderActiveFilters();
-  syncUrl();
+  updateBulkBar();
 }
 
-function renderCards(shown) {
-  const list = $("#device-list");
-  list.innerHTML = shown.map(renderDeviceCard).join("");
-  bindRowActions(list);
-  list.querySelectorAll(".copyable").forEach((b) => {
-    b.addEventListener("click", () => copyToClipboard(b.dataset.copy));
-  });
-}
-
-/* La tabla existe porque comparar 30 equipos entre tarjetas obliga a barrer la
-   pantalla en zigzag: con columnas alineadas el ojo baja en línea recta. Es lo
-   que hacen los escáneres de red de escritorio, y además habilita seleccionar
-   varios a la vez, imposible en la rejilla de tarjetas. */
-function renderTable(shown) {
-  const tbody = $("#device-tbody");
-  tbody.innerHTML = shown.map((d) => {
-    const nombre = esc(d.display_name);
+function renderTable(page, shown) {
+  const html = page.map((d) => {
     const marcado = state.selection.has(d.id);
-    const visual = deviceVisual(d);
-    const manufacturer = deviceManufacturer(d);
-    return `<tr class="${d.is_blocked ? "row-blocked" : ""}${marcado ? " row-selected" : ""}" data-id="${d.id}">
-      <td class="col-sel"><input type="checkbox" class="row-sel" data-id="${d.id}"
-        ${marcado ? "checked" : ""} aria-label="Seleccionar ${nombre}" /></td>
-      <td><span class="badge ${d.online ? "state-on" : "state-off"}">${d.online ? "● En línea" : "○ Fuera"}</span>
-        ${d.is_blocked ? '<span class="badge blocked" title="Internet bloqueado">⛔</span>' : ""}
-        ${d.is_watched ? '<span class="badge watched" title="Vigilado">👁️</span>' : ""}</td>
-      <td class="cell-name" title="${nombre}">
-        <span class="table-device-icon type-${visual.key}" aria-hidden="true">${visual.icon}</span>
-        <span class="table-device-identity"><strong>${nombre}</strong>
-          <small>${esc(manufacturer || visual.label)}</small></span></td>
-      <td class="mono"><button class="copy-btn" data-copy="${esc(d.ip || "")}"
-        title="Copiar IP">${esc(d.ip || "—")}</button></td>
-      <td><span class="badge network ${esc(d.network_kind || "historical")}"
-        title="${esc(d.network_cidr || "")}">${networkIcon(d)} ${esc(d.network_label || "Red anterior")}</span></td>
-      <td class="mono"><button class="copy-btn" data-copy="${esc(d.mac)}"
-        title="Copiar MAC">${esc(d.mac)}</button></td>
-      <td title="${esc(d.detected_manufacturer || d.vendor || "")}">${esc(d.detected_manufacturer || d.vendor || "—")}</td>
-      <td><span class="table-type">${visual.icon} ${esc(visual.label)}</span></td>
-      <td>${d.device_group ? `<span class="badge group">${esc(d.device_group)}</span>` : "—"}</td>
-      <td class="num">${d.latency_ms != null ? esc(d.latency_ms) + " ms"
-        : (d.reachable === false ? '<span class="muted" title="Puede tener ICMP desactivado">sin ping</span>' : "—")}</td>
-      <td>${d.online ? esc(elapsedFrom(d.connected_since)) : `<span class="muted">${esc(relTime(d.last_disconnected || d.last_seen))}</span>`}</td>
-      <td class="col-actions">
-        <button class="icon-btn presence-btn" data-id="${d.id}" title="Historial" aria-label="Historial de ${nombre}">◷</button>
-        <button class="icon-btn identity-btn" data-id="${d.id}" title="Identidad" aria-label="Identidad de ${nombre}">⌕</button>
-        <button class="icon-btn edit-btn" data-id="${d.id}" title="Editar" aria-label="Editar ${nombre}">✎</button>
-      </td>
+    const lat = latencyText(d);
+    const cls = [marcado ? "is-checked" : "", state.drawerId === d.id ? "is-open" : ""].filter(Boolean).join(" ");
+    return `<tr data-id="${d.id}" tabindex="0" class="${cls}" aria-label="${esc(d.display_name)}">
+      <td class="c-sel"><input type="checkbox" class="row-sel" data-id="${d.id}" ${marcado ? "checked" : ""}
+        aria-label="Seleccionar ${esc(d.display_name)}" /></td>
+      <td class="c-name"><div class="cell-dev">${devIcon(d)}<div class="cell-id">
+        <div class="cell-name"><b>${esc(d.display_name)}</b>${nameTags(d)}</div>
+        <span class="cell-sub"><span class="m-ip mono">${esc(d.ip || "sin IP")} · </span>${esc(subLine(d))}</span></div></div></td>
+      <td class="c-state">${statusCell(d)}</td>
+      <td class="c-ip"><button type="button" class="copy-btn" data-copy="${esc(d.ip || "")}" title="Copiar IP">${esc(d.ip || "—")}</button></td>
+      <td class="c-mac"><button type="button" class="copy-btn" data-copy="${esc(d.mac)}" title="Copiar MAC">${esc(d.mac)}</button></td>
+      <td class="c-net"><span class="cell-trunc" title="${esc(d.network_cidr || "")}">${esc(d.network_label || "—")}</span></td>
+      <td class="c-group">${d.device_group ? `<span class="cell-trunc">${esc(d.device_group)}</span>` : '<span class="cell-dim">—</span>'}</td>
+      <td class="c-num${lat.dim ? " cell-dim" : ""}">${esc(lat.text === "no responde a ping" ? "sin ping" : lat.text)}</td>
+      <td class="c-time">${connCell(d)}</td>
+      <td class="c-act">${icon("chev-right", "ico-sm row-open")}</td>
     </tr>`;
   }).join("");
+  paint($("#device-tbody"), html);
 
-  bindRowActions(tbody);
-  tbody.querySelectorAll(".row-sel").forEach((box) => {
-    box.addEventListener("click", (ev) => onRowSelect(ev, Number(box.dataset.id), shown));
-  });
-  tbody.querySelectorAll(".copy-btn").forEach((b) => {
-    b.addEventListener("click", () => copyToClipboard(b.dataset.copy));
-  });
-
-  // Indicador de orden en la cabecera (aria-sort para lectores de pantalla).
   $$("#device-table thead th[data-sort]").forEach((th) => {
     const activa = th.dataset.sort === state.sortColumn;
     th.setAttribute("aria-sort", activa ? (state.sortDir === "desc" ? "descending" : "ascending") : "none");
-    th.classList.toggle("sorted", activa);
-    th.dataset.dir = activa ? state.sortDir : "";
   });
   const todos = shown.length > 0 && shown.every((d) => state.selection.has(d.id));
   const alguno = shown.some((d) => state.selection.has(d.id));
-  const cabecera = $("#select-all");
-  cabecera.checked = todos;
-  cabecera.indeterminate = !todos && alguno;
+  const cab = $("#select-all");
+  cab.checked = todos;
+  cab.indeterminate = !todos && alguno;
 }
 
-function bindRowActions(root) {
-  root.querySelectorAll(".edit-btn").forEach((b) => b.addEventListener("click", () => openEdit(Number(b.dataset.id))));
-  root.querySelectorAll(".watch-btn").forEach((b) => b.addEventListener("click", () => toggleWatch(Number(b.dataset.id))));
-  root.querySelectorAll(".wake-btn").forEach((b) => b.addEventListener("click", () => wakeDevice(Number(b.dataset.id))));
-  root.querySelectorAll(".identity-btn,.identity-badge").forEach((b) => b.addEventListener("click", () => openIdentity(Number(b.dataset.id))));
-  root.querySelectorAll(".presence-btn,.presence-badge").forEach((b) => b.addEventListener("click", () => openPresence(Number(b.dataset.id))));
+function renderCards(page) {
+  paint($("#device-list"), page.map((d) => {
+    const lat = latencyText(d);
+    return `<button type="button" class="card${state.drawerId === d.id ? " is-open" : ""}" data-dev="${d.id}">
+      <div class="card-top">${devIcon(d)}
+        <div class="cell-id" style="flex:1">
+          <div class="cell-name"><b>${esc(d.display_name)}</b>${nameTags(d)}</div>
+          <span class="cell-sub">${esc(subLine(d))}</span>
+        </div>${statusCell(d)}</div>
+      <div class="card-facts">
+        <div><span>IP</span><b class="mono">${esc(d.ip || "—")}</b></div>
+        <div><span>${d.online ? "Conectado" : "Visto"}</span><b>${esc(d.online ? elapsedFrom(d.connected_since) : relTime(d.last_seen))}</b></div>
+        <div><span>Latencia</span><b>${esc(lat.text === "no responde a ping" ? "sin ping" : lat.text)}</b></div>
+      </div>
+      <div class="card-tags">
+        <span class="tag">${esc(d.network_label || "Red anterior")}</span>
+        ${d.device_group ? `<span class="tag">${icon("tag")}${esc(d.device_group)}</span>` : ""}
+      </div>
+    </button>`;
+  }).join(""));
 }
 
-/* --------------------------- filtros activos ----------------------------- */
-/* Con los filtros plegados hace falta decir, sin abrirlos, qué está recortando
-   la lista: si no, el usuario ve "8 de 44" y no entiende por qué faltan equipos. */
+/* Filtros activos como fichas: se ve qué recorta la lista sin abrir nada. */
 const FILTROS = [
-  { id: "filter-online", etiqueta: () => "Solo en línea", activo: (el) => el.checked,
-    limpiar: (el) => { el.checked = false; } },
-  { id: "filter-watched", etiqueta: () => "Solo vigilados", activo: (el) => el.checked,
-    limpiar: (el) => { el.checked = false; } },
-  { id: "network-filter", etiqueta: (el) => `Red: ${el.options[el.selectedIndex].text}`,
-    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
-  { id: "type-filter", etiqueta: (el) => `Tipo: ${el.options[el.selectedIndex].text}`,
-    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
-  { id: "presence-filter", etiqueta: (el) => `Conexión: ${el.options[el.selectedIndex].text}`,
-    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
-  { id: "group-filter", etiqueta: (el) => `Grupo: ${el.value}`,
-    activo: (el) => !!el.value, limpiar: (el) => { el.value = ""; } },
-  { id: "search", etiqueta: (el) => `Busca: “${el.value.trim()}”`,
-    activo: (el) => !!el.value.trim(), limpiar: (el) => { el.value = ""; } },
+  { id: "network-filter", label: (el) => el.options[el.selectedIndex].text.split(" · ")[0] },
+  { id: "type-filter", label: (el) => `Tipo: ${el.options[el.selectedIndex].text}` },
+  { id: "group-filter", label: (el) => `Grupo: ${el.options[el.selectedIndex].text}` },
+  { id: "presence-filter", label: (el) => el.options[el.selectedIndex].text },
 ];
-
-function filtrosActivos() {
-  return FILTROS.filter((f) => { const el = $(`#${f.id}`); return el && f.activo(el); });
+function activeFilterCount() {
+  return FILTROS.filter((f) => $(`#${f.id}`).value).length + (searchTokens().length ? 1 : 0) + (state.segment !== "all" ? 1 : 0);
 }
-
 function renderActiveFilters() {
-  const activos = filtrosActivos();
-  const cuenta = $("#filters-count");
-  cuenta.hidden = activos.length === 0;
-  cuenta.textContent = activos.length;
-  const caja = $("#active-filters");
-  caja.hidden = activos.length === 0;
-  if (!activos.length) { caja.innerHTML = ""; return; }
-  caja.innerHTML = activos.map((f) => {
+  const puestos = FILTROS.filter((f) => $(`#${f.id}`).value).length;
+  const cnt = $("#filters-count");
+  cnt.hidden = !puestos;
+  cnt.textContent = puestos;
+  const chips = [];
+  FILTROS.forEach((f) => {
     const el = $(`#${f.id}`);
-    return `<button class="filter-chip" data-filtro="${f.id}"
-      title="Quitar este filtro">${esc(f.etiqueta(el))}<span aria-hidden="true">✕</span></button>`;
-  }).join("") +
-    `<button class="filter-chip chip-clear" data-filtro="__todos">Quitar todos</button>`;
-  caja.querySelectorAll(".filter-chip").forEach((b) => {
-    b.addEventListener("click", () => {
-      if (b.dataset.filtro === "__todos") limpiarFiltros();
-      else {
-        const f = FILTROS.find((x) => x.id === b.dataset.filtro);
-        if (f) f.limpiar($(`#${f.id}`));
-        renderDevices();
-      }
-    });
+    el.classList.toggle("is-set", !!el.value);
+    if (el.value) chips.push(`<button type="button" class="fchip" data-clear="${f.id}" title="Quitar este filtro">${esc(f.label(el))}${icon("x")}</button>`);
   });
+  const q = $("#search").value.trim();
+  if (q) chips.push(`<button type="button" class="fchip" data-clear="search" title="Quitar la búsqueda">“${esc(q)}”${icon("x")}</button>`);
+  const box = $("#active-filters");
+  if (chips.length > 1 || (chips.length && state.segment !== "all")) {
+    chips.push(`<button type="button" class="fchip clear" data-clear="__all">Quitar todos</button>`);
+  }
+  box.hidden = !chips.length;
+  paint(box, chips.join(""));
 }
-
-function limpiarFiltros() {
-  FILTROS.forEach((f) => { const el = $(`#${f.id}`); if (el) f.limpiar(el); });
+function clearFilters() {
+  FILTROS.forEach((f) => { $(`#${f.id}`).value = ""; });
+  $("#search").value = "";
+  setSegment("all", false);
   renderDevices();
+  syncUrl();
 }
 
-function toggleFilters(forzar) {
-  const panel = $("#filters");
-  const abierto = forzar != null ? forzar : panel.classList.contains("hidden");
-  panel.classList.toggle("hidden", !abierto);
-  $("#filters-toggle").setAttribute("aria-expanded", String(abierto));
+function populateFilters() {
+  // Redes
+  const nets = networkGroups().filter((n) => n.key !== "sin-red");
+  const ns = $("#network-filter");
+  const curNet = state.networkFromUrl || ns.value;
+  paint(ns, `<option value="">Red: todas</option>` + nets.map((n) =>
+    `<option value="${esc(n.key)}">${esc(n.label)} · ${n.online} en línea de ${n.total}</option>`).join(""));
+  ns.value = nets.some((n) => n.key === curNet) ? curNet : "";
+  state.networkFromUrl = null;
+  // Grupos
+  const counts = new Map();
+  state.devices.forEach((d) => { if (d.device_group) counts.set(d.device_group, (counts.get(d.device_group) || 0) + 1); });
+  const groups = [...counts.keys()].sort((a, b) => a.localeCompare(b, "es"));
+  const gs = $("#group-filter");
+  const curG = gs.value;
+  paint(gs, `<option value="">Grupo: todos</option>` + groups.map((g) =>
+    `<option value="${esc(g)}">${esc(g)} (${counts.get(g)})</option>`).join("") +
+    (groups.length ? `<option value="__none">Sin grupo</option>` : ""));
+  gs.value = curG === "__none" || groups.includes(curG) ? curG : "";
+  paint($("#group-suggestions"), groups.map((g) => `<option value="${esc(g)}">`).join(""));
 }
 
-/* ------------------------- selección y lote ------------------------------ */
+/* ------------------------------ selección y lote ------------------------------ */
 let lastSelectedId = null;
-
-function onRowSelect(ev, id, shown) {
-  // Shift+clic selecciona el rango desde la última marcada, como en cualquier
-  // gestor de archivos: sin esto, marcar 20 equipos son 20 clics.
+function onRowCheck(ev, id) {
+  const shown = visibleDevices();
   if (ev.shiftKey && lastSelectedId != null) {
+    // Mayús+clic marca el rango, como en cualquier gestor de archivos.
     const ids = shown.map((d) => d.id);
     const desde = ids.indexOf(lastSelectedId);
     const hasta = ids.indexOf(id);
@@ -727,997 +1196,642 @@ function onRowSelect(ev, id, shown) {
   lastSelectedId = id;
   renderDevices();
 }
-
 function updateBulkBar() {
-  const bar = $("#bulk-bar");
   const n = state.selection.size;
-  bar.hidden = n === 0 || state.layout !== "table";
-  $("#bulk-count").textContent = `${n} seleccionado${n === 1 ? "" : "s"}`;
+  $("#bulk-bar").hidden = n === 0;
+  $("#bulk-count").textContent = plural(n, "seleccionado", "seleccionados");
+  syncFloatbars();
 }
-
+function syncFloatbars() {
+  document.body.classList.toggle("has-floatbar", !$("#bulk-bar").hidden || !$("#undo-bar").hidden);
+}
 function clearSelection() {
   state.selection.clear();
   lastSelectedId = null;
   renderDevices();
 }
 
-const BULK_LABEL = {
-  block: "bloquear el internet de", unblock: "desbloquear",
-  watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar",
-};
-
-/* Accion inversa de cada accion en lote. `null` = no se puede deshacer sola
-   (reagrupar necesita ademas el grupo anterior de CADA equipo, que se captura
-   antes de tocar nada). */
+const BULK_LABEL = { block: "bloquear el internet de", unblock: "desbloquear", watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar" };
+const BULK_DONE = { block: "bloqueados", unblock: "desbloqueados", watch: "vigilados", unwatch: "sin vigilar", group: "reagrupados" };
 const BULK_INVERSA = { block: "unblock", unblock: "block", watch: "unwatch", unwatch: "watch" };
 
-/* Una accion en lote puede tocar decenas de equipos de golpe. Si te equivocas de
-   selección, revertirlo a mano es tan costoso como el error: por eso se guarda
-   lo justo para deshacerlo con un clic durante unos segundos.
-   Solo se ofrece deshacer lo que DE VERDAD se aplico, nunca los que fallaron. */
+/* Una acción en lote puede tocar decenas de equipos: durante 20 s se puede
+   deshacer con un clic. Solo se revierte lo que DE VERDAD cambió. */
 let deshacer = null;
 let deshacerTimer = null;
-
 function ofrecerDeshacer(descripcion, revertir) {
   clearTimeout(deshacerTimer);
   deshacer = revertir;
-  const barra = $("#undo-bar");
   $("#undo-text").textContent = descripcion;
-  barra.hidden = false;
-  // 20 s: suficiente para reaccionar, corto para no dejar una accion fantasma
-  // colgando cuando el usuario ya siguió a otra cosa.
+  $("#undo-bar").hidden = false;
+  syncFloatbars();
   deshacerTimer = setTimeout(cerrarDeshacer, 20000);
 }
-
 function cerrarDeshacer() {
   clearTimeout(deshacerTimer);
   deshacer = null;
-  const barra = $("#undo-bar");
-  if (barra) barra.hidden = true;
+  $("#undo-bar").hidden = true;
+  syncFloatbars();
 }
-
 async function ejecutarDeshacer() {
   if (!deshacer) return;
   const accion = deshacer;
   cerrarDeshacer();
-  const btn = $("#undo-btn");
-  btn.disabled = true;
   try {
     await accion();
     toast("Acción deshecha", "good");
     await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
   } catch (e) {
     toast("No se pudo deshacer: " + e.message, "bad");
-  } finally { btn.disabled = false; }
+  }
 }
 
 async function runBulk(action) {
   const ids = [...state.selection];
   if (!ids.length) return;
-
-  let grupo;
-  // Grupo ANTERIOR de cada equipo, capturado antes de cambiar nada: sin esto,
-  // deshacer un reagrupado dejaría a todos en el mismo grupo previo, que es otro
-  // estado equivocado distinto del original.
-  const gruposPrevios = new Map(
-    ids.map((id) => [id, (state.devices.find((d) => d.id === id) || {}).device_group || ""]));
-  // Estado completo antes de tocar nada, para poder restaurarlo tal cual.
+  const gruposPrevios = new Map(ids.map((id) => [id, (state.byId.get(id) || {}).device_group || ""]));
   const estadoPrevio = new Map(ids.map((id) => {
-    const d = state.devices.find((x) => x.id === id) || {};
+    const d = state.byId.get(id) || {};
     return [id, { is_watched: !!d.is_watched, is_blocked: !!d.is_blocked }];
   }));
-
+  let grupo;
   if (action === "group") {
-    grupo = prompt(`Nombre del grupo para ${ids.length} dispositivo(s) (vacío para quitarlo):`);
+    grupo = await dialogo({
+      titulo: `Asignar grupo a ${plural(ids.length, "equipo", "equipos")}`,
+      texto: "Escribe un grupo existente o uno nuevo. Déjalo vacío para quitar el grupo.",
+      confirmar: "Asignar", entrada: { etiqueta: "Grupo", valor: "" },
+    });
     if (grupo === null) return;
+    grupo = String(grupo).trim();
   } else if (action === "block") {
-    // Cortar el internet de varios equipos a la vez es difícil de deshacer a
-    // ciegas: se confirma con el número exacto antes de tocar la red.
-    const nombres = ids.slice(0, 5)
-      .map((id) => (state.devices.find((d) => d.id === id) || {}).display_name)
-      .filter(Boolean).join(", ");
-    const resto = ids.length > 5 ? ` y ${ids.length - 5} más` : "";
-    if (!confirm(`¿Bloquear el acceso a internet de ${ids.length} dispositivo(s)?
-
-${nombres}${resto}`)) return;
+    const nombres = ids.slice(0, 6).map((id) => (state.byId.get(id) || {}).display_name).filter(Boolean).join(", ");
+    const ok = await dialogo({
+      titulo: `¿Bloquear internet a ${plural(ids.length, "equipo", "equipos")}?`,
+      texto: `${nombres}${ids.length > 6 ? ` y ${ids.length - 6} más` : ""}\n\nSe quedarán sin acceso hasta que los desbloquees o cierres la aplicación.`,
+      confirmar: "Bloquear", peligro: true,
+    });
+    if (!ok) return;
   }
-
   try {
     const r = await api("/api/devices/bulk", {
       method: "POST",
       body: JSON.stringify({ action, device_ids: ids, device_group: grupo ?? null }),
     });
-    const fallos = (r.failed || []).length;
-    toast(r.message + (fallos ? ` · ${fallos} sin aplicar` : ""), fallos ? "warn" : "good");
-    if (fallos) {
-      // No basta con decir "algunos fallaron": hay que decir cuál y por qué.
-      const motivo = r.failed[0].reason;
-      toast(`Motivo del primer fallo: ${motivo}`, "warn");
-    }
-
+    const fallos = r.failed || [];
+    toast(r.message + (fallos.length ? ` · ${fallos.length} sin aplicar` : ""), fallos.length ? "warn" : "good");
+    if (fallos.length) toast(`Motivo del primer fallo: ${fallos[0].reason}`, "warn");
     const aplicados = r.succeeded || [];
-    // Solo se deshace lo que REALMENTE cambió. Un equipo que ya estaba vigilado
-    // antes del lote no debe quedar sin vigilar al deshacer: eso no es restaurar
-    // el estado anterior, es dejar un tercer estado distinto y equivocado.
     const cambiaron = aplicados.filter((id) => {
       const previo = estadoPrevio.get(id);
       if (!previo) return false;
-      if (action === "watch") return previo.is_watched !== true;
-      if (action === "unwatch") return previo.is_watched === true;
-      if (action === "block") return previo.is_blocked !== true;
-      if (action === "unblock") return previo.is_blocked === true;
+      if (action === "watch") return !previo.is_watched;
+      if (action === "unwatch") return previo.is_watched;
+      if (action === "block") return !previo.is_blocked;
+      if (action === "unblock") return previo.is_blocked;
       return true;
     });
-
     if (aplicados.length && action === "group") {
-      // Se revierte equipo por equipo a SU grupo anterior.
       const porGrupo = new Map();
       aplicados.forEach((id) => {
         const previo = gruposPrevios.get(id) ?? "";
-        if (previo === (grupo || "")) return;   // ya estaba en ese grupo: nada que deshacer
+        if (previo === (grupo || "")) return;
         if (!porGrupo.has(previo)) porGrupo.set(previo, []);
         porGrupo.get(previo).push(id);
       });
-      if (!porGrupo.size) { cerrarDeshacer(); }
       const movidos = [...porGrupo.values()].reduce((n, l) => n + l.length, 0);
-      if (movidos) ofrecerDeshacer(
-        `${movidos} equipo(s) movidos a “${grupo || "sin grupo"}”`,
-        async () => {
+      if (movidos) {
+        ofrecerDeshacer(`${plural(movidos, "equipo movido", "equipos movidos")} a “${grupo || "sin grupo"}”`, async () => {
           for (const [previo, lista] of porGrupo) {
-            await api("/api/devices/bulk", { method: "POST", body: JSON.stringify(
-              { action: "group", device_ids: lista, device_group: previo }) });
+            await api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: "group", device_ids: lista, device_group: previo }) });
           }
         });
+      }
     } else if (cambiaron.length && BULK_INVERSA[action]) {
       const inversa = BULK_INVERSA[action];
-      ofrecerDeshacer(
-        `${cambiaron.length} equipo(s): ${BULK_LABEL[action] || action}`,
-        () => api("/api/devices/bulk", { method: "POST", body: JSON.stringify(
-          { action: inversa, device_ids: cambiaron }) }));
+      ofrecerDeshacer(`${plural(cambiaron.length, "equipo", "equipos")} ${BULK_DONE[action]}`,
+        () => api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: inversa, device_ids: cambiaron }) }));
     }
-
-    state.selection = new Set(r.failed.map((f) => f.device_id));
+    state.selection = new Set(fallos.map((f) => f.device_id));
     await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
   } catch (e) {
     toast(`No se pudo ${BULK_LABEL[action] || action} la selección: ${e.message}`, "bad");
   }
 }
 
-/* --------------------- vista, densidad y portapapeles -------------------- */
+/* ------------------------------ vista y densidad ------------------------------ */
 function setLayout(mode) {
-  state.layout = mode === "table" ? "table" : "cards";
+  state.layout = mode === "cards" ? "cards" : "table";
   try { localStorage.setItem("acl-layout", state.layout); } catch (_) {}
-  $("#view-cards").classList.toggle("active", state.layout === "cards");
-  $("#view-table").classList.toggle("active", state.layout === "table");
-  $("#view-cards").setAttribute("aria-pressed", String(state.layout === "cards"));
   $("#view-table").setAttribute("aria-pressed", String(state.layout === "table"));
+  $("#view-cards").setAttribute("aria-pressed", String(state.layout === "cards"));
   $("#density-btn").hidden = state.layout !== "table";
   if (state.layout !== "table") state.selection.clear();
   renderDevices();
+  syncUrl();
 }
-
 function setDensity(value) {
   state.density = value === "compact" ? "compact" : "comfortable";
   try { localStorage.setItem("acl-density", state.density); } catch (_) {}
   $("#device-table").classList.toggle("compact", state.density === "compact");
-  $("#density-btn").title = state.density === "compact"
-    ? "Densidad compacta (clic para cómoda)" : "Densidad cómoda (clic para compacta)";
+  $("#density-btn").setAttribute("aria-pressed", String(state.density === "compact"));
+}
+function setSort(col, dir) {
+  if (!SORTERS[col]) return;
+  if (dir) state.sortDir = dir;
+  else if (state.sortColumn === col) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+  else state.sortDir = SORT_DEFAULT_DIR[col] || "asc";
+  state.sortColumn = col;
+  const sel = $("#sort-devices");
+  if ([...sel.options].some((o) => o.value === col)) sel.value = col;
+  renderDevices();
+  syncUrl();
 }
 
-async function copyToClipboard(text) {
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    toast(`Copiado: ${text}`, "good");
-  } catch (_) {
-    // El portapapeles puede estar bloqueado (contexto no seguro): no mentir.
-    toast("El navegador no permitió copiar. Selecciónalo a mano.", "warn");
-  }
-}
-
-/* Estado de la vista en la URL: permite recargar sin perder el filtro y pegarle
-   el enlace a alguien con exactamente lo que estás mirando. */
+/* Estado de la vista en la URL: recargar o compartir el enlace conserva lo que se ve. */
 function syncUrl() {
   const p = new URLSearchParams();
   const q = $("#search").value.trim();
   if (q) p.set("q", q);
-  if (state.layout === "table") p.set("vista", "tabla");
+  if (state.segment !== "all") p.set("seg", state.segment);
+  if (state.layout === "cards") p.set("vista", "tarjetas");
   if ($("#group-filter").value) p.set("grupo", $("#group-filter").value);
   if ($("#network-filter").value) p.set("red", $("#network-filter").value);
   if ($("#type-filter").value) p.set("tipo", $("#type-filter").value);
   if ($("#presence-filter").value) p.set("presencia", $("#presence-filter").value);
-  if ($("#filter-online").checked) p.set("online", "1");
-  if ($("#filter-watched").checked) p.set("vigilados", "1");
-  if (state.layout === "table" && state.sortColumn) p.set("orden", `${state.sortColumn}:${state.sortDir}`);
-  const url = p.toString() ? `?${p}` : location.pathname;
-  history.replaceState(null, "", url);
+  if (state.sortColumn !== "seen" || state.sortDir !== "desc") p.set("orden", `${state.sortColumn}:${state.sortDir}`);
+  const qs = p.toString();
+  history.replaceState(null, "", `${location.pathname}${qs ? "?" + qs : ""}#${state.view}`);
 }
-
 function restoreFromUrl() {
   const p = new URLSearchParams(location.search);
   if (p.get("q")) $("#search").value = p.get("q");
-  if (p.get("grupo")) $("#group-filter").value = p.get("grupo");
   state.networkFromUrl = p.get("red");
   if (p.get("tipo")) $("#type-filter").value = p.get("tipo");
   if (p.get("presencia")) $("#presence-filter").value = p.get("presencia");
-  $("#filter-online").checked = p.get("online") === "1";
-  $("#filter-watched").checked = p.get("vigilados") === "1";
+  if (p.get("grupo")) {
+    const g = p.get("grupo");
+    const sel = $("#group-filter");
+    if (![...sel.options].some((o) => o.value === g)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(g)}">${esc(g)}</option>`);
+    sel.value = g;
+  }
+  if (p.get("seg")) setSegment(p.get("seg"), false);
   const orden = p.get("orden");
   if (orden && orden.includes(":")) {
     const [col, dir] = orden.split(":");
-    if (SORTERS[col]) { state.sortColumn = col; state.sortDir = dir === "desc" ? "desc" : "asc"; }
+    if (SORTERS[col]) { state.sortColumn = col; state.sortDir = dir === "asc" ? "asc" : "desc"; }
   }
-  // Si se llega con filtros puestos (enlace compartido), el panel se abre solo
-  // para que no parezca que faltan equipos sin motivo.
-  if (filtrosActivos().length) toggleFilters(true);
-  let layout = p.get("vista") === "tabla" ? "table" : null;
+  let layout = p.get("vista") === "tarjetas" ? "cards" : null;
   if (!layout) { try { layout = localStorage.getItem("acl-layout"); } catch (_) {} }
-  // Sin preferencia guardada la vista se elige por volumen: una rejilla de
-  // tarjetas es agradable con diez equipos y agotadora con cuarenta, donde lo que
-  // se quiere es comparar y actuar sobre varios. La decisión se toma una sola vez,
-  // cuando llega el primer inventario, y a partir de ahí manda el usuario.
-  if (!layout) state.autoLayoutPendiente = true;
-  setLayout(layout || "cards");
+  state.layout = layout === "cards" ? "cards" : "table";
+  $("#view-table").setAttribute("aria-pressed", String(state.layout === "table"));
+  $("#view-cards").setAttribute("aria-pressed", String(state.layout === "cards"));
+  $("#density-btn").hidden = state.layout !== "table";
   try { setDensity(localStorage.getItem("acl-density") || "comfortable"); } catch (_) { setDensity("comfortable"); }
 }
 
-/* La red se muestra en un lugar fijo. Estos distintivos quedan únicamente para
-   estados excepcionales que requieren atención o una decisión. */
-const MAX_BADGES = 4;
-
-function deviceBadges(d) {
-  const badges = [];
-  if (d.is_blocked) badges.push(`<span class="badge blocked" title="Bloqueo IPv4 activo">⛔ Bloqueado</span>`);
-  if (d.is_new_device) badges.push(`<button class="badge presence-new presence-badge" data-id="${d.id}" title="Primera detección en las últimas 24 h">Nuevo</button>`);
-  if (d.is_watched) badges.push(`<span class="badge watched" title="Se avisa si este equipo se cae">👁 Vigilado</span>`);
-  if (d.device_group) badges.push(`<span class="badge group">${esc(d.device_group)}</span>`);
-  if (d.is_random_mac) badges.push(`<span class="badge random" title="MAC localmente administrada: suele ser un móvil rotando su dirección">MAC privada</span>`);
-  // Presupuesto duro: más de tres etiquetas ya no se leen, se ven como manchas y
-  // además descuadran la altura de las tarjetas, que es lo que da sensación de
-  // desorden en una rejilla. El resto se resume en un "+N" con el detalle al pasar.
-  if (badges.length > MAX_BADGES) {
-    const ocultos = badges.length - MAX_BADGES;
-    const resumen = [
-      d.device_group ? `Grupo: ${d.device_group}` : null,
-      d.is_random_mac ? "MAC privada" : null,
-      d.is_watched ? "Vigilado" : null,
-    ].filter(Boolean).slice(-ocultos).join(" · ");
-    return badges.slice(0, MAX_BADGES)
-      .concat(`<span class="badge more" title="${esc(resumen)}">+${ocultos}</span>`);
-  }
-  return badges;
-}
-
-function deviceDetails(d) {
-  const details = [];
-  if (d.detected_model) {
-    details.push(`<span><small>Modelo</small><strong title="${esc(d.detected_model)}">${esc(d.detected_model)}</strong></span>`);
-  }
-  if (d.hostname && d.hostname !== d.display_name && d.hostname !== d.detected_name) {
-    details.push(`<span><small>Hostname</small><strong title="${esc(d.hostname)}">${esc(d.hostname)}</strong></span>`);
-  }
-  if (!details.length && d.detected_name && d.detected_name !== d.display_name) {
-    details.push(`<span><small>Nombre anunciado</small><strong title="${esc(d.detected_name)}">${esc(d.detected_name)}</strong></span>`);
-  }
-  return details.length
-    ? details.join("")
-    : '<span class="device-no-detail">No publicó modelo ni hostname</span>';
-}
-
-function renderDeviceCard(d) {
-  const cls = ["device"]; if (d.online) cls.push("online"); if (d.is_blocked) cls.push("blocked");
-  const who = esc(d.display_name);
-  const watchLabel = d.is_watched ? "Dejar de vigilar" : "Vigilar (avisar si se cae)";
-  const badges = deviceBadges(d);
-  const visual = deviceVisual(d);
-  const marca = deviceManufacturer(d);
-  const connectionValue = d.online
-    ? elapsedFrom(d.connected_since)
-    : relTime(d.last_disconnected || d.last_seen);
-  const latencyValue = d.latency_ms != null
-    ? `${d.latency_ms} ms`
-    : (d.reachable === false ? "Sin ping" : "Sin muestra");
-  const identityValue = d.identity_confidence
-    ? `${d.identity_confidence}%`
-    : "Pendiente";
-  return `
-  <div class="${cls.join(" ")}">
-    <div class="device-primary">
-      <button class="device-type-icon type-${visual.key} identity-btn" data-id="${d.id}"
-        title="Ver identidad de ${who}" aria-label="${visual.label}: ${who}">${visual.icon}</button>
-      <div class="device-title-block">
-        <button class="device-name-full identity-btn" data-id="${d.id}"
-          title="Ver identidad y evidencias de ${who}">${who}</button>
-        <div class="device-kind-line">
-          <span>${esc(visual.label)}</span>
-          ${marca ? `<span class="device-maker" title="${esc(d.detected_manufacturer || d.vendor || marca)}">${esc(marca)}</span>` : ""}
-        </div>
-      </div>
-      <span class="device-state ${d.online ? "is-online" : "is-offline"}">
-        <i aria-hidden="true"></i>${d.online ? "En línea" : "Fuera"}
-      </span>
-    </div>
-
-    <div class="device-facts">
-      <button class="device-fact copyable" data-copy="${esc(d.ip || "")}" title="Copiar IP">
-        <span>Dirección IP</span><strong>${esc(d.ip || "Sin IP")}</strong>
-      </button>
-      <button class="device-fact copyable" data-copy="${esc(d.mac)}" title="Copiar MAC">
-        <span>Dirección MAC</span><strong>${esc(d.mac)}</strong>
-      </button>
-    </div>
-
-    <div class="device-details">${deviceDetails(d)}</div>
-
-    <div class="device-metrics">
-      <button class="device-metric presence-btn" data-id="${d.id}" title="Abrir historial de conexión">
-        <span>${d.online ? "Conectado" : "Última vez"}</span><strong>${esc(connectionValue)}</strong>
-      </button>
-      <div class="device-metric">
-        <span>Latencia</span><strong>${esc(latencyValue)}</strong>
-      </div>
-      <button class="device-metric identity-btn" data-id="${d.id}" title="Ver confianza y evidencias">
-        <span>Identidad</span><strong>${esc(identityValue)}</strong>
-      </button>
-    </div>
-
-    <div class="device-card-footer">
-      <div class="device-tags">
-        <span class="badge network ${esc(d.network_kind || "historical")}"
-          title="${esc(d.network_cidr || "")}">${networkIcon(d)} ${esc(d.network_label || "Red anterior")}</span>
-        ${badges.join("")}
-      </div>
-      <div class="device-actions" aria-label="Acciones de ${who}">
-        <button class="icon-btn watch-btn ${d.is_watched ? "on" : ""}" data-id="${d.id}"
-          aria-pressed="${d.is_watched ? "true" : "false"}"
-          title="${watchLabel}" aria-label="${watchLabel}: ${who}">👁</button>
-        <button class="icon-btn presence-btn" data-id="${d.id}"
-          title="Historial y salud" aria-label="Historial de conexión de ${who}">◷</button>
-        <button class="icon-btn identity-btn" data-id="${d.id}"
-          title="Identidad, servicios y evidencias" aria-label="Identidad de ${who}">⌕</button>
-        <button class="icon-btn wake-btn" data-id="${d.id}"
-          title="Encender (Wake-on-LAN)" aria-label="Encender ${who} por Wake-on-LAN">⏻</button>
-        <button class="icon-btn edit-btn" data-id="${d.id}"
-          title="Editar nombre y grupo" aria-label="Editar ${who}">✎</button>
-      </div>
-    </div>
-  </div>`;
-}
-
-function populateGroups() {
-  const groups = [...new Set(state.devices.map((d) => d.device_group).filter(Boolean))].sort();
-  const sel = $("#group-filter");
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">Todos los grupos</option>' +
-    groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
-  if (groups.includes(cur)) sel.value = cur;
-  $("#group-suggestions").innerHTML = groups.map((g) => `<option value="${esc(g)}">`).join("");
-}
-
-function populateNetworks() {
-  const networks = new Map();
-  state.devices.forEach((d) => {
-    if (!d.network_key) return;
-    const current = networks.get(d.network_key) || {
-      label: d.network_label || d.network_key, online: 0, total: 0,
-    };
-    current.total += 1;
-    if (d.online) current.online += 1;
-    networks.set(d.network_key, current);
-  });
-  const sel = $("#network-filter");
-  const cur = state.networkFromUrl || sel.value;
-  const sorted = [...networks.entries()].sort((a, b) => {
-    const ah = a[0].startsWith("historical:");
-    const bh = b[0].startsWith("historical:");
-    return Number(ah) - Number(bh) || a[1].label.localeCompare(b[1].label, "es");
-  });
-  sel.innerHTML = '<option value="">Todas las redes</option>' +
-    sorted.map(([key, item]) => `<option value="${esc(key)}">${esc(item.label)} · ${item.online} en línea / ${item.total}</option>`).join("");
-  if (networks.has(cur)) sel.value = cur;
-  state.networkFromUrl = null;
-}
-
-/* Las alertas llegaban como una lista plana de eventos sueltos. Con un móvil que
-   rota su MAC o un equipo que entra y sale, se acumulan cientos de avisos casi
-   idénticos: al pasar de ~20 sin leer, el panel deja de informar y se ignora
-   entero — justo las alertas que importaban quedan enterradas.
-   Se agrupan por (equipo + tipo), con contador de repeticiones y la hora de la
-   más reciente. Marcar el grupo como visto marca todas las de dentro. */
-function groupAlerts(alerts) {
-  const grupos = new Map();
-  for (const a of alerts) {
-    const clave = `${a.alert_type}|${a.device_id ?? "-"}`;
-    let g = grupos.get(clave);
-    if (!g) {
-      g = { tipo: a.alert_type, device_id: a.device_id, severity: a.severity,
-            message: a.message, ultima: a.timestamp, ids: [], sin_leer: 0 };
-      grupos.set(clave, g);
-    }
-    g.ids.push(a.id);
-    if (!a.acknowledged) g.sin_leer += 1;
-    if (a.timestamp > g.ultima) { g.ultima = a.timestamp; g.message = a.message; }
-    // Se conserva la severidad más alta del grupo.
-    if (a.severity === "critical" || (a.severity === "warning" && g.severity === "info")) {
-      g.severity = a.severity;
-    }
-  }
-  return [...grupos.values()].sort((a, b) => {
-    const peso = { critical: 0, warning: 1, info: 2 };
-    return (peso[a.severity] ?? 3) - (peso[b.severity] ?? 3) || (a.ultima < b.ultima ? 1 : -1);
-  });
-}
-
-function renderAlerts() {
-  const box = $("#alert-list");
-  const unack = state.alerts.filter((a) => !a.acknowledged).length;
-  $("#alert-count").textContent = unack;
-  const botonTodas = $("#alert-ack-all");
-  if (botonTodas) botonTodas.hidden = unack === 0;
-  if (!state.alerts.length) {
-    box.innerHTML = '<p class="muted small">Sin alertas. Todo tranquilo.</p>';
-    return;
-  }
-  const ico = { new_device: "🆕", device_down: "📴", arp_spoof_detected: "🛡" };
-  const grupos = groupAlerts(state.alerts);
-  box.innerHTML = grupos.slice(0, 25).map((g) => {
-    const equipo = state.devices.find((d) => d.id === g.device_id);
-    const titulo = equipo ? equipo.display_name : null;
-    return `
-    <div class="alert ${esc(g.severity)}${g.sin_leer ? "" : " seen"}">
-      <span class="a-ico" aria-hidden="true">${ico[g.tipo] || "🔔"}</span>
-      <div class="a-body">
-        <div class="a-msg">${titulo ? `<strong>${esc(titulo)}</strong> — ` : ""}${esc(g.message)}</div>
-        <div class="a-time">${esc(relTime(g.ultima))}${g.ids.length > 1
-          ? ` · <span class="a-count" title="${g.ids.length} avisos iguales agrupados">×${g.ids.length}</span>` : ""}</div>
-      </div>
-      ${g.sin_leer ? `<button class="a-ack" data-ids="${g.ids.join(",")}"
-        title="Marcar ${g.sin_leer} aviso(s) como vistos">Visto</button>` : ""}
-    </div>`;
-  }).join("");
-  box.querySelectorAll(".a-ack").forEach((b) => b.addEventListener("click", async () => {
-    b.disabled = true;
-    try {
-      // Una sola petición para todo el grupo, no una por alerta.
-      await api("/api/alerts/ack", {
-        method: "POST",
-        body: JSON.stringify({ alert_ids: b.dataset.ids.split(",").map(Number) }),
-      });
-      await Promise.all([loadAlerts(), loadStatus()]);
-    } catch (e) {
-      b.disabled = false;
-      toast("No se pudo marcar la alerta: " + e.message, "bad");
-    }
-  }));
-}
-
-async function ackAllAlerts() {
-  const pendientes = state.alerts.filter((a) => !a.acknowledged).length;
-  if (!confirm("¿Marcar como vistas todas las alertas sin leer?")) return;
-  const btn = $("#alert-ack-all");
-  btn.disabled = true;
-  try {
-    // Sin cuerpo: el servidor marca todas las no leídas de una vez. El panel solo
-    // tiene cargadas las 40 más recientes, así que enviar ids dejaría fuera al resto.
-    const r = await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({}) });
-    toast(`${r.acknowledged} alerta(s) marcadas como vistas`, "good");
-    await Promise.all([loadAlerts(), loadStatus()]);
-  } catch (e) {
-    toast("No se pudieron marcar: " + e.message, "bad");
-  } finally { btn.disabled = false; }
-}
-
-const CHART_COLORS = ["#3d8bff","#37d67a","#ffb020","#ff5964","#a07aff","#22c3d6","#f078c8","#8bd450","#ff8a5b","#6f7f99"];
-
-function vendorChartLabel(value) {
-  const raw = String(value || "Desconocido");
-  const known = [
-    [/mac aleatoria|localmente administrada/i, "MAC privada / aleatoria"],
-    [/dahua/i, "Dahua"],
-    [/hikvision/i, "Hikvision"],
-    [/huawei/i, "Huawei"],
-    [/shenzhen cudy/i, "Cudy"],
-    [/tuya/i, "Tuya"],
-    [/tp-?link/i, "TP-Link"],
-    [/apple/i, "Apple"],
-  ];
-  const matched = known.find(([pattern]) => pattern.test(raw));
-  if (matched) return matched[1];
-  const clean = raw
-    .replace(/technolog(?:y|ies)/ig, "")
-    .replace(/\b(co\.?|company|inc\.?|ltd\.?|limited|corp\.?|corporation)\b/ig, "")
-    .replace(/[,\s]+$/g, "").replace(/\s{2,}/g, " ").trim();
-  const label = clean || raw;
-  return label.length > 24 ? label.slice(0, 23) + "…" : label;
-}
-
-function renderVendorChart(data) {
-  const canvas = $("#vendor-chart");
-  if (!state.chartReady || !window.Chart) { $("#chart-fallback").classList.remove("hidden"); return; }
-  if (!data || !data.length) { return; }
-  const top = data.slice(0, 8);
-  const rest = data.slice(8).reduce((s, x) => s + x.n, 0);
-  const fullLabels = top.map((x) => x.vendor);
-  const labels = fullLabels.map(vendorChartLabel);
-  const values = top.map((x) => x.n);
-  if (rest) { labels.push("Otros"); fullLabels.push("Otros fabricantes"); values.push(rest); }
-
-  if (state.vendorChart) {
-    state.vendorChart.data.labels = labels;
-    state.vendorChart.data.datasets[0].data = values;
-    state.vendorChart.$fullVendorLabels = fullLabels;
-    state.vendorChart.update();
-    return;
-  }
-  // Los colores del gráfico salen del tema activo: con el tema claro, un borde y
-  // una leyenda fijos en tonos oscuros quedaban ilegibles.
-  const css = getComputedStyle(document.documentElement);
-  const legendColor = css.getPropertyValue("--muted").trim() || "#93a3bd";
-  const borderColor = css.getPropertyValue("--chart-border").trim() || "#182234";
-  state.vendorChart = new window.Chart(canvas, {
-    type: "doughnut",
-    data: { labels, datasets: [{ data: values, backgroundColor: CHART_COLORS, borderColor, borderWidth: 2 }] },
-    options: {
-      responsive: true, maintainAspectRatio: false, cutout: "58%",
-      plugins: {
-        legend: { position: "bottom", labels: { color: legendColor, boxWidth: 12, font: { size: 11 } } },
-        tooltip: { callbacks: {
-          label: (context) => `${(state.vendorChart && state.vendorChart.$fullVendorLabels || fullLabels)[context.dataIndex]}: ${context.formattedValue}`,
-        } },
-      },
-    },
-  });
-  state.vendorChart.$fullVendorLabels = fullLabels;
-}
-
-/* ----------------------- identidad y análisis ---------------------------- */
-function renderInsights() {
-  const useful = state.devices.filter((d) => d.detected_name || d.detected_type || d.detected_model);
-  const high = state.devices.filter((d) => Number(d.identity_confidence || 0) >= 85);
-  const latencies = state.devices.map((d) => Number(d.latency_ms)).filter((n) => Number.isFinite(n) && n >= 0);
-  $("#ins-identified").textContent = useful.length;
-  $("#ins-high").textContent = high.length;
-  $("#ins-unknown").textContent = state.devices.filter((d) => typeBucket(d) === "unknown").length;
-  $("#ins-latency").textContent = latencies.length
-    ? `${(latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1)} ms` : "–";
-
-  const router = state.router || {};
-  const details = [];
-  if (router.router_ip) details.push(["Gateway", router.router_ip]);
-  if (router.manufacturer || router.model) details.push(["Equipo", [router.manufacturer, router.model].filter(Boolean).join(" ")]);
-  if (router.provider_profile) details.push(["Perfil del operador", router.provider_profile]);
-  if (router.firmware_ui) details.push(["Interfaz/Firmware", router.firmware_ui]);
-  if (router.connection) details.push(["Conexión de esta PC", router.connection]);
-  $("#router-details").innerHTML = details.length
-    ? details.map(([k, v]) => `<span class="k">${esc(k)}</span><span class="v">${esc(v)}</span>`).join("")
-    : `<span class="muted">${esc(router.reason || "Gateway no detectado")}</span>`;
-  const routerLink = $("#router-admin-link");
-  routerLink.classList.toggle("hidden", !router.admin_url);
-  if (router.admin_url) routerLink.href = router.admin_url;
-  const integration = router.integration || {};
-  if (document.activeElement !== $("#ri-url")) {
-    $("#ri-url").value = integration.base_url || router.admin_url || "";
-  }
-  if (document.activeElement !== $("#ri-user")) {
-    $("#ri-user").value = integration.username || "";
-  }
-  const riStatus = $("#ri-status");
-  if (integration.running) {
-    riStatus.textContent = "Sincronizando la lista del router…";
-    riStatus.className = "integration-status small";
-  } else if (integration.last_error) {
-    riStatus.textContent = `Último intento: ${integration.last_error}`;
-    riStatus.className = "integration-status small bad";
-  } else if (integration.last_report) {
-    const r = integration.last_report;
-    riStatus.textContent = `${r.read || 0} clientes leídos · ${r.matched_by_mac || 0} vinculados por MAC · ${r.with_names || 0} con nombre`;
-    riStatus.className = "integration-status small good";
-  } else if (integration.configured) {
-    riStatus.textContent = integration.password_in_memory
-      ? "Configurada; contraseña disponible solo hasta cerrar la aplicación."
-      : "Configurada; introduce la contraseña para sincronizar.";
-    riStatus.className = "integration-status muted small";
-  } else {
-    riStatus.textContent = "Sin configurar.";
-    riStatus.className = "integration-status muted small";
-  }
-
-  const bandwidth = $("#bandwidth-ranking");
-  if (router.per_device_bandwidth && (router.top_consumers || []).length) {
-    bandwidth.innerHTML = router.top_consumers.map((item) => `<div class="ranking-row">
-      <span class="ranking-name">${esc(item.name || item.ip)}</span>
-      <span class="ranking-value">↓ ${esc(item.download_mbps)} Mbps</span>
-      <span class="ranking-value">↑ ${esc(item.upload_mbps)} Mbps</span></div>`).join("");
-  } else {
-    bandwidth.innerHTML = `<div class="truth-box"><strong>Datos por dispositivo no disponibles todavía.</strong><br>
-      ${esc(router.reason || "El router debe entregar contadores por cliente mediante una API autenticada.")}
-      La conexión por cable mejora las mediciones de salud, pero Windows no ve el tráfico que el router conmuta entre otros equipos.</div>`;
-  }
-
-  /* Un equipo que NUNCA responde al ping casi siempre tiene el cortafuegos
-     bloqueándolo (en Windows, la regla de eco ICMP viene desactivada de fábrica),
-     no un problema de red. Mezclarlo con los que sí responden lo dejaba
-     encabezando el ranking de "peor salud" para siempre y enterraba al equipo que
-     de verdad va mal. Se separan en dos listas y se dice cuál es cuál. */
-  const todas = [...((state.health && state.health.summaries) || [])];
-  const nombreDe = (item) => {
-    const d = state.devices.find((dev) => dev.id === item.device_id);
-    return d ? d.display_name : `Dispositivo #${item.device_id}`;
-  };
-  const sigueEnRed = (item) => {
-    const d = state.devices.find((dev) => dev.id === item.device_id);
-    return !!(d && d.online);
-  };
-  const mudos = todas.filter((x) => Number(x.availability_pct || 0) === 0 && sigueEnRed(x));
-  const medibles = todas.filter((x) => !mudos.includes(x))
-    .sort((a, b) => Number(b.avg_loss_pct || 0) - Number(a.avg_loss_pct || 0)
-      || Number(b.avg_latency_ms || 0) - Number(a.avg_latency_ms || 0));
-
-  let html = "";
-  if (medibles.length) {
-    html += medibles.slice(0, 10).map((item) => `<div class="ranking-row">
-      <span class="ranking-name" title="${esc(nombreDe(item))}">${esc(nombreDe(item))}</span>
-      <span><span class="ranking-value">${item.avg_latency_ms == null ? "–" : esc(item.avg_latency_ms) + " ms"}</span><br><span class="ranking-sub">latencia media</span></span>
-      <span><span class="ranking-value">${esc(item.availability_pct)}%</span><br><span class="ranking-sub">respuestas ping</span></span>
-    </div>`).join("");
-  }
-  if (mudos.length) {
-    html += `<details class="muted small" style="margin-top:10px">
-      <summary>${mudos.length} equipo${mudos.length === 1 ? "" : "s"} en la red que no responde${mudos.length === 1 ? "" : "n"} al ping</summary>
-      <p>Están conectados (responden al descubrimiento ARP), pero tienen el ping bloqueado
-      por su cortafuegos. No es una avería y por eso no se puntúan como “mala salud”.</p>
-      ${mudos.map((item) => `<div class="ranking-row">
-        <span class="ranking-name" title="${esc(nombreDe(item))}">${esc(nombreDe(item))}</span>
-        <span><span class="ranking-value">—</span><br><span class="ranking-sub">sin latencia medible</span></span>
-        <span><span class="ranking-value">ARP</span><br><span class="ranking-sub">visto en la red</span></span>
-      </div>`).join("")}
-    </details>`;
-  }
-  $("#health-ranking").innerHTML = html ||
-    '<p class="muted small">Pulsa “Medir salud ahora” para crear la primera muestra.</p>';
-
-  const labels = {
-    camera: "Cámaras", computer: "Computadoras", mobile: "Teléfonos/tablets",
-    console: "Consolas", tv: "TV/multimedia", printer: "Impresoras",
-    storage: "NAS/almacenamiento", iot: "IoT/hogar",
-    network: "Infraestructura de red", unknown: "Sin identificar",
-  };
-  const icons = {
-    camera: "📷", computer: "💻", mobile: "📱", console: "🎮", tv: "📺",
-    printer: "🖨️", storage: "🗄️", iot: "💡", network: "📡", unknown: "❔",
-  };
-  const counts = Object.fromEntries(Object.keys(labels).map((key) => [key, 0]));
-  state.devices.forEach((d) => { counts[typeBucket(d)] += 1; });
-  $("#type-breakdown").innerHTML = Object.entries(labels).map(([key, label]) =>
-    `<div class="type-chip"><span>${icons[key]} ${label}</span><strong>${counts[key]}</strong></div>`).join("");
-}
-
-async function identifyAll() {
-  const button = $("#identify-all-btn");
-  button.disabled = true; button.textContent = "Identificando…";
-  try {
-    const result = await api("/api/network/identify", { method: "POST" });
-    toast(result.message || "Identificación completada", "good");
-    await loadDevices(); renderInsights();
-  } catch (e) { toast("No se pudo identificar la red: " + e.message, "bad"); }
-  finally { button.disabled = false; button.textContent = "⌕ Identificar toda la red"; }
-}
-
-async function refreshHealth() {
-  const button = $("#health-all-btn");
-  button.disabled = true; button.textContent = "Midiendo…";
-  try {
-    const result = await api("/api/network/health/refresh", { method: "POST" });
-    toast(`Salud medida en ${result.measured || 0} equipos`, "good");
-    await Promise.all([loadDevices(), loadInsights(false)]);
-  } catch (e) { toast("No se pudo medir la salud: " + e.message, "bad"); }
-  finally { button.disabled = false; button.textContent = "◉ Medir salud ahora"; }
-}
-
-async function syncRouterIdentity(ev) {
-  ev.preventDefault();
-  const button = $("#ri-sync");
-  const body = {
-    base_url: $("#ri-url").value.trim(),
-    username: $("#ri-user").value.trim(),
-    password: $("#ri-password").value,
-  };
-  if (!body.base_url || !body.username || !body.password) {
-    toast("Completa URL, usuario y contraseña del router.", "warn");
-    return;
-  }
-  button.disabled = true;
-  button.textContent = "Sincronizando…";
-  try {
-    const result = await api("/api/network/router/integration/sync", {
-      method: "POST", body: JSON.stringify(body),
-    });
-    $("#ri-password").value = "";
-    toast(
-      `Router: ${result.matched_by_mac || 0}/${result.read || 0} clientes vinculados por MAC`,
-      "good",
-    );
-    await Promise.all([loadDevices(), loadInsights(true)]);
-  } catch (e) {
-    $("#ri-password").value = "";
-    toast("No se pudo sincronizar: " + e.message, "bad");
-    await loadInsights(false);
-  } finally {
-    button.disabled = false;
-    button.textContent = "Conectar y sincronizar";
-  }
-}
-
-async function forgetRouterIdentity() {
-  try {
-    await api("/api/network/router/integration", { method: "DELETE" });
-    $("#ri-password").value = "";
-    $("#ri-user").value = "";
-    toast("Integración del router olvidada.", "good");
-    await loadInsights(false);
-  } catch (e) {
-    toast("No se pudo olvidar la integración: " + e.message, "bad");
-  }
-}
-
-function openIdentity(id) {
-  const d = state.devices.find((item) => item.id === id);
+/* =============================== PANEL DE DETALLE =============================== */
+function openDrawer(id, tab) {
+  const d = state.byId.get(id);
   if (!d) return;
-  state.identityId = id;
-  const visual = deviceVisual(d);
-  $("#identity-title").textContent = `${visual.icon} ${d.display_name}`;
-  $("#identity-meta").textContent = `${visual.label} · ${d.network_label || "Red anterior"}`;
-  const evidence = d.identity_evidence || [];
-  const services = d.services || [];
-  const serviceDetail = (item) => {
-    const detail = item.details || {};
-    const bits = [];
-    if (detail.title) bits.push(`título: ${detail.title}`);
-    if (detail.server) bits.push(`servidor: ${detail.server}`);
-    if (detail.auth_realm) bits.push(`acceso: ${detail.auth_realm}`);
-    if (detail.tls && detail.tls.version) bits.push(detail.tls.version);
-    return bits.join(" · ");
-  };
-  $("#identity-content").innerHTML = `
-    <div class="detail-grid">
-      <span class="k">Dirección IP</span><span class="v mono">${esc(d.ip || "Sin IP")}</span>
-      <span class="k">Dirección MAC</span><span class="v mono">${esc(d.mac)}</span>
-      <span class="k">Red</span><span class="v">${networkIcon(d)} ${esc(d.network_label || "Red anterior")}</span>
-      <span class="k">Hostname</span><span class="v">${esc(d.hostname || "No anunciado")}</span>
-      <span class="k">Nombre anunciado</span><span class="v">${esc(d.detected_name || "No anunciado")}${confidenceHint(d, "name")}</span>
-      <span class="k">Tipo más probable</span><span class="v">${esc(effectiveType(d) || "Sin identificar")}${confidenceHint(d, "type")}</span>
-      <span class="k">Fabricante</span><span class="v">${esc(d.detected_manufacturer || d.vendor || "Desconocido")}${confidenceHint(d, "manufacturer")}</span>
-      <span class="k">Modelo</span><span class="v">${esc(d.detected_model || "No publicado")}${confidenceHint(d, "model")}</span>
-      <span class="k">Mejor evidencia</span><span class="v">${esc(d.identity_confidence || 0)}% · ${confidenceLabel(d.identity_confidence)}</span>
-      <span class="k">Salud</span><span class="v">${d.latency_ms == null ? "Sin muestra" : esc(d.latency_ms) + " ms"}${d.packet_loss_pct == null ? "" : ` · ${esc(d.packet_loss_pct)}% pérdida`}</span>
-    </div>
-    <div class="confidence-meter"><span style="width:${Math.max(0, Math.min(100, Number(d.identity_confidence || 0)))}%"></span></div>
-    <h4>Evidencias</h4>
-    <div class="evidence-list">${evidence.length ? evidence.map((item) => `<div class="evidence-item">
-      <span class="evidence-source">${esc(item.source)}${item.observed_at ? `<small>vista ${relTime(item.observed_at)}</small>` : ""}</span><span>${esc(item.value)}</span><strong>${esc(item.confidence)}%</strong>
-    </div>`).join("") : '<p class="muted small">Todavía no hay evidencias avanzadas. Ejecuta la identificación.</p>'}</div>
-    <h4>Servicios observados</h4>
-    <div class="service-list">${services.length ? services.map((item) => `<div class="service-item">
-      <span>${esc(item.name)}${item.instance ? `<small>${esc(item.instance)}</small>` : ""}${serviceDetail(item) ? `<small>${esc(serviceDetail(item))}</small>` : ""}</span><span class="muted">${item.port ? `${esc(String(item.protocol || "tcp").toUpperCase())} ${esc(item.port)}` : "Anuncio de red"}</span><span></span>
-    </div>`).join("") : '<p class="muted small">No publicó servicios conocidos.</p>'}</div>`;
-  openModal("#identity-modal", "#identity-close-x");
-}
-
-function closeIdentity() { closeModal("#identity-modal"); state.identityId = null; }
-
-async function identifyCurrent() {
-  if (state.identityId == null) return;
-  const id = state.identityId;
-  const button = $("#identity-refresh-btn");
-  button.disabled = true; button.textContent = "Identificando…";
-  try {
-    const result = await api(`/api/network/identify?device_id=${id}`, { method: "POST" });
-    toast(result.message || "Identificación actualizada", "good");
-    await loadDevices(); openIdentity(id);
-  } catch (e) { toast("No se pudo identificar: " + e.message, "bad"); }
-  finally { button.disabled = false; button.textContent = "Identificar nuevamente"; }
-}
-
-/* ------------------------ presencia e historial ------------------------- */
-function sessionLabel(session) {
-  if (session.active) {
-    return `En línea desde ${absTime(session.connected_at)} · ${elapsedFrom(session.connected_at)}`;
+  const changed = state.drawerId !== id;
+  state.drawerBack = state.drawerBack || document.activeElement;
+  state.drawerId = id;
+  if (tab) state.drawerTab = tab;
+  else if (changed && state.drawerTab === "reglas") state.drawerTab = "resumen";
+  const drawer = $("#drawer");
+  drawer.hidden = false;
+  $("#app").classList.add("has-drawer");
+  markOpenRow();
+  renderDrawerHead();
+  selectDrawerTab(state.drawerTab, false);
+  if (changed) {
+    state.drawerDetail = null;
+    renderDrawerPanels();
+    fetchDrawerDetail(id);
   }
-  return `${absTime(session.connected_at)} → ${absTime(session.disconnected_at)}`;
+  $("#dw-title").setAttribute("tabindex", "-1");
+  $("#dw-title").focus({ preventScroll: true });
 }
-
-function renderPresenceDetail(d) {
-  const sessions = d.sessions || [];
-  const currentText = d.online
-    ? `${absTime(d.connected_since)} · lleva ${elapsedFrom(d.connected_since)}`
-    : "Actualmente fuera de línea";
-  const sourceNote = d.session_source && d.session_source.startsWith("estimated")
-    ? "El inicio de la sesión actual fue estimado porque el historial anterior estaba incompleto."
-    : "El inicio de la sesión proviene de un evento registrado por el escáner.";
-  const visual = deviceVisual(d);
-  $("#presence-title").textContent = `${visual.icon} ${d.display_name}`;
-  $("#presence-meta").textContent = `${d.ip || "sin IP"} · ${d.mac} · ${d.network_label || "Red anterior"}`;
-  $("#presence-content").innerHTML = `
-    <div class="presence-summary">
-      <div><span class="k">Sesión actual</span><strong>${esc(currentText)}</strong></div>
-      <div><span class="k">Primera detección</span><strong>${esc(absTime(d.first_seen))}</strong></div>
-      <div><span class="k">Última desconexión</span><strong>${esc(absTime(d.last_disconnected))}</strong></div>
-      <div><span class="k">Conexiones registradas</span><strong>${esc(d.connection_count || 0)}</strong></div>
-      <div><span class="k">Inicios de sesión (24 h)</span><strong>${esc(d.connections_24h || 0)}</strong></div>
-      <div><span class="k">Inicios de sesión (7 días)</span><strong>${esc(d.connections_7d || 0)}</strong></div>
-    </div>
-    <div class="presence-note">
-      <strong>Precisión local aproximada.</strong> Altas: ±${esc(d.presence_accuracy_seconds)} s.
-      Bajas: pueden tardar hasta ${esc(d.disconnection_delay_seconds)} s en confirmarse para evitar falsos cortes.
-      ${esc(sourceNote)}
-    </div>
-    <h4>Línea de tiempo</h4>
-    <div class="session-timeline">${sessions.length ? sessions.map((session) => `
-      <div class="session-item ${session.active ? "active" : ""}">
-        <span class="session-dot"></span>
-        <div>
-          <strong>${esc(sessionLabel(session))}</strong>
-          <span>${session.active ? "Sesión actual" : `Duración: ${esc(durationText(session.duration_seconds))}`}${session.inferred ? " · estimada" : ""}</span>
-        </div>
-      </div>`).join("") : '<p class="muted small">Aún no existen sesiones registradas para este dispositivo.</p>'}</div>`;
-}
-
-/* Barra de presencia de 24 h: de un vistazo se ve cuándo estuvo conectado el
-   equipo. Los tramos sin información se dibujan distintos de los de ausencia,
-   porque "no estaba" y "no lo sabemos" no son lo mismo. */
-function renderTimelineBar(data) {
-  const inicio = new Date(data.window_start).getTime();
-  const fin = new Date(data.window_end).getTime();
-  const total = Math.max(1, fin - inicio);
-  const conocido = new Date(data.known_from).getTime();
-  const sinDatos = Math.max(0, Math.min(100, ((conocido - inicio) / total) * 100));
-
-  const franjas = (data.segments || []).map((s) => {
-    const desde = ((new Date(s.from).getTime() - inicio) / total) * 100;
-    const ancho = ((new Date(s.to).getTime() - new Date(s.from).getTime()) / total) * 100;
-    const titulo = `${absTime(s.from)} → ${s.active ? "ahora" : absTime(s.to)} · ${durationText(s.seconds)}` +
-      (s.inferred ? " (estimado)" : "");
-    return `<span class="tl-seg${s.inferred ? " inferred" : ""}" style="left:${desde.toFixed(3)}%;width:${Math.max(ancho, 0.4).toFixed(3)}%" title="${esc(titulo)}"></span>`;
-  }).join("");
-
-  const horas = [];
-  for (let h = 0; h <= 24; h += 6) {
-    horas.push(`<span class="tl-tick" style="left:${(h / 24) * 100}%">${String(new Date(inicio + (h / 24) * total).getHours()).padStart(2, "0")}h</span>`);
-  }
-
-  return `
-    <div class="timeline-head">
-      <strong>Presencia (${esc(data.hours)} h)</strong>
-      <span class="muted small">${esc(data.uptime_pct)}% del tiempo conocido en línea · ${esc(durationText(data.online_seconds))}</span>
-    </div>
-    <div class="timeline-bar" role="img"
-         aria-label="Presencia de las últimas ${esc(data.hours)} horas: ${esc(data.uptime_pct)} por ciento en línea">
-      ${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
-      ${franjas}
-    </div>
-    <div class="timeline-axis">${horas.join("")}</div>
-    <div class="timeline-legend muted small">
-      <span><i class="sw on"></i> en línea</span>
-      <span><i class="sw off"></i> ausente</span>
-      <span><i class="sw unk"></i> sin datos</span>
-    </div>`;
-}
-
-/* Evolución de la latencia. La aplicación ya medía cada minuto y solo enseñaba
-   el último valor: aquí se ve si un equipo va mal siempre o fue un pico. */
-function renderLatencyChart(serie) {
-  const canvas = $("#presence-chart");
-  if (!canvas) return;
+function closeDrawer() {
+  if (state.drawerId == null) return;
+  const id = state.drawerId;
+  state.drawerId = null;
+  state.drawerDetail = null;
+  $("#drawer").hidden = true;
+  $("#app").classList.remove("has-drawer");
+  closeMenu();
   if (state.detailChart) { state.detailChart.destroy(); state.detailChart = null; }
-  const puntos = serie.points || [];
-  const conDatos = puntos.filter((p) => p.latency_ms != null).length;
-  const aviso = $("#presence-chart-note");
-  if (!window.Chart || conDatos < 2) {
-    canvas.classList.add("hidden");
-    aviso.textContent = conDatos < 2
-      ? "Aún no hay suficientes mediciones para dibujar la evolución. Pulsa “Medir salud ahora”."
-      : "Gráfica no disponible.";
-    aviso.classList.remove("hidden");
-    return;
+  markOpenRow();
+  // El foco vuelve a la fila del equipo (o a donde estaba), no se pierde en el <body>.
+  const row = $(`#device-tbody tr[data-id="${id}"]`) || $(`.card[data-dev="${id}"]`);
+  const back = row || state.drawerBack;
+  state.drawerBack = null;
+  if (back && document.contains(back)) { try { back.focus({ preventScroll: true }); } catch (_) {} }
+}
+function markOpenRow() {
+  $$("#device-tbody tr.is-open, .card.is-open").forEach((el) => el.classList.remove("is-open"));
+  if (state.drawerId != null) {
+    const row = $(`#device-tbody tr[data-id="${state.drawerId}"]`);
+    if (row) row.classList.add("is-open");
+    const card = $(`.card[data-dev="${state.drawerId}"]`);
+    if (card) card.classList.add("is-open");
   }
-  canvas.classList.remove("hidden");
-  aviso.classList.add("hidden");
-
-  const css = getComputedStyle(document.documentElement);
-  const linea = css.getPropertyValue("--accent").trim() || "#3d8bff";
-  const texto = css.getPropertyValue("--muted").trim() || "#93a3bd";
-  const reja = css.getPropertyValue("--border").trim() || "#26344b";
-
-  state.detailChart = new window.Chart(canvas, {
-    type: "line",
-    data: {
-      labels: puntos.map((p) => new Date(p.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
-      datasets: [{
-        label: "Latencia (ms)",
-        data: puntos.map((p) => p.latency_ms),   // null => hueco real, no cero
-        borderColor: linea,
-        backgroundColor: linea + "22",
-        borderWidth: 2, pointRadius: 0, tension: 0.25, fill: true,
-        spanGaps: false,
-      }],
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      interaction: { mode: "index", intersect: false },
-      scales: {
-        x: { ticks: { color: texto, maxTicksLimit: 8, font: { size: 10 } }, grid: { color: reja } },
-        y: { beginAtZero: true, ticks: { color: texto, font: { size: 10 } }, grid: { color: reja },
-             title: { display: true, text: "ms", color: texto, font: { size: 10 } } },
-      },
-      plugins: { legend: { display: false } },
-    },
-  });
+  state.rendered["device-tbody"] = null;   // la clase cambió fuera de paint()
+  state.rendered["device-list"] = null;
+}
+function stepDrawer(delta) {
+  if (state.drawerId == null) return;
+  const list = visibleDevices();
+  const idx = list.findIndex((d) => d.id === state.drawerId);
+  const next = list[(idx + delta + list.length) % list.length];
+  if (next) {
+    openDrawer(next.id);
+    const row = $(`#device-tbody tr[data-id="${next.id}"]`);
+    if (row) row.scrollIntoView({ block: "nearest" });
+  }
 }
 
-async function openPresence(id) {
-  const known = state.devices.find((item) => item.id === id);
-  if (!known) return;
-  state.presenceId = id;
-  $("#presence-title").textContent = known.display_name;
-  $("#presence-meta").textContent = `${known.ip || "sin IP"} · ${known.mac}`;
-  $("#presence-content").innerHTML = '<p class="muted">Cargando historial…</p>';
-  $("#presence-visual").innerHTML = "";
-  openModal("#presence-modal", "#presence-close-x");
+async function fetchDrawerDetail(id) {
   try {
-    const [detail, timeline, serie] = await Promise.all([
+    const [detail, timeline, metrics] = await Promise.all([
       api(`/api/devices/${id}`),
       api(`/api/devices/${id}/timeline?hours=24`).catch(() => null),
       api(`/api/devices/${id}/metrics?hours=24&buckets=96`).catch(() => null),
     ]);
-    if (state.presenceId !== id) return;
-    renderPresenceDetail(detail);
-    if (timeline) $("#presence-visual").innerHTML = renderTimelineBar(timeline);
-    if (serie) {
-      const resumen = serie.summary || {};
-      $("#presence-visual").insertAdjacentHTML("beforeend", `
-        <div class="timeline-head" style="margin-top:14px">
-          <strong>Latencia (24 h)</strong>
-          <span class="muted small">${resumen.p50_latency_ms != null
-            ? `habitual ${esc(resumen.p50_latency_ms)} ms · en lo peor (p95) ${esc(resumen.p95_latency_ms)} ms · máx ${esc(resumen.max_latency_ms)} ms`
-            : "sin mediciones"}${resumen.availability_pct != null
-            ? ` · respondió al ${esc(resumen.availability_pct)}%` : ""}</span>
-        </div>
-        <div class="detail-chart"><canvas id="presence-chart"></canvas></div>
-        <p id="presence-chart-note" class="muted small hidden"></p>`);
-      renderLatencyChart(serie);
-    }
+    if (state.drawerId !== id) return;   // el usuario ya abrió otro equipo
+    state.drawerDetail = { detail, timeline, metrics };
+    renderDrawerPanels();
   } catch (e) {
-    if (state.presenceId === id) {
-      $("#presence-content").innerHTML = `<p class="muted">No se pudo cargar el historial: ${esc(e.message)}</p>`;
+    if (state.drawerId === id) {
+      paint($("#dwp-resumen"), `<p class="loading">No se pudo cargar el detalle: ${esc(e.message)}</p>`);
     }
   }
 }
 
-function closePresence() {
-  closeModal("#presence-modal");
-  state.presenceId = null;
-  // Chart.js deja el canvas registrado: sin destruirlo, abrir el detalle de
-  // varios equipos seguidos va acumulando gráficas vivas en memoria.
-  if (state.detailChart) { state.detailChart.destroy(); state.detailChart = null; }
+function renderDrawerHead() {
+  const d = state.byId.get(state.drawerId);
+  if (!d) return;
+  $("#dw-icon").innerHTML = icon(visualOf(d).icon);
+  $("#dw-title").textContent = d.display_name;
+  const model = d.detected_model && !String(d.display_name).includes(d.detected_model) ? d.detected_model : "";
+  $("#dw-sub").textContent = [makerOf(d), model || visualOf(d).label].filter(Boolean).join(" · ");
+  const parts = [statusCell(d)];
+  parts.push(`<span class="small muted">${esc(d.online
+    ? (d.connected_since ? `desde hace ${elapsedFrom(d.connected_since)}` : "")
+    : `visto ${relTime(d.last_seen)}`)}</span>`);
+  if (isSelf(d)) parts.push('<span class="tag accent">Este equipo</span>');
+  if (d.is_watched) parts.push(`<span class="tag">${icon("eye")}Vigilado</span>`);
+  $("#dw-status").innerHTML = parts.join("");
+  const block = $("#dw-block");
+  block.querySelector("span").textContent = d.is_blocked ? "Desbloquear" : "Bloquear internet";
+  block.classList.toggle("btn-danger-ghost", !d.is_blocked);
+  block.disabled = !d.ip;
+  block.title = d.ip ? "" : "Sin IP actual: no se puede bloquear";
+  const watch = $("#dw-watch");
+  watch.setAttribute("aria-pressed", String(!!d.is_watched));
+  watch.querySelector("span").textContent = d.is_watched ? "Vigilado" : "Vigilar";
 }
 
-/* ------------------------------- edición --------------------------------- */
-function openEdit(id) {
-  const d = state.devices.find((x) => x.id === id);
+function selectDrawerTab(tab, focus) {
+  state.drawerTab = ["resumen", "actividad", "identidad", "reglas"].includes(tab) ? tab : "resumen";
+  $$("#dw-tabs [role=tab]").forEach((t) => {
+    const on = t.id === `dwt-${state.drawerTab}`;
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+    if (on && focus) t.focus();
+  });
+  $$("#dw-body [role=tabpanel]").forEach((p) => { p.hidden = p.id !== `dwp-${state.drawerTab}`; });
+  if (state.drawerTab === "reglas") renderDrawerRules();
+  if (state.drawerTab === "resumen" && state.drawerDetail) drawLatencyChart(state.drawerDetail.metrics);
+}
+
+function renderDrawerPanels() {
+  renderDrawerResumen();
+  renderDrawerActividad();
+  renderDrawerIdentidad();
+  renderDrawerRules();
+}
+
+function relatedBox(d) {
+  const c = state.related.get(d.id);
+  let otros = [];
+  let reason = "";
+  if (c) {
+    otros = (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x)).filter(Boolean);
+    reason = c.reason || "";
+  }
+  if (!otros.length) return "";
+  return `<div class="related"><span><b>Parece el mismo equipo</b> que ${plural(otros.length, "otro registro", "otros registros")}${reason ? ` · ${esc(reason)}` : ""}:</span>
+    ${otros.map((o) => `<button type="button" class="inline-link" data-dev="${o.id}">${esc(o.display_name)} · ${esc(o.ip || "sin IP")} · ${o.online ? "en línea" : "visto " + relTime(o.last_seen)}</button>`).join("")}
+  </div>`;
+}
+
+function renderDrawerResumen() {
+  const d = state.byId.get(state.drawerId);
   if (!d) return;
-  state.editingId = id;
-  $("#edit-meta").innerHTML = `${esc(d.ip || "—")} · ${esc(d.mac)} · ${esc(d.vendor || "fabricante desconocido")}`;
+  const data = state.drawerDetail;
+  const det = (data && data.detail) || d;
+  const vendorFull = d.vendor && !/aleatoria/i.test(d.vendor) ? d.vendor : "";
+  const rows = [
+    ["IP", d.ip ? `<button type="button" class="copy-btn" data-copy="${esc(d.ip)}">${esc(d.ip)}</button>` : "Sin IP actual"],
+    ["MAC", `<button type="button" class="copy-btn" data-copy="${esc(d.mac)}">${esc(d.mac)}</button>` +
+      `<span class="sub">${d.is_random_mac ? "Dirección privada: el sistema operativo la genera y puede cambiar" : vendorFull ? `Prefijo de ${esc(vendorFull)}` : "Fabricante del prefijo desconocido"}</span>`],
+    ["Red", esc(d.network_label || "—") + (d.network_cidr ? `<span class="sub">${esc(d.network_cidr)}</span>` : "")],
+    ["Grupo", d.device_group ? esc(d.device_group) : `<button type="button" class="inline-link" data-act="edit">Asignar grupo</button>`],
+  ];
+  if (d.hostname && d.hostname !== d.display_name) rows.push(["Hostname", esc(d.hostname)]);
+  rows.push(["Visto desde", `${esc(diaCorto(d.first_seen))}${det.connections_7d != null ? ` · ${plural(det.connections_7d, "conexión", "conexiones")} en 7 días` : ""}`]);
+
+  let presence = '<p class="loading">Cargando la presencia…</p>';
+  let latency = '<p class="loading">Cargando la latencia…</p>';
+  if (data) {
+    presence = data.timeline ? timelineBar(data.timeline) : '<p class="dw-note">Sin datos de presencia para este equipo.</p>';
+    const s = (data.metrics && data.metrics.summary) || {};
+    const conDatos = ((data.metrics && data.metrics.points) || []).filter((p) => p.latency_ms != null).length;
+    latency = `<div class="stat-trio">
+        <div><span>Habitual (p50)</span><b>${esc(fmtMs(s.p50_latency_ms))}</b></div>
+        <div><span>En lo peor (p95)</span><b>${esc(fmtMs(s.p95_latency_ms))}</b></div>
+        <div><span>Responde a sondeos</span><b>${s.availability_pct != null ? esc(FMT_NUM1.format(s.availability_pct)) + " %" : "—"}</b></div>
+      </div>
+      ${conDatos >= 2 && window.Chart ? '<div class="chart-box"><canvas id="dw-chart" aria-label="Evolución de la latencia en las últimas 24 horas" role="img"></canvas></div>'
+        : `<p class="dw-note">${conDatos < 2 ? "Aún no hay suficientes mediciones para dibujar la evolución." : "Gráfica no disponible."}</p>`}
+      ${s.availability_pct != null && s.availability_pct < 100 && d.online
+        ? '<p class="dw-note">Que no responda a todos los ping no significa que se cayera: la presencia la decide el escaneo ARP.</p>' : ""}`;
+  }
+  const services = uniqueServices(d.services).slice(0, 8);
+  paint($("#dwp-resumen"), `
+    <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
+    ${relatedBox(d)}
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia · últimas 24 h</h3></div>${presence}</section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia · últimas 24 h</h3></div>${latency}</section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Identidad</h3>
+      <span class="aside">${d.identity_confidence ? `Confianza ${esc(confidenceLabel(d.identity_confidence))} · ${esc(d.identity_confidence)}` : "Sin evidencias"}</span></div>
+      ${services.length ? `<div class="chips">${services.map((s) => `<span class="chip">${esc(serviceLabel(s))}</span>`).join("")}</div>` : '<p class="dw-note">No anunció servicios conocidos.</p>'}
+      <button type="button" class="inline-link" data-tab="identidad" style="align-self:flex-start">Ver evidencias</button>
+    </section>`);
+  if (data) drawLatencyChart(data.metrics);
+}
+
+function serviceLabel(s) {
+  const name = String(s.name || "").replace(/^_/, "").replace(/\._(tcp|udp)\.local\.?$/, "");
+  return s.port ? `${name} · ${s.port}` : name;
+}
+/* Un mismo puerto suele llegar dos veces (anuncio mDNS "_googlecast._tcp.local" y
+   huella "Google Cast"): se deja uno por puerto, el de nombre más legible. */
+function uniqueServices(list) {
+  const legible = (s) => !/^_|\.local\.?$/.test(String(s.name || ""));
+  const byPort = new Map();
+  const sinPuerto = [];
+  (list || []).forEach((s) => {
+    if (!s.port) { sinPuerto.push(s); return; }
+    const prev = byPort.get(s.port);
+    if (!prev || (!legible(prev) && legible(s))) byPort.set(s.port, s);
+  });
+  return [...byPort.values()].sort((a, b) => a.port - b.port).concat(sinPuerto);
+}
+function confidenceLabel(v) {
+  const n = Number(v || 0);
+  return n >= 85 ? "alta" : n >= 65 ? "media" : n > 0 ? "baja" : "sin datos";
+}
+
+/* Barra de presencia: "no estaba" y "no lo sabemos" se dibujan distinto. */
+function timelineBar(data) {
+  const inicio = toDate(data.window_start).getTime();
+  const fin = toDate(data.window_end).getTime();
+  const total = Math.max(1, fin - inicio);
+  const conocido = toDate(data.known_from) ? toDate(data.known_from).getTime() : inicio;
+  const sinDatos = Math.max(0, Math.min(100, ((conocido - inicio) / total) * 100));
+  const segs = (data.segments || []).map((s) => {
+    const desde = ((toDate(s.from).getTime() - inicio) / total) * 100;
+    const ancho = ((toDate(s.to).getTime() - toDate(s.from).getTime()) / total) * 100;
+    const titulo = `${cuando(s.from)} → ${s.active ? "ahora" : cuando(s.to)} · ${durationText(s.seconds)}${s.inferred ? " (estimado)" : ""}`;
+    return `<span class="tl-seg${s.inferred ? " inferred" : ""}" style="left:${desde.toFixed(3)}%;width:${Math.max(ancho, 0.35).toFixed(3)}%" title="${esc(titulo)}"></span>`;
+  }).join("");
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => `<span>${esc(FMT_HORA.format(new Date(inicio + f * total)))}</span>`).join("");
+  const resumen = `${FMT_NUM1.format(data.uptime_pct || 0)} % del tiempo conocido en línea · ${durationText(data.online_seconds)}`;
+  return `<div class="tl" role="img" aria-label="Presencia de las últimas ${esc(data.hours)} horas: ${esc(resumen)}">
+      ${sinDatos > 0.5 ? `<span class="tl-unknown" style="width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
+      ${segs}</div>
+    <div class="tl-axis">${ticks}</div>
+    <div class="tl-legend"><span><i class="sw-on"></i>En la red</span><span><i class="sw-inf"></i>Estimado</span><span><i class="sw-unk"></i>Sin datos</span>
+      <span class="small muted">${esc(resumen)}</span></div>`;
+}
+
+function drawLatencyChart(serie) {
+  const canvas = $("#dw-chart");
+  if (state.detailChart) { state.detailChart.destroy(); state.detailChart = null; }
+  if (!canvas || !window.Chart || !serie) return;
+  const puntos = serie.points || [];
+  const css = getComputedStyle(document.documentElement);
+  const linea = css.getPropertyValue("--accent").trim() || "#78aaff";
+  const texto = css.getPropertyValue("--muted-2").trim() || "#8c96a5";
+  const reja = css.getPropertyValue("--line").trim() || "#242b35";
+  state.detailChart = new window.Chart(canvas, {
+    type: "line",
+    data: {
+      labels: puntos.map((p) => FMT_HORA.format(new Date(p.t))),
+      datasets: [{
+        label: "Latencia (ms)",
+        data: puntos.map((p) => p.latency_ms),       // null = hueco real, no cero
+        borderColor: linea, backgroundColor: linea + "22",
+        borderWidth: 1.6, pointRadius: 0, pointHitRadius: 6, tension: 0.25, fill: true, spanGaps: false,
+      }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: "index", intersect: false },
+      scales: {
+        x: { ticks: { color: texto, maxTicksLimit: 6, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: texto, font: { size: 10 }, maxTicksLimit: 4 }, grid: { color: reja } },
+      },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => c.raw == null ? "sin dato" : fmtMs(c.raw) } } },
+    },
+  });
+}
+
+function renderDrawerActividad() {
+  const d = state.byId.get(state.drawerId);
+  const data = state.drawerDetail;
+  if (!d) return;
+  if (!data) { paint($("#dwp-actividad"), '<p class="loading">Cargando el historial…</p>'); return; }
+  const det = data.detail || {};
+  const sessions = det.sessions || [];
+  const kv = [
+    ["Sesión actual", d.online ? (det.connected_since ? `Desde ${cuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea") : "Sin conexión"],
+    ["Primera detección", absTime(det.first_seen)],
+    ["Última desconexión", absTime(det.last_disconnected)],
+    ["Conexiones", `${det.connections_24h ?? 0} en 24 h · ${det.connections_7d ?? 0} en 7 días · ${det.connection_count ?? 0} en total`],
+  ];
+  const estimada = det.session_source && String(det.session_source).startsWith("estimated");
+  paint($("#dwp-actividad"), `
+    <dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    <p class="dw-note">Precisión aproximada: las altas se detectan en ±${esc(det.presence_accuracy_seconds ?? 30)} s y las bajas
+      tardan hasta ${esc(det.disconnection_delay_seconds ?? 120)} s en confirmarse para no dar falsos cortes.
+      ${estimada ? "El inicio de la sesión actual se estimó porque el historial anterior estaba incompleto." : ""}</p>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Sesiones</h3><span class="aside">${sessions.length ? plural(sessions.length, "sesión", "sesiones") : ""}</span></div>
+      ${sessions.length ? `<ol class="sessions">${sessions.slice(0, 60).map((s) => `
+        <li class="sess${s.active ? " active" : ""}"><i aria-hidden="true"></i><div>
+          <b>${s.active ? `En línea desde ${esc(cuando(s.connected_at))}` : `${esc(cuando(s.connected_at))} → ${esc(cuando(s.disconnected_at))}`}</b>
+          <span>${s.active ? `Lleva ${esc(elapsedFrom(s.connected_at))}` : `Duró ${esc(durationText(s.duration_seconds))}`}${s.inferred ? " · estimada" : ""}</span>
+        </div></li>`).join("")}</ol>` : '<p class="dw-note">Aún no hay sesiones registradas para este equipo.</p>'}
+    </section>`);
+}
+
+function renderDrawerIdentidad() {
+  const d = state.byId.get(state.drawerId);
+  if (!d) return;
+  const det = (state.drawerDetail && state.drawerDetail.detail) || d;
+  const field = (f) => {
+    const v = Number((det.identity_confidence_by_field || {})[f] || 0);
+    return v ? `<span class="sub">${v} · confianza ${esc(confidenceLabel(v))}</span>` : "";
+  };
+  const evidence = det.identity_evidence || [];
+  const services = det.services || [];
+  const KIND = { name: "Nombre", manufacturer: "Fabricante", model: "Modelo", type: "Tipo", hostname: "Hostname", os: "Sistema" };
+  const serviceDetail = (s) => {
+    const x = s.details || {};
+    return [x.title && `título: ${x.title}`, x.server && `servidor: ${x.server}`, x.auth_realm && `acceso: ${x.auth_realm}`,
+      x.tls && x.tls.version].filter(Boolean).join(" · ");
+  };
+  paint($("#dwp-identidad"), `
+    <dl class="kv">
+      <dt>Nombre anunciado</dt><dd>${esc(det.detected_name || "No anunciado")}${field("name")}</dd>
+      <dt>Tipo probable</dt><dd>${esc(effectiveType(det) || "Sin identificar")}${field("type")}</dd>
+      <dt>Fabricante</dt><dd>${esc(det.detected_manufacturer || det.vendor || "Desconocido")}${field("manufacturer")}</dd>
+      <dt>Modelo</dt><dd>${esc(det.detected_model || "No publicado")}${field("model")}</dd>
+      <dt>Hostname</dt><dd>${esc(det.hostname || "No anunciado")}</dd>
+    </dl>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Confianza global</h3><span class="aside">${esc(det.identity_confidence || 0)} · ${esc(confidenceLabel(det.identity_confidence))}</span></div>
+      <div class="conf-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, Number(det.identity_confidence || 0)))}%"></i></div></section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Evidencias</h3><span class="aside">${evidence.length ? plural(evidence.length, "evidencia", "evidencias") : ""}</span></div>
+      ${evidence.length ? `<ul class="evidence">${evidence.map((e) => `<li>
+        <span class="ev-k">${esc(KIND[e.kind] || e.kind || "")}</span>
+        <span class="ev-v">${esc(e.value)}<span class="sub small muted">${esc(e.source)}${e.observed_at ? ` · ${esc(relTime(e.observed_at))}` : ""}</span></span>
+        <span class="ev-s">${esc(e.confidence)}</span></li>`).join("")}</ul>`
+        : '<p class="dw-note">Todavía no hay evidencias. Pulsa “Identificar de nuevo”.</p>'}
+    </section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Servicios observados</h3></div>
+      ${services.length ? `<ul class="evidence">${services.map((s) => `<li>
+        <span class="ev-k">${s.port ? `${esc(String(s.protocol || "tcp").toUpperCase())} ${esc(s.port)}` : "Anuncio"}</span>
+        <span class="ev-v">${esc(s.name)}${s.instance ? `<span class="sub small muted">${esc(s.instance)}</span>` : ""}${serviceDetail(s) ? `<span class="sub small muted">${esc(serviceDetail(s))}</span>` : ""}</span>
+        <span></span></li>`).join("")}</ul>` : '<p class="dw-note">No publicó servicios conocidos.</p>'}
+    </section>
+    <button type="button" class="btn btn-sm" data-act="identify" style="align-self:flex-start">${icon("search", "ico-sm")}Identificar de nuevo</button>`);
+}
+
+function rulesForDevice(d) {
+  return state.rules.filter((r) => r.device_id === d.id || (r.device_group && r.device_group === d.device_group));
+}
+function renderDrawerRules() {
+  const d = state.byId.get(state.drawerId);
+  if (!d) return;
+  const rules = rulesForDevice(d);
+  paint($("#dwp-reglas"), `
+    ${rules.length ? `<div class="rule-list panel">${rules.map(ruleRow).join("")}</div>`
+      : '<p class="dw-note">Ninguna regla afecta a este equipo.</p>'}
+    <div class="btn-row">
+      <button type="button" class="btn btn-sm" data-act="schedule">${icon("calendar", "ico-sm")}Crear un horario</button>
+      <button type="button" class="btn btn-sm ${d.is_blocked ? "" : "btn-danger-ghost"}" data-act="block" ${d.ip ? "" : "disabled"}>
+        ${icon("ban", "ico-sm")}${d.is_blocked ? "Desbloquear ahora" : "Bloquear ahora"}</button>
+    </div>
+    ${d.device_group ? `<p class="dw-note">Las reglas del grupo “${esc(d.device_group)}” también le afectan.</p>` : ""}`);
+}
+
+async function toggleWatch(id) {
+  const d = state.byId.get(id);
+  if (!d) return;
+  try {
+    const r = await api(`/api/devices/${id}/watch`, { method: "POST", body: JSON.stringify({ watched: !d.is_watched }) });
+    d.is_watched = r.is_watched;
+    toast(r.is_watched ? `${d.display_name}: vigilado` : `${d.display_name}: ya no se vigila`, "good");
+    renderDrawerHead(); renderChrome(); renderView();
+  } catch (e) { toast("No se pudo cambiar la vigilancia: " + e.message, "bad"); }
+}
+async function toggleBlock(id) {
+  const d = state.byId.get(id);
+  if (!d) return;
+  if (!d.is_blocked) {
+    const ok = await dialogo({
+      titulo: `¿Bloquear internet a ${d.display_name}?`,
+      texto: `${d.ip} se quedará sin acceso a internet hasta que lo desbloquees o cierres la aplicación.`,
+      confirmar: "Bloquear", peligro: true,
+    });
+    if (!ok) return;
+  }
+  const btn = $("#dw-block");
+  btn.classList.add("is-busy");
+  try {
+    const r = await api(`/api/devices/${id}/${d.is_blocked ? "unblock" : "block"}`, { method: "POST" });
+    toast(r.message || (d.is_blocked ? "Desbloqueado" : "Bloqueado"), "good");
+    await Promise.all([loadDevices(), loadRules(), loadStatus()]);
+  } catch (e) {
+    toast(e.message, "bad");
+    await loadDevices();
+  } finally { btn.classList.remove("is-busy"); }
+}
+async function wakeDevice(id) {
+  const d = state.byId.get(id);
+  if (!d) return;
+  try {
+    await api(`/api/devices/${id}/wake`, { method: "POST" });
+    toast(`Paquete de encendido enviado a ${d.display_name}`, "good");
+  } catch (e) { toast("No se pudo enviar Wake-on-LAN: " + e.message, "bad"); }
+}
+async function identifyDevice(id) {
+  toast("Identificando el equipo…", "");
+  try {
+    const r = await api(`/api/network/identify?device_id=${id}`, { method: "POST" });
+    toast(r.message || "Identificación actualizada", "good");
+    await loadDevices();
+    if (state.drawerId === id) { state.drawerDetail = null; renderDrawerPanels(); fetchDrawerDetail(id); }
+  } catch (e) { toast("No se pudo identificar: " + e.message, "bad"); }
+}
+function scheduleFor(id) {
+  const d = state.byId.get(id);
+  navigate("reglas");
+  const sel = $("#rule-target");
+  if (d && [...sel.options].some((o) => o.value === `dev:${id}`)) sel.value = `dev:${id}`;
+  const radio = $('input[name="rule-mode"][value="schedule"]');
+  radio.checked = true;
+  onRuleFormChange();
+  setTimeout(() => sel.focus(), 50);
+}
+
+/* Menú "más acciones" del panel */
+function openMenu() {
+  const m = $("#dw-menu");
+  m.hidden = false;
+  $("#dw-more").setAttribute("aria-expanded", "true");
+  const first = $("[role=menuitem]", m);
+  if (first) first.focus();
+}
+function closeMenu() {
+  const m = $("#dw-menu");
+  if (m.hidden) return false;
+  m.hidden = true;
+  $("#dw-more").setAttribute("aria-expanded", "false");
+  return true;
+}
+
+/* ------------------------------------ edición ------------------------------------ */
+let editingId = null;
+function openEdit(id) {
+  const d = state.byId.get(id);
+  if (!d) return;
+  editingId = id;
+  $("#edit-meta").textContent = `${d.ip || "sin IP"} · ${d.mac} · ${makerOf(d) || "fabricante desconocido"}`;
   $("#edit-name").value = d.custom_name || "";
+  $("#edit-name").placeholder = d.display_name;
   $("#edit-group").value = d.device_group || "";
   $("#edit-watched").checked = !!d.is_watched;
   openModal("#edit-modal", "#edit-name");
 }
-function closeEdit() { closeModal("#edit-modal"); state.editingId = null; }
-
-async function saveEdit() {
-  if (state.editingId == null) return;
-  const id = state.editingId;
-  const d = state.devices.find((x) => x.id === id);
+function closeEdit() { closeModal("#edit-modal"); editingId = null; }
+async function saveEdit(ev) {
+  if (ev) ev.preventDefault();
+  if (editingId == null) return;
+  const id = editingId;
+  const d = state.byId.get(id);
   const body = { custom_name: $("#edit-name").value.trim(), device_group: $("#edit-group").value.trim() };
   const wantWatch = $("#edit-watched").checked;
   try {
@@ -1726,276 +1840,643 @@ async function saveEdit() {
       await api(`/api/devices/${id}/watch`, { method: "POST", body: JSON.stringify({ watched: wantWatch }) });
     }
     closeEdit();
-    toast("Dispositivo actualizado", "good");
-    loadDevices();
+    toast("Equipo actualizado", "good");
+    await loadDevices();
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
 
-async function toggleWatch(id) {
-  const d = state.devices.find((x) => x.id === id);
-  if (!d) return;
-  try {
-    const r = await api(`/api/devices/${id}/watch`, {
-      method: "POST", body: JSON.stringify({ watched: !d.is_watched }),
-    });
-    d.is_watched = r.is_watched;
-    toast(r.is_watched ? "Equipo marcado como vigilado" : "Se dejó de vigilar el equipo", "good");
-    renderDevices(); renderStats();
-  } catch (e) { toast("No se pudo cambiar la vigilancia: " + e.message, "bad"); }
+/* ===================================== ALERTAS ===================================== */
+/* Cientos de avisos casi idénticos (un móvil que entra y sale, MAC privadas que
+   rotan) enterraban los importantes. Se agrupan por asunto: equipo + tipo, todas
+   las MAC privadas nuevas juntas, y cada gateway por separado. */
+function alertGroupKey(a) {
+  if (a.alert_type === "new_device") return `new_device|${a.severity}`;
+  if (a.alert_type === "arp_spoof_detected") {
+    const m = /gateway\s+([\d.]+)/i.exec(a.message || "");
+    return `arp|${m ? m[1] : "?"}`;
+  }
+  return `${a.alert_type}|${a.device_id ?? "-"}`;
+}
+function groupAlerts(alerts) {
+  const grupos = new Map();
+  for (const a of alerts) {
+    const key = alertGroupKey(a);
+    let g = grupos.get(key);
+    if (!g) {
+      g = { key, tipo: a.alert_type, device_id: a.device_id, severity: a.severity, message: a.message,
+        ultima: a.timestamp, primera: a.timestamp, ids: [], unreadIds: [], items: [], devices: new Set() };
+      grupos.set(key, g);
+    }
+    g.ids.push(a.id);
+    g.items.push(a);
+    if (a.device_id != null) g.devices.add(a.device_id);
+    if (!a.acknowledged) g.unreadIds.push(a.id);
+    if (a.timestamp > g.ultima) { g.ultima = a.timestamp; g.message = a.message; }
+    if (a.timestamp < g.primera) g.primera = a.timestamp;
+    if (a.severity === "critical" || (a.severity === "warning" && g.severity === "info")) g.severity = a.severity;
+  }
+  const peso = { critical: 0, warning: 1, info: 2 };
+  return [...grupos.values()].sort((a, b) =>
+    (b.unreadIds.length ? 1 : 0) - (a.unreadIds.length ? 1 : 0) ||
+    (peso[a.severity] ?? 3) - (peso[b.severity] ?? 3) || (a.ultima < b.ultima ? 1 : -1));
 }
 
-async function wakeDevice(id) {
-  const d = state.devices.find((x) => x.id === id);
-  if (!d) return;
-  try {
-    await api(`/api/devices/${id}/wake`, { method: "POST" });
-    toast(`Magic packet enviado a ${d.display_name}`, "good");
-  } catch (e) { toast("No se pudo enviar Wake-on-LAN: " + e.message, "bad"); }
+function localMacs() {
+  const out = new Set();
+  state.devices.forEach((d) => { if (isSelf(d) && d.mac) out.add(d.mac.toUpperCase()); });
+  return out;
 }
 
-/* ------------------------------- reglas y horarios ----------------------- */
+/* Título, texto y explicación de cada asunto, en lenguaje llano. */
+function describeAlertGroup(g) {
+  const dev = state.byId.get(g.device_id);
+  const name = dev ? dev.display_name : null;
+  const n = g.devices.size;
+  if (g.tipo === "arp_spoof_detected") {
+    const m = /gateway\s+([\d.]+).*?de\s+([0-9A-F:]{17})\s+a\s+([0-9A-F:]{17})/i.exec(g.message || "");
+    const gw = m ? m[1] : "?";
+    const nueva = m ? m[3].toUpperCase() : "";
+    const propia = nueva && localMacs().has(nueva);
+    const propietario = nueva ? state.devices.find((d) => (d.mac || "").toUpperCase() === nueva) : null;
+    return {
+      title: `Cambió la MAC del gateway ${gw}`,
+      lead: m ? `Pasó de ${m[2]} a ${m[3]}${propia ? ", que es un adaptador de este mismo equipo" : propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
+      explain: propia
+        ? "La MAC nueva pertenece a este mismo equipo, así que no apunta a un intruso en la red. Una suplantación real mostraría la MAC de otro dispositivo."
+        : "La tabla ARP de esta PC asoció la IP del gateway a una MAC distinta de la de referencia. Si no cambiaste de router, comprueba qué equipo usa esa MAC.",
+      device: propietario,
+      gateway: gw,
+    };
+  }
+  if (g.tipo === "device_down") {
+    return {
+      title: `${name || "Un equipo vigilado"} se desconectó`,
+      lead: dev ? `${dev.is_watched ? "Vigilado · " : ""}${dev.ip || "sin IP"}${g.ids.length > 5 ? " · entra y sale de la red: típico de un móvil que duerme el Wi‑Fi" : ""}` : g.message,
+      explain: g.ids.length > 5
+        ? "Muchos avisos seguidos del mismo equipo suelen indicar que su Wi‑Fi entra en reposo, no una avería. Si molesta, deja de vigilarlo o vigila otro registro suyo."
+        : "El equipo estaba vigilado y dejó de verse en la red.",
+      device: dev,
+    };
+  }
+  if (g.tipo === "new_device") {
+    const privada = g.severity === "info";
+    return {
+      title: privada ? "Equipos nuevos con MAC privada" : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
+      lead: privada
+        ? `${plural(n, "dirección privada", "direcciones privadas")}: suelen ser móviles que rotan su MAC, no equipos distintos.`
+        : (n > 1 ? `${plural(n, "equipo distinto", "equipos distintos")} detectados por primera vez.` : g.message),
+      explain: privada
+        ? "iOS y Android usan una MAC distinta por red (y la cambian con el tiempo). Por eso un mismo teléfono puede aparecer varias veces."
+        : "Equipos que el escáner no había visto antes. Revisa que los reconozcas; si no, puedes vigilarlos o bloquearlos.",
+      device: n === 1 ? dev : null,
+    };
+  }
+  return { title: name ? `${name}: ${g.tipo}` : g.tipo, lead: g.message, explain: "", device: dev };
+}
+
+function filteredAlertGroups() {
+  const base = state.alertState === "unread" ? state.alerts.filter((a) => !a.acknowledged) : state.alerts;
+  const sev = state.alertSev;
+  return groupAlerts(sev.size ? base.filter((a) => sev.has(a.severity)) : base);
+}
+
+function renderAlertsView() {
+  if (state.view !== "alertas") return;
+  const unread = state.alerts.filter((a) => !a.acknowledged);
+  const base = state.alertState === "unread" ? unread : state.alerts;
+  $("#al-n-unread").textContent = unread.length;
+  $("#al-n-all").textContent = state.alerts.length;
+  ["critical", "warning", "info"].forEach((s) => { $(`#al-n-${s}`).textContent = base.filter((a) => a.severity === s).length; });
+  $$("[data-alert-state]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.alertState === state.alertState)));
+  $$("[data-sev]").forEach((b) => b.setAttribute("aria-pressed", String(state.alertSev.has(b.dataset.sev))));
+  $("#alert-ack-all").disabled = !unread.length;
+
+  const groups = filteredAlertGroups();
+  if (!groups.some((g) => g.key === state.alertSel)) state.alertSel = groups.length ? groups[0].key : null;
+  const SEVTXT = { critical: "Crítica", warning: "Aviso", info: "Información" };
+  const SEVICO = { critical: "shield", warning: "wifi-off", info: "plus-circle" };
+  const SOFT = { critical: "crit", warning: "warn", info: "info" };
+  if (!groups.length) {
+    paint($("#alert-groups"), `<li class="all-clear"><span class="att-ico">${icon("check")}</span>
+      <span>${state.alertState === "unread" ? "No hay alertas sin leer." : "No hay alertas registradas."}</span></li>`);
+  } else {
+    paint($("#alert-groups"), groups.map((g) => {
+      const info = describeAlertGroup(g);
+      const ico = g.tipo === "device_down" ? "wifi-off" : g.tipo === "new_device" ? "plus-circle" : SEVICO[g.severity] || "bell";
+      return `<li class="ag${g.key === state.alertSel ? " is-sel" : ""}${g.unreadIds.length ? "" : " is-read"}" data-ag="${esc(g.key)}">
+        <span class="att-ico ${SOFT[g.severity] || "info"}">${icon(ico)}</span>
+        <div class="ag-main">
+          <button type="button" class="ag-open" data-ag-open="${esc(g.key)}" aria-pressed="${g.key === state.alertSel}">
+            <span class="ag-title">${esc(info.title)}</span></button>
+          <span class="ag-text">${esc(info.lead)}</span>
+          <span class="ag-when">${esc(SEVTXT[g.severity] || "")} · ${esc(rango(g.primera, g.ultima))}</span>
+        </div>
+        <div class="ag-side"><span class="pill">${g.ids.length}</span>
+          ${g.unreadIds.length ? `<button type="button" class="ghost-link" data-ack="${esc(g.key)}">Marcar leídas</button>` : ""}</div>
+      </li>`;
+    }).join(""));
+  }
+  renderAlertDetail(groups.find((g) => g.key === state.alertSel));
+}
+
+function renderAlertDetail(g) {
+  const box = $("#alert-detail");
+  if (!g) {
+    paint(box, `<div class="ad-body"><p class="muted">Elige un asunto para ver su detalle.</p></div>`);
+    return;
+  }
+  const info = describeAlertGroup(g);
+  const SEVTXT = { critical: "Crítica", warning: "Aviso", info: "Información" };
+  const items = [...g.items].sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+  const multi = g.tipo === "new_device";
+  const occ = items.slice(0, 80).map((a) => {
+    const dev = state.byId.get(a.device_id);
+    const label = multi && dev ? `<button type="button" class="inline-link" data-dev="${dev.id}">${esc(dev.display_name)}</button> <span class="mono">${esc(dev.ip || "")}</span>`
+      : esc(g.tipo === "device_down" ? "Desconexión" : g.tipo === "arp_spoof_detected" ? "Cambio detectado" : (a.message || "").slice(0, 80));
+    return `<li><span>${label}${a.acknowledged ? "" : ' <span class="tag accent">Nueva</span>'}</span><span class="t">${esc(cuando(a.timestamp))}</span></li>`;
+  }).join("") + (items.length > 80 ? `<li><span class="muted">y ${items.length - 80} más</span><span></span></li>` : "");
+  const actions = [];
+  if (g.unreadIds.length) actions.push(`<button type="button" class="btn btn-primary" data-ack="${esc(g.key)}">Marcar ${plural(g.unreadIds.length, "como leída", "como leídas")}</button>`);
+  if (info.device) actions.push(`<button type="button" class="btn" data-dev="${info.device.id}">Ver ${esc(info.device.display_name)}</button>`);
+  if (g.tipo === "arp_spoof_detected") actions.push(`<button type="button" class="btn" data-go="settings:aj-defensa">Abrir defensa ARP</button>`);
+  if (g.tipo === "device_down" && info.device && info.device.is_watched) actions.push(`<button type="button" class="btn" data-unwatch="${info.device.id}">Dejar de vigilar</button>`);
+  paint(box, `
+    <div class="ad-head">
+      <span class="ad-sev ${esc(g.severity)}"><i class="sev sev-${esc(g.severity)}" aria-hidden="true"></i>${esc(SEVTXT[g.severity] || "")} · ${g.unreadIds.length ? `${g.unreadIds.length} sin leer` : "todo leído"}</span>
+      <h2>${esc(info.title)}</h2>
+      <span class="small muted">${esc(rango(g.primera, g.ultima))} · ${plural(g.ids.length, "aviso", "avisos")}</span>
+    </div>
+    <div class="ad-body">
+      ${info.lead ? `<p>${esc(info.lead)}</p>` : ""}
+      ${info.explain ? `<div class="explain">${icon("info")}<p>${esc(info.explain)}</p></div>` : ""}
+      <section class="dw-sec"><div class="dw-sec-head"><h3>${multi ? "Equipos" : "Avisos de este asunto"}</h3></div><ol class="occ">${occ}</ol></section>
+      <div class="btn-row">${actions.join("")}</div>
+    </div>`);
+}
+
+async function ackGroup(key) {
+  const g = groupAlerts(state.alerts).find((x) => x.key === key);
+  if (!g || !g.unreadIds.length) return;
+  try {
+    await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({ alert_ids: g.unreadIds }) });
+    state.alerts.forEach((a) => { if (g.unreadIds.includes(a.id)) a.acknowledged = true; });
+    toast(`${plural(g.unreadIds.length, "alerta marcada", "alertas marcadas")} como leída${g.unreadIds.length === 1 ? "" : "s"}`, "good");
+    renderView(); renderChrome();
+    loadStatus();
+  } catch (e) { toast("No se pudo marcar: " + e.message, "bad"); }
+}
+async function ackAllAlerts() {
+  const pendientes = state.alerts.filter((a) => !a.acknowledged).length;
+  const total = state.status && state.status.counts ? state.status.counts.alerts_unack : pendientes;
+  const ok = await dialogo({ titulo: "¿Marcar todo como leído?", texto: `Se marcarán ${plural(total, "alerta", "alertas")} sin leer. No se borra nada.`, confirmar: "Marcar todo" });
+  if (!ok) return;
+  try {
+    // Sin cuerpo: el servidor marca todas las pendientes, incluidas las no cargadas.
+    const r = await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({}) });
+    toast(`${plural(r.acknowledged, "alerta marcada", "alertas marcadas")} como leída${r.acknowledged === 1 ? "" : "s"}`, "good");
+    await Promise.all([loadAlerts(), loadStatus()]);
+  } catch (e) { toast("No se pudieron marcar: " + e.message, "bad"); }
+}
+
+/* ===================================== REGLAS ===================================== */
 function populateRuleTargets() {
   const sel = $("#rule-target");
-  if (!sel) return;
   const cur = sel.value;
-  const groups = [...new Set(state.devices.map((d) => d.device_group).filter(Boolean))].sort();
-  const devs = [...state.devices].sort((a, b) => ipSortKey(a.ip) - ipSortKey(b.ip));
-  let html = '<optgroup label="Grupos">';
-  html += groups.map((g) => `<option value="group:${esc(g)}">Grupo · ${esc(g)}</option>`).join("") ||
-    '<option disabled>(sin grupos)</option>';
-  html += '</optgroup><optgroup label="Dispositivos">';
-  html += devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.mac)}</option>`).join("");
-  html += '</optgroup>';
-  sel.innerHTML = html;
-  if (cur) sel.value = cur;
+  const counts = new Map();
+  state.devices.forEach((d) => { if (d.device_group) counts.set(d.device_group, (counts.get(d.device_group) || 0) + 1); });
+  const groups = [...counts.keys()].sort((a, b) => a.localeCompare(b, "es"));
+  const devs = [...state.devices].sort((a, b) => Number(!!b.online) - Number(!!a.online) || ipSortKey(a.ip) - ipSortKey(b.ip));
+  const html = `<option value="">Elige un equipo o un grupo…</option>` +
+    (groups.length ? `<optgroup label="Grupos">${groups.map((g) => `<option value="group:${esc(g)}">Grupo ${esc(g)} · ${plural(counts.get(g), "equipo", "equipos")}</option>`).join("")}</optgroup>` : "") +
+    `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.online ? "" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
+  paint(sel, html);
+  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
-
 function parseDays(s) {
-  if (!s) return [];
+  if (s == null || s === "") return [];
   return String(s).split(",").map((x) => parseInt(x, 10)).filter((n) => n >= 0 && n <= 6);
 }
-
-function ruleTargetLabel(r) {
-  if (r.device_group) return `Grupo · ${r.device_group}`;
-  if (r.device_id != null) {
-    const d = state.devices.find((x) => x.id === r.device_id);
-    return d ? d.display_name : `Dispositivo #${r.device_id}`;
-  }
-  return "—";
+function daysText(days) {
+  const set = [...new Set(days)].sort();
+  if (!set.length || set.length === 7) return "todos los días";
+  const key = set.join(",");
+  if (key === "0,1,2,3,4") return "de lunes a viernes";
+  if (key === "5,6") return "sábados y domingos";
+  return set.map((i) => DOW_LARGO[i]).join(", ").replace(/, ([^,]*)$/, " y $1");
 }
-
-function ruleTypeLabel(t) {
-  return { schedule: "Horario", block: "Bloqueo activo", bandwidth_limit: "Límite no disponible" }[t] || t;
-}
-
-function ruleEnforcementText(r) {
-  let targets = [];
-  if (r.device_id != null) targets = state.devices.filter((d) => d.id === r.device_id);
-  else if (r.device_group) targets = state.devices.filter((d) => d.device_group === r.device_group);
-  const active = targets.filter((d) => d.is_blocked).length;
-  if (r.rule_type === "schedule") {
-    return active ? `Aplicado ahora a ${active} equipo${active === 1 ? "" : "s"}` : "Fuera del horario o pendiente";
-  }
-  if (!targets.length) return "Sin dispositivos disponibles";
-  if (active === targets.length) return `Aplicado a ${active} equipo${active === 1 ? "" : "s"}`;
-  if (active) return `Aplicación parcial (${active}/${targets.length})`;
-  return "Pendiente de aplicación";
-}
-
-function renderRules() {
-  const box = $("#rule-list");
-  $("#rule-count").textContent = state.rules.length;
-  if (!state.rules.length) { box.innerHTML = '<p class="muted small">Sin reglas configuradas.</p>'; return; }
-  box.innerHTML = state.rules.map((r) => {
-    const bits = [];
-    if (r.rule_type === "schedule") {
-      const days = parseDays(r.days_of_week).map((i) => DOW[i]).join(", ") || "todos los días";
-      bits.push(`${esc(r.schedule_start || "?")}–${esc(r.schedule_end || "?")} · ${esc(days)}`);
-    }
-    if (r.rule_type === "bandwidth_limit") bits.push(`${esc(r.limit_kbps)} kbps`);
-    bits.push(ruleEnforcementText(r));
-    return `
-    <div class="rule-item">
-      <span class="badge type">${esc(ruleTypeLabel(r.rule_type))}</span>
-      <div class="rule-body">
-        <div class="rule-target">${esc(ruleTargetLabel(r))}</div>
-        <div class="rule-detail muted small">${bits.join(" · ") || "—"}</div>
-      </div>
-      <button class="btn btn-sm rule-del" data-id="${r.id}">Eliminar</button>
-    </div>`;
-  }).join("");
-  $$(".rule-del").forEach((b) => b.addEventListener("click", () => deleteRule(Number(b.dataset.id))));
-}
-
-/* Vista semanal: 7 columnas (días) con franjas por regla de horario. */
-function renderCalendar() {
-  const cal = $("#calendar");
-  if (!cal) return;
-  // Sin reglas de horario, una rejilla vacía de 500 px no comunica nada: se
-  // sustituye por un estado vacío que dice qué falta y cómo se hace.
-  const hayHorarios = state.rules.some((r) => r.rule_type === "schedule");
-  $("#calendar-empty").classList.toggle("hidden", hayHorarios);
-  $("#calendar-hint").classList.toggle("hidden", !hayHorarios);
-  cal.classList.toggle("hidden", !hayHorarios);
-  if (!hayHorarios) { cal.innerHTML = ""; return; }
-  const HOURS = 24, PXH = 26; // alto por hora
-  let html = '<div class="cal-axis">';
-  for (let h = 0; h <= 24; h += 3) html += `<div class="cal-hr" style="top:${h * PXH}px">${String(h).padStart(2, "0")}:00</div>`;
-  html += '</div>';
-  const schedules = state.rules.filter((r) => r.rule_type === "schedule");
-  for (let day = 0; day < 7; day++) {
-    html += `<div class="cal-col"><div class="cal-col-h">${DOW[day]}</div><div class="cal-track" style="height:${HOURS * PXH}px">`;
-    schedules.forEach((r, idx) => {
-      const days = parseDays(r.days_of_week);
-      if (days.length && !days.includes(day)) return;
-      const bands = timeBands(r.schedule_start, r.schedule_end);
-      const color = CHART_COLORS[idx % CHART_COLORS.length];
-      bands.forEach(([a, b]) => {
-        const top = (a / 60) * PXH, hgt = ((b - a) / 60) * PXH;
-        html += `<div class="cal-band" style="top:${top}px;height:${Math.max(hgt, 3)}px;background:${color}33;border-color:${color}"
-          title="${esc(ruleTargetLabel(r))}: ${esc(r.schedule_start)}–${esc(r.schedule_end)}">
-          <span>${esc(r.schedule_start)}</span></div>`;
-      });
-    });
-    html += '</div></div>';
-  }
-  cal.innerHTML = html;
-}
-
-function toMin(hhmm) {
-  const m = /^(\d{2}):(\d{2})$/.exec(hhmm || "");
+function toMin(hhmmv) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(hhmmv || "");
   return m ? (+m[1]) * 60 + (+m[2]) : null;
 }
-// Devuelve tramos [inicioMin, finMin] dentro de un día; parte los que cruzan medianoche.
+// Tramos [inicio, fin] (minutos) dentro de cada día; los que cruzan medianoche se parten.
 function timeBands(start, end) {
   const a = toMin(start), b = toMin(end);
   if (a == null || b == null) return [];
-  if (a === b) return [[0, 1440]];
-  if (a < b) return [[a, b]];
-  return [[a, 1440], [0, b]]; // overnight
+  if (a === b) return [[0, 1440, false]];
+  if (a < b) return [[a, b, false]];
+  return [[a, 1440, false], [0, b, true]];
+}
+function ruleTargets(r) {
+  if (r.device_id != null) return state.devices.filter((d) => d.id === r.device_id);
+  if (r.device_group) return state.devices.filter((d) => d.device_group === r.device_group);
+  return [];
+}
+function ruleTargetLabel(r) {
+  if (r.device_group) return `Grupo ${r.device_group}`;
+  const d = state.byId.get(r.device_id);
+  return d ? d.display_name : `Equipo #${r.device_id}`;
+}
+/* Próxima activación del borrador calculada en el navegador (hora local). */
+function nextStart(days, start) {
+  const s = toMin(start);
+  if (s == null) return null;
+  const now = new Date();
+  for (let k = 0; k < 8; k++) {
+    const d = new Date(now);
+    d.setDate(now.getDate() + k);
+    const dow = (d.getDay() + 6) % 7;   // lunes = 0
+    if (days.length && !days.includes(dow)) continue;
+    d.setHours(Math.floor(s / 60), s % 60, 0, 0);
+    if (d > now) return d;
+  }
+  return null;
+}
+function draftRule() {
+  const target = $("#rule-target").value;
+  const mode = ($('input[name="rule-mode"]:checked') || {}).value || "schedule";
+  const days = $$(".dow:checked").map((c) => Number(c.value));
+  return { target, mode, start: $("#rule-start").value, end: $("#rule-end").value, days };
+}
+function onRuleFormChange() {
+  const r = draftRule();
+  $("#rule-sched-wrap").hidden = r.mode !== "schedule";
+  $("#rule-submit").textContent = r.mode === "block" ? "Bloquear ahora" : "Crear regla";
+  $("#rule-submit").classList.toggle("btn-danger", r.mode === "block");
+  $("#rule-submit").classList.toggle("btn-primary", r.mode !== "block");
+  renderRulePreview();
+  renderCalendar();
+}
+function renderRulePreview() {
+  const r = draftRule();
+  const box = $("#rule-preview");
+  if (!r.target) { box.className = "preview"; paint(box, ""); return; }
+  const targets = r.target.startsWith("group:")
+    ? state.devices.filter((d) => d.device_group === r.target.slice(6))
+    : state.devices.filter((d) => d.id === Number(r.target.slice(4)));
+  const online = targets.filter((d) => d.online).length;
+  const quien = r.target.startsWith("group:")
+    ? `los ${plural(targets.length, "equipo", "equipos")} del grupo <b>${esc(r.target.slice(6))}</b>`
+    : `<b>${esc(targets[0] ? targets[0].display_name : "el equipo")}</b>`;
+  const enLinea = targets.length > 1 ? ` Ahora mismo ${online === 1 ? "hay 1 en línea" : `hay ${online} en línea`}.` : (targets[0] && !targets[0].online ? " Ahora mismo está sin conexión." : "");
+  if (r.mode === "block") {
+    box.className = "preview bad";
+    paint(box, `${icon("ban")}<p>${quien.charAt(0).toUpperCase() + quien.slice(1)} se ${targets.length > 1 ? "quedarán" : "quedará"} sin internet
+      desde ya y hasta que borres la regla o cierres la aplicación.<span class="dim">${enLinea}</span></p>`);
+    return;
+  }
+  if (!r.days.length) {
+    box.className = "preview bad";
+    paint(box, `${icon("alert")}<p>Elige al menos un día.</p>`);
+    return;
+  }
+  if (!r.start || !r.end) { box.className = "preview"; paint(box, ""); return; }
+  const cruza = toMin(r.start) > toMin(r.end);
+  const proximo = nextStart(r.days, r.start);
+  const proxTxt = proximo ? ` La próxima vez empieza ${esHoy(proximo) ? "hoy" : `el ${DOW_LARGO[(proximo.getDay() + 6) % 7]}`} a las ${FMT_HORA.format(proximo)}.` : "";
+  const dias = daysText(r.days);
+  box.className = "preview";
+  paint(box, `${icon("clock")}<p>${dias.charAt(0).toUpperCase() + dias.slice(1)}, de ${esc(r.start)} a ${esc(r.end)}${cruza ? " del día siguiente" : ""},
+    ${quien} se ${targets.length > 1 ? "quedarán" : "quedará"} sin internet.<span class="dim">${proxTxt}${enLinea}</span></p>`);
 }
 
+function enforcementFor(rule) {
+  const enf = state.status && state.status.rule_enforcement;
+  const sch = enf && Array.isArray(enf.schedules) ? enf.schedules.find((s) => s.rule_id === rule.id) : null;
+  return sch;
+}
+function ruleState(r) {
+  const targets = ruleTargets(r);
+  const active = targets.filter((d) => d.is_blocked).length;
+  if (r.rule_type === "block") {
+    if (!targets.length) return { cls: "idle", text: "Sin equipos" };
+    if (active === targets.length) return { cls: "on", text: "Bloqueando ahora" };
+    if (active) return { cls: "on", text: `Bloqueando ${active} de ${targets.length}` };
+    return { cls: "idle", text: "Pendiente de aplicar" };
+  }
+  const sch = enforcementFor(r);
+  if (sch) {
+    const next = sch.next_change_at ? toDate(sch.next_change_at) : null;
+    const when = next ? `${esHoy(next) ? "" : DOW[(next.getDay() + 6) % 7].toLowerCase() + " "}${FMT_HORA.format(next)}` : "";
+    if (sch.currently_blocking) return { cls: "on", text: next ? `Bloqueando · se libera ${when}` : "Bloqueando ahora" };
+    return { cls: "idle", text: next ? `Próximo bloqueo ${when}` : "En espera" };
+  }
+  return active ? { cls: "on", text: `Bloqueando ${active} ahora` } : { cls: "idle", text: "Fuera de horario" };
+}
+function ruleRow(r) {
+  const st = ruleState(r);
+  const detalle = r.rule_type === "schedule"
+    ? `${daysText(parseDays(r.days_of_week))} · ${r.schedule_start || "?"}–${r.schedule_end || "?"}`
+    : r.rule_type === "block" ? "Bloqueo permanente hasta borrar la regla" : r.rule_type;
+  return `<div class="rule">
+    <span class="rule-ico${st.cls === "on" ? " on" : ""}">${icon(r.rule_type === "schedule" ? "clock" : "ban")}</span>
+    <div class="rule-main"><b>${esc(ruleTargetLabel(r))}</b><span>${esc(detalle)}</span>
+      <span class="rule-state ${st.cls}">${esc(st.text)}</span></div>
+    <button type="button" class="btn btn-sm" data-del-rule="${r.id}">Borrar</button>
+  </div>`;
+}
+function renderRulesView() {
+  if (state.view !== "reglas") return;
+  $("#rule-count").textContent = state.rules.length || "";
+  paint($("#rule-list"), state.rules.length ? state.rules.map(ruleRow).join("")
+    : `<div class="empty" style="margin:18px;border-style:dashed"><b>Todavía no hay reglas</b>
+       <p>Cada regla aparecerá aquí con su estado en vivo: bloqueando ahora, próxima activación o en espera.</p></div>`);
+  renderRulePreview();
+  renderCalendar();
+}
+function renderCalendar() {
+  const now = new Date();
+  const today = (now.getDay() + 6) % 7;
+  const bands = Array.from({ length: 7 }, () => []);
+  state.rules.filter((r) => r.rule_type === "schedule").forEach((r) => {
+    const days = parseDays(r.days_of_week);
+    const sch = enforcementFor(r);
+    for (let day = 0; day < 7; day++) {
+      if (days.length && !days.includes(day)) continue;
+      timeBands(r.schedule_start, r.schedule_end).forEach(([a, b, spill]) => {
+        // La parte de madrugada de una franja nocturna cae en el día SIGUIENTE.
+        const col = spill ? (day + 1) % 7 : day;
+        bands[col].push({ a, b, label: `${ruleTargetLabel(r)}${spill ? ` · hasta ${r.schedule_end}` : ` · ${r.schedule_start}`}`, cls: sch && sch.currently_blocking ? "active" : "" });
+      });
+    }
+  });
+  const dr = draftRule();
+  if (dr.mode === "schedule" && dr.target && dr.start && dr.end && dr.days.length) {
+    const label = dr.target.startsWith("group:") ? dr.target.slice(6) : (state.byId.get(Number(dr.target.slice(4))) || {}).display_name || "";
+    dr.days.forEach((day) => {
+      timeBands(dr.start, dr.end).forEach(([a, b, spill]) => {
+        const col = spill ? (day + 1) % 7 : day;
+        bands[col].push({ a, b, label: `${label}${spill ? ` · hasta ${dr.end}` : ` · ${dr.start}`}`, cls: "draft" });
+      });
+    });
+  }
+  const H = 432;
+  const axis = [0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => `<span style="top:${(h / 24) * H}px">${String(h).padStart(2, "0")}:00</span>`).join("");
+  const nowTop = ((now.getHours() * 60 + now.getMinutes()) / 1440) * 100;
+  paint($("#calendar"), `<span></span>${DOW.map((d, i) => `<span class="wk-h${i === today ? " today" : ""}">${d}</span>`).join("")}
+    <div class="wk-axis">${axis}</div>
+    ${bands.map((list, i) => `<div class="wk-col">${list.map((b) => `<div class="wk-band ${b.cls}" style="top:${(b.a / 1440) * 100}%;height:${Math.max(((b.b - b.a) / 1440) * 100, 1.2)}%"
+      title="${esc(b.label)}">${(b.b - b.a) >= 90 ? esc(b.label) : ""}</div>`).join("")}${i === today ? `<div class="wk-now" style="top:${nowTop.toFixed(2)}%"></div>` : ""}</div>`).join("")}`);
+  const schedules = state.rules.filter((r) => r.rule_type === "schedule").length;
+  $("#calendar").setAttribute("aria-label", schedules ? `Semana con ${plural(schedules, "horario", "horarios")} de bloqueo` : "Semana sin horarios de bloqueo");
+}
 async function createRule(ev) {
   ev.preventDefault();
-  const type = $("#rule-type").value;
-  const target = $("#rule-target").value;
-  if (!target) { toast("Elegí un dispositivo o grupo", "warn"); return; }
-  const body = { rule_type: type };
-  if (target.startsWith("group:")) body.device_group = target.slice(6);
-  else if (target.startsWith("dev:")) body.device_id = Number(target.slice(4));
-  if (type === "schedule") {
-    body.schedule_start = $("#rule-start").value;
-    body.schedule_end = $("#rule-end").value;
-    const days = [...$$(".dow:checked")].map((c) => c.value);
-    if (!days.length) { toast("Seleccioná al menos un día", "warn"); return; }
-    body.days_of_week = days.join(",");
+  const r = draftRule();
+  if (!r.target) { toast("Elige un equipo o un grupo", "warn"); $("#rule-target").focus(); return; }
+  const body = { rule_type: r.mode === "block" ? "block" : "schedule" };
+  if (r.target.startsWith("group:")) body.device_group = r.target.slice(6);
+  else body.device_id = Number(r.target.slice(4));
+  if (r.mode === "schedule") {
+    if (!r.days.length) { toast("Elige al menos un día", "warn"); return; }
+    if (!r.start || !r.end) { toast("Indica la hora de inicio y de fin", "warn"); return; }
+    body.schedule_start = r.start;
+    body.schedule_end = r.end;
+    body.days_of_week = r.days.join(",");
+  } else {
+    const ok = await dialogo({ titulo: "¿Bloquear internet ahora?", texto: $("#rule-preview").textContent.trim(), confirmar: "Bloquear", peligro: true });
+    if (!ok) return;
   }
+  const btn = $("#rule-submit");
+  btn.disabled = true;
   try {
     const created = await api("/api/rules", { method: "POST", body: JSON.stringify(body) });
-    const enforcement = created.enforcement || {};
-    const kind = ["applied", "inactive"].includes(enforcement.status) ? "good" : "warn";
-    toast(enforcement.message || "Regla agregada", kind);
-    await loadDevices();
-    await loadRules();
+    const enforcement = (created && created.enforcement) || {};
+    toast(enforcement.message || "Regla creada", ["applied", "inactive"].includes(enforcement.status) ? "good" : "warn");
+    await Promise.all([loadDevices(), loadRules(), loadStatus()]);
   } catch (e) { toast("No se pudo crear la regla: " + e.message, "bad"); }
+  finally { btn.disabled = false; }
 }
-
 async function deleteRule(id) {
+  const r = state.rules.find((x) => x.id === id);
+  const ok = await dialogo({ titulo: "¿Borrar la regla?", texto: r ? `${ruleTargetLabel(r)}. Si estaba bloqueando, la conexión se restaura al momento.` : "", confirmar: "Borrar", peligro: true });
+  if (!ok) return;
   try {
     await api(`/api/rules/${id}`, { method: "DELETE" });
-    toast("Regla eliminada; conexión restaurada si ya no hay otro bloqueo", "good");
+    toast("Regla borrada; conexión restaurada si no hay otro bloqueo", "good");
+    await Promise.all([loadDevices(), loadRules(), loadStatus()]);
+  } catch (e) { toast("No se pudo borrar: " + e.message, "bad"); }
+}
+
+/* ===================================== ANÁLISIS ===================================== */
+function renderInsights() {
+  if (state.view !== "analisis") return;
+  const devs = state.devices;
+  const useful = devs.filter((d) => d.detected_name || d.detected_type || d.detected_model || d.custom_name).length;
+  $("#ins-identified").textContent = useful;
+  $("#ins-identified-of").textContent = devs.length ? `de ${devs.length}` : "";
+  $("#ins-high").textContent = devs.filter((d) => Number(d.identity_confidence || 0) >= 85).length;
+  $("#ins-unknown").textContent = devs.filter((d) => d._kind === "unknown").length;
+  const sums = (state.health && state.health.summaries) || [];
+  const lat = median(sums.map((s) => s.avg_latency_ms));
+  $("#ins-latency").textContent = lat == null ? "—" : fmtMs(lat);
+  $("#ins-latency-note").textContent = lat == null ? "sin mediciones en 24 h" : `${plural(sums.filter((s) => s.avg_latency_ms != null).length, "equipo", "equipos")} · 24 h`;
+
+  // Salud: cada muestra dice CÓMO se supo que el equipo estaba (ping, TCP a un
+  // puerto conocido o solo visto por el escáner). "No responde a ping" no es una
+  // avería; lo que importa es el tramo en que no hubo ninguna señal.
+  const nombre = (id) => (state.byId.get(id) || {}).display_name || `Equipo #${id}`;
+  const parts = (s) => {
+    const icmp = Number(s.icmp_response_pct ?? s.availability_pct ?? 0);
+    const tcp = Number(s.tcp_confirmed_pct ?? 0);
+    const silent = Number(s.silent_present_pct ?? 0);
+    return { icmp, tcp, silent, fail: Math.max(0, Math.round((100 - icmp - tcp - silent) * 10) / 10) };
+  };
+  const ordenadas = [...sums].sort((a, b) => parts(b).fail - parts(a).fail ||
+    Number(b.avg_latency_ms || 0) - Number(a.avg_latency_ms || 0));
+  $("#health-meta").textContent = sums.length ? `${plural(sums.length, "equipo medido", "equipos medidos")} · problemas primero` : "";
+  const fila = (s) => {
+    const d = state.byId.get(s.device_id);
+    const p = parts(s);
+    const seg = (w, cls) => (w > 0 ? `<i class="${cls}" style="width:${w}%"></i>` : "");
+    const desc = `${s.samples ?? 0} muestras · ping ${FMT_NUM1.format(p.icmp)} % · TCP ${FMT_NUM1.format(p.tcp)} % · en la red sin responder ${FMT_NUM1.format(p.silent)} % · sin respuesta ${FMT_NUM1.format(p.fail)} %`;
+    return `<tr title="${esc(s.health_note ? `${s.health_note} (${desc})` : desc)}">
+      <td><button type="button" class="name-btn" data-dev="${s.device_id}"><b>${esc(nombre(s.device_id))}</b><span class="mono">${esc(d ? d.ip || "" : "")}</span></button></td>
+      <td><div class="hstack" role="img" aria-label="${esc(desc)}">${seg(p.icmp, "h-icmp")}${seg(p.tcp, "h-tcp")}${seg(p.silent, "h-silent")}${seg(p.fail, "h-fail")}</div></td>
+      <td class="num${p.fail ? "" : " dim"}">${p.fail ? `${esc(FMT_NUM1.format(p.fail))} %` : "0 %"}</td>
+      <td class="num${s.avg_latency_ms == null ? " dim" : ""}" title="${s.max_latency_ms != null ? `Máxima ${esc(fmtMs(s.max_latency_ms))}` : ""}">${esc(fmtMs(s.avg_latency_ms))}</td>
+    </tr>`;
+  };
+  const html = ordenadas.length ? `<div class="table-scroll"><table class="htable"><thead><tr><th scope="col">Equipo</th>
+      <th scope="col">Cómo respondió</th><th scope="col" class="num">Sin respuesta</th>
+      <th scope="col" class="num">Latencia media</th></tr></thead>
+      <tbody>${ordenadas.slice(0, 14).map(fila).join("")}</tbody></table></div>
+    <div class="h-legend"><span><i class="h-icmp"></i>Ping</span><span><i class="h-tcp"></i>Confirmado por TCP</span>
+      <span><i class="h-silent"></i>En la red, sin responder</span><span><i class="h-fail"></i>Sin respuesta</span>
+      ${ordenadas.length > 14 ? `<span class="muted">· ${ordenadas.length - 14} equipos más sin problemas destacables</span>` : ""}</div>`
+    : `<div class="panel-body"><p class="muted">Sin mediciones en las últimas 24 h. Pulsa “Medir salud ahora”.</p></div>`;
+  paint($("#health-ranking"), html);
+
+  // Tipos
+  const counts = {};
+  devs.forEach((d) => { const b = typeBucket(d); counts[b] = (counts[b] || 0) + 1; });
+  const tipos = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const maxT = Math.max(1, ...tipos.map((t) => t[1]));
+  paint($("#type-bars"), tipos.map(([k, n]) => `<li><button type="button" class="bar" data-type="${esc(k)}" title="Ver ${esc(BUCKET_LABEL[k] || k)}">
+    <span>${esc(BUCKET_LABEL[k] || k)}</span><div><i class="${k === "unknown" ? "dim" : ""}" style="width:${(n / maxT) * 100}%"></i></div><b>${n}</b></button></li>`).join("")
+    || `<li class="muted">Sin equipos todavía.</li>`);
+
+  // Fabricantes, a partir del inventario ya cargado (sin otra petición).
+  const vend = new Map();
+  devs.forEach((d) => { const m = makerOf(d) || "Sin dato"; vend.set(m, (vend.get(m) || 0) + 1); });
+  const vs = [...vend.entries()].sort((a, b) => b[1] - a[1]);
+  const top = vs.slice(0, 7);
+  const resto = vs.slice(7).reduce((s, [, n]) => s + n, 0);
+  if (resto) top.push([`Otros ${vs.length - 7}`, resto]);
+  const maxV = Math.max(1, ...top.map((t) => t[1]));
+  paint($("#vendor-bars"), top.map(([k, n]) => {
+    const clickable = !/^Otros \d/.test(k) && k !== "Sin dato";
+    const inner = `<span>${esc(k)}</span><div><i class="${k === "MAC privada" || k === "Sin dato" ? "dim" : ""}" style="width:${(n / maxV) * 100}%"></i></div><b>${n}</b>`;
+    return clickable ? `<li><button type="button" class="bar" data-vendor="${esc(k)}" title="Ver los equipos de ${esc(k)}">${inner}</button></li>` : `<li class="bar">${inner}</li>`;
+  }).join("") || `<li class="muted">Sin equipos todavía.</li>`);
+
+  // Ancho de banda: se dice la verdad cuando el router no da el dato.
+  const router = state.router || {};
+  if (router.per_device_bandwidth && (router.top_consumers || []).length) {
+    paint($("#bandwidth-ranking"), router.top_consumers.map((item) => `<div class="rank">
+      <span>${esc(item.name || item.ip)}</span><span class="tnum">↓ ${esc(item.download_mbps)} Mbps</span><span class="tnum">↑ ${esc(item.upload_mbps)} Mbps</span></div>`).join(""));
+  } else {
+    paint($("#bandwidth-ranking"), `<div class="truth"><span class="t-ico">${icon("chart")}</span><div>
+      <b>Sin datos por equipo</b>
+      <p>${esc(router.reason || "El router debe entregar contadores por cliente mediante una interfaz autenticada.")}
+      Windows no ve el tráfico que el router conmuta entre otros equipos, así que esta cifra solo puede venir del router.</p>
+      <a href="#ajustes" data-go="settings:aj-router">Conectar el router en Ajustes</a></div></div>`);
+  }
+  // Router
+  const rows = [];
+  if (router.router_ip) rows.push(["IP", `<span class="mono">${esc(router.router_ip)}</span>`]);
+  if (router.manufacturer || router.model) rows.push(["Equipo", esc([router.manufacturer, router.model].filter(Boolean).join(" "))]);
+  else if (router.router_ip) {
+    const gw = devs.find((d) => d.ip === router.router_ip);
+    if (gw) rows.push(["Equipo", esc(gw.display_name + (makerOf(gw) ? ` · ${makerOf(gw)}` : ""))]);
+  }
+  if (router.provider_profile) rows.push(["Perfil del operador", esc(router.provider_profile)]);
+  if (router.firmware_ui) rows.push(["Interfaz", esc(router.firmware_ui)]);
+  if (router.connection) rows.push(["Conectado por", esc(router.connection)]);
+  paint($("#router-details"), rows.length ? rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")
+    : `<dt>Estado</dt><dd>${esc(router.reason || "Gateway no detectado")}</dd>`);
+  const link = $("#router-admin-link");
+  link.hidden = !router.admin_url;
+  if (router.admin_url) link.href = router.admin_url;
+}
+
+async function identifyAll() {
+  const b = $("#identify-all-btn");
+  b.classList.add("is-busy"); b.disabled = true;
+  toast("Identificando toda la red; puede tardar un poco…", "");
+  try {
+    const r = await api("/api/network/identify", { method: "POST" });
+    toast(r.message || "Identificación completada", "good");
     await loadDevices();
-    await loadRules();
-  } catch (e) { toast("No se pudo eliminar: " + e.message, "bad"); }
+  } catch (e) { toast("No se pudo identificar la red: " + e.message, "bad"); }
+  finally { b.classList.remove("is-busy"); b.disabled = false; }
+}
+async function refreshHealth() {
+  const b = $("#health-all-btn");
+  b.disabled = true;
+  try {
+    const r = await api("/api/network/health/refresh", { method: "POST" });
+    toast(`Salud medida en ${plural(r.measured || 0, "equipo", "equipos")}`, "good");
+    await Promise.all([loadDevices(), loadInsights(false)]);
+  } catch (e) { toast("No se pudo medir la salud: " + e.message, "bad"); }
+  finally { b.disabled = false; }
 }
 
-function onRuleTypeChange() {
-  const t = $("#rule-type").value;
-  $("#rule-sched-wrap").classList.toggle("hidden", t !== "schedule");
-}
-
-/* ------------------------------- herramientas ---------------------------- */
+/* ===================================== AJUSTES ===================================== */
 async function loadRoutedInterface() {
   const select = $("#routed-interface-select");
-  const statusBox = $("#routed-interface-status");
+  const box = $("#routed-interface-status");
   try {
     const r = await api("/api/network/routed-interface");
     const current = String(r.interface_preference || "auto");
-    const recommended = (r.interfaces || []).find((item) => item.recommended);
-    const autoLabel = recommended
-      ? `Automático (recomendado) — ${recommended.name} · ${recommended.local_ip}`
-      : "Automático (recomendado)";
-    select.innerHTML = `<option value="auto">${esc(autoLabel)}</option>` +
-      (r.interfaces || []).map((item) => {
-        const kind = item.is_virtual ? "VPN/virtual" : "física";
-        const mark = item.recommended ? " · recomendada" : "";
-        return `<option value="${item.index}">${esc(item.name)} (IF ${item.index}) · ` +
-          `${esc(item.local_ip)} · ${kind}${mark}</option>`;
-      }).join("");
-    select.value = [...select.options].some((option) => option.value === current)
-      ? current : "auto";
-
+    const recommended = (r.interfaces || []).find((i) => i.recommended);
+    paint(select, `<option value="auto">${esc(recommended ? `Automático (recomendado) — ${recommended.name} · ${recommended.local_ip}` : "Automático (recomendado)")}</option>` +
+      (r.interfaces || []).map((i) => `<option value="${i.index}">${esc(i.name)} (IF ${i.index}) · ${esc(i.local_ip)} · ${i.is_virtual ? "VPN/virtual" : "física"}${i.recommended ? " · recomendada" : ""}</option>`).join(""));
+    select.value = [...select.options].some((o) => o.value === current) ? current : "auto";
     const route = (r.routes || [])[0];
-    if (!r.enabled) {
-      statusBox.textContent = "No hay una red secundaria configurada.";
-      statusBox.className = "integration-status muted small";
-    } else if (route && route.installed) {
-      statusBox.textContent = `Activa: ${route.cidr} vía ${route.gateway} · ` +
-        `${route.interface_name || "interfaz"} (IF ${route.interface_index}) · ${route.interface_ip}`;
-      statusBox.className = "integration-status good small";
-    } else {
-      statusBox.textContent = `Ruta no disponible: ${(route && route.error) || "sin interfaz compatible"}`;
-      statusBox.className = "integration-status bad small";
-    }
-  } catch (e) {
-    statusBox.textContent = "No se pudo leer la ruta: " + e.message;
-    statusBox.className = "integration-status bad small";
-  }
+    if (!r.enabled) { box.textContent = "No hay redes enrutadas configuradas (routed_subnets en config.ini)."; box.className = "status-line"; }
+    else if (route && route.installed) {
+      box.textContent = `Activa: ${route.cidr} vía ${route.gateway} · ${route.interface_name || "interfaz"} (IF ${route.interface_index}) · ${route.interface_ip}`;
+      box.className = "status-line good";
+    } else { box.textContent = `Ruta no disponible: ${(route && route.error) || "sin interfaz compatible"}`; box.className = "status-line bad"; }
+  } catch (e) { box.textContent = "No se pudo leer la ruta: " + e.message; box.className = "status-line bad"; }
 }
-
 async function saveRoutedInterface(ev) {
   ev.preventDefault();
-  const button = $("#routed-interface-apply");
-  button.disabled = true;
-  button.textContent = "Aplicando…";
+  const b = $("#routed-interface-apply");
+  b.disabled = true;
   try {
-    const value = $("#routed-interface-select").value || "auto";
-    const r = await api("/api/network/routed-interface", {
-      method: "PUT",
-      body: JSON.stringify({ interface: value }),
-    });
+    const r = await api("/api/network/routed-interface", { method: "PUT", body: JSON.stringify({ interface: $("#routed-interface-select").value || "auto" }) });
     const route = (r.routes || [])[0];
-    if (!route || !route.installed) {
-      throw new Error((route && route.error) || "la ruta no pudo instalarse");
-    }
-    toast(`Ruta aplicada por ${route.interface_name} (IF ${route.interface_index})`, "good");
+    if (r.enabled && (!route || !route.installed)) throw new Error((route && route.error) || "la ruta no pudo instalarse");
+    toast(route ? `Ruta aplicada por ${route.interface_name} (IF ${route.interface_index})` : "Preferencia guardada", "good");
     await Promise.all([loadRoutedInterface(), loadDevices(), loadStatus()]);
-  } catch (e) {
-    toast("No se pudo cambiar la ruta: " + e.message, "bad");
-    await loadRoutedInterface();
-  } finally {
-    button.disabled = false;
-    button.textContent = "Aplicar y probar";
-  }
+  } catch (e) { toast("No se pudo cambiar la ruta: " + e.message, "bad"); await loadRoutedInterface(); }
+  finally { b.disabled = false; }
 }
-
+function renderRouterIntegration() {
+  const router = state.router || {};
+  const integ = router.integration || {};
+  if (document.activeElement !== $("#ri-url")) $("#ri-url").value = integ.base_url || router.admin_url || "";
+  if (document.activeElement !== $("#ri-user")) $("#ri-user").value = integ.username || "";
+  const st = $("#ri-status");
+  if (integ.running) { st.textContent = "Sincronizando la lista del router…"; st.className = "status-line"; }
+  else if (integ.last_error) { st.textContent = `Último intento: ${integ.last_error}`; st.className = "status-line bad"; }
+  else if (integ.last_report) {
+    const r = integ.last_report;
+    st.textContent = `${r.read || 0} clientes leídos · ${r.matched_by_mac || 0} vinculados por MAC · ${r.with_names || 0} con nombre`;
+    st.className = "status-line good";
+  } else if (integ.configured) {
+    st.textContent = integ.password_in_memory ? "Configurada; la contraseña vive solo hasta cerrar la aplicación." : "Configurada; escribe la contraseña para sincronizar.";
+    st.className = "status-line";
+  } else { st.textContent = "Sin configurar."; st.className = "status-line"; }
+}
+async function syncRouterIdentity(ev) {
+  ev.preventDefault();
+  const body = { base_url: $("#ri-url").value.trim(), username: $("#ri-user").value.trim(), password: $("#ri-password").value };
+  if (!body.base_url || !body.username || !body.password) { toast("Completa la dirección, el usuario y la contraseña del router.", "warn"); return; }
+  const b = $("#ri-sync");
+  b.disabled = true;
+  try {
+    const r = await api("/api/network/router/integration/sync", { method: "POST", body: JSON.stringify(body) });
+    toast(`Router: ${r.matched_by_mac || 0} de ${r.read || 0} clientes vinculados por MAC`, "good");
+    await Promise.all([loadDevices(), loadInsights(true)]);
+  } catch (e) { toast("No se pudo sincronizar: " + e.message, "bad"); await loadInsights(false); }
+  finally { $("#ri-password").value = ""; b.disabled = false; renderRouterIntegration(); }
+}
+async function forgetRouterIdentity() {
+  try {
+    await api("/api/network/router/integration", { method: "DELETE" });
+    $("#ri-password").value = "";
+    $("#ri-user").value = "";
+    toast("Integración del router olvidada", "good");
+    await loadInsights(false);
+    renderRouterIntegration();
+  } catch (e) { toast("No se pudo olvidar la integración: " + e.message, "bad"); }
+}
 async function runSpeedtest() {
-  const btn = $("#speed-btn");
-  btn.disabled = true; btn.textContent = "Midiendo…";
+  const b = $("#speed-btn");
+  b.classList.add("is-busy"); b.disabled = true;
+  b.querySelector("span").textContent = "Midiendo…";
   try {
     const r = await api("/api/network/speedtest", { method: "POST" });
-    $("#speed-result").classList.remove("hidden");
-    $("#speed-lat").textContent = `${r.latency_ms} ms`;
-    $("#speed-down").textContent = `${r.download_mbps} Mbps`;
-    $("#speed-up").textContent = `${r.upload_mbps} Mbps`;
-    toast("Test de velocidad completo", "good");
-  } catch (e) {
-    toast("No se pudo medir la velocidad: " + e.message, "bad");
-  } finally {
-    btn.disabled = false; btn.textContent = "Medir ahora";
-  }
+    $("#speed-result").hidden = false;
+    $("#speed-lat").textContent = fmtMs(r.latency_ms);
+    $("#speed-down").textContent = `${FMT_NUM1.format(r.download_mbps)} Mbps`;
+    $("#speed-up").textContent = `${FMT_NUM1.format(r.upload_mbps)} Mbps`;
+    toast(r.truncated ? "Prueba completada (se cortó por tiempo)" : "Prueba de velocidad completada", r.truncated ? "warn" : "good");
+  } catch (e) { toast("No se pudo medir la velocidad: " + e.message, "bad"); }
+  finally { b.classList.remove("is-busy"); b.disabled = false; b.querySelector("span").textContent = "Medir ahora"; }
 }
-
 async function loadDefense() {
   try {
     const r = await api("/api/defense");
@@ -2003,25 +2484,24 @@ async function loadDefense() {
     $("#def-base").textContent = r.baseline || "—";
     $("#def-cur").textContent = r.current || "—";
     const st = $("#def-state");
-    if (r.gateway == null) { st.textContent = "sin gateway detectado"; st.className = "v"; }
-    else if (r.spoofed) { st.textContent = "⚠ posible spoofing"; st.className = "v bad"; }
-    else if (r.first_run) { st.textContent = "referencia fijada"; st.className = "v good"; }
-    else { st.textContent = "✓ sin anomalías"; st.className = "v good"; }
+    if (r.gateway == null) { st.textContent = "Sin gateway detectado"; st.className = ""; }
+    else if (r.spoofed) { st.textContent = "Posible suplantación: la MAC del gateway cambió"; st.className = "bad"; }
+    else if (r.self_inflicted || r.current_is_local) { st.textContent = "La MAC observada es de este equipo (no es un ataque)"; st.className = ""; }
+    else if (r.pending_confirmation) { st.textContent = "Cambio en observación: se confirma en la próxima lectura"; st.className = ""; }
+    else if (r.first_run) { st.textContent = "Referencia fijada"; st.className = "good"; }
+    else { st.textContent = "Sin anomalías"; st.className = "good"; }
   } catch (e) { toast("No se pudo leer la defensa: " + e.message, "bad"); }
 }
-
 async function defenseBaseline() {
+  const ok = await dialogo({ titulo: "¿Fijar la MAC actual como referencia?", texto: "Hazlo solo si confías en la red ahora mismo: a partir de aquí, cualquier cambio de la MAC del gateway se avisará.", confirmar: "Fijar referencia" });
+  if (!ok) return;
   try { await api("/api/defense/baseline", { method: "POST" }); toast("Referencia ARP actualizada", "good"); loadDefense(); }
   catch (e) { toast("No se pudo fijar la referencia: " + e.message, "bad"); }
 }
-
 async function defensePin() {
-  try {
-    const r = await api("/api/defense/pin", { method: "POST" });
-    toast("ARP fijada: " + (r.detail || "ok"), "good");
-  } catch (e) { toast("No se pudo fijar la ARP (¿admin?): " + e.message, "bad"); }
+  try { const r = await api("/api/defense/pin", { method: "POST" }); toast("Entrada ARP fijada: " + (r.detail || "correcto"), "good"); }
+  catch (e) { toast("No se pudo fijar la ARP (requiere administrador): " + e.message, "bad"); }
 }
-
 async function loadNotif() {
   try {
     const r = await api("/api/notifications");
@@ -2034,10 +2514,15 @@ async function loadNotif() {
     $("#n-smtp-en").checked = !!(c.email && c.email.enabled);
     $("#n-smtp-host").value = (c.email && c.email.host) || "";
     $("#n-smtp-to").value = (c.email && c.email.to) || "";
-    // Nota: los secretos (tokens/contraseñas) nunca vuelven del backend.
+    const estado = (on, configurado, texto) => on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
+    const sets = [
+      ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`)],
+      ["#ch-st-ntfy", estado(c.ntfy && c.ntfy.enabled, c.ntfy && c.ntfy.topic, `tópico ${(c.ntfy && c.ntfy.topic) || ""}`)],
+      ["#ch-st-smtp", estado(c.email && c.email.enabled, c.email && c.email.host, (c.email && c.email.to) || "correo")],
+    ];
+    sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
   } catch (e) { console.error("notif", e); }
 }
-
 function notifPayload() {
   const body = {
     telegram_enabled: $("#n-tg-en").checked,
@@ -2049,7 +2534,7 @@ function notifPayload() {
     smtp_to: $("#n-smtp-to").value.trim(),
     smtp_tls: $("#n-smtp-tls").checked,
   };
-  // Solo mandamos secretos/campos sensibles si el usuario los completó (no pisar con vacío).
+  // Los secretos solo viajan si se escribieron: no se pisan con vacío.
   const tok = $("#n-tg-token").value.trim(); if (tok) body.telegram_token = tok;
   const chat = $("#n-tg-chat").value.trim(); if (chat) body.telegram_chat_id = chat;
   const port = $("#n-smtp-port").value.trim(); if (port) body.smtp_port = port;
@@ -2058,7 +2543,6 @@ function notifPayload() {
   const from = $("#n-smtp-from").value.trim(); if (from) body.smtp_from = from;
   return body;
 }
-
 async function saveNotif(ev) {
   ev.preventDefault();
   try {
@@ -2068,419 +2552,547 @@ async function saveNotif(ev) {
     loadNotif();
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
-
 async function testNotif() {
   try {
-    // Guardar primero para que la prueba use la configuración actual.
     await api("/api/notifications", { method: "PUT", body: JSON.stringify(notifPayload()) });
     const r = await api("/api/notifications/test", { method: "POST" });
-    const ok = (r.results || []).filter((x) => x.ok).length;
-    toast(`Prueba enviada: ${ok}/${(r.results || []).length} backend(s) OK`, ok ? "good" : "warn");
+    const results = r.results || [];
+    const ok = results.filter((x) => x.ok).length;
+    toast(results.length ? `Prueba enviada: ${ok} de ${results.length} canales correctos` : "No hay ningún canal activado", ok ? "good" : "warn");
   } catch (e) { toast("No se pudo enviar la prueba: " + e.message, "bad"); }
 }
-
-/* ------------------------------- escaneo --------------------------------- */
-async function doScan() {
-  const btn = $("#scan-btn");
-  btn.disabled = true; btn.classList.add("scanning");
-  try {
-    const r = await api("/api/network/scan", { method: "POST" });
-    if (r && r.error) toast("Escaneo con error: " + r.error, "bad");
-    else if (r && r.skipped) toast("Ya hay un escaneo en curso…", "warn");
-    else {
-      const n = (r.new || []).length, rc = (r.reconnected || []).length, dn = (r.disconnected || []).length;
-      toast(`Escaneo: ${r.online_count} en línea · ${n} nuevo(s) · ${rc} reconexión(es) · ${dn} baja(s)`, "good");
-    }
-    await Promise.all([loadDevices(), loadStatus(), loadAlerts(), loadVendors()]);
-  } catch (e) {
-    toast("No se pudo escanear: " + e.message, "bad");
-  } finally {
-    btn.disabled = false; btn.classList.remove("scanning");
-  }
+function setShortcutsEnabled(activos, avisar) {
+  state.shortcutsEnabled = !!activos;
+  try { localStorage.setItem("acl-shortcuts", state.shortcutsEnabled ? "1" : "0"); } catch (_) {}
+  $("#shortcuts-enabled").checked = state.shortcutsEnabled;
+  if (avisar) toast(state.shortcutsEnabled ? "Atajos de una tecla activados" : "Atajos de una tecla desactivados (Ctrl+K sigue disponible)", "good");
+}
+function goToSetting(id) {
+  navigate("ajustes");
+  setTimeout(() => {
+    const el = document.getElementById(id);
+    if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); }
+  }, 60);
+}
+function watchSettingsNav() {
+  if (!("IntersectionObserver" in window)) return;
+  const links = $$("#settings-nav a");
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((en) => {
+      if (!en.isIntersecting) return;
+      links.forEach((a) => a.classList.toggle("is-current", a.getAttribute("href") === `#${en.target.id}`));
+    });
+  }, { rootMargin: "-90px 0px -60% 0px" });
+  $$(".settings-body > .panel").forEach((p) => io.observe(p));
 }
 
+/* ===================================== escaneo ===================================== */
+async function doScan() {
+  const btn = $("#scan-btn");
+  if (btn.classList.contains("is-busy")) return;
+  btn.classList.add("is-busy");
+  try {
+    const r = await api("/api/network/scan", { method: "POST" });
+    if (r && r.error) toast("El escaneo falló: " + r.error, "bad");
+    else if (r && r.skipped) toast("Ya hay un escaneo en curso", "warn");
+    else {
+      const n = (r.new || []).length, rc = (r.reconnected || []).length, dn = (r.disconnected || []).length;
+      toast(`Escaneo: ${r.online_count} en línea${n ? ` · ${n} nuevo${n === 1 ? "" : "s"}` : ""}${rc ? ` · ${rc} reconectado${rc === 1 ? "" : "s"}` : ""}${dn ? ` · ${dn} desconectado${dn === 1 ? "" : "s"}` : ""}`, "good");
+    }
+    await Promise.all([loadDevices(), loadStatus(), loadAlerts(), loadOverview()]);
+  } catch (e) { toast("No se pudo escanear: " + e.message, "bad"); }
+  finally { btn.classList.remove("is-busy"); }
+}
 async function logout() {
   try { await api("/api/auth/logout", { method: "POST" }); } catch (_) {}
   location.href = "/login";
 }
 
-/* ------------------------------- WebSocket ------------------------------- */
-/* Reconexión con retroceso exponencial + "jitter" y latido de vigilancia.
-   Antes se reintentaba cada 4 s exactos: con el servidor caído eso son 15
-   intentos por minuto por cada pestaña abierta, todos a la vez. Además, si la
-   conexión moría en silencio (Wi-Fi que se va), `onclose` podía tardar minutos
-   en dispararse y el panel se quedaba congelado diciendo "en vivo". */
-const WS_PING_MS = 25000;      // el cliente saluda cada 25 s
-const WS_SILENCE_MS = 70000;   // sin noticias en 70 s -> la damos por muerta
+/* ==================================== WebSocket ====================================
+   Reconexión con retroceso exponencial + jitter y latido de vigilancia: con el
+   servidor caído no se martillea, y una conexión muerta en silencio se detecta. */
+const WS_PING_MS = 25000;
+const WS_SILENCE_MS = 70000;
 const WS_BASE_DELAY = 1000;
 const WS_MAX_DELAY = 30000;
-
-const ws = {
-  socket: null,
-  attempts: 0,
-  pingTimer: null,
-  watchdog: null,
-  reconnectTimer: null,
-  lastMessageAt: 0,
-  closedByUs: false,
-};
+const ws = { socket: null, attempts: 0, pingTimer: null, watchdog: null, reconnectTimer: null, lastMessageAt: 0 };
 
 function wsClearTimers() {
   clearInterval(ws.pingTimer); ws.pingTimer = null;
   clearInterval(ws.watchdog); ws.watchdog = null;
 }
-
 function wsScheduleReconnect() {
   if (ws.reconnectTimer) return;
   ws.attempts += 1;
-  // Retroceso exponencial acotado con jitter completo: reparte los reintentos de
-  // varias pestañas en el tiempo en vez de sincronizarlos en la misma ráfaga.
   const ceiling = Math.min(WS_MAX_DELAY, WS_BASE_DELAY * Math.pow(2, ws.attempts - 1));
   const delay = Math.round(ceiling * (0.5 + Math.random() * 0.5));
   setConn("down", Math.round(delay / 1000));
   ws.reconnectTimer = setTimeout(() => { ws.reconnectTimer = null; connectWS(); }, delay);
 }
-
 function connectWS() {
   wsClearTimers();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   let socket;
   try { socket = new WebSocket(`${proto}://${location.host}/ws/live`); }
-  catch (_) { return wsScheduleReconnect(); }
+  catch (_) { wsScheduleReconnect(); return; }
   ws.socket = socket;
-  ws.closedByUs = false;
   setConn(ws.attempts ? "down" : "connecting");
-
   socket.onopen = () => {
     ws.attempts = 0;
     ws.lastMessageAt = Date.now();
     setConn("live");
     ws.pingTimer = setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) {
-        try { socket.send("ping"); } catch (_) { /* se detecta por el vigía */ }
-      }
+      if (socket.readyState === WebSocket.OPEN) { try { socket.send("ping"); } catch (_) {} }
     }, WS_PING_MS);
-    // Vigía: si el servidor deja de contestar, forzamos el cierre para reconectar.
     ws.watchdog = setInterval(() => {
-      if (Date.now() - ws.lastMessageAt > WS_SILENCE_MS) {
-        ws.closedByUs = true;
-        try { socket.close(); } catch (_) {}
-      }
+      if (Date.now() - ws.lastMessageAt > WS_SILENCE_MS) { try { socket.close(); } catch (_) {} }
     }, 5000);
   };
-
-  socket.onclose = () => { wsClearTimers(); wsScheduleReconnect(); };
-  socket.onerror = () => { /* onclose siempre llega después; se gestiona allí */ };
-
+  // Tras una reconexión pudieron perderse deltas: hasta el siguiente, lista entera.
+  socket.onclose = () => { wsClearTimers(); state.deltaSeen = false; wsScheduleReconnect(); };
+  socket.onerror = () => {};
   socket.onmessage = (ev) => {
     ws.lastMessageAt = Date.now();
     if (ev.data === "pong") return;
     let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
     if (msg.type === "hello" && msg.data && msg.data.devices) {
-      state.devices = msg.data.devices;
-      populateNetworks(); renderDevices(); renderStats(); populateGroups(); populateRuleTargets(); renderInsights();
+      setDevices(msg.data.devices);
     } else if (msg.type === "scan") {
       const s = msg.data || {};
-      (s.new || []).forEach((x) => toast(
-        x.random_mac
-          ? `Nueva MAC privada: ${x.label} (${x.ip})`
-          : `Nuevo dispositivo: ${x.label} (${x.ip})`,
-        x.random_mac ? "" : "warn"));
-      (s.disconnected || []).forEach((x) => toast(`Se desconectó: ${x.label}`, ""));
+      const nuevos = s.new || [];
+      // Muchos equipos de golpe (primer escaneo) en un solo aviso, no veinte.
+      if (nuevos.length > 3) toast(`${nuevos.length} equipos nuevos en la red`, "warn");
+      else nuevos.forEach((x) => toast(x.random_mac ? `Nueva MAC privada: ${x.label} (${x.ip})` : `Equipo nuevo: ${x.label} (${x.ip})`, x.random_mac ? "" : "warn"));
+      const bajas = s.disconnected || [];
+      if (bajas.length > 3) toast(`${bajas.length} equipos se desconectaron`, "");
+      else bajas.forEach((x) => toast(`Se desconectó: ${x.label}`, ""));
+      scheduleRefresh();
+    } else if (msg.type === "devices_delta" && msg.data) {
+      state.deltaSeen = true;
+      applyDevicesDelta(msg.data);
+    } else if (msg.type === "devices" || msg.type === "alerts" || msg.type === "rules") {
       scheduleRefresh();
     }
   };
 }
-
-/* Varias novedades seguidas (escaneo + reglas + alertas) provocaban una ráfaga de
-   peticiones repetidas. Se agrupan en una sola recarga. */
-let refreshTimer = null;
-function scheduleRefresh() {
-  if (refreshTimer) return;
-  refreshTimer = setTimeout(() => {
-    refreshTimer = null;
-    Promise.all([loadDevices(), loadStatus(), loadAlerts(), loadVendors()]).catch(() => {});
-  }, 400);
-}
-
-function setConn(kind, retryInSeconds) {
+function setConn(kind, retry) {
   const el = $("#conn-indicator");
-  el.className = "conn-indicator " + (kind === "live" ? "live" : kind === "down" ? "down" : "");
-  const label = kind === "live"
-    ? "en vivo"
-    : kind === "down"
-      ? (retryInSeconds ? `reconectando en ${retryInSeconds} s…` : "reconectando…")
-      : "conectando…";
-  el.querySelector(".conn-label").textContent = label;
-  el.title = kind === "live"
-    ? "Actualizaciones en vivo activas"
-    : "Sin stream en vivo: los datos se refrescan al recargar o al escanear";
+  el.className = "conn " + (kind === "live" ? "live" : kind === "down" ? "down" : "");
+  el.querySelector(".conn-label").textContent = kind === "live" ? "En vivo"
+    : kind === "down" ? (retry ? `Reconectando en ${retry} s…` : "Reconectando…") : "Conectando…";
+  el.title = kind === "live" ? "Actualizaciones en vivo activas" : "Sin actualizaciones en vivo: los datos se refrescan al escanear";
 }
 
-/* ------------------------- paleta de comandos ---------------------------- */
-/* Con 40 equipos, llegar a uno concreto son varios clics de filtro. La paleta
-   permite escribir dos letras del nombre o un trozo de la IP y saltar directo,
-   y de paso reúne las acciones globales en un solo sitio memorizable. */
+/* ================================ paleta de comandos ================================
+   Escribir dos letras del nombre o un trozo de la IP y saltar directo al equipo;
+   las acciones globales viven en el mismo sitio. Con ">" solo acciones. */
 const paleta = { items: [], indice: 0 };
 
 function comandosGlobales() {
   return [
-    { icono: "⟳", texto: "Escanear la red ahora", pista: "R", run: doScan },
-    { icono: "⌕", texto: "Identificar toda la red", pista: "Análisis", run: identifyAll },
-    { icono: "◉", texto: "Medir la salud de la red", pista: "Análisis", run: refreshHealth },
-    { icono: "☰", texto: "Ver como tabla", pista: "V", run: () => setLayout("table") },
-    { icono: "▦", texto: "Ver como tarjetas", pista: "V", run: () => setLayout("cards") },
-    { icono: "◐", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
-    { icono: "📋", texto: "Ir al Inventario", pista: "1", run: () => switchView("inventario") },
-    { icono: "📊", texto: "Ir a Análisis", pista: "2", run: () => switchView("analisis") },
-    { icono: "🗓️", texto: "Ir a Reglas y horarios", pista: "3", run: () => switchView("reglas") },
-    { icono: "🧰", texto: "Ir a Herramientas", pista: "4", run: () => switchView("herramientas") },
-    { icono: "📤", texto: "Exportar dispositivos (CSV)", pista: "Descarga",
-      run: () => { location.href = "/api/export/devices.csv"; } },
-    { icono: "?", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
+    { ico: "scan", texto: "Escanear la red ahora", pista: "R", run: doScan },
+    { ico: "search", texto: "Identificar toda la red", run: identifyAll },
+    { ico: "chart", texto: "Medir la salud de la red", run: refreshHealth },
+    { ico: "resumen", texto: "Ir a Resumen", pista: "1", run: () => navigate("resumen") },
+    { ico: "devices", texto: "Ir a Dispositivos", pista: "2", run: () => navigate("dispositivos") },
+    { ico: "bell", texto: "Ir a Alertas", pista: "3", run: () => navigate("alertas") },
+    { ico: "calendar", texto: "Ir a Reglas y horarios", pista: "4", run: () => navigate("reglas") },
+    { ico: "chart", texto: "Ir a Análisis", pista: "5", run: () => navigate("analisis") },
+    { ico: "sliders", texto: "Ir a Ajustes", pista: "6", run: () => navigate("ajustes") },
+    { ico: "check", texto: "Marcar todas las alertas como leídas", run: ackAllAlerts },
+    { ico: "table", texto: "Ver la lista como tabla", pista: "V", run: () => { navigate("dispositivos"); setLayout("table"); } },
+    { ico: "cards", texto: "Ver la lista como tarjetas", pista: "V", run: () => { navigate("dispositivos"); setLayout("cards"); } },
+    { ico: "eye", texto: "Ver solo los vigilados", run: () => navigate("dispositivos", { segment: "watched" }) },
+    { ico: "unknown", texto: "Ver los equipos sin identificar", run: () => navigate("dispositivos", { segment: "unknown" }) },
+    { ico: "ban", texto: "Ver los equipos bloqueados", run: () => navigate("dispositivos", { segment: "blocked" }) },
+    { ico: "plus", texto: "Crear una regla de horario", run: () => { navigate("reglas"); setTimeout(() => $("#rule-target").focus(), 60); } },
+    { ico: "shield", texto: "Abrir la defensa ARP", run: () => goToSetting("aj-defensa") },
+    { ico: "bolt", texto: "Prueba de velocidad de internet", run: () => goToSetting("aj-velocidad") },
+    { ico: "download", texto: "Exportar dispositivos (CSV)", run: () => { location.href = "/api/export/devices.csv"; } },
+    { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
+    { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
   ];
 }
-
-function construirPaleta(consulta) {
-  const q = consulta.trim().toLowerCase();
-  const acciones = comandosGlobales().filter((c) => !q || c.texto.toLowerCase().includes(q));
-  const equipos = (!q ? [] : state.devices.filter((d) =>
-    [d.display_name, d.ip, d.mac, d.hostname, d.vendor, d.device_group]
-      .filter(Boolean).some((v) => String(v).toLowerCase().includes(q))
-  )).slice(0, 8).map((d) => ({
-    icono: d.online ? "●" : "○",
-    texto: d.display_name,
-    pista: `${d.ip || "sin IP"} · ${d.mac}`,
-    run: () => openPresence(d.id),
-  }));
-  // Los dispositivos van primero cuando el usuario escribió algo: es lo que busca.
-  return [...equipos, ...acciones].slice(0, 14);
+function filtroPorFabricanteOTipo(q) {
+  const out = [];
+  if (q.length < 3) return out;
+  const makers = new Map();
+  state.devices.forEach((d) => { const m = makerOf(d); if (m && m.toLowerCase().includes(q)) makers.set(m, (makers.get(m) || 0) + 1); });
+  [...makers.entries()].slice(0, 2).forEach(([m, n]) => out.push({ ico: "filter", texto: `Ver solo los equipos de ${m}`, pista: String(n),
+    run: () => { $("#search").value = m; navigate("dispositivos", { segment: "all" }); renderDevices(); syncUrl(); } }));
+  Object.entries(BUCKET_LABEL).forEach(([k, label]) => {
+    if (label.toLowerCase().includes(q)) {
+      const n = state.devices.filter((d) => typeBucket(d) === k).length;
+      if (n) out.push({ ico: VISUAL[k] ? VISUAL[k].icon : "filter", texto: `Ver solo: ${label}`, pista: String(n),
+        run: () => { $("#type-filter").value = k; navigate("dispositivos"); renderDevices(); syncUrl(); } });
+    }
+  });
+  return out;
 }
-
+function construirPaleta(consulta) {
+  const raw = consulta.trim();
+  const soloAcciones = raw.startsWith(">");
+  const q = (soloAcciones ? raw.slice(1) : raw).trim().toLowerCase();
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const acciones = comandosGlobales().filter((c) => !q || tokens.every((t) => c.texto.toLowerCase().includes(t)));
+  const items = [];
+  if (!soloAcciones && q) {
+    const equipos = state.devices.filter((d) => tokens.every((t) => d._hay.includes(t)))
+      .sort((a, b) => Number(!!b.online) - Number(!!a.online) || ipSortKey(a.ip) - ipSortKey(b.ip));
+    if (equipos.length) {
+      items.push({ group: `Equipos · ${equipos.length}` });
+      equipos.slice(0, 7).forEach((d) => items.push({ dev: d, run: () => { navigate("dispositivos"); openDrawer(d.id); } }));
+      if (equipos.length > 7) {
+        items.push({ ico: "search", texto: `Ver los ${equipos.length} resultados en la lista`, run: () => {
+          $("#search").value = raw; navigate("dispositivos", { segment: "all" }); renderDevices(); syncUrl(); } });
+      }
+    }
+    const filtros = filtroPorFabricanteOTipo(q);
+    if (filtros.length) { items.push({ group: "Filtros" }); items.push(...filtros); }
+  }
+  if (acciones.length) { items.push({ group: "Acciones" }); items.push(...acciones.slice(0, q ? 8 : 12)); }
+  return items;
+}
 function pintarPaleta() {
   const lista = $("#palette-list");
-  if (!paleta.items.length) {
-    lista.innerHTML = '<li class="palette-empty muted">Sin coincidencias.</li>';
+  const sel = paleta.items.filter((x) => !x.group);
+  if (!sel.length) {
+    lista.innerHTML = '<div class="pl-empty">Sin coincidencias. Prueba con parte del nombre, la IP o la MAC.</div>';
     $("#palette-input").removeAttribute("aria-activedescendant");
     return;
   }
-  lista.innerHTML = paleta.items.map((item, i) => `
-    <li id="palette-op-${i}" role="option" class="palette-item${i === paleta.indice ? " active" : ""}"
-        aria-selected="${i === paleta.indice}">
-      <span class="palette-ico" aria-hidden="true">${esc(item.icono)}</span>
-      <span class="palette-text">${esc(item.texto)}</span>
-      <span class="palette-hint">${esc(item.pista || "")}</span>
-    </li>`).join("");
-  $("#palette-input").setAttribute("aria-activedescendant", `palette-op-${paleta.indice}`);
-  const activo = lista.children[paleta.indice];
-  if (activo && activo.scrollIntoView) activo.scrollIntoView({ block: "nearest" });
-  Array.from(lista.children).forEach((li, i) => {
-    li.addEventListener("click", () => { paleta.indice = i; ejecutarPaleta(); });
-  });
+  let k = -1;
+  lista.innerHTML = paleta.items.map((it) => {
+    if (it.group) return `<div class="pl-group" role="presentation">${esc(it.group)}</div>`;
+    k += 1;
+    const on = k === paleta.indice;
+    if (it.dev) {
+      const d = it.dev;
+      return `<div id="pl-op-${k}" role="option" class="pl-item" aria-selected="${on}" data-i="${k}">
+        <span class="pl-ico">${icon(visualOf(d).icon)}</span>
+        <span class="pl-text"><b>${esc(d.display_name)}</b><span class="mono">${esc(d.ip || "sin IP")}</span></span>
+        <span class="pl-hint">${d.online ? '<span class="st on"><i></i>En línea</span>' : `<span class="st off"><i></i>${esc(relTime(d.last_seen))}</span>`}</span></div>`;
+    }
+    return `<div id="pl-op-${k}" role="option" class="pl-item" aria-selected="${on}" data-i="${k}">
+      <span class="pl-ico">${icon(it.ico || "chev-right")}</span><span class="pl-text">${esc(it.texto)}</span>
+      ${it.pista ? `<span class="pl-hint"><kbd>${esc(it.pista)}</kbd></span>` : ""}</div>`;
+  }).join("");
+  $("#palette-input").setAttribute("aria-activedescendant", `pl-op-${paleta.indice}`);
+  const activo = $(`#pl-op-${paleta.indice}`);
+  if (activo) activo.scrollIntoView({ block: "nearest" });
 }
-
 function refrescarPaleta() {
   paleta.items = construirPaleta($("#palette-input").value);
   paleta.indice = 0;
   pintarPaleta();
 }
-
 function openPalette() {
+  if (!$("#palette-modal").hidden) return;
   $("#palette-input").value = "";
   refrescarPaleta();
   openModal("#palette-modal", "#palette-input");
 }
-
 function closePalette() { closeModal("#palette-modal"); }
-
 function ejecutarPaleta() {
-  const item = paleta.items[paleta.indice];
+  const sel = paleta.items.filter((x) => !x.group);
+  const item = sel[paleta.indice];
   if (!item) return;
   closePalette();
   try { item.run(); } catch (e) { toast("No se pudo ejecutar: " + e.message, "bad"); }
 }
-
 function onPaletteKey(ev) {
-  if (ev.key === "ArrowDown") {
+  const n = paleta.items.filter((x) => !x.group).length;
+  if (ev.key === "ArrowDown") { ev.preventDefault(); paleta.indice = (paleta.indice + 1) % Math.max(1, n); pintarPaleta(); }
+  else if (ev.key === "ArrowUp") { ev.preventDefault(); paleta.indice = (paleta.indice - 1 + n) % Math.max(1, n); pintarPaleta(); }
+  else if (ev.key === "Enter") { ev.preventDefault(); ejecutarPaleta(); }
+}
+function openHelp() { openModal("#help-modal", "#help-close"); }
+function closeHelp() { closeModal("#help-modal"); }
+
+/* ================================ acciones delegadas ================================
+   Un único manejador por contenedor en vez de uno por fila tras cada repintado:
+   menos memoria, ningún manejador huérfano y nada que volver a enlazar. */
+function handleGo(go) {
+  if (!go) return;
+  const [kind, val] = go.split(":");
+  if (kind === "seg") navigate("dispositivos", { segment: val });
+  else if (kind === "view") navigate(val);
+  else if (kind === "dev") { navigate("dispositivos"); openDrawer(Number(val)); }
+  else if (kind === "alert") { state.alertSel = go.slice(6); state.alertState = "unread"; navigate("alertas"); }
+  else if (kind === "settings") goToSetting(val);
+}
+function onGlobalClick(ev) {
+  const t = ev.target;
+  const go = t.closest("[data-go]");
+  if (go) { ev.preventDefault(); handleGo(go.dataset.go); return; }
+  const segLink = t.closest("a[data-seg]");
+  if (segLink) { ev.preventDefault(); navigate("dispositivos", { segment: segLink.dataset.seg }); return; }
+  const run = t.closest("[data-run]");
+  if (run) { if (run.dataset.run === "identify") identifyAll(); return; }
+  const copy = t.closest(".copy-btn");
+  if (copy) { ev.stopPropagation(); copyToClipboard(copy.dataset.copy); return; }
+  const dev = t.closest("[data-dev]");
+  if (dev && !t.closest("#device-list")) { navigate("dispositivos"); openDrawer(Number(dev.dataset.dev)); return; }
+  const act = t.closest("[data-act]");
+  if (act) {
+    const id = state.drawerId;
+    if (act.dataset.act === "clear-filters") clearFilters();
+    else if (act.dataset.act === "more") { state.shownLimit += PAGE_SIZE; renderDevices(); }
+    else if (act.dataset.act === "edit" && id != null) openEdit(id);
+    else if (act.dataset.act === "identify" && id != null) identifyDevice(id);
+    else if (act.dataset.act === "schedule" && id != null) scheduleFor(id);
+    else if (act.dataset.act === "block" && id != null) toggleBlock(id);
+    return;
+  }
+  const tab = t.closest("[data-tab]");
+  if (tab) { selectDrawerTab(tab.dataset.tab, true); return; }
+  const del = t.closest("[data-del-rule]");
+  if (del) { deleteRule(Number(del.dataset.delRule)); return; }
+  const unwatch = t.closest("[data-unwatch]");
+  if (unwatch) { toggleWatch(Number(unwatch.dataset.unwatch)).then(() => renderView()); return; }
+  const ack = t.closest("[data-ack]");
+  if (ack) { ev.stopPropagation(); ackGroup(ack.dataset.ack); return; }
+  const agOpen = t.closest("[data-ag]");
+  if (agOpen) { state.alertSel = agOpen.dataset.ag; renderAlertsView(); return; }
+  const type = t.closest("[data-type]");
+  if (type) { $("#type-filter").value = type.dataset.type; navigate("dispositivos", { segment: "all" }); renderDevices(); syncUrl(); return; }
+  const vendor = t.closest("[data-vendor]");
+  if (vendor) { $("#search").value = vendor.dataset.vendor; navigate("dispositivos", { segment: "all" }); renderDevices(); syncUrl(); return; }
+  if (!t.closest(".menu-wrap")) closeMenu();
+}
+
+function onTableClick(ev) {
+  const t = ev.target;
+  if (t.classList.contains("row-sel")) { onRowCheck(ev, Number(t.dataset.id)); return; }
+  if (t.closest(".copy-btn") || t.closest(".c-sel")) return;
+  const tr = t.closest("tr[data-id]");
+  if (!tr) return;
+  const id = Number(tr.dataset.id);
+  if (state.drawerId === id) closeDrawer(); else openDrawer(id);
+}
+function onTableKey(ev) {
+  const tr = ev.target.closest && ev.target.closest("tr[data-id]");
+  if (!tr || ev.target !== tr) return;
+  if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openDrawer(Number(tr.dataset.id)); }
+  else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
     ev.preventDefault();
-    paleta.indice = (paleta.indice + 1) % Math.max(1, paleta.items.length);
-    pintarPaleta();
-  } else if (ev.key === "ArrowUp") {
-    ev.preventDefault();
-    paleta.indice = (paleta.indice - 1 + paleta.items.length) % Math.max(1, paleta.items.length);
-    pintarPaleta();
-  } else if (ev.key === "Enter") {
-    ev.preventDefault();
-    ejecutarPaleta();
+    const sib = ev.key === "ArrowDown" ? tr.nextElementSibling : tr.previousElementSibling;
+    if (sib) sib.focus();
   }
 }
 
-function openHelp() {
-  $("#shortcuts-enabled").checked = state.shortcutsEnabled;
-  openModal("#help-modal", "#help-close");
+function onKeydown(e) {
+  trapFocus(e);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    const top = topModal();
+    if (top && top.id !== "palette-modal") closeModal("#" + top.id);
+    openPalette();
+    return;
+  }
+  if (e.key === "Escape") {
+    if (closeMenu()) { $("#dw-more").focus(); return; }
+    const top = topModal();
+    if (top) {
+      if (top.id === "dialog-modal" && dialogResolver) dialogResolver(null);
+      else closeModal("#" + top.id);
+      return;
+    }
+    if (state.drawerId != null) { closeDrawer(); return; }
+    if (state.selection.size) { clearSelection(); return; }
+    return;
+  }
+  if (!state.shortcutsEnabled) return;
+  const tag = (document.activeElement && document.activeElement.tagName) || "";
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) || e.ctrlKey || e.altKey || e.metaKey || topModal()) return;
+  const k = e.key;
+  if (k === "/") { e.preventDefault(); navigate("dispositivos"); setTimeout(() => { $("#search").focus(); $("#search").select(); }, 30); }
+  else if (k === "r" || k === "R") { e.preventDefault(); doScan(); }
+  else if (k === "t" || k === "T") { e.preventDefault(); cycleTheme(); }
+  else if (k === "v" || k === "V") { e.preventDefault(); navigate("dispositivos"); setLayout(state.layout === "table" ? "cards" : "table"); }
+  else if (k === "?") { e.preventDefault(); openHelp(); }
+  else if ((k === "j" || k === "J") && state.drawerId != null) { e.preventDefault(); stepDrawer(1); }
+  else if ((k === "k" || k === "K") && state.drawerId != null) { e.preventDefault(); stepDrawer(-1); }
+  else if (k >= "1" && k <= "6") { e.preventDefault(); navigate(VIEWS[Number(k) - 1]); }
 }
-function closeHelp() { closeModal("#help-modal"); }
 
-function setShortcutsEnabled(activos) {
-  state.shortcutsEnabled = !!activos;
-  try { localStorage.setItem("acl-shortcuts", state.shortcutsEnabled ? "1" : "0"); } catch (_) {}
-  toast(state.shortcutsEnabled
-    ? "Atajos de una tecla activados"
-    : "Atajos de una tecla desactivados (Ctrl+K sigue disponible)", "good");
-}
-
-/* ------------------------------- navegación ------------------------------ */
-function switchView(name) {
-  state.view = name;
-  $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === name));
-  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
-  if (name === "reglas") loadRules();
-  if (name === "analisis") loadInsights(false);
-  if (name === "herramientas") { loadDefense(); loadNotif(); loadRoutedInterface(); }
-}
-
-/* ------------------------------- init ------------------------------------ */
+/* ===================================== arranque ===================================== */
 function bindUI() {
+  document.addEventListener("click", onGlobalClick);
+  document.addEventListener("keydown", onKeydown);
+  window.addEventListener("hashchange", () => { const v = viewFromHash(); if (v && v !== state.view) switchView(v); });
+
   $("#scan-btn").addEventListener("click", doScan);
   $("#logout-btn").addEventListener("click", logout);
-  $("#theme-btn").addEventListener("click", cycleTheme);
-  $("#alert-ack-all").addEventListener("click", ackAllAlerts);
-  $("#filters-toggle").addEventListener("click", () => toggleFilters());
-  $("#filters-clear").addEventListener("click", limpiarFiltros);
-  // Con muchos equipos, redibujar la lista en cada pulsación se notaba a tirones.
-  $("#search").addEventListener("input", debounce(renderDevices, 150));
-  $("#filter-online").addEventListener("change", renderDevices);
-  $("#filter-watched").addEventListener("change", renderDevices);
-  $("#network-filter").addEventListener("change", renderDevices);
-  $("#type-filter").addEventListener("change", renderDevices);
-  $("#presence-filter").addEventListener("change", renderDevices);
-  $("#group-filter").addEventListener("change", renderDevices);
-  $("#sort-devices").addEventListener("change", renderDevices);
-  $("#edit-cancel").addEventListener("click", closeEdit);
-  $("#edit-save").addEventListener("click", saveEdit);
-  $("#edit-modal").addEventListener("click", (e) => { if (e.target.id === "edit-modal") closeEdit(); });
-  $("#identity-modal").addEventListener("click", (e) => { if (e.target.id === "identity-modal") closeIdentity(); });
-  $("#identity-close").addEventListener("click", closeIdentity);
-  $("#identity-close-x").addEventListener("click", closeIdentity);
-  $("#identity-refresh-btn").addEventListener("click", identifyCurrent);
-  $("#presence-modal").addEventListener("click", (e) => { if (e.target.id === "presence-modal") closePresence(); });
-  $("#presence-close").addEventListener("click", closePresence);
-  $("#presence-close-x").addEventListener("click", closePresence);
-  $("#identify-all-btn").addEventListener("click", identifyAll);
-  $("#health-all-btn").addEventListener("click", refreshHealth);
-  $("#router-refresh-btn").addEventListener("click", () => loadInsights(true));
-  $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
-  $("#ri-forget").addEventListener("click", forgetRouterIdentity);
+  $("#help-btn").addEventListener("click", openHelp);
+  $("#palette-btn").addEventListener("click", openPalette);
+  $$("[data-theme-set]").forEach((b) => b.addEventListener("click", () => applyTheme(b.dataset.themeSet)));
+  // El enlace de salto y los apartados de Ajustes no deben cambiar de vista.
+  $(".skip-link").addEventListener("click", (e) => { e.preventDefault(); $("#main").focus(); });
+  $$("#settings-nav a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); goToSetting(a.getAttribute("href").slice(1)); }));
 
-  $("#view-cards").addEventListener("click", () => setLayout("cards"));
+  // Dispositivos
+  $$("#segments [data-seg]").forEach((b) => b.addEventListener("click", () => setSegment(b.dataset.seg)));
+  $("#segments").addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const tabs = $$("#segments [data-seg]");
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const next = tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+    next.focus(); setSegment(next.dataset.seg);
+  });
+  const onFilter = () => { state.shownLimit = PAGE_SIZE; renderDevices(); syncUrl(); };
+  $("#search").addEventListener("input", debounce(onFilter, 120));
+  ["network-filter", "type-filter", "group-filter", "presence-filter"].forEach((id) => $(`#${id}`).addEventListener("change", onFilter));
+  $("#sort-devices").addEventListener("change", (e) => setSort(e.target.value, SORT_DEFAULT_DIR[e.target.value] || "asc"));
+  $("#active-filters").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-clear]");
+    if (!b) return;
+    if (b.dataset.clear === "__all") clearFilters();
+    else if (b.dataset.clear === "search") { $("#search").value = ""; onFilter(); }
+    else { $(`#${b.dataset.clear}`).value = ""; onFilter(); }
+  });
+  $("#filters-toggle").addEventListener("click", () => {
+    const tb = $("#device-toolbar");
+    const abierto = tb.classList.toggle("show-filters");
+    $("#filters-toggle").setAttribute("aria-expanded", String(abierto));
+  });
   $("#view-table").addEventListener("click", () => setLayout("table"));
-  $("#density-btn").addEventListener("click", () =>
-    setDensity(state.density === "compact" ? "comfortable" : "compact"));
-  $("#bulk-clear").addEventListener("click", clearSelection);
-  $("#undo-btn").addEventListener("click", ejecutarDeshacer);
-  $("#undo-close").addEventListener("click", cerrarDeshacer);
-  $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk)));
+  $("#view-cards").addEventListener("click", () => setLayout("cards"));
+  $("#density-btn").addEventListener("click", () => setDensity(state.density === "compact" ? "comfortable" : "compact"));
+  $("#device-tbody").addEventListener("click", onTableClick);
+  $("#device-tbody").addEventListener("keydown", onTableKey);
+  $("#device-list").addEventListener("click", (e) => {
+    const c = e.target.closest("[data-dev]");
+    if (c) { const id = Number(c.dataset.dev); if (state.drawerId === id) closeDrawer(); else openDrawer(id); }
+  });
   $("#select-all").addEventListener("change", (ev) => {
     const shown = visibleDevices();
     if (ev.target.checked) shown.forEach((d) => state.selection.add(d.id));
     else shown.forEach((d) => state.selection.delete(d.id));
     renderDevices();
   });
-  $$("#device-table thead th[data-sort]").forEach((th) => {
-    th.addEventListener("click", () => {
-      const col = th.dataset.sort;
-      if (state.sortColumn === col) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
-      else { state.sortColumn = col; state.sortDir = "asc"; }
-      renderDevices();
-    });
-    // La cabecera es interactiva: debe poder accionarse con el teclado.
-    th.tabIndex = 0;
-    th.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); th.click(); }
-    });
+  $$("#device-table thead th[data-sort] .th-sort").forEach((b) => b.addEventListener("click", () => setSort(b.parentElement.dataset.sort)));
+  $("#bulk-clear").addEventListener("click", clearSelection);
+  $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk)));
+  $("#undo-btn").addEventListener("click", ejecutarDeshacer);
+  $("#undo-close").addEventListener("click", cerrarDeshacer);
+
+  // Panel de detalle
+  $("#dw-close").addEventListener("click", closeDrawer);
+  $("#dw-watch").addEventListener("click", () => toggleWatch(state.drawerId));
+  $("#dw-block").addEventListener("click", () => toggleBlock(state.drawerId));
+  $("#dw-edit").addEventListener("click", () => openEdit(state.drawerId));
+  $("#dw-more").addEventListener("click", (e) => { e.stopPropagation(); if ($("#dw-menu").hidden) openMenu(); else closeMenu(); });
+  $("#dw-menu").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-dw]");
+    if (!b) return;
+    const d = state.byId.get(state.drawerId);
+    closeMenu();
+    if (!d) return;
+    const a = b.dataset.dw;
+    if (a === "wake") wakeDevice(d.id);
+    else if (a === "identify") identifyDevice(d.id);
+    else if (a === "schedule") scheduleFor(d.id);
+    else if (a === "copy-ip") copyToClipboard(d.ip);
+    else if (a === "copy-mac") copyToClipboard(d.mac);
+  });
+  $("#dw-menu").addEventListener("keydown", (e) => {
+    const items = $$("[role=menuitem]", $("#dw-menu"));
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    else if (e.key === "Tab") closeMenu();
+  });
+  $("#dw-tabs").addEventListener("click", (e) => { const t = e.target.closest("[role=tab]"); if (t) selectDrawerTab(t.id.replace("dwt-", ""), true); });
+  $("#dw-tabs").addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const tabs = $$("#dw-tabs [role=tab]");
+    const i = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+    const next = tabs[(i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+    selectDrawerTab(next.id.replace("dwt-", ""), true);
   });
 
-  $$(".tab").forEach((t) => t.addEventListener("click", () => switchView(t.dataset.view)));
+  // Edición y diálogo
+  $("#edit-form").addEventListener("submit", saveEdit);
+  $("#edit-cancel").addEventListener("click", closeEdit);
+  $("#edit-close-x").addEventListener("click", closeEdit);
+  $("#dlg-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (dialogResolver) dialogResolver($("#dlg-input-wrap").hidden ? true : $("#dlg-input").value);
+  });
+  $("#dlg-cancel").addEventListener("click", () => { if (dialogResolver) dialogResolver(null); });
+  $$(".modal").forEach((m) => m.addEventListener("mousedown", (e) => {
+    if (e.target !== m) return;
+    if (m.id === "dialog-modal") { if (dialogResolver) dialogResolver(null); }
+    else if (m.id === "edit-modal") closeEdit();
+    else closeModal("#" + m.id);
+  }));
+
+  // Alertas
+  $("#alert-ack-all").addEventListener("click", ackAllAlerts);
+  $$("[data-alert-state]").forEach((b) => b.addEventListener("click", () => { state.alertState = b.dataset.alertState; renderAlertsView(); }));
+  $$("[data-sev]").forEach((b) => b.addEventListener("click", () => {
+    const s = b.dataset.sev;
+    if (state.alertSev.has(s)) state.alertSev.delete(s); else state.alertSev.add(s);
+    renderAlertsView();
+  }));
+
+  // Reglas
   $("#rule-form").addEventListener("submit", createRule);
-  $("#rule-type").addEventListener("change", onRuleTypeChange);
-  $("#speed-btn").addEventListener("click", runSpeedtest);
+  $("#rule-form").addEventListener("input", onRuleFormChange);
+  $("#rule-form").addEventListener("change", onRuleFormChange);
+
+  // Análisis
+  $("#identify-all-btn").addEventListener("click", identifyAll);
+  $("#health-all-btn").addEventListener("click", refreshHealth);
+  $("#router-refresh-btn").addEventListener("click", () => loadInsights(true));
+
+  // Ajustes
   $("#routed-interface-form").addEventListener("submit", saveRoutedInterface);
+  $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
+  $("#ri-forget").addEventListener("click", forgetRouterIdentity);
+  $("#speed-btn").addEventListener("click", runSpeedtest);
   $("#def-refresh").addEventListener("click", loadDefense);
   $("#def-baseline").addEventListener("click", defenseBaseline);
   $("#def-pin").addEventListener("click", defensePin);
   $("#notif-form").addEventListener("submit", saveNotif);
   $("#notif-test").addEventListener("click", testNotif);
+  $("#shortcuts-enabled").addEventListener("change", (e) => setShortcutsEnabled(e.target.checked, true));
 
+  // Paleta y ayuda
   $("#palette-input").addEventListener("input", refrescarPaleta);
   $("#palette-input").addEventListener("keydown", onPaletteKey);
-  $("#palette-modal").addEventListener("click", (e) => { if (e.target.id === "palette-modal") closePalette(); });
-  $("#shortcuts-enabled").addEventListener("change", (e) => setShortcutsEnabled(e.target.checked));
+  $("#palette-list").addEventListener("click", (e) => {
+    const it = e.target.closest("[data-i]");
+    if (it) { paleta.indice = Number(it.dataset.i); ejecutarPaleta(); }
+  });
   $("#help-close").addEventListener("click", closeHelp);
   $("#help-close-x").addEventListener("click", closeHelp);
-  $("#help-modal").addEventListener("click", (e) => { if (e.target.id === "help-modal") closeHelp(); });
-
-  document.addEventListener("keydown", (e) => {
-    trapFocus(e);
-    // Ctrl+K funciona siempre, incluso escribiendo: es la convención establecida.
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      if (openModalElement()) closeModal("#" + openModalElement().id);
-      openPalette();
-      return;
-    }
-    if (e.key === "Escape") {
-      closeEdit(); closeIdentity(); closePresence(); closePalette(); closeHelp();
-      return;
-    }
-    if (e.key === "Enter" && state.editingId != null) { saveEdit(); return; }
-    // Atajos de una tecla: solo cuando no se está escribiendo en un campo y solo
-    // si el usuario los tiene activados. WCAG 2.1.4 (nivel A) exige poder
-    // desactivar los atajos de un solo carácter: con dictado por voz o un teclado
-    // adaptado se disparan sin querer. Ctrl+K lleva modificador y queda exento.
-    if (!state.shortcutsEnabled) return;
-    const tag = (document.activeElement && document.activeElement.tagName) || "";
-    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(tag);
-    if (typing || e.ctrlKey || e.altKey || e.metaKey || openModalElement()) return;
-    if (e.key === "/" || e.key === "f") { e.preventDefault(); $("#search").focus(); $("#search").select(); }
-    else if (e.key === "r") { e.preventDefault(); doScan(); }
-    else if (e.key === "t") { e.preventDefault(); cycleTheme(); }
-    else if (e.key === "v") { e.preventDefault(); setLayout(state.layout === "table" ? "cards" : "table"); }
-    else if (e.key === "?") { e.preventDefault(); openHelp(); }
-    else if (e.key >= "1" && e.key <= "4") {
-      const views = ["inventario", "analisis", "reglas", "herramientas"];
-      switchView(views[Number(e.key) - 1]);
-    }
-  });
-  onRuleTypeChange();
 }
 
 function init() {
   applyTheme(readTheme());
   try { state.shortcutsEnabled = localStorage.getItem("acl-shortcuts") !== "0"; } catch (_) {}
+  $("#shortcuts-enabled").checked = state.shortcutsEnabled;
   bindUI();
-  // Restaura filtros, vista y orden desde la URL o desde la última sesión.
   restoreFromUrl();
-  // Chart.js va vendorizado y se carga con `defer` antes que este script.
-  state.chartReady = typeof window.Chart !== "undefined";
-  if (!state.chartReady) $("#chart-fallback").classList.remove("hidden");
-  loadVendors();
-  loadStatus();
-  loadDevices();
-  loadAlerts();
+  watchSettingsNav();
+  switchView(viewFromHash() || "resumen");
+  onRuleFormChange();
+
+  Promise.all([loadStatus(), loadDevices(), loadAlerts()]).then(() => {
+    loadOverview();
+    loadRelated();
+    loadInsights(false).then(renderRouterIntegration);
+  });
   loadRules();
+  loadSubnets();
   connectWS();
-  setInterval(() => { loadStatus(); }, 15000);
-  setInterval(() => {
-    // Refresca los tiempos relativos ("hace 3 min"), pero no mientras el usuario
-    // está usando la interfaz: redibujar le borraría la selección o el foco.
-    if (state.view !== "inventario") return;
-    if (openModalElement()) return;
-    const tag = (document.activeElement && document.activeElement.tagName) || "";
-    if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag)) return;
-    const selection = window.getSelection();
-    if (selection && String(selection).length) return;
-    renderDevices();
-  }, 30000);
+  setInterval(loadStatus, 15000);
+  // Tiempos relativos ("hace 3 min") al día; paint() evita repintar si nada cambió.
+  setInterval(() => { if (!topModal()) { renderView(); renderNetCard(); } }, 30000);
+  setInterval(loadRelated, 300000);
 }
 
 document.addEventListener("DOMContentLoaded", init);
