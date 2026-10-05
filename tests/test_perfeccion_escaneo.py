@@ -693,3 +693,59 @@ def test_un_fallo_de_la_sonda_enrutada_no_pierde_lo_local(db, monkeypatch):
     assert len(resumen["new"]) == 2
     assert {"cidr": "10.1.1.0/24", "reason": "fallo la sonda de la red enrutada"} in (
         resumen["blind_networks"])
+
+
+# --------------------------------------------------------------------------- #
+# Notificaciones: agrupadas por ciclo y fuera del hilo de escaneo
+# --------------------------------------------------------------------------- #
+def test_varias_altas_en_un_ciclo_son_una_sola_notificacion(db, monkeypatch):
+    notificador = _Notificador()
+    _red(monkeypatch, [_equipo(f"AC:84:C6:00:00:{i:02X}", f"192.168.7.{i}") for i in range(3)])
+    ScannerService(db, notifier=notificador).scan_once()
+
+    assert len(notificador.enviadas) == 1
+    titulo, mensaje = notificador.enviadas[0]
+    assert titulo == "3 dispositivos nuevos en la red"
+    assert len(mensaje.splitlines()) == 3
+
+
+def test_un_canal_de_avisos_colgado_no_bloquea_el_escaneo(db, monkeypatch):
+    """Sin Internet, Telegram/ntfy tardan 10 s en fallar por cada aviso."""
+    import threading
+    import time
+
+    soltar = threading.Event()
+    recibido = threading.Event()
+
+    class Colgado:
+        def notify(self, title, message):
+            soltar.wait(10)
+            recibido.set()
+
+    _red(monkeypatch, [_equipo("AC:84:C6:00:01:01", "192.168.7.50")])
+    svc = ScannerService(db, notifier=Colgado())
+    svc.start(scan_enabled=False)
+    try:
+        inicio = time.perf_counter()
+        resumen = svc.scan_once()
+        assert time.perf_counter() - inicio < 2, "el ciclo no espera al canal de avisos"
+        assert len(resumen["new"]) == 1
+        soltar.set()
+        assert recibido.wait(5), "el aviso sale igualmente por su hilo"
+    finally:
+        soltar.set()
+        svc.stop()
+    assert svc._notify_queue is None
+
+
+def test_una_cola_de_avisos_llena_descarta_sin_romper(db, caplog):
+    """Caso limite: con el canal caido mucho tiempo la cola no crece sin techo."""
+    import queue
+
+    svc = ScannerService(db, notifier=_Notificador())
+    svc._notify_queue = queue.Queue(maxsize=1)
+    svc._notify_queue.put_nowait(("previo", "previo"))
+    with caplog.at_level("WARNING", logger="lanmanager.scanner"):
+        svc._notify("Equipo vigilado caido", "x")
+    assert "Cola de notificaciones llena" in caplog.text
+    assert svc._notify_queue.qsize() == 1

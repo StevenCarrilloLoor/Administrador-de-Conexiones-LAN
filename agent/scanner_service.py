@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import queue
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -172,6 +173,7 @@ class ScannerService:
         self._known_networks: dict[str, ipaddress.IPv4Network] = {}
         self._canary_misses: dict[str, int] = {}
         self._blind: dict[str, dict] = {}
+        self._notify_queue: Optional[queue.Queue] = None
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
@@ -185,6 +187,7 @@ class ScannerService:
     def start(self, *, scan_enabled: bool = True) -> None:
         if self._scheduler is not None:
             return
+        self._start_notify_worker()
         self._load_online_baseline()
         if self.routed_presence is not None:
             # Debe ocurrir antes del primer escaneo inmediato: las sondas TCP
@@ -276,12 +279,76 @@ class ScannerService:
                 alerts=AlertRepository(batch_db),
             )
 
+    # -- notificaciones -------------------------------------------------------
+    # Cada backend (Telegram, ntfy, SMTP) es una llamada de red sincrona con 10-15
+    # s de espera maxima. Antes se enviaban DENTRO del ciclo, una por equipo: sin
+    # Internet, diez altas nuevas podian bloquear el escaneo varios minutos, y
+    # mientras tanto el planificador se salta los ciclos (el registro real tiene
+    # 80 ejecuciones de scan_once saltadas por seguir la anterior en curso).
+    # Mientras el servicio esta en marcha los avisos salen por un hilo propio con
+    # cola acotada; sin start() (CLI, pruebas) se envian en linea, como antes.
+    NOTIFY_QUEUE_LIMIT = 50
+    _PLURAL_TITLES = {
+        "Dispositivo nuevo en la red": "{n} dispositivos nuevos en la red",
+        "Equipo vigilado caido": "{n} equipos vigilados caidos",
+    }
+
+    def _deliver(self, title: str, message: str) -> None:
+        try:
+            self.notifier.notify(title, message)
+        except Exception:
+            log.exception("Fallo al enviar notificacion")
+
     def _notify(self, title: str, message: str) -> None:
-        if self.notifier is not None:
+        if self.notifier is None:
+            return
+        pending = self._notify_queue
+        if pending is None:
+            self._deliver(title, message)
+            return
+        try:
+            pending.put_nowait((title, message))
+        except queue.Full:
+            log.warning("Cola de notificaciones llena: se descarta el aviso %r", title)
+
+    def _notify_grouped(self, notifications: list[tuple[str, str]]) -> None:
+        """Un aviso por TIPO y ciclo: cinco altas a la vez son una notificacion."""
+        grouped: dict[str, list[str]] = {}
+        for title, message in notifications:
+            grouped.setdefault(title, []).append(message)
+        for title, messages in grouped.items():
+            if len(messages) == 1:
+                self._notify(title, messages[0])
+                continue
+            plural = self._PLURAL_TITLES.get(title, title + " ({n})").format(n=len(messages))
+            shown = messages[:20]
+            extra = len(messages) - len(shown)
+            self._notify(plural, "\n".join(shown) + (f"\n... y {extra} mas." if extra else ""))
+
+    def _notify_worker(self, pending: "queue.Queue") -> None:
+        while True:
+            item = pending.get()
+            if item is None:
+                return
+            self._deliver(*item)
+
+    def _start_notify_worker(self) -> None:
+        if self.notifier is None or self._notify_queue is not None:
+            return
+        pending: queue.Queue = queue.Queue(maxsize=self.NOTIFY_QUEUE_LIMIT)
+        worker = threading.Thread(target=self._notify_worker, args=(pending,),
+                                  name="lanmanager-avisos", daemon=True)
+        self._notify_queue = pending
+        worker.start()
+
+    def _stop_notify_worker(self) -> None:
+        pending, self._notify_queue = self._notify_queue, None
+        if pending is not None:
             try:
-                self.notifier.notify(title, message)
-            except Exception:
-                log.exception("Fallo al enviar notificacion")
+                # Los avisos ya encolados salen antes que la marca de fin.
+                pending.put_nowait(None)
+            except queue.Full:
+                pass        # hilo daemon: termina con el proceso
 
     def defense_check(self) -> dict:
         if self.defense is None:
@@ -323,6 +390,7 @@ class ScannerService:
         if self._scheduler is not None:
             self._scheduler.shutdown(wait=False)
             self._scheduler = None
+        self._stop_notify_worker()
         if self.rule_enforcer is not None:
             self.rule_enforcer.stop_all()
         if self.routed_presence is not None:
@@ -493,8 +561,7 @@ class ScannerService:
         self._last_scan_at = now
         self._last_error = None
         summary["online_count"] = len(confirmed_online)
-        for title, message in notifications:
-            self._notify(title, message)
+        self._notify_grouped(notifications)
 
         log.info(
             "Escaneo: %d en linea (nuevos=%d, reconectados=%d, bajas=%d, ip_cambiada=%d)",
