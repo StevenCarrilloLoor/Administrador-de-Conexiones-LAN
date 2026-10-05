@@ -1,9 +1,16 @@
 """Modelos Pydantic para la API (entrada/salida)."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Annotated, Optional
 
 from pydantic import BaseModel, Field
+
+from db.repositories import SQLITE_INT_MAX, SQLITE_INT_MIN
+
+# Identificador que SQLite puede guardar (64 bits con signo). Un valor mayor en
+# el cuerpo de una peticion no es un id real: se rechaza con 422 en vez de
+# llegar a la consulta y reventar con OverflowError (500).
+DbId = Annotated[int, Field(ge=SQLITE_INT_MIN, le=SQLITE_INT_MAX)]
 
 
 class DeviceOut(BaseModel):
@@ -124,7 +131,7 @@ class WatchIn(BaseModel):
 class BulkActionIn(BaseModel):
     """Accion aplicada a varios dispositivos de una vez."""
     action: str = Field(description="'block' | 'unblock' | 'watch' | 'unwatch' | 'group'")
-    device_ids: list[int] = Field(min_length=1, max_length=500)
+    device_ids: list[DbId] = Field(min_length=1, max_length=500)
     device_group: Optional[str] = Field(default=None, max_length=60)
 
 
@@ -278,7 +285,7 @@ class RuleOut(BaseModel):
 
 class RuleIn(BaseModel):
     rule_type: str = Field(description="'block' | 'bandwidth_limit' | 'schedule'")
-    device_id: Optional[int] = None
+    device_id: Optional[DbId] = None
     device_group: Optional[str] = None
     limit_kbps: Optional[int] = None
     schedule_start: Optional[str] = None

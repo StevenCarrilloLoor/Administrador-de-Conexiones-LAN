@@ -6,8 +6,9 @@ from typing import Optional, Union
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from db.repositories import SQLITE_INT_MAX, SQLITE_INT_MIN
 from ..logging_setup import audit
-from ..models import AlertGroupOut, AlertOut
+from ..models import AlertGroupOut, AlertOut, DbId
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
@@ -103,7 +104,8 @@ def list_alerts(request: Request,
                 severity: Optional[str] = Query(default=None, description="CSV: info,warning,critical"),
                 state: Optional[str] = Query(default=None, description="all | unread | read"),
                 alert_type: Optional[str] = Query(default=None, description="CSV de tipos"),
-                device_id: Optional[int] = None,
+                device_id: Optional[int] = Query(default=None, ge=SQLITE_INT_MIN,
+                                                 le=SQLITE_INT_MAX),
                 group: Optional[str] = Query(default=None, description="1|device|type"),
                 group_random: bool = True):
     """Alertas recientes, filtrables y, si se pide, agrupadas.
@@ -165,9 +167,9 @@ def list_alerts(request: Request,
 
 class AckManyIn(BaseModel):
     """Seleccion de alertas a marcar. Sin campos = todas las no leidas."""
-    alert_ids: Optional[list[int]] = Field(default=None, max_length=5000)
+    alert_ids: Optional[list[DbId]] = Field(default=None, max_length=5000)
     alert_type: Optional[str] = Field(default=None, max_length=40)
-    device_id: Optional[int] = None
+    device_id: Optional[DbId] = None
 
 
 @router.post("/ack")
