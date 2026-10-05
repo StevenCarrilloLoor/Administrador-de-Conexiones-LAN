@@ -198,7 +198,7 @@ async def test_relacionados_sin_el_modulo_de_deteccion(client, monkeypatch):
     r = await client.get("/api/devices/related")
     assert r.status_code == 200
     assert r.json()["available"] is False
-    assert r.json()["groups"] == []
+    assert r.json()["groups"] == [] and r.json()["clusters"] == []
 
 
 async def test_relacionados_con_el_modulo_de_deteccion(client, app, seed, monkeypatch):
@@ -228,6 +228,7 @@ async def test_relacionados_con_el_modulo_de_deteccion(client, app, seed, monkey
     assert cuerpo["available"] is True
     assert [g["key"] for g in cuerpo["groups"]] == ["alta", "baja"], \
         "de mayor a menor confianza; grupos de un equipo o mal formados fuera"
+    assert cuerpo["clusters"] == cuerpo["groups"], "alias para el panel nuevo"
     assert cuerpo["groups"][0]["device_ids"] == [a, b]
     assert {d["id"] for d in cuerpo["groups"][0]["devices"]} == {a, b}
     assert all(d["is_random_mac"] for d in cuerpo["groups"][0]["devices"])
