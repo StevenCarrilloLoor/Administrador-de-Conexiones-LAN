@@ -34,9 +34,9 @@ async function init() {
     $("mode-sub").textContent = "Falta crear la cuenta de administrador";
     $("form").hidden = true;
     $("hint").textContent =
-      "Todavia no hay cuenta de administrador. Por seguridad debe crearse desde la propia " +
-      "computadora que ejecuta la aplicacion, abriendo " + urlLocalDeEstaApp() +
-      " . Cuando exista, podras entrar desde aqui.";
+      "Todavía no hay cuenta de administrador. Por seguridad debe crearse desde la propia " +
+      "computadora que ejecuta la aplicación, abriendo " + urlLocalDeEstaApp() +
+      " . Cuando exista, podrás entrar desde aquí.";
     return;
   }
 
@@ -47,12 +47,12 @@ async function init() {
     $("password").setAttribute("autocomplete", "new-password");
     $("password").setAttribute("minlength", "8");
     $("confirm").required = true;
-    $("hint").textContent =
-      "Esta cuenta protege el panel. Minimo 8 caracteres. La contraseña se guarda con hash " +
-      "(bcrypt) y no se puede recuperar, asi que anotala en un lugar seguro.";
+    $("note").textContent = "Mínimo 8 caracteres. Se guarda con hash (bcrypt) y no se puede recuperar: anótala en un lugar seguro.";
+    $("hint").textContent = "Esta cuenta protege el panel frente al resto de equipos de la red.";
   } else {
     $("hint").textContent =
-      "El acceso al panel requiere sesion porque queda expuesto en la red.";
+      "La cuenta de administrador solo se crea desde esta misma PC, en localhost. " +
+      "Desde otros equipos de la red solo se puede iniciar sesión.";
   }
 }
 
@@ -61,6 +61,18 @@ $("form").addEventListener("submit", async (e) => {
   show("", "");
   const username = $("username").value.trim();
   const password = $("password").value;
+  // El formulario no usa la validación nativa (sus globos ignoran el tema y el
+  // idioma): se comprueba aquí y el servidor vuelve a validar todo.
+  if (!username || !password) {
+    show("err", "Escribe el usuario y la contraseña.");
+    (username ? $("password") : $("username")).focus();
+    return;
+  }
+  if (setupMode && password.length < 8) {
+    show("err", "La contraseña debe tener al menos 8 caracteres.");
+    $("password").focus();
+    return;
+  }
   if (setupMode && password !== $("confirm").value) {
     show("err", "Las contraseñas no coinciden.");
     $("confirm").focus();
@@ -94,6 +106,15 @@ $("form").addEventListener("submit", async (e) => {
     show("err", "Error de red: " + err.message);
     $("submit").disabled = false;
   }
+});
+
+/* Mostrar u ocultar la contraseña (y su confirmación) sin perder el foco. */
+$("reveal").addEventListener("click", () => {
+  const visible = $("reveal").getAttribute("aria-pressed") !== "true";
+  $("reveal").setAttribute("aria-pressed", String(visible));
+  $("reveal").setAttribute("aria-label", visible ? "Ocultar la contraseña" : "Mostrar la contraseña");
+  ["password", "confirm"].forEach((id) => { $(id).type = visible ? "text" : "password"; });
+  $("password").focus();
 });
 
 init();
