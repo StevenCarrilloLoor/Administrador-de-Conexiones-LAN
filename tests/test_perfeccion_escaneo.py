@@ -1320,3 +1320,35 @@ def test_con_salud_cada_cinco_minutos_un_equipo_presente_no_se_parte(db, monkeyp
     tipos = [e["event_type"] for e in _presencia(svc, "AA:BB:CC:00:59:07")]
     assert tipos == ["connected", "connected", "disconnected"], "sin baja inventada en medio"
     assert svc.status["startup_reconciliation"]["repaired_gaps"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# Sin escaneo automatico, la app no sondea la red por su cuenta
+# --------------------------------------------------------------------------- #
+class _Servicio:
+    def refresh(self, ids=None):
+        return {"status": "ok"}
+
+
+def test_sin_escaneo_automatico_no_se_programan_sondeos_periodicos(db, monkeypatch):
+    _red(monkeypatch, [])
+    svc = ScannerService(db, health_service=_Servicio(), identity_service=_Servicio())
+    svc.start(scan_enabled=False)
+    try:
+        ids = {job.id for job in svc._scheduler.get_jobs()}
+    finally:
+        svc.stop()
+    assert "periodic_scan" not in ids
+    assert "device_health" not in ids and "device_identity" not in ids
+    assert "retention_prune" in ids, "la retencion no emite trafico y debe seguir"
+
+
+def test_con_escaneo_automatico_si_se_programan(db, monkeypatch):
+    _red(monkeypatch, [])
+    svc = ScannerService(db, health_service=_Servicio(), identity_service=_Servicio())
+    svc.start(scan_enabled=True)
+    try:
+        ids = {job.id for job in svc._scheduler.get_jobs()}
+    finally:
+        svc.stop()
+    assert {"periodic_scan", "device_health", "device_identity"} <= ids
