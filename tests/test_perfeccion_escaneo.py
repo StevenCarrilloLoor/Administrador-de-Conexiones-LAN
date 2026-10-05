@@ -461,3 +461,123 @@ def test_una_red_ya_conocida_no_entra_en_inventario(db, monkeypatch):
     alertas = _alertas(svc)
     assert len(alertas) == 1 and alertas[0]["severity"] == "warning"
     assert "Inventario" not in alertas[0]["message"]
+
+
+# --------------------------------------------------------------------------- #
+# Equipos vigilados que parpadean: periodo de gracia y rearme
+# --------------------------------------------------------------------------- #
+class _Reloj(datetime):
+    """Reloj controlable para recorrer minutos de escaneo sin dormir."""
+    actual = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.actual
+
+    @classmethod
+    def avanzar(cls, segundos):
+        cls.actual = cls.actual + timedelta(seconds=segundos)
+
+
+_MOVIL = _equipo("4E:D1:20:00:00:22", "192.168.100.139", random_mac=True)
+
+
+def _vigilado(db, monkeypatch, **kwargs):
+    """Escaner con reloj falso y un movil vigilado ya en linea."""
+    _Reloj.actual = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(ss, "datetime", _Reloj)
+    notificador = _Notificador()
+    svc = ScannerService(db, notifier=notificador, online_ttl=90, interval_seconds=30,
+                         **kwargs)
+    _red(monkeypatch, [_MOVIL])
+    svc.scan_once()
+    dev = svc.devices.get_by_mac(_MOVIL.mac)
+    svc.devices.set_watched(dev["id"], True)
+    notificador.enviadas.clear()
+    return svc, notificador
+
+
+def _ciclos(svc, monkeypatch, presentes, segundos, paso=30):
+    _red(monkeypatch, presentes)
+    for _ in range(int(segundos // paso)):
+        _Reloj.avanzar(paso)
+        svc.scan_once()
+
+
+def _caidas(svc):
+    return _alertas(svc, "device_down")
+
+
+def test_un_movil_que_parpadea_no_genera_alerta(db, monkeypatch):
+    """El caso real: el iPhone vigilado genero 75 de las 89 alertas device_down."""
+    svc, notificador = _vigilado(db, monkeypatch, down_grace=180, down_rearm=600)
+    _ciclos(svc, monkeypatch, [], 150)            # baja confirmada a los 120 s
+    assert svc.status["down_alerts"]["pending"][0]["mac"] == _MOVIL.mac
+    _ciclos(svc, monkeypatch, [_MOVIL], 30)       # vuelve antes de la gracia
+
+    assert _caidas(svc) == [] and notificador.enviadas == []
+    assert svc.status["down_alerts"]["suppressed_flaps"] == 1
+    assert svc.status["down_alerts"]["pending"] == []
+    # La baja y la vuelta siguen en el historial: son hechos observados.
+    tipos = [e["event_type"] for e in _presencia(svc, _MOVIL.mac)]
+    assert tipos == ["connected", "disconnected", "connected"]
+
+
+def test_una_caida_real_avisa_al_terminar_la_gracia(db, monkeypatch):
+    svc, notificador = _vigilado(db, monkeypatch, down_grace=180, down_rearm=600)
+    _ciclos(svc, monkeypatch, [], 270)            # 120 s hasta confirmar + 150 s
+    assert _caidas(svc) == [], "aun dentro de la gracia"
+    _ciclos(svc, monkeypatch, [], 30)             # 300 s sin verlo: 180 s de gracia
+
+    caidas = _caidas(svc)
+    assert len(caidas) == 1
+    assert "sin respuesta desde hace 5 min" in caidas[0]["message"]
+    assert notificador.enviadas == [("Equipo vigilado caido", caidas[0]["message"])]
+    _ciclos(svc, monkeypatch, [], 600)
+    assert len(_caidas(svc)) == 1, "una caida = un aviso"
+
+
+def test_tras_un_aviso_un_parpadeo_no_repite_la_alerta(db, monkeypatch):
+    svc, _ = _vigilado(db, monkeypatch, down_grace=180, down_rearm=600)
+    _ciclos(svc, monkeypatch, [], 300)            # caida real: 1 aviso
+    _ciclos(svc, monkeypatch, [_MOVIL], 120)      # vuelve 2 min
+    _ciclos(svc, monkeypatch, [], 600)            # cae otra vez, mucho tiempo
+    assert len(_caidas(svc)) == 1, "mismo episodio inestable"
+
+    _ciclos(svc, monkeypatch, [_MOVIL], 900)      # estable 15 min: se rearma
+    _ciclos(svc, monkeypatch, [], 300)
+    assert len(_caidas(svc)) == 2, "una caida nueva tras estabilizarse si avisa"
+
+
+def test_dejar_de_vigilar_durante_la_gracia_cancela_el_aviso(db, monkeypatch):
+    svc, notificador = _vigilado(db, monkeypatch, down_grace=180)
+    _ciclos(svc, monkeypatch, [], 150)
+    svc.devices.set_watched(svc.devices.get_by_mac(_MOVIL.mac)["id"], False)
+    _ciclos(svc, monkeypatch, [], 300)
+    assert _caidas(svc) == [] and notificador.enviadas == []
+
+
+def test_sin_gracia_se_avisa_en_el_mismo_ciclo(db, monkeypatch):
+    """Caso limite: down_grace=0 conserva el comportamiento anterior."""
+    svc, notificador = _vigilado(db, monkeypatch, down_grace=0)
+    _ciclos(svc, monkeypatch, [], 120)
+    caidas = _caidas(svc)
+    assert len(caidas) == 1
+    assert caidas[0]["message"].endswith("se desconecto de la red.")
+    assert len(notificador.enviadas) == 1
+
+
+def test_config_de_la_histeresis(tmp_path, monkeypatch):
+    import api.config as config_module
+    from api.config import Config
+
+    monkeypatch.setattr(config_module, "CONFIG_FILE", tmp_path / "no-existe.ini")
+    for clave in ("LANMGR_DOWN_GRACE", "LANMGR_DOWN_REARM"):
+        monkeypatch.delenv(clave, raising=False)
+    cfg = Config.load()
+    assert (cfg.down_grace, cfg.down_rearm) == (180, 600)
+
+    monkeypatch.setenv("LANMGR_DOWN_GRACE", "-5")
+    monkeypatch.setenv("LANMGR_DOWN_REARM", "999999")
+    cfg = Config.load()
+    assert (cfg.down_grace, cfg.down_rearm) == (0, 86400), "fuera de rango se acota"

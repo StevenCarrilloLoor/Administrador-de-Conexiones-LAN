@@ -90,6 +90,10 @@ class _Cycle:
     inventory: dict = field(default_factory=dict)
     inventory_new: dict = field(default_factory=dict)
     inventory_state: dict = field(default_factory=dict)
+    # Copias de trabajo del estado de caidas de vigilados (se aplican tras el commit).
+    pending_down: dict = field(default_factory=dict)
+    down_alerted: dict = field(default_factory=dict)
+    suppressed_flaps: int = 0
 
 
 # Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
@@ -116,6 +120,8 @@ class ScannerService:
         metrics_retention_days: int = 7,
         health_interval: int = 60,
         routed_presence=None,
+        down_grace: int = 0,
+        down_rearm: int = 0,
     ):
         self.db = db
         self.interval = max(5, int(interval_seconds))
@@ -131,6 +137,11 @@ class ScannerService:
         self.identity_service = identity_service
         self.health_service = health_service
         self.online_ttl = max(0, int(online_ttl))
+        # Histeresis de "equipo vigilado caido" (ver _process_down_alerts). Con 0
+        # se avisa en cuanto se confirma la baja, como antes; la aplicacion usa
+        # scan.down_grace y scan.down_rearm de config.ini.
+        self.down_grace = max(0, int(down_grace))
+        self.down_rearm = max(0, int(down_rearm))
 
         self.devices = DeviceRepository(db)
         self.events = ConnectionEventRepository(db)
@@ -141,6 +152,12 @@ class ScannerService:
         self._reconciliation: dict = {}
         # Alerta resumen del inventario inicial de cada subred: {cidr: (id, total, privadas)}.
         self._inventory_alerts: dict[str, tuple[int, int, int]] = {}
+        # Bajas de vigilados confirmadas que aun estan dentro del periodo de gracia.
+        self._pending_down: dict[str, dict] = {}
+        # Vigilados con alerta ya emitida: mac -> desde cuando se le vuelve a ver
+        # (None mientras siga fuera). Sirve para no repetir el aviso si parpadea.
+        self._down_alerted: dict[str, Optional[datetime]] = {}
+        self._suppressed_flaps = 0
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
@@ -326,6 +343,7 @@ class ScannerService:
             "last_error": self._last_error,
             "scanning": self._scanning,
             "startup_reconciliation": dict(self._reconciliation),
+            "down_alerts": self._down_status(),
         }
         if self.routed_presence is not None:
             result["routed_presence"] = self.routed_presence.status
@@ -391,7 +409,9 @@ class ScannerService:
         # se deshizo por un fallo de la base seria una mentira, y enviar por red
         # dentro de la transaccion retendria el bloqueo de escritura.
         cycle = _Cycle(now=now, summary=summary,
-                       inventory=self._inventory_networks(subnets, known_rows, now))
+                       inventory=self._inventory_networks(subnets, known_rows, now),
+                       pending_down=dict(self._pending_down),
+                       down_alerted=dict(self._down_alerted))
         notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
@@ -428,8 +448,12 @@ class ScannerService:
                     summary["failed"] += 1
                     confirmed_online.add(mac)
                     log.exception("No se pudo registrar la baja de %s", mac)
+            self._process_down_alerts(batch, cycle, current_macs, previous_by_mac)
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
+        self._pending_down = cycle.pending_down
+        self._down_alerted = cycle.down_alerted
+        self._suppressed_flaps += cycle.suppressed_flaps
         self._inventory_alerts = {
             cidr: state
             for cidr, state in {**self._inventory_alerts, **cycle.inventory_state}.items()
@@ -592,16 +616,105 @@ class ScannerService:
                                           "from": res.previous_ip, "to": res.new_ip})
 
     def _persist_gone(self, batch: _Batch, dev: dict, mac: str, cycle: _Cycle) -> None:
-        """Registra una baja confirmada y, si el equipo es vigilado, su alerta."""
+        """Registra una baja confirmada; si el equipo es vigilado, arma su aviso.
+
+        La baja (el evento) se registra siempre: es un hecho observado. Lo que
+        se retrasa es la ALERTA, que pasa por el periodo de gracia.
+        """
         now = cycle.now
         label = dev.get("custom_name") or dev.get("hostname") or mac
         batch.events.add(dev["id"], "disconnected", ts=now)
         cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label})
-        if dev.get("is_watched"):
+        if not dev.get("is_watched"):
+            return
+        back_since = cycle.down_alerted.get(mac)
+        if (
+            back_since is not None and self.down_rearm
+            and (now - back_since).total_seconds() < self.down_rearm
+        ):
+            # Ya se aviso de este equipo y volvio hace muy poco: es el mismo
+            # episodio inestable, no una caida nueva. No se repite la alerta.
+            cycle.down_alerted[mac] = None
+            cycle.suppressed_flaps += 1
+            log.info("Vigilado %s cae de nuevo %.0f s despues de volver: aviso ya enviado",
+                     mac, (now - back_since).total_seconds())
+            return
+        cycle.pending_down[mac] = {
+            "device_id": int(dev["id"]), "mac": mac, "label": label,
+            "confirmed_at": now, "last_seen": dev.get("last_seen"),
+        }
+
+    def _process_down_alerts(self, batch: _Batch, cycle: _Cycle,
+                             current_macs: set[str], previous_by_mac: dict) -> None:
+        """Histeresis de "equipo vigilado caido".
+
+        Criterio (medido sobre las 89 alertas device_down reales: 75 eran de un
+        mismo iPhone que duerme el Wi-Fi, y 67 equipos volvieron en menos de dos
+        minutos):
+
+        1. Periodo de gracia (``down_grace``): una baja confirmada (sin respuesta
+           mas alla del TTL) solo se avisa si el equipo SIGUE ausente
+           ``down_grace`` segundos despues. Si vuelve antes, era un parpadeo: se
+           cuenta en el estado y no se avisa. La baja y la vuelta quedan igual
+           registradas en el historial.
+        2. Rearme (``down_rearm``): tras un aviso, el mismo equipo no vuelve a
+           avisar hasta haber estado presente ``down_rearm`` segundos seguidos.
+           Una caida real no se pierde: el primer aviso ya salio y el equipo
+           sigue figurando como desconectado en el panel.
+
+        Con 0 en ambos se avisa en el mismo ciclo que confirma la baja.
+        """
+        now = cycle.now
+        for mac in [mac for mac in cycle.pending_down if mac in current_macs]:
+            pending = cycle.pending_down.pop(mac)
+            cycle.suppressed_flaps += 1
+            log.info(
+                "Vigilado %s volvio %.0f s despues de confirmar su baja: no se avisa",
+                mac, (now - pending["confirmed_at"]).total_seconds(),
+            )
+        for mac, back_since in list(cycle.down_alerted.items()):
+            if mac in current_macs and back_since is None:
+                cycle.down_alerted[mac] = now
+            elif back_since is not None and (now - back_since).total_seconds() >= self.down_rearm:
+                # Estable de nuevo: el proximo aviso de este equipo vuelve a salir.
+                del cycle.down_alerted[mac]
+
+        for mac, pending in list(cycle.pending_down.items()):
+            if (now - pending["confirmed_at"]).total_seconds() < self.down_grace:
+                continue
+            del cycle.pending_down[mac]
+            row = previous_by_mac.get(mac)
+            if row is None or not row.get("is_watched"):
+                continue          # se borro o se dejo de vigilar mientras tanto
+            label = row.get("custom_name") or row.get("hostname") or mac
             msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
-            batch.alerts.add("device_down", msg, device_id=dev["id"],
+            last_seen = parse_iso(row.get("last_seen") or pending.get("last_seen"))
+            if self.down_grace and last_seen is not None:
+                minutes = max(1, round((now - last_seen).total_seconds() / 60))
+                msg = msg[:-1] + f": sin respuesta desde hace {minutes} min."
+            batch.alerts.add("device_down", msg, device_id=pending["device_id"],
                              severity="warning", ts=now)
             cycle.notifications.append(("Equipo vigilado caido", msg))
+            cycle.down_alerted[mac] = None
+
+    def _down_status(self) -> dict:
+        now = datetime.now(timezone.utc)
+        return {
+            "grace_seconds": self.down_grace,
+            "rearm_seconds": self.down_rearm,
+            "suppressed_flaps": self._suppressed_flaps,
+            "pending": [
+                {
+                    "device_id": item["device_id"], "mac": item["mac"],
+                    "label": item["label"],
+                    "confirmed_at": item["confirmed_at"].isoformat(),
+                    "alert_in_seconds": max(0, int(
+                        self.down_grace - (now - item["confirmed_at"]).total_seconds()
+                    )),
+                }
+                for item in list(self._pending_down.values())
+            ],
+        }
 
     def _load_online_baseline(self, now: Optional[datetime] = None) -> None:
         """Reconstruye presencia al arrancar sin inventar reconexiones por reinicio.
