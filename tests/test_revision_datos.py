@@ -8,11 +8,17 @@ from __future__ import annotations
 
 import csv
 import io
+import types
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import agent.scanner_service as ss
 import api.routers.devices as devices_router
+import db.repositories as repositories
+from agent.discovery import DiscoveredDevice
+from agent.interfaces import ActiveSubnet
+from agent.scanner_service import ScannerService
 from db.repositories import (
     AlertRepository,
     ConnectionEventRepository,
@@ -28,6 +34,96 @@ from db.repositories import (
 
 # Un id que ninguna tabla puede contener: no cabe en un INTEGER de SQLite.
 ENORME = 99999999999999999999
+
+QUITO = timezone(timedelta(hours=-5))            # la zona del usuario, sin cambio de hora
+# 12:00 en Quito: las pruebas de un dia entero no cruzan la medianoche local.
+MARCA = datetime.fromisoformat("2026-10-05T17:00:00+00:00")
+HOY = "2026-10-05"
+
+
+# --------------------------------------------------------------------------- #
+# Dobles: reloj y red
+# --------------------------------------------------------------------------- #
+class _Reloj(datetime):
+    """Hora de pared controlable (sustituye a `datetime` en el modulo probado)."""
+    actual = MARCA
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.actual
+
+
+class _Tiempo:
+    """Reloj de pared y reloj monotono del escaner, movidos a mano."""
+
+    def __init__(self, monkeypatch, inicio: datetime = MARCA):
+        _Reloj.actual = inicio
+        self.mono = 1000.0
+        monkeypatch.setattr(ss, "datetime", _Reloj)
+        monkeypatch.setattr(ss, "time", types.SimpleNamespace(monotonic=lambda: self.mono))
+        monkeypatch.setattr(repositories, "utcnow", lambda: _Reloj.actual)
+
+    def avanzar(self, segundos: float, pared: float | None = None) -> None:
+        """Avanza ambos relojes; `pared` permite que el de pared vaya por libre."""
+        self.mono += segundos
+        _Reloj.actual = _Reloj.actual + timedelta(
+            seconds=segundos if pared is None else pared)
+
+    @property
+    def ahora(self) -> datetime:
+        return _Reloj.actual
+
+
+CASA = ActiveSubnet(iface="wifi", local_ip="192.168.100.106", cidr="192.168.100.0/24",
+                    gateway="192.168.100.1", host_count=254)
+
+
+def _equipo(mac, ip, random_mac=False):
+    return DiscoveredDevice(mac=mac, ip=ip, iface="wifi", vendor="Cisco Systems, Inc",
+                            hostname=None, device_type="Red", is_random_mac=random_mac)
+
+
+ROUTER = _equipo("28:DE:E5:D0:08:91", "192.168.100.1")
+TV = _equipo("38:A5:C9:D0:4A:67", "192.168.100.80")
+MOVIL = _equipo("4E:D1:20:00:00:22", "192.168.100.139")
+RED_CASA = "192.168.100.0/24@28:DE:E5:D0:08:91"
+
+
+def _red(monkeypatch, presentes, subnets=(CASA,)):
+    monkeypatch.setattr(ss, "list_active_subnets", lambda: list(subnets))
+    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0: list(presentes))
+
+
+def _servicio(db, **kwargs):
+    """Escaner con TTL 90 s e intervalo 30 s (tope del intervalo: 150 s) en Quito."""
+    kwargs.setdefault("online_ttl", 90)
+    kwargs.setdefault("interval_seconds", 30)
+    kwargs.setdefault("local_tz", QUITO)
+    return ScannerService(db, **kwargs)
+
+
+def _ciclos(svc, tiempo, cuantos=1, paso=30):
+    for _ in range(cuantos):
+        tiempo.avanzar(paso)
+        svc.scan_once()
+
+
+def _eventos(db, mac):
+    """Eventos de presencia de un equipo, en orden: (tipo, marca, detalle)."""
+    with db.connect() as c:
+        return [(row[0], datetime.fromisoformat(row[1]), row[2]) for row in c.execute(
+            "SELECT e.event_type, e.timestamp, e.detail FROM connection_events e"
+            " JOIN devices d ON d.id = e.device_id WHERE d.mac = ?"
+            " AND e.event_type IN ('connected', 'disconnected') ORDER BY e.id", (mac,))]
+
+
+@pytest.fixture
+def api_fija(app, monkeypatch):
+    """La API con el reloj clavado en MARCA y la zona de Quito."""
+    _Reloj.actual = MARCA
+    monkeypatch.setattr(devices_router, "datetime", _Reloj)
+    app.state.scanner.local_tz = QUITO
+    return app
 
 
 # --------------------------------------------------------------------------- #
@@ -534,3 +630,101 @@ async def test_la_lista_sigue_leyendo_solo_la_ventana(client, app, monkeypatch):
 
     assert pedidos == [devices_router.PRESENCE_WINDOW_DAYS,
                        devices_router.PRESENCE_WINDOW_DAYS, None, None, None]
+
+
+# --------------------------------------------------------------------------- #
+# Contrato 7: lo anterior al registro de tramos es "sin datos", no un blanco
+# --------------------------------------------------------------------------- #
+def _hace(horas=0, segundos=0):
+    return MARCA - timedelta(hours=horas, seconds=segundos)
+
+
+def _tramo_de_casa(st, desde: datetime, hasta: datetime) -> None:
+    """Tramo de escaneo [desde, hasta] en el que se observo la red de casa."""
+    run = st.daily_repo.touch_run(None, desde, extend=False, networks=RED_CASA)
+    st.daily_repo.touch_run(run, hasta, extend=True, networks=RED_CASA)
+
+
+def _en_casa(st, equipo, *, conocido_hace_dias=3, en_linea=True) -> int:
+    dev = st.device_repo.upsert_seen(equipo.mac, equipo.ip, None, None, None, False,
+                                     seen_at=MARCA - timedelta(days=conocido_hace_dias)
+                                     ).device_id
+    st.daily_repo.set_gateways([(ROUTER.mac, dev)])
+    if en_linea:
+        with st.db.connect() as c:
+            c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
+                      (iso(MARCA - timedelta(seconds=5)), dev))
+    return dev
+
+
+async def test_el_tiempo_anterior_al_primer_tramo_sale_como_sin_datos(client, api_fija):
+    """El caso real: el primer dia tras estrenar el registro, 22 de las 24
+    horas de la barra quedaban en blanco, que el panel pinta como ausencia."""
+    st = api_fija.state
+    dev = _en_casa(st, TV)
+    _tramo_de_casa(st, _hace(2), _hace(0, 10))          # el registro empezo hace 2 h
+    st.event_repo.add(dev, "connected", ts=_hace(20))   # sesion de antes del registro
+    st.event_repo.add(dev, "disconnected", ts=_hace(18))
+    st.event_repo.add(dev, "connected", ts=_hace(2))
+
+    datos = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
+
+    assert datos["unobserved"] == [
+        {"from": _hace(24).isoformat(), "to": _hace(20).isoformat(), "seconds": 4 * 3600},
+        {"from": _hace(18).isoformat(), "to": _hace(2).isoformat(), "seconds": 16 * 3600},
+    ]
+    # La sesion antigua se sigue pintando; lo observado y el porcentaje no cambian.
+    assert [s["seconds"] for s in datos["segments"]] == [2 * 3600, 2 * 3600]
+    assert datos["observed_seconds"] == 2 * 3600
+    assert datos["online_observed_seconds"] == 2 * 3600 and datos["presence_pct"] == 100.0
+    # Ningun tramo "sin datos" pisa una sesion ni empieza antes de conocerse el equipo.
+    for hueco in datos["unobserved"]:
+        assert hueco["from"] >= datos["known_from"]
+        assert all(hueco["to"] <= s["from"] or hueco["from"] >= s["to"]
+                   for s in datos["segments"])
+
+
+async def test_una_sesion_que_cruza_el_inicio_del_registro_no_deja_hueco(client, api_fija):
+    """Caso limite: en linea desde antes del registro y sin baja; y el hueco
+    previo se une al de un equipo cuya red no se observa en el primer tramo."""
+    st = api_fija.state
+    dev = _en_casa(st, TV)
+    lejano = st.device_repo.upsert_seen("AA:BB:CC:00:07:01", "192.168.0.50", None, None,
+                                        None, False,
+                                        seen_at=MARCA - timedelta(days=3)).device_id
+    _tramo_de_casa(st, _hace(2), _hace(0, 10))
+    st.event_repo.add(dev, "connected", ts=_hace(5))
+
+    datos = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
+    assert datos["unobserved"] == [
+        {"from": _hace(24).isoformat(), "to": _hace(5).isoformat(), "seconds": 19 * 3600}]
+    assert datos["observed_seconds"] == 2 * 3600 and datos["presence_pct"] == 100.0
+
+    otra = (await client.get(f"/api/devices/{lejano}/timeline?hours=24")).json()
+    assert otra["unobserved"] == [
+        {"from": otra["window_start"], "to": otra["window_end"], "seconds": 24 * 3600}]
+    assert otra["observed_seconds"] == 0 and otra["presence_pct"] is None
+
+
+async def test_si_el_registro_no_empieza_dentro_de_la_ventana_nada_cambia(client, api_fija):
+    """Casos limite: registro anterior a la ventana, equipo conocido despues
+    de empezar el registro, y sin ningun tramo registrado."""
+    st = api_fija.state
+    dev = _en_casa(st, TV)
+    st.event_repo.add(dev, "connected", ts=_hace(1))
+
+    sin_registro = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
+    assert sin_registro["unobserved"] == [] and sin_registro["presence_pct"] is None
+
+    _tramo_de_casa(st, _hace(30), _hace(0, 10))         # empezo antes de la ventana
+    antiguo = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
+    assert antiguo["unobserved"] == [] and antiguo["observed_seconds"] == 24 * 3600
+
+    # Equipo visto por primera vez hace 1 h, con el registro ya en marcha: lo
+    # anterior a conocerse no es "sin datos", el equipo no existia.
+    nuevo = _en_casa(st, MOVIL, conocido_hace_dias=0)
+    with st.db.connect() as c:
+        c.execute("UPDATE devices SET first_seen = ? WHERE id = ?", (iso(_hace(1)), nuevo))
+    st.event_repo.add(nuevo, "connected", ts=_hace(1))
+    reciente = (await client.get(f"/api/devices/{nuevo}/timeline?hours=24")).json()
+    assert reciente["unobserved"] == [] and reciente["known_from"] == _hace(1).isoformat()

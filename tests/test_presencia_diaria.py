@@ -1291,9 +1291,12 @@ async def test_la_linea_de_tiempo_marca_las_horas_con_la_app_cerrada(client, api
 
     assert CLAVES_LINEA <= set(datos), "los campos de siempre siguen ahi"
     assert datos["online_seconds"] == 9 * 3600 and len(datos["segments"]) == 2
+    # De -24 h a -20 h aun no habia registro de tramos: tampoco se sabe nada, y
+    # sale como "sin datos" en vez de quedar en blanco (que se leia como ausencia).
     assert datos["unobserved"] == [
+        {"from": hace(24).isoformat(), "to": hace(20).isoformat(), "seconds": 4 * 3600},
         {"from": hace(12).isoformat(), "to": hace(6).isoformat(), "seconds": 6 * 3600}]
-    assert datos["observed_seconds"] == 14 * 3600, "de -24 h a -20 h aun no habia registro"
+    assert datos["observed_seconds"] == 14 * 3600, "lo anterior al registro no cuenta"
     assert datos["online_observed_seconds"] == 9 * 3600
     assert datos["presence_pct"] == 64.3           # 9 h en linea de 14 h observadas
     assert all(tramo["from"] >= datos["known_from"] for tramo in datos["unobserved"])
@@ -1330,7 +1333,9 @@ async def test_una_sesion_que_cruza_un_hueco_no_cuenta_las_horas_sin_datos(clien
     datos = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
 
     assert datos["online_seconds"] == 9 * 3600, "la sesion entera, como siempre"
+    # El primer tramo va antes: el registro empezo hace 10 h, dentro de la ventana.
     assert datos["unobserved"] == [
+        {"from": hace(24).isoformat(), "to": hace(10).isoformat(), "seconds": 14 * 3600},
         {"from": hace(8).isoformat(), "to": hace(2).isoformat(), "seconds": 6 * 3600}]
     assert datos["observed_seconds"] == 4 * 3600
     # 1 h antes del hueco + 2 h despues: las 6 h suspendidas no son presencia.
@@ -1671,7 +1676,9 @@ async def test_la_barra_de_24_h_y_la_diaria_no_se_contradicen_al_cambiar_de_red(
     otra = (await client.get(f"/api/devices/{lejano}/timeline?hours=24")).json()
     assert otra["observed_seconds"] == 0 and otra["online_observed_seconds"] == 0
     assert otra["presence_pct"] is None, "antes: 0,0 % con 3 h 'observadas'"
-    assert [u["seconds"] for u in otra["unobserved"]] == [3 * 3600]
+    # Toda la ventana en un solo tramo: las 21 h anteriores al registro de
+    # tramos tampoco se observaron (antes quedaban en blanco).
+    assert [u["seconds"] for u in otra["unobserved"]] == [24 * 3600]
     su_dia = (await client.get(f"/api/devices/{lejano}/presence?days=1")).json()["series"][-1]
     assert su_dia["state"] == "sin_datos" and su_dia["presence_pct"] is None
 
