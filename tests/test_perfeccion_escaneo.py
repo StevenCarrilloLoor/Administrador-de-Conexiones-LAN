@@ -1167,6 +1167,62 @@ def test_una_ip_compartida_solo_refresca_la_fila_mas_reciente():
     assert sorted(d.mac for d in vistos) == ["7E:00:00:00:00:02", "7E:00:00:00:00:03"]
 
 
+def test_la_enumeracion_de_adaptadores_se_recuerda_y_caduca():
+    """Antes: 2,3-2,9 s de PowerShell en CADA GET /api/network/routed-interface."""
+    reloj = {"t": 100.0}
+    llamadas = {"adaptadores": 0, "recomendada": 0}
+
+    def adaptadores():
+        llamadas["adaptadores"] += 1
+        return [_ETH, _VPN]
+
+    def recomendada(spec):
+        llamadas["recomendada"] += 1
+        return _ETH
+
+    servicio = RoutedPresenceService(
+        [RoutedSubnet("10.1.1.0/24", "192.168.0.100")], runner=_RutaFalsa(),
+        platform="win32", interface_resolver=recomendada,
+        interfaces_provider=adaptadores, interfaces_ttl=30, clock=lambda: reloj["t"],
+    )
+    primera = servicio.interface_options()
+    for _ in range(5):
+        assert servicio.interface_options() == primera
+    assert llamadas == {"adaptadores": 1, "recomendada": 1}
+    assert [o["recommended"] for o in primera] == [True, False]
+
+    reloj["t"] += 31                                    # caduca
+    servicio.interface_options()
+    assert llamadas == {"adaptadores": 2, "recomendada": 2}
+
+
+def test_cambiar_la_interfaz_valida_contra_una_enumeracion_fresca():
+    """Caso limite: el adaptador elegido se activo despues de la ultima lectura."""
+    reloj = {"t": 100.0}
+    activos = [[_ETH]]
+    llamadas = {"n": 0}
+
+    def adaptadores():
+        llamadas["n"] += 1
+        return list(activos[0])
+
+    ruta = _RutaFalsa()
+    servicio = RoutedPresenceService(
+        [RoutedSubnet("10.1.1.0/24", "192.168.0.100")], runner=ruta, platform="win32",
+        interface_resolver=lambda spec: _ETH, interfaces_provider=adaptadores,
+        interfaces_ttl=30, clock=lambda: reloj["t"],
+    )
+    servicio.interface_options()                       # cache: solo Ethernet
+    activos[0] = [_ETH, _VPN]                          # el usuario activa la VPN
+    estado = servicio.set_interface_preference("19")
+    try:
+        assert estado["interface_preference"] == "19"
+        assert ruta.tabla == {("10.1.1.0", "19")}
+        assert llamadas["n"] == 2, "una lectura fresca, reutilizada por start()"
+    finally:
+        servicio.stop()
+
+
 def test_un_rechazo_tcp_no_prueba_presencia_por_winsock(monkeypatch):
     """El router puede fabricar el RST; el camino Npcap ya lo descartaba."""
     class SocketFalso:
