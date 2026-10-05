@@ -261,3 +261,120 @@ def test_si_la_transaccion_falla_no_se_avisa_ni_avanza_el_estado(db, monkeypatch
     assert notificador.enviadas == []
     assert svc.online_macs() == set()
     assert svc.devices.count() == 0, "el alta se deshizo junto con el resto del lote"
+
+
+# --------------------------------------------------------------------------- #
+# Arranque: reconciliar sesiones abiertas en vez de emitir altas duplicadas
+# --------------------------------------------------------------------------- #
+def _presencia(svc, mac):
+    dev = svc.devices.get_by_mac(mac)
+    eventos = sorted(svc.events.list_for_device(dev["id"]),
+                     key=lambda e: (e["timestamp"], e["id"]))
+    return [e for e in eventos if e["event_type"] in ("connected", "disconnected")]
+
+
+def _envejecer(db, mac, segundos):
+    """Simula que la aplicacion estuvo cerrada: todo lo del equipo es mas antiguo."""
+    hace = timedelta(seconds=segundos)
+    with db.connect() as c:
+        dev_id, last_seen = c.execute(
+            "SELECT id, last_seen FROM devices WHERE mac = ?", (mac,)).fetchone()
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
+                  ((_ts(last_seen) - hace).isoformat(), dev_id))
+        for ident, ts in c.execute(
+                "SELECT id, timestamp FROM connection_events WHERE device_id = ?",
+                (dev_id,)).fetchall():
+            c.execute("UPDATE connection_events SET timestamp = ? WHERE id = ?",
+                      ((_ts(ts) - hace).isoformat(), ident))
+
+
+def test_reiniciar_la_app_no_deja_dos_altas_seguidas(db, monkeypatch):
+    """Reproduce el dispositivo 59: alta, app cerrada 4 min, alta otra vez."""
+    tv = _equipo("AA:BB:CC:00:59:01", "192.168.0.121")
+    _red(monkeypatch, [tv])
+    ScannerService(db).scan_once()
+    _envejecer(db, tv.mac, 240)
+    ultima_vista = _ts(DeviceRepository(db).get_by_mac(tv.mac)["last_seen"])
+
+    reinicio = ScannerService(db)          # proceso nuevo: sin estado en memoria
+    resumen = reinicio.scan_once()
+
+    tipos = [e["event_type"] for e in _presencia(reinicio, tv.mac)]
+    assert tipos == ["connected", "disconnected", "connected"]
+    baja = _presencia(reinicio, tv.mac)[1]
+    assert _ts(baja["timestamp"]) == ultima_vista
+    assert baja["detail"].startswith("Inferido al arrancar")
+    assert [item["mac"] for item in resumen["reconnected"]] == [tv.mac]
+    assert reinicio.status["startup_reconciliation"]["closed_open_sessions"] == 1
+
+
+def test_reinicio_dentro_del_ttl_no_registra_nada(db, monkeypatch):
+    """Caso limite: el equipo se vio hace menos del TTL; la sesion continua."""
+    tv = _equipo("AA:BB:CC:00:59:02", "192.168.0.122")
+    _red(monkeypatch, [tv])
+    ScannerService(db).scan_once()
+    _envejecer(db, tv.mac, 30)
+
+    reinicio = ScannerService(db, online_ttl=90)
+    resumen = reinicio.scan_once()
+
+    assert [e["event_type"] for e in _presencia(reinicio, tv.mac)] == ["connected"]
+    assert resumen["reconnected"] == [] and resumen["new"] == []
+
+
+def _sembrar_duplicado(db, svc, mac, *, muestra_tras_inicio, hueco_hasta_reinicio):
+    """Historial heredado: dos altas seguidas con una muestra de salud en medio."""
+    from db.repositories import DeviceMetricRepository
+    inicio = datetime.now(timezone.utc) - timedelta(days=2)
+    muestra = inicio + muestra_tras_inicio
+    reinicio = muestra + hueco_hasta_reinicio
+    dev_id = svc.devices.upsert_seen(mac, "192.168.0.50", None, None, None, False,
+                                     seen_at=reinicio).device_id
+    svc.events.add(dev_id, "connected", detail="IP 192.168.0.50", ts=inicio)
+    DeviceMetricRepository(db).add(dev_id, reachable=False, latency_ms=None,
+                                   packet_loss_pct=100.0, ts=muestra)
+    svc.events.add(dev_id, "connected", detail="IP 192.168.0.50", ts=reinicio)
+    svc.events.add(dev_id, "disconnected", ts=reinicio + timedelta(minutes=5))
+    return muestra
+
+
+def test_las_altas_duplicadas_heredadas_se_cierran_en_la_ultima_observacion(db, monkeypatch):
+    _red(monkeypatch, [])
+    svc = ScannerService(db, online_ttl=90, interval_seconds=30)
+    # La muestra es ICMP NO alcanzable: igual prueba que ARP lo veia (TTL).
+    muestra = _sembrar_duplicado(db, svc, "AA:BB:CC:00:59:03",
+                                 muestra_tras_inicio=timedelta(minutes=20),
+                                 hueco_hasta_reinicio=timedelta(hours=3))
+    svc.scan_once()
+
+    tipos = [(e["event_type"], e["timestamp"]) for e in _presencia(svc, "AA:BB:CC:00:59:03")]
+    assert [t for t, _ in tipos] == ["connected", "disconnected", "connected", "disconnected"]
+    assert _ts(tipos[1][1]) == muestra
+    assert svc.status["startup_reconciliation"]["repaired_gaps"] == 1
+
+    otro_arranque = ScannerService(db, online_ttl=90, interval_seconds=30)
+    otro_arranque.scan_once()
+    assert otro_arranque.status["startup_reconciliation"]["repaired_gaps"] == 0, "idempotente"
+
+
+def test_un_duplicado_heredado_sin_hueco_real_no_se_toca(db, monkeypatch):
+    """Caso limite: la ultima observacion queda dentro de TTL + intervalo."""
+    _red(monkeypatch, [])
+    svc = ScannerService(db, online_ttl=90, interval_seconds=30)
+    _sembrar_duplicado(db, svc, "AA:BB:CC:00:59:04",
+                       muestra_tras_inicio=timedelta(hours=2),
+                       hueco_hasta_reinicio=timedelta(seconds=100))
+    svc.scan_once()
+
+    tipos = [e["event_type"] for e in _presencia(svc, "AA:BB:CC:00:59:04")]
+    assert tipos == ["connected", "connected", "disconnected"]
+
+
+def test_si_la_reconciliacion_falla_el_escaneo_sigue(db, monkeypatch):
+    def revienta(self, rows, now):
+        raise RuntimeError("historial ilegible")
+
+    monkeypatch.setattr(ScannerService, "_reconcile_sessions", revienta)
+    _red(monkeypatch, [_equipo("AA:BB:CC:00:59:05", "192.168.0.60")])
+    resumen = ScannerService(db).scan_once()
+    assert "error" not in resumen and len(resumen["new"]) == 1
