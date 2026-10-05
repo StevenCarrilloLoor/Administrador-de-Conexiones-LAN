@@ -557,7 +557,9 @@ class ScannerService:
                     if d.mac not in self._online_macs:
                         confirmed_online.discard(d.mac)
                     log.exception("No se pudo registrar %s (%s)", d.mac, d.ip)
-            self._record_inventory(batch, cycle)
+            if not self._isolated(batch, "resumir el inventario inicial",
+                                  self._record_inventory, batch, cycle):
+                cycle.inventory_state.clear()
 
             # Bajas confirmadas: una sola respuesta perdida no corta la sesion. Se
             # conserva como online hasta superar el mismo TTL que usa la API/UI.
@@ -581,7 +583,12 @@ class ScannerService:
                     summary["failed"] += 1
                     confirmed_online.add(mac)
                     log.exception("No se pudo registrar la baja de %s", mac)
-            self._process_down_alerts(batch, cycle, current_macs, previous_by_mac)
+            pending_before, alerted_before = dict(cycle.pending_down), dict(cycle.down_alerted)
+            if not self._isolated(batch, "procesar los avisos de caida",
+                                  self._process_down_alerts,
+                                  batch, cycle, current_macs, previous_by_mac):
+                # Se reintenta en el ciclo siguiente con el estado anterior.
+                cycle.pending_down, cycle.down_alerted = pending_before, alerted_before
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
         self._pending_down = cycle.pending_down
@@ -808,6 +815,21 @@ class ScannerService:
             # Se aplica a memoria tras el commit (ver _do_scan).
             cycle.inventory_state[cidr] = (alert_id, total, private)
             log.info("Inventario inicial de %s: %d equipo(s)", cidr, total)
+
+    @staticmethod
+    def _isolated(batch: _Batch, what: str, func, *args) -> bool:
+        """Ejecuta un paso accesorio del ciclo en su propio SAVEPOINT.
+
+        Un fallo en los avisos o en el resumen del inventario se registra y se
+        deshace solo: la presencia observada en el ciclo se guarda igual.
+        """
+        try:
+            with batch.devices.db.connect():
+                func(*args)
+            return True
+        except Exception:
+            log.exception("No se pudo %s en este ciclo", what)
+            return False
 
     def _persist_seen(self, batch: _Batch, d: DiscoveredDevice, cycle: _Cycle) -> None:
         """Registra una observacion: alta, reconexion y cambio de IP."""
