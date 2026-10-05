@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import time
 from abc import ABC, abstractmethod
 from email.mime.text import MIMEText
-from typing import Optional
+from typing import Callable, Optional
 
 log = logging.getLogger("lanmanager.notifier")
 
@@ -97,10 +98,51 @@ class SmtpNotifier(Notifier):
 
 
 class NotificationManager:
-    """Construye los backends desde settings y difunde a todos los habilitados."""
+    """Construye los backends desde settings y difunde a todos los habilitados.
 
-    def __init__(self, settings):
+    Dos refuerzos frente a una red inestable:
+
+    * **Reintento con backoff acotado.** Un backend que falla se reintenta hasta
+      `retries` veces mas, con una espera que se duplica (`backoff_base`,
+      `backoff_base*2`, ...) con techo `backoff_max`. El numero de intentos y la
+      espera total estan acotados: un backend caido no bloquea el aviso para
+      siempre ni dispara reintentos infinitos.
+    * **Deduplicacion.** El mismo aviso (titulo+mensaje) no se reenvia si ya se
+      mando hace menos de `dedup_seconds`. Evita repetir la misma alerta en cada
+      ronda de vigilancia. Desactivada por defecto (0); configurable.
+    """
+
+    def __init__(
+        self,
+        settings,
+        *,
+        retries: Optional[int] = None,
+        backoff_base: float = 0.5,
+        backoff_max: float = 8.0,
+        dedup_seconds: Optional[float] = None,
+        sleeper: Callable[[float], None] = time.sleep,
+        now: Callable[[], float] = time.monotonic,
+    ):
         self.settings = settings
+        # Permite configurar sin tocar codigo: notif_retries / notif_dedup_seconds.
+        self.retries = max(0, int(self._setting_num("retries", retries, 2)))
+        self.backoff_base = max(0.0, float(backoff_base))
+        self.backoff_max = max(self.backoff_base, float(backoff_max))
+        self.dedup_seconds = max(0.0, float(self._setting_num("dedup_seconds", dedup_seconds, 0)))
+        self._sleep = sleeper
+        self._now = now
+        self._last_sent: dict[tuple[str, str], float] = {}
+
+    def _setting_num(self, key: str, override, default):
+        if override is not None:
+            return override
+        raw = self.settings.get(f"notif_{key}")
+        if raw in (None, ""):
+            return default
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return default
 
     # Claves cuyo valor viaja cifrado en la base (ver db/secret_store.py).
     SECRETS = ("telegram_token", "smtp_password")
@@ -134,18 +176,55 @@ class NotificationManager:
     def enabled(self) -> bool:
         return len(self.backends()) > 0
 
-    def notify(self, title: str, message: str) -> list[dict]:
-        """Envia a todos los backends habilitados. Nunca lanza; loguea fallos."""
-        results = []
-        for b in self.backends():
+    def _send_with_retry(self, backend: "Notifier", title: str, message: str) -> dict:
+        """Envia por un backend con reintentos y backoff acotados."""
+        attempts = 0
+        ok, detail = False, "sin intentos"
+        for attempt in range(self.retries + 1):
+            attempts = attempt + 1
             try:
-                ok, detail = b.send(title, message)
-            except Exception as exc:  # pragma: no cover
+                ok, detail = backend.send(title, message)
+            except Exception as exc:
                 ok, detail = False, str(exc)
-            if not ok:
-                log.warning("Notificacion via %s fallo: %s", b.name, detail)
-            results.append({"backend": b.name, "ok": ok, "detail": detail})
+            if ok:
+                break
+            log.warning("Notificacion via %s fallo (intento %d/%d): %s",
+                        backend.name, attempts, self.retries + 1, detail)
+            if attempt < self.retries:
+                # Backoff exponencial con techo: espera acotada, nunca infinita.
+                self._sleep(min(self.backoff_max, self.backoff_base * (2 ** attempt)))
+        return {"backend": backend.name, "ok": ok, "detail": detail, "attempts": attempts}
+
+    def notify(self, title: str, message: str, *, force: bool = False) -> list[dict]:
+        """Envia a todos los backends habilitados. Nunca lanza; loguea fallos.
+
+        Con `force=True` se ignora la deduplicacion (util para el boton de prueba).
+        Devuelve una lista con el resultado por backend; si el aviso se suprimio
+        por deduplicacion, devuelve [] (no se intento ningun envio).
+        """
+        signature = (title, message)
+        if not force and self.dedup_seconds > 0:
+            last = self._last_sent.get(signature)
+            now = self._now()
+            if last is not None and (now - last) < self.dedup_seconds:
+                log.debug("Aviso duplicado suprimido (%.0fs < %.0fs): %s",
+                          now - last, self.dedup_seconds, title)
+                return []
+            self._prune_dedup(now)
+
+        results = [self._send_with_retry(b, title, message) for b in self.backends()]
+        # Registrar la firma solo si se intento algun envio, para que un aviso sin
+        # backends no "consuma" la ventana de deduplicacion.
+        if results and self.dedup_seconds > 0:
+            self._last_sent[signature] = self._now()
         return results
+
+    def _prune_dedup(self, now: float) -> None:
+        if len(self._last_sent) < 256:
+            return
+        horizon = now - self.dedup_seconds
+        for key in [k for k, ts in self._last_sent.items() if ts < horizon]:
+            self._last_sent.pop(key, None)
 
     def public_config(self) -> dict:
         """Config sin secretos, para mostrar en el dashboard."""
