@@ -21,9 +21,11 @@ from agent.presence_daily import (
     gaps_between,
     last_days,
     local_day,
+    merge_spans,
     overlap_seconds,
     presence_report,
     ranking_report,
+    uncovered,
 )
 from agent.presence_history import analyze_presence
 from db.repositories import parse_iso
@@ -818,12 +820,15 @@ def device_timeline(device_id: int, request: Request,
     enrutada que no contesta. Antes esas horas se pintaban como ausencia. Es el
     mismo criterio con el que el escaner suma la presencia diaria (red local
     observada e identificada por la MAC de su gateway, o un avistamiento), asi
-    que esta barra y la de 30/90 dias no se contradicen. Solo se calcula desde
-    el primer tramo de escaneo registrado: de lo anterior no se sabe si la app
-    escaneaba, y mientras no haya ninguno la lista queda vacia. Con una ventana
-    mayor que ``scan.retention_days``, lo anterior a la retencion sale tambien
-    como ``unobserved`` porque sus tramos y eventos ya se purgaron: para
-    periodos largos esta ``/presence``.
+    que esta barra y la de 30/90 dias no se contradicen. Lo OBSERVADO solo se
+    calcula desde el primer tramo de escaneo registrado. De lo anterior no se
+    sabe si la app escaneaba: si ese inicio cae dentro de la ventana, el tiempo
+    previo que no cubre ninguna sesion sale tambien en ``unobserved`` (es "sin
+    datos", no ausencia), sin sumar nada a lo observado. Mientras no haya
+    ningun tramo registrado la lista queda vacia. Con una ventana mayor que
+    ``scan.retention_days``, lo anterior a la retencion sale tambien como
+    ``unobserved`` porque sus tramos y eventos ya se purgaron: para periodos
+    largos esta ``/presence``.
 
     ``observed_seconds`` es lo observado de este equipo,
     ``online_observed_seconds`` el tiempo en linea DENTRO de ello (null mientras
@@ -875,12 +880,18 @@ def device_timeline(device_id: int, request: Request,
     # reciente (el tope que el escaner acepta entre dos ciclos, TTL + 2
     # intervalos): si no, la barra acabaria siempre en unos segundos sin datos
     # que el ciclo siguiente va a confirmar.
-    sin_observar: list[dict] = []
+    huecos: list[tuple[datetime, datetime]] = []
     observado = 0.0
     presencia_pct = None
     en_linea_observado = None
     escaneo_desde = parse_iso(st.daily_repo.state()["runs_since"])
     desde_runs = max(conocido_desde, escaneo_desde) if escaneo_desde else None
+    if escaneo_desde is not None and escaneo_desde > conocido_desde:
+        # El registro de tramos empieza DENTRO de la ventana (el primer dia
+        # tras estrenarlo: 22 de las 24 horas en la base real). De lo anterior
+        # no se sabe si la app escaneaba: lo que no cubre una sesion es "sin
+        # datos". Antes quedaba en blanco y la barra lo pintaba como ausencia.
+        huecos.extend(uncovered(tramos, conocido_desde, min(escaneo_desde, now)))
     if desde_runs is not None and desde_runs < now:
         cubierto = device_coverage(
             st.daily_repo.runs_between(desde_runs, now), tramos, desde_runs, now,
@@ -888,11 +899,7 @@ def device_timeline(device_id: int, request: Request,
             live_seconds=st.config.online_ttl + 2 * st.config.scan_interval,
         )
         observado = sum((fin - inicio).total_seconds() for inicio, fin in cubierto)
-        sin_observar = [
-            {"from": inicio.isoformat(), "to": fin.isoformat(),
-             "seconds": int((fin - inicio).total_seconds())}
-            for inicio, fin in gaps_between(cubierto, desde_runs, now)
-        ]
+        huecos.extend(gaps_between(cubierto, desde_runs, now))
         # Solo cuenta el tiempo en linea que cae dentro de lo observado: una
         # sesion que cruza una suspension de la PC sigue abierta, pero de esas
         # horas no se sabe nada.
@@ -900,6 +907,13 @@ def device_timeline(device_id: int, request: Request,
         en_linea_observado = int(visto)
         if observado >= 600:
             presencia_pct = round(100.0 * visto / observado, 1)
+    # Los dos trozos pueden tocarse en el inicio del registro: se unen para que
+    # la barra reciba un solo tramo.
+    sin_observar = [
+        {"from": inicio.isoformat(), "to": fin.isoformat(),
+         "seconds": int((fin - inicio).total_seconds())}
+        for inicio, fin in merge_spans(huecos)
+    ]
     return {
         "device_id": device_id,
         "hours": hours,
