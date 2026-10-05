@@ -1273,3 +1273,50 @@ async def test_la_api_expone_el_estado_nuevo_sin_romper_el_anterior(client, app)
     escaneo = (await client.post("/api/network/scan")).json()
     assert escaneo["failed"] == 1
     assert escaneo["blind_networks"][0]["cidr"] == "192.168.0.0/24"
+
+
+# --------------------------------------------------------------------------- #
+# Reconciliacion prudente: no inventar bajas donde no hay datos para saberlo
+# --------------------------------------------------------------------------- #
+def test_duplicado_sin_ninguna_muestra_en_la_ventana_no_se_repara(db, monkeypatch):
+    """La retencion borro las muestras: sin evidencia, el historial no se toca.
+
+    Antes se insertaba una baja en el mismo instante del alta (sesion de 0 s)."""
+    _red(monkeypatch, [])
+    svc = ScannerService(db, online_ttl=90, interval_seconds=30)
+    inicio = datetime.now(timezone.utc) - timedelta(days=20)
+    dev_id = svc.devices.upsert_seen("AA:BB:CC:00:59:06", "192.168.0.51", None, None, None,
+                                     False, seen_at=inicio + timedelta(hours=8)).device_id
+    svc.events.add(dev_id, "connected", detail="IP 192.168.0.51", ts=inicio)
+    svc.events.add(dev_id, "connected", detail="IP 192.168.0.51", ts=inicio + timedelta(hours=8))
+    svc.events.add(dev_id, "disconnected", ts=inicio + timedelta(hours=8, minutes=5))
+    svc.scan_once()
+
+    tipos = [e["event_type"] for e in _presencia(svc, "AA:BB:CC:00:59:06")]
+    assert tipos == ["connected", "connected", "disconnected"]
+    rec = svc.status["startup_reconciliation"]
+    assert rec["repaired_gaps"] == 0 and rec["skipped_unobserved"] == 1
+
+
+def test_con_salud_cada_cinco_minutos_un_equipo_presente_no_se_parte(db, monkeypatch):
+    """Caso limite: health_interval=300 deja muestras a 5 min, mas que TTL + intervalo."""
+    from db.repositories import DeviceMetricRepository
+    _red(monkeypatch, [])
+    svc = ScannerService(db, online_ttl=90, interval_seconds=30, health_interval=300)
+    inicio = datetime.now(timezone.utc) - timedelta(days=1)
+    dev_id = svc.devices.upsert_seen("AA:BB:CC:00:59:07", "192.168.0.52", None, None, None,
+                                     False, seen_at=inicio + timedelta(minutes=20)).device_id
+    svc.events.add(dev_id, "connected", detail="IP 192.168.0.52", ts=inicio)
+    metricas = DeviceMetricRepository(db)
+    for minuto in (5, 10, 15):
+        metricas.add(dev_id, reachable=True, latency_ms=2.0, packet_loss_pct=0.0,
+                     ts=inicio + timedelta(minutes=minuto))
+    # El reinicio llega 250 s despues de la ultima muestra: dentro de la cadencia real.
+    reinicio = inicio + timedelta(minutes=15, seconds=250)
+    svc.events.add(dev_id, "connected", detail="IP 192.168.0.52", ts=reinicio)
+    svc.events.add(dev_id, "disconnected", ts=reinicio + timedelta(minutes=1))
+    svc.scan_once()
+
+    tipos = [e["event_type"] for e in _presencia(svc, "AA:BB:CC:00:59:07")]
+    assert tipos == ["connected", "connected", "disconnected"], "sin baja inventada en medio"
+    assert svc.status["startup_reconciliation"]["repaired_gaps"] == 0
