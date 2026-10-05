@@ -6,12 +6,13 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **662 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **977 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
-§6.quinquies y §6.sexies son las entregas posteriores (capacidades, rediseño de interfaz, redes
-enrutadas, interfaz rehecha con perfeccionamiento función por función y presencia por día).
+§6.quinquies, §6.sexies y §6.septies son las entregas posteriores (capacidades, rediseño de
+interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función por función, presencia
+por día, y verificación integral del sistema con su corrección).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -671,9 +672,92 @@ equipo) y se volvió a medir.
 
 ---
 
+## 6.septies Séptima entrega: verificación integral del sistema y corrección
+
+**Fecha:** 2026-10-05. Rama `auditoria-integral`. Suite: **977 pruebas en verde** (662 al empezar
+esta entrega).
+
+Tras usar la versión anterior en el equipo real, se auditó **todo el sistema** —no un cambio
+concreto— para comprobar que las piezas están bien conectadas y funcionan como deben.
+
+### Cómo se trabajó
+- **Auditoría por áreas.** Cinco revisores independientes recorrieron el ciclo de vida
+  (arranque y cierre, hilos), el contrato entre el panel y la API, el control y la seguridad,
+  los datos y la identidad, y el empaquetado con la configuración y la documentación. Cada
+  hallazgo pasó por un **escéptico que tuvo que reproducirlo** antes de darlo por real.
+- **Evidencia real.** Se usaron los registros de la ejecución del usuario de ese día y una
+  copia de solo lectura de su base; la base real nunca se abrió para escribir.
+- **Resultado:** **30 defectos reales confirmados y 1 refutado.**
+- **Corrección en cuatro frentes aislados** (control, escáner y datos, configuración y
+  documentación, panel), cada uno en su copia del repositorio, con un revisor por rama que
+  volvió a ejecutar las reproducciones y buscó regresiones. Al fusionar, se cerraron las
+  regresiones que los revisores dejaron señaladas.
+
+### Defectos corregidos (los de más peso)
+| Hallazgo | Qué pasaba | Corrección |
+|---|---|---|
+| El bloqueo de internet **parpadeaba cada 5 s** | El cortador volvía a resolver la MAC en cada pasada; una lectura intermitente o la propia MAC de la PC derribaba un bloqueo sano (267 de 473 bloqueos del historial duraron ≤ 10 s) | No se vuelve a resolver una sesión ya activa; una MAC propia nunca cancela el bloqueo; un cambio de dueño de la IP exige varias lecturas seguidas |
+| **`auth_required` fallaba abierto** | `sí` con tilde, un comentario en la línea o un valor vacío desactivaban la contraseña sin aviso | Los booleanos no reconocidos abortan el arranque con un mensaje claro, igual que los números |
+| Un **escaneo en vuelo re-cortaba tras cerrar** | Un ciclo que terminaba después del cierre volvía a aplicar los bloqueos ya restaurados; en un cierre brusco un equipo podía quedar sin internet con la app cerrada | El control se detiene de forma definitiva (`shutdown`) y un ciclo tardío ya no corta ni escribe |
+| **"Fijar entrada ARP estática"** fijaba la MAC del momento | Bajo un ataque, cementaba la MAC del atacante; y la entrada no se retiraba nunca | Fija la MAC de referencia (o se niega si sospecha suplantación) y se retira al cerrar y en la restauración de emergencia; botón "Quitar la entrada fija" |
+| El **`.exe` abría una consola cada 2 min** | `arp -a` se lanzaba sin ocultar la ventana | Se oculta la ventana en todas las llamadas a `arp` y al verificar Npcap |
+| Sin escaneo automático, **los bloqueos y horarios caducaban** a los 90 s | Nadie refrescaba `last_seen` y el reconciliador los retiraba, contra lo que promete el README | Con el escaneo apagado la presencia del objetivo la decide la propia resolución del cortador |
+| Una regla por horario decía **"Bloqueando"** sin estarlo | El panel miraba solo la franja, no si el corte se aplicó | Usa `applied_device_ids`; si está en franja sin aplicar, lo dice con el motivo |
+| Tras una **suspensión**, una sesión se estiraba 8 h | La baja se fechaba al reanudar, no en la última observación | La baja de un hueco se fecha en la última observación, como al arrancar |
+| La barra de 24 h y la de 30/90 días **se contradecían** | La fusión de microcortes borraba ausencias que la presencia diaria sí contaba | Un silencio breve tras una baja se retiene y cuenta como presencia en ambas vistas |
+| Otra red con el **mismo rango** daba avisos falsos | Bajas, "equipo caído" e inventario identificaban la red solo por el rango | Se identifican por la MAC del gateway (la presencia diaria ya lo hacía) |
+| **Sin forma de cambiar la contraseña** desde el panel | El endpoint existía pero nada lo llamaba | Sección "Cuenta" en Ajustes (visible solo con autenticación activa) |
+
+Y una veintena más de menor calado: alertas críticas y "Requiere atención" que se calculaban
+sobre las 500 últimas, la latencia de equipos desconectados publicada como actual, totales de
+la exportación que no eran totales, `/docs` en blanco por la CSP (ahora se usa `/openapi.json`),
+ids fuera de rango que daban 500, validación de horarios y del puerto SMTP, un `config.ini`
+corriente de Windows (con BOM) que reventaba el arranque, el lanzador que sondeaba siempre
+127.0.0.1, `console.log` sin tope, y la documentación puesta al día (tabla de API completa,
+nombres reales de las variables `LANMGR_*`). El único hallazgo **refutado**: con una ventana
+mayor que la retención, la barra marca "sin datos" lo ya purgado, que es lo correcto.
+
+### Lo que se dio por bueno (verificado, no supuesto)
+Autenticación en todas las rutas y en el WebSocket, freno de fuerza bruta, caducidad de sesión,
+cifrado de secretos con DPAPI, restauración ARP al cerrar, horarios nocturnos que cruzan la
+medianoche, protección del equipo propio y del gateway, y la integridad de la base real tras la
+ejecución del usuario de ese día (migración a v5, reconciliación y estreno de la presencia
+diaria sin un solo error).
+
+### Verificación de esta entrega
+- **Suite completa en verde:** 977 pruebas (662 → 977; cada corrección con su caso bueno y su
+  caso límite).
+- **Navegador** sobre una copia simulada de la base: las seis secciones sin errores de consola;
+  `/docs` y `/redoc` en 404 y `/openapi.json` vivo; notificaciones con puerto, usuario, remitente
+  y STARTTLS; defensa con estado de fijación; el nombre largo del gateway en una línea con
+  puntos suspensivos; la sección "Cuenta" oculta cuando la autenticación está desactivada.
+- **Ejecutables reconstruidos** con `build.bat` (37,2 MB cada uno), que **ahora prueba el
+  ejecutable recién compilado** (autotest) antes de dar el resultado por bueno. En ambos el
+  panel es byte a byte el del repositorio y los módulos están dentro (1952 en el PYZ).
+- **Autotest sobre una copia de la base real:** `RESULTADO SELFTEST: OK`, la base real con el
+  mismo hash y sin rutas temporales residuales.
+
+### Lo que queda fuera o es una contrapartida, dicho claramente
+- **La etiqueta "red actual"** que el panel muestra junto a cada equipo sigue siendo por rango;
+  solo las bajas, los avisos y el inventario usan la MAC del gateway.
+- **Un cambio legítimo de la MAC del gateway** de una red ya conocida (router sustituido) hace
+  que esa red entre 5 min en inventario y que un vigilado que caiga a la vez no avise; la alerta
+  de suplantación de ArpDefense sigue funcionando. Latente: casi ningún equipo tiene red anotada
+  todavía (v5 se estrenó ese día).
+- **Con barridos muy lentos** (más de ~75 s entre ciclos) la baja se fecha en la última
+  observación y las dos vistas difieren hasta ~180 s; el ciclo real mide ~32 s.
+- **Con el escaneo automático desactivado**, el reconciliador resuelve por ARP a los equipos
+  bloqueados ausentes y `/api/status` puede ir algo más lento; solo en esa configuración.
+- Un sondeo de **salud o identidad ya en curso** al cerrar puede escribir su resultado después
+  del cierre (sin tocar la red de nadie).
+- Siguen pendientes los puntos de entregas anteriores: ancho de banda por equipo, evidencia
+  multicast en la red real y actualización de `data/oui.csv`.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 662 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 977 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
