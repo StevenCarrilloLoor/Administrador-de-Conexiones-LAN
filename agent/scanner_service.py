@@ -6,11 +6,12 @@ notificar en vivo.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator, Optional
 
@@ -78,6 +79,26 @@ class _Batch:
     alerts: AlertRepository
 
 
+@dataclass
+class _Cycle:
+    """Estado de UN ciclo de escaneo mientras se persiste."""
+    now: datetime
+    summary: dict
+    # Avisos pendientes: salen DESPUES del commit (ver _do_scan).
+    notifications: list = field(default_factory=list)
+    # Subredes en fase de inventario inicial y altas acumuladas en cada una.
+    inventory: dict = field(default_factory=dict)
+    inventory_new: dict = field(default_factory=dict)
+    inventory_state: dict = field(default_factory=dict)
+
+
+# Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
+# en esa fase mientras todos sus equipos conocidos se hayan visto por primera vez
+# hace menos de este plazo. Cubre los barridos iniciales incompletos: el primer
+# ARP de una red recien unida rara vez contesta todo el mundo a la primera.
+INVENTORY_WINDOW = timedelta(minutes=5)
+
+
 class ScannerService:
     def __init__(
         self,
@@ -118,6 +139,8 @@ class ScannerService:
         self._online_macs: set[str] = set()
         self._baseline_loaded = False
         self._reconciliation: dict = {}
+        # Alerta resumen del inventario inicial de cada subred: {cidr: (id, total, privadas)}.
+        self._inventory_alerts: dict[str, tuple[int, int, int]] = {}
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
@@ -367,13 +390,15 @@ class ScannerService:
         # Las notificaciones salen DESPUES del commit: un aviso de algo que luego
         # se deshizo por un fallo de la base seria una mentira, y enviar por red
         # dentro de la transaccion retendria el bloqueo de escritura.
-        notifications: list[tuple[str, str]] = []
+        cycle = _Cycle(now=now, summary=summary,
+                       inventory=self._inventory_networks(subnets, known_rows, now))
+        notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
         with self._batch() as batch:
             for d in discovered:
                 try:
-                    self._persist_seen(batch, d, now, summary, notifications)
+                    self._persist_seen(batch, d, cycle)
                 except Exception:
                     # Un equipo con datos inesperados no puede tumbar el ciclo
                     # entero: su SAVEPOINT ya se deshizo y los demas siguen.
@@ -382,6 +407,7 @@ class ScannerService:
                     if d.mac not in self._online_macs:
                         confirmed_online.discard(d.mac)
                     log.exception("No se pudo registrar %s (%s)", d.mac, d.ip)
+            self._record_inventory(batch, cycle)
 
             # Bajas confirmadas: una sola respuesta perdida no corta la sesion. Se
             # conserva como online hasta superar el mismo TTL que usa la API/UI.
@@ -395,7 +421,7 @@ class ScannerService:
                         if age <= self.online_ttl:
                             confirmed_online.add(mac)
                             continue
-                        self._persist_gone(batch, dev, mac, now, summary, notifications)
+                        self._persist_gone(batch, dev, mac, cycle)
                 except Exception:
                     # Si no se pudo registrar la baja, sigue en linea para
                     # reintentarlo en el proximo ciclo en vez de perderla.
@@ -404,6 +430,11 @@ class ScannerService:
                     log.exception("No se pudo registrar la baja de %s", mac)
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
+        self._inventory_alerts = {
+            cidr: state
+            for cidr, state in {**self._inventory_alerts, **cycle.inventory_state}.items()
+            if cidr in cycle.inventory
+        }
         self._online_macs = confirmed_online
         self._last_scan_at = now
         self._last_error = None
@@ -425,9 +456,87 @@ class ScannerService:
 
         return summary
 
-    def _persist_seen(self, batch: _Batch, d: DiscoveredDevice, now: datetime,
-                      summary: dict, notifications: list[tuple[str, str]]) -> None:
+    @staticmethod
+    def _inventory_networks(subnets, known_rows: list[dict], now: datetime) -> dict:
+        """Subredes locales en fase de inventario inicial.
+
+        Al arrancar por primera vez, o cuando la PC se une a una red nueva, TODOS
+        los equipos son "nuevos": en la base real el primer escaneo genero 26
+        alertas de una vez y el primer escaneo de 192.168.0.x otras 15 (45 de las
+        96 alertas new_device caen en el primer minuto de cada red). Una alerta
+        por equipo ahi no avisa de nada: es el inventario. Una subred esta en
+        esta fase si no tiene equipos conocidos o si todos se vieron por primera
+        vez hace menos de INVENTORY_WINDOW.
+        """
+        networks = {}
+        for subnet in subnets or ():
+            try:
+                networks[str(subnet.cidr)] = ipaddress.ip_network(str(subnet.cidr), strict=False)
+            except (AttributeError, ValueError):
+                continue
+        if not networks:
+            return {}
+        oldest: dict[str, datetime] = {}
+        for row in known_rows:
+            try:
+                address = ipaddress.ip_address(str(row.get("ip")))
+            except ValueError:
+                continue
+            first_seen = parse_iso(row.get("first_seen")) or now - INVENTORY_WINDOW
+            for cidr, network in networks.items():
+                if address in network and (cidr not in oldest or first_seen < oldest[cidr]):
+                    oldest[cidr] = first_seen
+        return {
+            cidr: network for cidr, network in networks.items()
+            if cidr not in oldest or now - oldest[cidr] < INVENTORY_WINDOW
+        }
+
+    @staticmethod
+    def _inventory_cidr(cycle: _Cycle, ip: Optional[str]) -> Optional[str]:
+        if not cycle.inventory or not ip:
+            return None
+        try:
+            address = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return None
+        return next((cidr for cidr, network in cycle.inventory.items()
+                     if address in network), None)
+
+    def _record_inventory(self, batch: _Batch, cycle: _Cycle) -> None:
+        """Una alerta informativa por subred inventariada, sin notificacion push.
+
+        Si el inventario de la misma red continua en ciclos siguientes (barrido
+        inicial incompleto), se actualiza el texto de esa misma alerta en vez de
+        crear otra: una red nueva = una alerta.
+        """
+        for cidr, items in cycle.inventory_new.items():
+            previous_id, previous_total, previous_private = self._inventory_alerts.get(
+                cidr, (None, 0, 0))
+            total = previous_total + len(items)
+            private = previous_private + sum(1 for item in items if item["random_mac"])
+            message = (
+                f"Inventario inicial de {cidr}: {total} equipo(s)"
+                + (f", {private} con MAC privada" if private else "")
+                + ". No se avisa uno por uno; los equipos que aparezcan a partir de "
+                "ahora si generaran su propia alerta."
+            )
+            alert_id = None
+            if previous_id is not None:
+                updated = batch.connection.execute(
+                    "UPDATE alerts SET message = ?, timestamp = ? WHERE id = ?",
+                    (message, cycle.now.isoformat(), previous_id),
+                ).rowcount
+                alert_id = previous_id if updated else None
+            if alert_id is None:
+                alert_id = batch.alerts.add("new_device", message, severity="info",
+                                            ts=cycle.now)
+            # Se aplica a memoria tras el commit (ver _do_scan).
+            cycle.inventory_state[cidr] = (alert_id, total, private)
+            log.info("Inventario inicial de %s: %d equipo(s)", cidr, total)
+
+    def _persist_seen(self, batch: _Batch, d: DiscoveredDevice, cycle: _Cycle) -> None:
         """Registra una observacion: alta, reconexion y cambio de IP."""
+        now, summary, notifications = cycle.now, cycle.summary, cycle.notifications
         res = batch.devices.upsert_seen(
             mac=d.mac, ip=d.ip, hostname=d.hostname, vendor=d.vendor,
             device_type=d.device_type, is_random_mac=d.is_random_mac, seen_at=now,
@@ -435,6 +544,16 @@ class ScannerService:
         label = d.hostname or d.vendor or d.mac
         if res.is_new:
             batch.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
+            item = {"id": res.device_id, "mac": d.mac, "ip": d.ip, "label": label,
+                    "random_mac": bool(d.is_random_mac)}
+            inventory_cidr = self._inventory_cidr(cycle, d.ip)
+            if inventory_cidr is not None:
+                # Parte del inventario inicial de su red: va en la alerta
+                # resumen (ver _record_inventory), no en una propia.
+                item["baseline"] = True
+                cycle.inventory_new.setdefault(inventory_cidr, []).append(item)
+                summary["new"].append(item)
+                return
             # Los moviles modernos rotan su MAC por privacidad: cada rotacion
             # parece un equipo nuevo. Se registra igual (es informacion real),
             # pero sin gritar: severidad informativa y sin notificacion push,
@@ -456,9 +575,7 @@ class ScannerService:
                     "Dispositivo nuevo en la red",
                     f"Se detecto un equipo nuevo: {label} ({d.ip} / {d.mac}).",
                 ))
-            summary["new"].append({"id": res.device_id, "mac": d.mac,
-                                   "ip": d.ip, "label": label,
-                                   "random_mac": bool(d.is_random_mac)})
+            summary["new"].append(item)
             return
         if d.mac not in self._online_macs:
             batch.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
@@ -474,17 +591,17 @@ class ScannerService:
             summary["ip_changed"].append({"id": res.device_id, "mac": d.mac,
                                           "from": res.previous_ip, "to": res.new_ip})
 
-    def _persist_gone(self, batch: _Batch, dev: dict, mac: str, now: datetime,
-                      summary: dict, notifications: list[tuple[str, str]]) -> None:
+    def _persist_gone(self, batch: _Batch, dev: dict, mac: str, cycle: _Cycle) -> None:
         """Registra una baja confirmada y, si el equipo es vigilado, su alerta."""
+        now = cycle.now
         label = dev.get("custom_name") or dev.get("hostname") or mac
         batch.events.add(dev["id"], "disconnected", ts=now)
-        summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label})
+        cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label})
         if dev.get("is_watched"):
             msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
             batch.alerts.add("device_down", msg, device_id=dev["id"],
                              severity="warning", ts=now)
-            notifications.append(("Equipo vigilado caido", msg))
+            cycle.notifications.append(("Equipo vigilado caido", msg))
 
     def _load_online_baseline(self, now: Optional[datetime] = None) -> None:
         """Reconstruye presencia al arrancar sin inventar reconexiones por reinicio.
