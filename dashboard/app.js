@@ -876,8 +876,15 @@ function relatedOnline(d) {
 }
 
 function devIcon(d) { return `<span class="dev-ico">${icon(visualOf(d).icon)}</span>`; }
+/* La latencia es un dato de AHORA. La de un equipo sin conexión es la última
+   que tuvo (de hace días o semanas): junto a "Sin conexión" se leía como si
+   siguiera respondiendo. Sin conexión no hay latencia actual que enseñar. */
+function currentLatency(d) {
+  return d.online && d.latency_ms != null && isFinite(Number(d.latency_ms)) ? Number(d.latency_ms) : null;
+}
 function latencyText(d) {
-  if (d.latency_ms != null) return { text: fmtMs(d.latency_ms), dim: false };
+  const ms = currentLatency(d);
+  if (ms != null) return { text: fmtMs(ms), dim: false };
   if (d.online && d.reachable === false) return { text: "no responde a ping", dim: true };
   return { text: "—", dim: true };
 }
@@ -1032,19 +1039,32 @@ const SORTERS = {
   recent: (a, b) => Number(toDate(a.connected_since) || 0) - Number(toDate(b.connected_since) || 0),
   duration: (a, b) => Number(a.current_session_seconds || 0) - Number(b.current_session_seconds || 0),
   confidence: (a, b) => Number(a.identity_confidence || 0) - Number(b.identity_confidence || 0),
-  // Un equipo sin medición va al final en ambos sentidos, no delante de los que responden.
-  latency: (a, b) => Number(a.latency_ms ?? 1e9) - Number(b.latency_ms ?? 1e9),
+  latency: (a, b) => (currentLatency(a) ?? 0) - (currentLatency(b) ?? 0),
 };
 const SORT_DEFAULT_DIR = { seen: "desc", recent: "desc", duration: "desc", confidence: "desc", estado: "asc" };
+/* Columnas donde "sin dato" no es un valor más: esos equipos van al final en
+   AMBOS sentidos. Sin esto, al invertir el orden por latencia los equipos sin
+   conexión (sin medición actual) quedaban por delante de los que responden. */
+const SORT_SIN_DATO = { latency: (d) => currentLatency(d) == null };
+
+function sortDevices(list, column, direction) {
+  const cmp = SORTERS[column] || SORTERS.seen;
+  const dir = direction === "desc" ? -1 : 1;
+  const sinDato = SORT_SIN_DATO[column];
+  return list.sort((a, b) => {
+    if (sinDato) {
+      const fa = sinDato(a), fb = sinDato(b);
+      if (fa !== fb) return fa ? 1 : -1;
+    }
+    return (cmp(a, b) * dir) || SORTERS.ip(a, b);
+  });
+}
 
 /* Lista filtrada y ordenada: fuente única de la tabla, las tarjetas, la selección
    en lote y la navegación J/K, para que "todos" nunca abarque algo invisible. */
 function visibleDevices() {
   const tokens = searchTokens();
-  const list = state.devices.filter((d) => deviceMatches(d, tokens));
-  const cmp = SORTERS[state.sortColumn] || SORTERS.seen;
-  const dir = state.sortDir === "desc" ? -1 : 1;
-  return list.sort((a, b) => (cmp(a, b) * dir) || SORTERS.ip(a, b));
+  return sortDevices(state.devices.filter((d) => deviceMatches(d, tokens)), state.sortColumn, state.sortDir);
 }
 
 function statusCell(d) {

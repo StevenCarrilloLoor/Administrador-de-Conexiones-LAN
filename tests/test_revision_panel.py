@@ -220,3 +220,61 @@ def test_gateway_sin_equipo_conocido_muestra_solo_la_ip(js):
     # Lo que viene del servidor sale escapado, tambien dentro del title.
     assert "&lt;AX201&gt;" in r[1] and "<AX201>" not in r[1]
     assert r[1].startswith('<span class="nc-gw-name" title="Intel(R) Wi-Fi 6 &lt;AX201&gt; 160MHz">')
+
+
+# --------------------------------------------------------------------------- #
+# DA6: un equipo sin conexion no tiene latencia "actual"
+# --------------------------------------------------------------------------- #
+@con_node
+def test_latencia_no_se_muestra_para_un_equipo_sin_conexion(js):
+    r = js("""
+        return {
+          vivo: latencyText({ online: true, latency_ms: 12.4, reachable: true }),
+          // Lo que publicaba la lista: ultima medicion de un equipo apagado hace semanas.
+          apagado: latencyText({ online: false, latency_ms: 60, reachable: true }),
+          // Contrato 5: el servidor ya manda null para ese mismo equipo.
+          apagadoNuevo: latencyText({ online: false, latency_ms: null, reachable: null }),
+          sinPing: latencyText({ online: true, latency_ms: null, reachable: false }),
+          sinMedir: latencyText({ online: true, latency_ms: null, reachable: null }),
+        };
+    """)
+    assert r["vivo"] == {"text": "12 ms", "dim": False}
+    assert r["apagado"] == {"text": "—", "dim": True}
+    assert r["apagadoNuevo"] == {"text": "—", "dim": True}
+    assert r["sinPing"] == {"text": "no responde a ping", "dim": True}
+    assert r["sinMedir"] == {"text": "—", "dim": True}
+
+
+@con_node
+def test_orden_por_latencia_deja_al_final_a_los_que_no_tienen_medicion_actual(js):
+    equipos = [
+        equipo(1, online=True, latency_ms=40.0),
+        equipo(2, online=False, latency_ms=2.0),      # apagado con una medicion vieja y baja
+        equipo(3, online=True, latency_ms=5.0),
+        equipo(4, online=True, latency_ms=None),      # en linea, sin medir todavia
+        equipo(5, online=False, latency_ms=None),
+    ]
+    r = js(f"""
+        const lista = {json.dumps(equipos)};
+        const ids = (dir) => sortDevices([...lista], "latency", dir).map((d) => d.id);
+        return {{ asc: ids("asc"), desc: ids("desc") }};
+    """)
+    # Los que responden, ordenados; los demas detras en AMBOS sentidos (por IP).
+    assert r["asc"] == [3, 1, 2, 4, 5]
+    assert r["desc"] == [1, 3, 2, 4, 5]
+
+
+@con_node
+def test_las_demas_columnas_siguen_ordenando_igual(js):
+    equipos = [equipo(1, display_name="Zeta"), equipo(2, display_name="alfa"),
+               equipo(3, display_name="Beta")]
+    r = js(f"""
+        const lista = {json.dumps(equipos)};
+        return {{
+          asc: sortDevices([...lista], "name", "asc").map((d) => d.id),
+          desc: sortDevices([...lista], "name", "desc").map((d) => d.id),
+          // Columna desconocida: cae en "ultima vez visto", como antes.
+          rara: sortDevices([...lista], "no-existe", "asc").length,
+        }};
+    """)
+    assert r == {"asc": [2, 3, 1], "desc": [1, 3, 2], "rara": 3}
