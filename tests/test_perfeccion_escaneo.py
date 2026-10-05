@@ -6,9 +6,15 @@ rutas del sistema.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+import agent.scanner_service as ss
+from agent.discovery import DiscoveredDevice
 from agent.presence_history import analyze_presence
+from agent.scanner_service import ScannerService
+from db.database import Database
+from db.repositories import DeviceRepository
 
 
 def _ts(text: str) -> datetime:
@@ -168,3 +174,90 @@ def test_observaciones_ingenuas_o_invalidas_no_rompen_el_calculo():
     )
     sesiones = sorted(resultado["sessions"], key=lambda s: s["connected_at"])
     assert sesiones[0]["disconnected_at"] == "2026-07-23T08:30:00+00:00"
+
+
+# --------------------------------------------------------------------------- #
+# Ciclo de escaneo: una sola transaccion y fallos aislados por equipo
+# --------------------------------------------------------------------------- #
+def _equipo(mac, ip, random_mac=False):
+    return DiscoveredDevice(mac=mac, ip=ip, iface="eth0", vendor="Cisco Systems, Inc",
+                            hostname=None, device_type="Red", is_random_mac=random_mac)
+
+
+def _red(monkeypatch, devices, subnets=()):
+    monkeypatch.setattr(ss, "list_active_subnets", lambda: list(subnets))
+    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0: list(devices))
+
+
+class _Notificador:
+    def __init__(self):
+        self.enviadas = []
+
+    def notify(self, title, message):
+        self.enviadas.append((title, message))
+
+
+def test_un_ciclo_estable_usa_una_sola_transaccion(db, monkeypatch):
+    """Antes: una conexion y un commit por equipo (97 para 96 equipos, ~1 s)."""
+    equipos = [_equipo(f"AA:BB:CC:00:01:{i:02X}", f"192.168.1.{i + 10}") for i in range(40)]
+    _red(monkeypatch, equipos)
+    svc = ScannerService(db)
+    svc.scan_once()
+
+    aperturas = {"n": 0}
+    original = Database.connect
+
+    def contar(self):
+        aperturas["n"] += 1
+        return original(self)
+
+    monkeypatch.setattr(Database, "connect", contar)
+    resumen = svc.scan_once()
+
+    assert resumen["online_count"] == 40
+    assert aperturas["n"] <= 2, "lectura del inventario + un unico lote de escritura"
+
+
+def test_un_equipo_que_falla_no_tumba_el_ciclo(db, monkeypatch):
+    bueno = _equipo("AA:BB:CC:00:02:01", "192.168.1.20")
+    malo = _equipo("AA:BB:CC:00:02:02", "192.168.1.21")
+    _red(monkeypatch, [malo, bueno])
+    original = DeviceRepository.upsert_seen
+
+    def upsert(self, mac, *args, **kwargs):
+        if mac == malo.mac:
+            raise ValueError("dato corrupto")
+        return original(self, mac, *args, **kwargs)
+
+    monkeypatch.setattr(DeviceRepository, "upsert_seen", upsert)
+    svc = ScannerService(db)
+    resumen = svc.scan_once()
+
+    assert "error" not in resumen
+    assert resumen["failed"] == 1
+    assert [item["mac"] for item in resumen["new"]] == [bueno.mac]
+    assert svc.devices.get_by_mac(bueno.mac) is not None
+    assert svc.devices.get_by_mac(malo.mac) is None
+    assert svc.online_macs() == {bueno.mac}
+
+
+def test_si_la_transaccion_falla_no_se_avisa_ni_avanza_el_estado(db, monkeypatch):
+    """Caso limite: un aviso de algo que luego se deshizo seria una mentira."""
+    notificador = _Notificador()
+    svc = ScannerService(db, notifier=notificador)
+    _red(monkeypatch, [_equipo("AA:BB:CC:00:03:01", "192.168.1.30")])
+    original = ScannerService._batch
+
+    @contextmanager
+    def lote_que_falla_al_confirmar(self):
+        with original(self) as lote:
+            yield lote
+            raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(ScannerService, "_batch", lote_que_falla_al_confirmar)
+    resumen = svc.scan_once()
+
+    assert "error" in resumen
+    assert notificador.enviadas == []
+    assert svc.online_macs() == set()
+    assert svc.devices.count() == 0, "el alta se deshizo junto con el resto del lote"
