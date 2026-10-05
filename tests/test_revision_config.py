@@ -609,3 +609,130 @@ def test_el_aviso_sobrevive_a_una_consola_que_no_admite_el_caracter(monkeypatch)
     salida = crudo.getvalue().decode("ascii")
     assert "ERROR de configuracion" in salida
     assert "s\\xed" in salida
+
+
+# --------------------------------------------------------------------------- #
+# build.bat: el autotest del ejecutable recien compilado
+# --------------------------------------------------------------------------- #
+_LANZA_EL_EXE = 'start "" /wait "%ST_DIR%\\AdministradorLAN-test.exe" --selftest'
+
+
+def _subrutina_de_autotest() -> list[str]:
+    lineas = (RAIZ / "build.bat").read_bytes().decode("ascii").replace("\r\n", "\n").split("\n")
+    assert ":run_selftest" in lineas, "build.bat ya no tiene la subrutina de autotest"
+    return lineas[lineas.index(":run_selftest"):]
+
+
+def test_build_bat_prueba_el_ejecutable_y_marca_error_si_falla():
+    """Lectura del guion (vale en cualquier sistema): que existan los dos .exe
+    no puede bastar para escribir RESULTADO: OK."""
+    # Solo ASCII: cmd.exe interpreta el guion con la pagina de codigos de la consola.
+    lineas = (RAIZ / "build.bat").read_bytes().decode("ascii").replace("\r\n", "\n").split("\n")
+    llamada = lineas.index("call :run_selftest")
+    assert lineas[llamada + 1] == 'if errorlevel 1 set "BUILD_EXIT=1"'
+    assert llamada < lineas.index(":result"), "el autotest va antes de escribir el resultado"
+    sub = _subrutina_de_autotest()
+    assert sub.count(_LANZA_EL_EXE) == 1, "se prueba una COPIA en la carpeta temporal"
+    assert 'set "LANMGR_DB_PATH=%ST_DIR%\\data\\lanmanager.db"' in sub
+    assert 'set "LANMGR_LOG_DIR=%ST_DIR%\\logs"' in sub
+    assert any(l.startswith('set "ST_DIR=%TEMP%\\') for l in sub)
+    # Nunca se lanza el ejecutable de dist\ (junto a los datos reales) ni el elevado.
+    assert not [l for l in sub if l.startswith("start ") and "dist\\" in l]
+    assert not [l for l in sub if "AdministradorLAN.exe" in l]
+
+
+_DOBLE = r'''
+import json, os, sys
+from pathlib import Path
+carpeta, modo = Path(sys.argv[1]), sys.argv[2]
+visto = {
+    "config_ini_al_lado": (carpeta / "config.ini").exists(),
+    "exe_copiado": (carpeta / "AdministradorLAN-test.exe").is_file(),
+    "lanmgr": {k: v for k, v in os.environ.items() if k.upper().startswith("LANMGR_")},
+}
+(Path(__file__).parent / "visto.json").write_text(json.dumps(visto), encoding="utf-8")
+if modo != "sin_resultado":
+    estado = "ERROR" if modo in ("falla", "dice_error") else "OK"
+    (carpeta / "logs" / "selftest_result.txt").write_text("RESULTADO SELFTEST: " + estado + "\n")
+if modo != "sin_base":
+    Path(os.environ["LANMGR_DB_PATH"]).write_bytes(b"doble")
+sys.exit({"falla": 1, "codigo7": 7}.get(modo, 0))
+'''
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="build.bat es un guion de cmd.exe")
+@pytest.mark.parametrize("modo,esperado", [
+    ("ok", 0),
+    ("falla", 1),            # el .exe sale con 1
+    ("codigo7", 1),          # cualquier codigo distinto de 0
+    ("dice_error", 1),       # sale 0 pero el resultado escrito dice ERROR
+    ("sin_resultado", 1),    # sale 0 sin haber escrito el resultado
+    ("sin_base", 1),         # no uso la base temporal que se le indico
+])
+def test_la_subrutina_de_autotest_de_build_bat(tmp_path, modo, esperado):
+    """Ejecuta la subrutina REAL de build.bat con cmd.exe, cambiando solo la
+    linea que lanza el .exe por un doble inofensivo (pythonw, sin ventana). No
+    se compila ni se ejecuta ningun ejecutable de la aplicacion."""
+    import json
+    import subprocess
+
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.exists():
+        pytest.skip("no hay pythonw.exe junto al interprete")
+
+    doble = tmp_path / "doble.py"
+    doble.write_text(_DOBLE, encoding="utf-8")
+    sub = _subrutina_de_autotest()
+    assert sub.count(_LANZA_EL_EXE) == 1
+    lanza_el_doble = f'start "" /wait "{pythonw}" "{doble}" "%ST_DIR%" {modo}'
+    sub = [lanza_el_doble if linea == _LANZA_EL_EXE else linea for linea in sub]
+    assert _LANZA_EL_EXE not in sub
+
+    guion = tmp_path / "replica.bat"
+    guion.write_bytes("\r\n".join([
+        "@echo off",
+        "setlocal",
+        'cd /d "%~dp0"',
+        'set "LOG=%~dp0replica.log"',
+        "call :run_selftest",
+        'set "RC=%ERRORLEVEL%"',
+        'echo HOST_DEL_LLAMADOR=%LANMGR_HOST%>> "%LOG%"',
+        "endlocal & exit /b %RC%",
+        "", "",
+    ] + sub).encode("ascii"))
+    # El paso `copy` necesita un archivo con ese nombre. No es un ejecutable.
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "AdministradorLAN-test.exe").write_bytes(b"no es un ejecutable")
+    temporales = tmp_path / "temp"
+    temporales.mkdir()
+
+    entorno = {k: v for k, v in os.environ.items() if not k.upper().startswith("LANMGR_")}
+    entorno.update({
+        "TEMP": str(temporales), "TMP": str(temporales),
+        # Lo que el autotest NO debe heredar del entorno de quien compila:
+        "LANMGR_ROUTED_SUBNETS": "10.1.1.0/24@192.168.0.100",
+        "LANMGR_HOST": "0.0.0.0",
+        "LANMGR_AUTH_REQUIRED": "false",
+    })
+    resultado = subprocess.run(
+        ["cmd.exe", "/d", "/c", str(guion)], cwd=str(tmp_path), env=entorno,
+        capture_output=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    registro = (tmp_path / "replica.log").read_text(encoding="ascii", errors="replace")
+    assert resultado.returncode == esperado, registro
+
+    visto = json.loads((tmp_path / "visto.json").read_text(encoding="utf-8"))
+    carpetas = [p for p in temporales.iterdir() if p.name.startswith("AdministradorLAN-selftest-")]
+    assert visto["exe_copiado"] is True
+    assert visto["config_ini_al_lado"] is False, "la copia no arrastra ningun config.ini"
+    assert sorted(k.upper() for k in visto["lanmgr"]) == ["LANMGR_DB_PATH", "LANMGR_LOG_DIR"]
+    for valor in visto["lanmgr"].values():
+        assert Path(valor).is_relative_to(temporales), "base y registros, en la carpeta temporal"
+    assert "HOST_DEL_LLAMADOR=0.0.0.0" in registro, "el entorno de quien compila no se toca"
+    if esperado == 0:
+        assert carpetas == [], "si todo fue bien, la carpeta temporal se borra"
+        assert "AUTOTEST: OK" in registro
+    else:
+        assert len(carpetas) == 1, "si falla, se conserva para poder revisarla"
+        assert "ERROR: el autotest del ejecutable fallo" in registro
