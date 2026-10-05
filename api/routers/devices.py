@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+import importlib
 import ipaddress
+import logging
 import re
 import threading
 import time
@@ -23,10 +25,12 @@ from ..models import (
     DeviceDetailOut,
     DeviceOut,
     DeviceUpdateIn,
+    RelatedDevicesOut,
     WatchIn,
 )
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
+log = logging.getLogger("lanmanager.api")
 
 _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
               "No se guardo ningun limite que la aplicacion no pueda cumplir.")
@@ -538,6 +542,82 @@ def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
 @router.get("", response_model=list[DeviceOut])
 def list_devices(request: Request):
     return build_device_list(request.app.state, request)
+
+
+@router.get("/related", response_model=RelatedDevicesOut)
+def related_devices(request: Request):
+    """Grupos de dispositivos que probablemente son el MISMO equipo.
+
+    Un movil que rota su MAC privada, o un PC con cable y Wi-Fi, aparecen como
+    varias filas del inventario. La deteccion vive en
+    `agent.identity_links.find_related(devices, profiles)`; si ese modulo no esta
+    disponible en esta version, la respuesta lo dice en vez de inventar grupos.
+
+    Contrato (siempre 200):
+        {
+          "available": bool,     # false si agent.identity_links no existe
+          "groups": [
+            {"key": str, "reason": str, "confidence": int 0-100,
+             "device_ids": [int, ...],          # >= 2, todos existentes
+             "devices": [{"id", "display_name", "mac", "ip", "online",
+                          "is_random_mac", "is_self", "last_seen"}]}
+          ],                     # de mayor a menor confianza
+          "detail": str | null   # motivo cuando no hay deteccion o fallo
+        }
+    `find_related` recibe las filas de `devices` (dicts) y el mapa
+    {device_id: perfil} de `device_profiles` ya decodificado.
+    """
+    try:
+        modulo = importlib.import_module("agent.identity_links")
+        find_related = getattr(modulo, "find_related")
+    except (ImportError, AttributeError):
+        return {"available": False, "groups": [],
+                "detail": "La deteccion de equipos relacionados no esta disponible."}
+
+    st = request.app.state
+    rows = st.device_repo.all()
+    profiles = st.profile_repo.map_all()
+    try:
+        crudos = find_related(rows, profiles) or []
+    except Exception as exc:
+        log.exception("Fallo find_related: %s", exc)
+        return {"available": True, "groups": [],
+                "detail": "No se pudo calcular los equipos relacionados."}
+
+    por_id = {int(row["id"]): row for row in rows}
+    ttl = st.config.online_ttl
+    macs = local_mac_addresses()
+    grupos = []
+    for item in crudos:
+        try:
+            ids = list(dict.fromkeys(int(value) for value in item.get("device_ids") or []))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        ids = [device_id for device_id in ids if device_id in por_id]
+        if len(ids) < 2:
+            continue   # un "grupo" de un solo equipo no relaciona nada
+        try:
+            confianza = max(0, min(100, int(item.get("confidence") or 0)))
+        except (TypeError, ValueError):
+            confianza = 0
+        grupos.append({
+            "key": str(item.get("key") or "-".join(str(i) for i in sorted(ids))),
+            "reason": str(item.get("reason") or ""),
+            "confidence": confianza,
+            "device_ids": ids,
+            "devices": [{
+                "id": device_id,
+                "display_name": visible_name(por_id[device_id], profiles.get(device_id)),
+                "mac": por_id[device_id].get("mac"),
+                "ip": por_id[device_id].get("ip"),
+                "online": compute_online(por_id[device_id].get("last_seen"), ttl),
+                "is_random_mac": bool(por_id[device_id].get("is_random_mac")),
+                "is_self": normalize_mac(por_id[device_id].get("mac")) in macs,
+                "last_seen": por_id[device_id].get("last_seen"),
+            } for device_id in ids],
+        })
+    grupos.sort(key=lambda grupo: (-grupo["confidence"], grupo["key"]))
+    return {"available": True, "groups": grupos, "detail": None}
 
 
 @router.get("/{device_id}", response_model=DeviceDetailOut)

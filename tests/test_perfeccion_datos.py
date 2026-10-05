@@ -1,4 +1,4 @@
-"""Inventario: la propia PC y nombres con modelo.
+"""Inventario: la propia PC, nombres con modelo y equipos relacionados.
 
 Los casos son REALES. La PC del usuario aparecia como dos equipos ajenos (cable
 18:3D:2D:D0:4B:BC y Wi-Fi B8:F7:75:D0:6C:DB). Las camaras Dahua anuncian por
@@ -7,6 +7,8 @@ mientras publican el modelo exacto en otro campo.
 """
 import csv
 import io
+import sys
+import types
 
 import pytest
 
@@ -186,3 +188,74 @@ async def test_la_api_publica_el_nombre_con_modelo(client, app, seed):
     assert equipo["detected_model"] == "DHI-NVR2108HS-I2"
     detalle = (await client.get(f"/api/devices/{res.device_id}")).json()
     assert detalle["display_name"] == "Dahua NVR2108HS-I2"
+
+
+# --------------------------------------------------------------------------- #
+# Equipos relacionados
+# --------------------------------------------------------------------------- #
+async def test_relacionados_sin_el_modulo_de_deteccion(client, monkeypatch):
+    monkeypatch.setitem(sys.modules, "agent.identity_links", None)   # import -> ImportError
+    r = await client.get("/api/devices/related")
+    assert r.status_code == 200
+    assert r.json()["available"] is False
+    assert r.json()["groups"] == []
+
+
+async def test_relacionados_con_el_modulo_de_deteccion(client, app, seed, monkeypatch):
+    a = seed(app, mac="F2:1B:9C:AA:BB:01", ip="10.1.1.20", random_mac=True).device_id
+    b = seed(app, mac="F2:1B:9C:AA:BB:02", ip="10.1.1.21", random_mac=True).device_id
+    c = seed(app, mac="AC:84:C6:11:22:33", ip="10.1.1.30", hostname="tv").device_id
+    recibido = {}
+
+    def find_related(devices, profiles):
+        recibido["devices"] = devices
+        recibido["profiles"] = profiles
+        return [
+            {"key": "baja", "reason": "mismo fabricante", "confidence": 40,
+             "device_ids": [a, c]},
+            {"key": "alta", "reason": "mismo nombre DHCP", "confidence": 90,
+             "device_ids": [a, b, 99999]},            # 99999 no existe: se descarta
+            {"key": "solo", "reason": "x", "confidence": 99, "device_ids": [c]},
+            {"key": "rota", "reason": "x", "confidence": 99, "device_ids": "no-es-lista"},
+        ]
+
+    falso = types.ModuleType("agent.identity_links")
+    falso.find_related = find_related
+    monkeypatch.setitem(sys.modules, "agent.identity_links", falso)
+
+    cuerpo = (await client.get("/api/devices/related")).json()
+
+    assert cuerpo["available"] is True
+    assert [g["key"] for g in cuerpo["groups"]] == ["alta", "baja"], \
+        "de mayor a menor confianza; grupos de un equipo o mal formados fuera"
+    assert cuerpo["groups"][0]["device_ids"] == [a, b]
+    assert {d["id"] for d in cuerpo["groups"][0]["devices"]} == {a, b}
+    assert all(d["is_random_mac"] for d in cuerpo["groups"][0]["devices"])
+    assert {int(d["id"]) for d in recibido["devices"]} == {a, b, c}
+    assert isinstance(recibido["profiles"], dict)
+
+
+async def test_relacionados_si_la_deteccion_falla(client, monkeypatch):
+    falso = types.ModuleType("agent.identity_links")
+
+    def find_related(devices, profiles):
+        raise ValueError("dato inesperado")
+
+    falso.find_related = find_related
+    monkeypatch.setitem(sys.modules, "agent.identity_links", falso)
+    cuerpo = (await client.get("/api/devices/related")).json()
+    assert cuerpo["available"] is True and cuerpo["groups"] == []
+    assert cuerpo["detail"]
+
+
+async def test_relacionados_sin_la_funcion_esperada(client, monkeypatch):
+    """Si el modulo existe pero aun no expone find_related, no se rompe."""
+    monkeypatch.setitem(sys.modules, "agent.identity_links",
+                        types.ModuleType("agent.identity_links"))
+    assert (await client.get("/api/devices/related")).json()["available"] is False
+
+
+async def test_la_ruta_related_no_choca_con_el_detalle(client):
+    """/related se declara antes que /{device_id}: no puede dar 422 ni 404."""
+    assert (await client.get("/api/devices/related")).status_code == 200
+    assert (await client.get("/api/devices/999999")).status_code == 404
