@@ -129,6 +129,9 @@ class _Cycle:
     elapsed_ms: int = 0
     scan_run_id: Optional[int] = None
     mono: float = 0.0
+    # El ciclo llega tras un hueco sin ciclos (arranque, suspension, salto de
+    # reloj, ciclos saltados): de lo que paso en medio el escaner no responde.
+    after_gap: bool = False
     # Bajas de este ciclo que no se pueden atribuir al equipo (ver
     # ScannerService._unattributed) y redes anotadas a los equipos vistos.
     unattributed: dict = field(default_factory=dict)
@@ -243,6 +246,11 @@ class ScannerService:
         self._daily_wall: Optional[datetime] = None
         self._daily_awake: Optional[float] = None
         self._scan_run_id: Optional[int] = None
+        # Las mismas marcas del ultimo ciclo GUARDADO, se contabilizara o no su
+        # presencia diaria: dicen si el ciclo siguiente llega tras un hueco.
+        self._cycle_mono: Optional[float] = None
+        self._cycle_wall: Optional[datetime] = None
+        self._cycle_awake: Optional[float] = None
         # {equipo: MAC del gateway de la red donde se le vio}; None = sin cargar.
         self._device_gateways: Optional[dict[int, str]] = None
         # MAC cuya sesion se cerro sin poder atribuirlo al equipo: su red dejo de
@@ -843,6 +851,11 @@ class ScannerService:
         cycle.observed_ids = [(network, gateway_macs.get(str(network)))
                               for network in observed_local]
         cycle.networks = network_spec(cycle.observed_ids)
+        # Primer ciclo del proceso, o el anterior queda demasiado lejos (o al
+        # otro lado de una suspension o de un salto de reloj): hubo un hueco.
+        cycle.after_gap = self._interval_ms(
+            now, mono_now, awake_now, self._cycle_mono, self._cycle_wall,
+            self._cycle_awake, quiet=True) <= 0
         notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
@@ -873,15 +886,23 @@ class ScannerService:
                         if age <= self.online_ttl:
                             confirmed_online.add(mac)
                             continue
+                        # En regimen la baja se confirma entre TTL y TTL + un
+                        # intervalo despues de la ultima respuesta, y se fecha
+                        # AHORA. Tras un hueco, o si la ausencia ya supera lo
+                        # que el escaner puede responder, ese "ahora" esta a
+                        # horas de lo ultimo que se observo: se fecha alli.
+                        closed_at = None
+                        if cycle.after_gap or age > self.online_ttl + 2 * self.interval:
+                            closed_at = self._last_observation(batch, dev, now)
                         if self._observable(cycle, dev.get("ip")):
-                            self._persist_gone(batch, dev, mac, cycle)
+                            self._persist_gone(batch, dev, mac, cycle, closed_at)
                             if cycle.elapsed_ms <= 0:
                                 # Baja decidida en el primer barrido tras un
                                 # hueco: no se sabe si se fue o aun no ha vuelto.
                                 cycle.unattributed[mac] = (
                                     mono_now + self.online_ttl + 2 * self.interval)
                         else:
-                            self._persist_unobserved(batch, dev, mac, cycle)
+                            self._persist_unobserved(batch, dev, mac, cycle, closed_at)
                             cycle.unattributed[mac] = None
                 except Exception:
                     # Si no se pudo registrar la baja, sigue en linea para
@@ -903,6 +924,7 @@ class ScannerService:
                                       confirmed_online, current_macs)
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
+        self._cycle_mono, self._cycle_wall, self._cycle_awake = mono_now, now, awake_now
         if daily_ok:
             # La marca avanza solo cuando el intervalo quedo escrito: si la
             # presencia fallo, el ciclo siguiente mide desde la marca anterior y
@@ -1149,30 +1171,44 @@ class ScannerService:
           ya no puede responder de lo que paso en medio. Se DESCARTA entero en
           vez de recortarlo: recortar seria inventar presencia.
         """
-        if self._daily_mono is None or self._daily_wall is None:
+        return self._interval_ms(now, mono_now, awake_now, self._daily_mono,
+                                 self._daily_wall, self._daily_awake)
+
+    def _interval_ms(self, now: datetime, mono_now: float, awake_now: Optional[float],
+                     since_mono: Optional[float], since_wall: Optional[datetime],
+                     since_awake: Optional[float], *, quiet: bool = False) -> int:
+        """Milisegundos de los que el escaner responde desde unas marcas dadas.
+
+        0 = no responde (ver `_daily_elapsed_ms`, que la usa con las marcas del
+        ultimo ciclo contabilizado). `quiet` omite los avisos del registro.
+        """
+        if since_mono is None or since_wall is None:
             return 0
-        elapsed = mono_now - self._daily_mono
-        wall = (now - self._daily_wall).total_seconds()
+        elapsed = mono_now - since_mono
+        wall = (now - since_wall).total_seconds()
         if abs(wall - elapsed) > CLOCK_JUMP_TOLERANCE:
-            log.warning(
-                "Presencia diaria: el reloj salto entre dos ciclos (%.0f s de pared "
-                "frente a %.0f s reales); ese intervalo queda sin datos", wall, elapsed,
-            )
-            return 0
-        if awake_now is not None and self._daily_awake is not None:
-            asleep = elapsed - (awake_now - self._daily_awake)
-            if asleep > CLOCK_JUMP_TOLERANCE:
-                log.info(
-                    "Presencia diaria: la PC estuvo suspendida %.0f s entre dos "
-                    "ciclos; ese intervalo queda sin datos", asleep,
+            if not quiet:
+                log.warning(
+                    "Presencia diaria: el reloj salto entre dos ciclos (%.0f s de pared "
+                    "frente a %.0f s reales); ese intervalo queda sin datos", wall, elapsed,
                 )
+            return 0
+        if awake_now is not None and since_awake is not None:
+            asleep = elapsed - (awake_now - since_awake)
+            if asleep > CLOCK_JUMP_TOLERANCE:
+                if not quiet:
+                    log.info(
+                        "Presencia diaria: la PC estuvo suspendida %.0f s entre dos "
+                        "ciclos; ese intervalo queda sin datos", asleep,
+                    )
                 return 0
         limit = self.online_ttl + 2 * self.interval
         if elapsed > limit:
-            log.info(
-                "Presencia diaria: %.0f s sin un ciclo confirmado (tope %d s); "
-                "ese intervalo queda sin datos", elapsed, limit,
-            )
+            if not quiet:
+                log.info(
+                    "Presencia diaria: %.0f s sin un ciclo confirmado (tope %d s); "
+                    "ese intervalo queda sin datos", elapsed, limit,
+                )
             return 0
         return max(0, int(round(elapsed * 1000)))
 
@@ -1347,15 +1383,17 @@ class ScannerService:
         }
 
     def _persist_unobserved(self, batch: _Batch, dev: dict, mac: str,
-                            cycle: _Cycle) -> None:
+                            cycle: _Cycle, closed_at: Optional[datetime] = None) -> None:
         """Cierra la sesion de un equipo cuya red no se pudo observar.
 
         Se registra la baja (lleva mas que el TTL sin verse y la sesion no puede
         quedar abierta sobre un periodo sin observar), marcada como inferida y
         SIN aviso de caida: no se sabe si el equipo se fue o si fallo la vista.
+        `closed_at` la fecha en la ultima observacion cuando el ciclo llega
+        tras un hueco (ver `_last_observation`).
         """
         label = dev.get("custom_name") or dev.get("hostname") or mac
-        batch.events.add(dev["id"], "disconnected", ts=cycle.now,
+        batch.events.add(dev["id"], "disconnected", ts=closed_at or cycle.now,
                          detail="Inferido: su red no se pudo observar")
         cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label,
                                               "unobserved": True})
@@ -1493,16 +1531,51 @@ class ScannerService:
             summary["ip_changed"].append({"id": res.device_id, "mac": d.mac,
                                           "from": res.previous_ip, "to": res.new_ip})
 
-    def _persist_gone(self, batch: _Batch, dev: dict, mac: str, cycle: _Cycle) -> None:
+    @staticmethod
+    def _last_observation(batch: _Batch, dev: dict, now: datetime) -> datetime:
+        """Ultima vez que consta que se vio a un equipo cuya sesion sigue abierta.
+
+        Es `last_seen`, pero nunca anterior a su ultimo evento de presencia (una
+        baja fechada antes de su alta dejaria la sesion abierta) ni posterior a
+        ahora (un reloj que retrocedio). Mismo criterio con el que
+        `_reconcile_sessions` cierra las sesiones al arrancar.
+        """
+        marks = [parse_iso(dev.get("last_seen"))]
+        row = batch.connection.execute(
+            "SELECT timestamp FROM connection_events"
+            " WHERE device_id = ? AND event_type IN ('connected', 'disconnected')"
+            " ORDER BY timestamp DESC, id DESC LIMIT 1", (dev["id"],),
+        ).fetchone()
+        if row is not None:
+            marks.append(parse_iso(row[0]))
+        known = [mark for mark in marks if mark is not None]
+        return min(now, max(known)) if known else now
+
+    def _persist_gone(self, batch: _Batch, dev: dict, mac: str, cycle: _Cycle,
+                      closed_at: Optional[datetime] = None) -> None:
         """Registra una baja confirmada; si el equipo es vigilado, arma su aviso.
 
         La baja (el evento) se registra siempre: es un hecho observado. Lo que
         se retrasa es la ALERTA, que pasa por el periodo de gracia.
+
+        `closed_at` es la ultima observacion cuando la baja se decide tras un
+        hueco sin ciclos (PC suspendida, ciclos saltados, salto de reloj). Sin
+        el, la baja se fechaba en el primer barrido al reanudar y la sesion se
+        alargaba sobre horas que nadie observo: 8 h 2 min de "conectado" para
+        un movil visto 120 s antes de suspender. El periodo de gracia del aviso
+        se sigue contando desde ahora, que es cuando se confirmo.
         """
         now = cycle.now
         label = dev.get("custom_name") or dev.get("hostname") or mac
-        batch.events.add(dev["id"], "disconnected", ts=now)
-        cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label})
+        item = {"id": dev["id"], "mac": mac, "label": label}
+        if closed_at is None:
+            batch.events.add(dev["id"], "disconnected", ts=now)
+        else:
+            batch.events.add(
+                dev["id"], "disconnected", ts=closed_at,
+                detail="Inferido: ultima observacion antes de un hueco sin escaneo")
+            item["inferred"] = True
+        cycle.summary["disconnected"].append(item)
         if not dev.get("is_watched"):
             return
         back_since = cycle.down_alerted.get(mac)
