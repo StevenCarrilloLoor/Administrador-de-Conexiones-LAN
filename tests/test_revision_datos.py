@@ -318,6 +318,10 @@ MOTIVO_ADMIN = "requiere ejecutar la aplicacion como administrador"
 def _con_control(app, rechazos=None):
     app.state.rule_enforcer.cutter = _Cortador(rechazos)
     app.state.rule_enforcer.control_allowed = True
+    # La app de pruebas arranca con el escaneo automatico desactivado; estas
+    # pruebas cubren el motivo "no esta en linea", que solo es puerta con el
+    # escaneo activo (ver control-CO3). Se fija aqui para probar ese caso.
+    app.state.rule_enforcer.scan_enabled = True
     return app.state.rule_enforcer.cutter
 
 
