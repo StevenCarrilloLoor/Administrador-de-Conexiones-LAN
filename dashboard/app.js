@@ -515,9 +515,10 @@ function unackFromStatus() {
 }
 /* Alertas sin leer: total y desglose por gravedad. El panel solo tiene cargada
    una parte de las alertas, así que el total sale de /api/status y el desglose
-   de /api/overview (alerts_unread), que cuentan TODAS. Lo cargado solo se usa
-   si el servidor no ofrece esos datos. `truncated` avisa de que hay más alertas
-   sin leer que las que la bandeja puede enseñar. */
+   de /api/overview (alerts_unread), que cuentan TODAS. Lo cargado actúa de
+   suelo: si el servidor va por detrás (o no ofrece esos datos), una alerta sin
+   leer ya presente en la bandeja nunca desaparece de su gravedad. `truncated`
+   avisa de que hay más alertas sin leer que las que la bandeja puede enseñar. */
 function unreadCounts() {
   const loaded = { total: 0, critical: 0, warning: 0, info: 0 };
   state.alerts.forEach((a) => {
@@ -529,7 +530,7 @@ function unreadCounts() {
   const tieneSrv = !!srv && typeof srv.total === "number";
   const unack = unackFromStatus();
   const total = unack != null ? unack : (tieneSrv ? srv.total : loaded.total);
-  const de = (k) => Math.min(total, tieneSrv && typeof srv[k] === "number" ? srv[k] : loaded[k]);
+  const de = (k) => Math.min(total, Math.max(tieneSrv && typeof srv[k] === "number" ? srv[k] : 0, loaded[k]));
   return {
     total, critical: de("critical"), warning: de("warning"), info: de("info"),
     loaded: loaded.total, loadedCritical: loaded.critical,
@@ -948,7 +949,7 @@ function renderAttention({ nuevos, vigiladosCaidos, unread }) {
     });
   });
   if (sinCargar.length > 5) {
-    items.push({ sev: "crit", ico: "shield", title: `${sinCargar.length - 5} alertas críticas más sin leer`,
+    items.push({ sev: "crit", ico: "shield", title: `${plural(sinCargar.length - 5, "alerta crítica", "alertas críticas")} más sin leer`,
       text: "", actions: [{ label: "Ver alertas", go: "view:alertas" }] });
   }
   // 2) Equipos vigilados que no están: para eso se vigilan.
@@ -1492,7 +1493,10 @@ async function runBulk(action) {
       body: JSON.stringify({ action, device_ids: ids, device_group: grupo ?? null }),
     });
     const fallos = r.failed || [];
-    toast(r.message + (fallos.length ? ` · ${fallos.length} sin aplicar` : ""), fallos.length ? "warn" : "good");
+    // Si el mensaje del servidor ya habla de las reglas guardadas sin aplicar, no
+    // se le añade " · N sin aplicar": repetiría lo mismo en un aviso corto.
+    const yaLoDice = /sin aplicar|guardadas/i.test(String(r.message));
+    toast(r.message + (fallos.length && !yaLoDice ? ` · ${fallos.length} sin aplicar` : ""), fallos.length ? "warn" : "good");
     bulkFailureLines(fallos).forEach((linea) => toast(linea, "bad"));
     const aplicados = r.succeeded || [];
     const cambiaron = aplicados.filter((id) => {
@@ -2296,7 +2300,12 @@ function pendingBlockFor(d) {
     if (r.active === false) return false;
     if (r.rule_type === "block") return true;
     const sch = r.rule_type === "schedule" ? enforcementFor(r) : null;
-    return !!(sch && sch.currently_blocking);
+    if (!(sch && sch.currently_blocking)) return false;
+    // Igual que ruleState: si el servidor dice que el corte ya está aplicado a
+    // este equipo (applied_device_ids), no está pendiente aunque is_blocked de la
+    // lista vaya por detrás. Si el servidor no envía el campo, se degrada a lo anterior.
+    if (Array.isArray(sch.applied_device_ids) && sch.applied_device_ids.includes(d.id)) return false;
+    return true;
   });
 }
 async function wakeDevice(id) {
@@ -2531,7 +2540,7 @@ function renderAlertsView() {
   if (sinLeer.truncated) {
     const faltanCriticas = Math.max(0, sinLeer.critical - sinLeer.loadedCritical);
     aviso.textContent = `Hay ${sinLeer.total} alertas sin leer y aquí se muestran ${sinLeer.loaded}: las más recientes` +
-      (faltanCriticas ? `. Faltan por cargar ${plural(faltanCriticas, "crítica", "críticas")}` : " y todas las críticas") +
+      (faltanCriticas ? `. ${faltanCriticas === 1 ? "Falta" : "Faltan"} por cargar ${plural(faltanCriticas, "crítica", "críticas")}` : " y todas las críticas") +
       ". Al marcar asuntos como leídos aparecen las anteriores.";
   }
 
@@ -3275,7 +3284,7 @@ async function loadNotif() {
 }
 /* Lo que el servidor dice tener guardado para el correo. `tls` null = no lo
    informa (servidor anterior al contrato de notificaciones). */
-const notifSaved = { tls: null, user: "", from: "" };
+const notifSaved = { tls: null, user: "", from: "", port: "" };
 let notifTlsTouched = false;
 
 /* Rellena puerto, usuario, remitente y STARTTLS con lo guardado. Antes no se
@@ -3289,6 +3298,7 @@ function fillNotifEmail(email) {
   if (e.port !== undefined) $("#n-smtp-port").value = texto(e.port);
   if (e.user !== undefined) $("#n-smtp-user").value = texto(e.user);
   if (e.from !== undefined) $("#n-smtp-from").value = texto(e.from);
+  notifSaved.port = texto(e.port);
   notifSaved.user = texto(e.user);
   notifSaved.from = texto(e.from);
   notifSaved.tls = typeof e.tls === "boolean" ? e.tls : null;
@@ -3316,10 +3326,11 @@ function notifPayload() {
   // Los secretos solo viajan si se escribieron: no se pisan con vacío.
   const tok = $("#n-tg-token").value.trim(); if (tok) body.telegram_token = tok;
   const chat = $("#n-tg-chat").value.trim(); if (chat) body.telegram_chat_id = chat;
-  const port = $("#n-smtp-port").value.trim(); if (port) body.smtp_port = port;
   const pass = $("#n-smtp-pass").value.trim(); if (pass) body.smtp_password = pass;
-  // Usuario y remitente ya se ven rellenos: vaciarlos es pedir que se borren,
-  // así que el vacío viaja cuando había un valor guardado.
+  // Puerto, usuario y remitente ya se ven rellenos: vaciarlos es pedir que se
+  // borren, así que el vacío viaja cuando había un valor guardado (sin nada
+  // guardado, un puerto vacío no se envía).
+  const port = $("#n-smtp-port").value.trim(); if (port || notifSaved.port) body.smtp_port = port;
   const user = $("#n-smtp-user").value.trim(); if (user || notifSaved.user) body.smtp_user = user;
   const from = $("#n-smtp-from").value.trim(); if (from || notifSaved.from) body.smtp_from = from;
   return body;
@@ -3350,6 +3361,9 @@ async function testNotif() {
   if (!notifPortOk()) return;
   try {
     await api("/api/notifications", { method: "PUT", body: JSON.stringify(notifPayload()) });
+    // El PUT ya guardó: se relee lo guardado (puerto, usuario, remitente, STARTTLS)
+    // para que vaciar esos campos después de una prueba siga borrándolos.
+    await loadNotif();
     const r = await api("/api/notifications/test", { method: "POST" });
     const results = r.results || [];
     const ok = results.filter((x) => x.ok).length;
