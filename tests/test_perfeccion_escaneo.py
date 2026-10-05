@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import agent.scanner_service as ss
 from agent.discovery import DiscoveredDevice
+from agent.interfaces import ActiveSubnet
 from agent.presence_history import analyze_presence
 from agent.scanner_service import ScannerService
 from db.database import Database
@@ -378,3 +379,85 @@ def test_si_la_reconciliacion_falla_el_escaneo_sigue(db, monkeypatch):
     _red(monkeypatch, [_equipo("AA:BB:CC:00:59:05", "192.168.0.60")])
     resumen = ScannerService(db).scan_once()
     assert "error" not in resumen and len(resumen["new"]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Inventario inicial: una alerta resumen por red, no una por equipo
+# --------------------------------------------------------------------------- #
+_LAN = ActiveSubnet(iface="eth0", local_ip="192.168.50.2", cidr="192.168.50.0/24",
+                    gateway="192.168.50.1", host_count=254)
+
+
+def _alertas(svc, tipo="new_device"):
+    return [a for a in svc.alerts.list_recent(limit=500) if a["alert_type"] == tipo]
+
+
+def test_el_primer_escaneo_de_una_red_genera_una_sola_alerta_resumen(db, monkeypatch):
+    notificador = _Notificador()
+    equipos = [_equipo(f"AA:BB:CC:00:50:{i:02X}", f"192.168.50.{i}", random_mac=i > 3)
+               for i in range(1, 6)]
+    _red(monkeypatch, equipos, subnets=[_LAN])
+    svc = ScannerService(db, notifier=notificador)
+
+    resumen = svc.scan_once()
+
+    alertas = _alertas(svc)
+    assert len(alertas) == 1, "antes: 5 alertas y 3 notificaciones push"
+    assert alertas[0]["severity"] == "info" and alertas[0]["device_id"] is None
+    assert "Inventario inicial de 192.168.50.0/24: 5 equipo(s), 2 con MAC privada" in (
+        alertas[0]["message"])
+    assert notificador.enviadas == []
+    assert all(item["baseline"] for item in resumen["new"])
+    # Los eventos de presencia de cada equipo se siguen registrando.
+    assert all(_presencia(svc, d.mac)[0]["event_type"] == "connected" for d in equipos)
+
+
+def test_un_barrido_inicial_incompleto_amplia_la_misma_alerta(db, monkeypatch):
+    primeros = [_equipo("AA:BB:CC:00:51:01", "192.168.50.11")]
+    _red(monkeypatch, primeros, subnets=[_LAN])
+    svc = ScannerService(db)
+    svc.scan_once()
+    tardios = primeros + [_equipo("AA:BB:CC:00:51:02", "192.168.50.12"),
+                          _equipo("AA:BB:CC:00:51:03", "192.168.50.13")]
+    _red(monkeypatch, tardios, subnets=[_LAN])
+    svc.scan_once()
+
+    alertas = _alertas(svc)
+    assert len(alertas) == 1
+    assert "192.168.50.0/24: 3 equipo(s)" in alertas[0]["message"]
+
+
+def test_pasada_la_ventana_de_inventario_cada_equipo_nuevo_avisa(db, monkeypatch):
+    notificador = _Notificador()
+    _red(monkeypatch, [_equipo("AA:BB:CC:00:52:01", "192.168.50.21")], subnets=[_LAN])
+    svc = ScannerService(db, notifier=notificador)
+    svc.scan_once()
+    with db.connect() as c:
+        c.execute("UPDATE devices SET first_seen = ?",
+                  ((datetime.now(timezone.utc) - ss.INVENTORY_WINDOW - timedelta(seconds=1))
+                   .isoformat(),))
+    intruso = _equipo("AA:BB:CC:00:52:02", "192.168.50.22")
+    _red(monkeypatch, [_equipo("AA:BB:CC:00:52:01", "192.168.50.21"), intruso], subnets=[_LAN])
+
+    resumen = svc.scan_once()
+
+    individuales = [a for a in _alertas(svc) if a["device_id"] is not None]
+    assert [a["severity"] for a in individuales] == ["warning"]
+    assert intruso.mac in individuales[0]["message"]
+    assert len(notificador.enviadas) == 1
+    assert "baseline" not in resumen["new"][0]
+
+
+def test_una_red_ya_conocida_no_entra_en_inventario(db, monkeypatch):
+    """Caso limite: la PC vuelve a una red con equipos vistos hace tiempo."""
+    svc = ScannerService(db)
+    antiguo = datetime.now(timezone.utc) - timedelta(days=3)
+    svc.devices.upsert_seen("AA:BB:CC:00:53:01", "192.168.50.31", None, None, None, False,
+                            seen_at=antiguo)
+    _red(monkeypatch, [_equipo("AA:BB:CC:00:53:02", "192.168.50.32")], subnets=[_LAN])
+
+    svc.scan_once()
+
+    alertas = _alertas(svc)
+    assert len(alertas) == 1 and alertas[0]["severity"] == "warning"
+    assert "Inventario" not in alertas[0]["message"]
