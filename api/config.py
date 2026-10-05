@@ -6,6 +6,7 @@ Las rutas se resuelven via apppaths para funcionar igual como codigo fuente
 """
 from __future__ import annotations
 
+import codecs
 import configparser
 import os
 import re
@@ -22,6 +23,102 @@ import apppaths  # noqa: E402
 
 CONFIG_FILE = apppaths.config_file()
 DEFAULT_PORT = 18765
+
+
+def _read_config_text() -> tuple[str, bool]:
+    """Texto de config.ini y si empezaba por BOM; ("", False) si no existe.
+
+    Se decodifica como utf-8-sig. El Bloc de notas antiguo y `Out-File` /
+    `Set-Content -Encoding utf8` de PowerShell 5.1 anteponen un BOM invisible;
+    leido como "utf-8" a secas quedaba pegado a la primera linea y configparser
+    decia que el archivo "no tiene cabeceras de seccion" citando una linea que,
+    a la vista, era una cabecera correcta.
+    """
+    if not CONFIG_FILE.exists():
+        return "", False
+    try:
+        data = CONFIG_FILE.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"No se pudo leer {CONFIG_FILE.name}: {exc}") from exc
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"{CONFIG_FILE.name} no esta guardado en UTF-8 (byte {exc.start}). "
+            "Abrelo con el Bloc de notas y guardalo con codificacion UTF-8."
+        ) from exc
+    # Saltos de linea uniformes, como los deja el modo texto al leer.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text, data.startswith(codecs.BOM_UTF8)
+
+
+def _parse_error(exc: configparser.Error, text: str) -> str:
+    """Traduce un error de configparser a una frase que diga que linea tocar."""
+    name = CONFIG_FILE.name
+    lines = text.split("\n")
+
+    def quoted(lineno) -> str:
+        try:
+            return repr(lines[int(lineno) - 1].strip())
+        except (IndexError, TypeError, ValueError):
+            return "?"
+
+    lineno = getattr(exc, "lineno", None)
+    if isinstance(exc, configparser.DuplicateOptionError):
+        return (f"{name}: la clave '{exc.option}' esta repetida en la seccion "
+                f"[{exc.section}] (linea {lineno}). Deja una sola.")
+    if isinstance(exc, configparser.DuplicateSectionError):
+        return (f"{name}: la seccion [{exc.section}] aparece mas de una vez "
+                f"(linea {lineno}). Junta sus claves bajo una sola cabecera.")
+    if isinstance(exc, configparser.MissingSectionHeaderError):
+        return (f"{name}: la linea {lineno} ({quoted(lineno)}) esta antes de la "
+                "primera seccion. Cada ajuste va debajo de [server] o de [scan].")
+    if isinstance(exc, configparser.ParsingError):
+        numbers = [item[0] for item in getattr(exc, "errors", []) if item][:3]
+        if numbers:
+            detail = "; ".join(f"linea {n}: {quoted(n)}" for n in numbers)
+            return (f"{name}: hay lineas que no se entienden ({detail}). "
+                    "Cada ajuste se escribe como clave = valor.")
+    return f"{name} no se pudo leer: {exc}"
+
+
+def _load_parser() -> configparser.ConfigParser:
+    """Lee config.ini y devuelve un parser con las secciones en minusculas.
+
+    configparser distingue mayusculas en el nombre de la seccion: `[Server]` y
+    `[Scan]` se ignoraban sin aviso (valian los valores por defecto), mientras
+    que `save_routed_interface` si reconocia `[Scan]` y guardaba ahi una
+    interfaz que luego nadie leia. Sus errores (clave o seccion repetida, linea
+    suelta) no son ValueError y salian como traza cruda; aqui se convierten.
+    """
+    # `interpolation=None`: por defecto configparser trata '%' como sintaxis y
+    # revienta con InterpolationSyntaxError ante un valor tan normal como una
+    # ruta con '%APPDATA%' o una carpeta llamada '100% datos'. Aqui no se usa
+    # interpolacion en ningun sitio, asi que se desactiva y el '%' es literal.
+    cfg = configparser.ConfigParser(interpolation=None)
+    text, _ = _read_config_text()
+    raw = configparser.ConfigParser(interpolation=None)
+    try:
+        raw.read_string(text, source=CONFIG_FILE.name)
+    except configparser.Error as exc:
+        raise ValueError(_parse_error(exc, text)) from exc
+    for option, value in raw.defaults().items():
+        cfg[configparser.DEFAULTSECT][option] = value
+    for name in raw.sections():
+        section = name.strip().lower()
+        if cfg.has_section(section):
+            raise ValueError(
+                f"{CONFIG_FILE.name}: la seccion [{section}] aparece mas de una "
+                f"vez (una de ellas escrita [{name}]). Junta sus claves bajo una "
+                "sola cabecera."
+            )
+        cfg.add_section(section)
+        for option, value in raw.items(name):
+            cfg.set(section, option, value)
+    for section in ("server", "scan"):
+        if not cfg.has_section(section):
+            cfg.add_section(section)
+    return cfg
 
 
 def _get(cfg, section, key, fallback):
@@ -137,6 +234,64 @@ def _as_host(value, *, key: str) -> str:
     return text
 
 
+# %VARIABLE% al estilo de Windows. Solo se sustituye si la variable existe, asi
+# que un '%' suelto ("100% datos") sigue siendo literal.
+_ENV_REF = re.compile(r"%([A-Za-z_][A-Za-z0-9_()]*)%")
+
+
+def _as_path(value) -> str:
+    """Ruta de datos lista para usar: %VARIABLES% resueltas y nunca relativa.
+
+    Una ruta relativa (`db_path = data/lanmanager.db`, el ejemplo de la
+    plantilla) dependia del directorio de trabajo: lanzada desde una tarea
+    programada o un acceso directo con otro "Iniciar en", SQLite no podia abrir
+    el archivo o, peor, creaba una base nueva y vacia en otra carpeta. Ahora
+    cuelga de la carpeta de la aplicacion (junto al .exe o la raiz del proyecto).
+    """
+    text = _ENV_REF.sub(lambda m: os.environ.get(m.group(1), m.group(0)),
+                        str(value).strip())
+    if Path(text).is_absolute():
+        return text
+    return os.path.normpath(apppaths.app_dir() / text)
+
+
+def _ensure_db_folder(db_path: str) -> None:
+    """Crea la carpeta de la base si falta: SQLite no lo hace y respondia
+    "unable to open database file" sin decir que faltaba el directorio."""
+    key = "server.db_path"
+    path = Path(db_path)
+    try:
+        if path.is_dir():
+            raise ValueError(
+                f"'{key}' debe ser un archivo, no una carpeta {_received(key, db_path)}"
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValueError(
+            f"'{key}': no se pudo crear la carpeta {str(path.parent)!r} ({exc})."
+        ) from exc
+
+
+def _check_routed_subnets(value: str) -> None:
+    """Valida scan.routed_subnets al cargar la configuracion.
+
+    Antes el error (por ejemplo `10.1.1.0/24` sin `@gateway`) saltaba en
+    create_app, con la aplicacion a medio montar y fuera del aviso de "ERROR de
+    configuracion" de main.py.
+    """
+    if not value:
+        return
+    # Import diferido: sin redes enrutadas no hace falta cargar ese modulo.
+    from agent.routed_presence import parse_routed_subnets
+    key = "scan.routed_subnets"
+    try:
+        parse_routed_subnets(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"'{key}' no es valido: {exc} {_received(key, value)}"
+        ) from exc
+
+
 @dataclass
 class Config:
     host: str = "127.0.0.1"
@@ -163,16 +318,24 @@ class Config:
 
     @classmethod
     def load(cls) -> "Config":
-        # `interpolation=None`: por defecto configparser trata '%' como sintaxis y
-        # revienta con InterpolationSyntaxError ante un valor tan normal como una
-        # ruta con '%APPDATA%' o una carpeta llamada '100% datos'. Aqui no se usa
-        # interpolacion en ningun sitio, asi que se desactiva y el '%' es literal.
-        cfg = configparser.ConfigParser(interpolation=None)
-        if CONFIG_FILE.exists():
-            cfg.read(CONFIG_FILE, encoding="utf-8")
-        for sec in ("server", "scan"):
-            if not cfg.has_section(sec):
-                cfg.add_section(sec)
+        """Carga la configuracion o lanza ValueError con un mensaje para el usuario.
+
+        Todo lo que puede estar mal escrito se comprueba AQUI, para que main.py
+        y el lanzador del .exe lo muestren como un error de configuracion y no
+        como una traza a mitad del arranque.
+        """
+        cfg = _load_parser()
+
+        # Vacio = ruta por defecto. Solo entonces se pide a apppaths, que crea
+        # su carpeta: con una ruta propia no se deja un `data` vacio de recuerdo.
+        raw_db = str(_get(cfg, "server", "db_path", "")).strip()
+        db_path = _as_path(raw_db) if raw_db else str(apppaths.db_path())
+        _ensure_db_folder(db_path)
+        raw_logs = str(_get(cfg, "server", "log_dir", "")).strip()
+        log_dir = _as_path(raw_logs) if raw_logs else str(apppaths.log_dir())
+
+        routed_subnets = str(_get(cfg, "scan", "routed_subnets", "")).strip()
+        _check_routed_subnets(routed_subnets)
 
         return cls(
             host=_as_host(_get(cfg, "server", "host", "127.0.0.1"), key="server.host"),
@@ -201,16 +364,14 @@ class Config:
                                key="scan.down_grace", default=180, minimum=0, maximum=3600),
             down_rearm=_as_int(_get(cfg, "scan", "down_rearm", 600),
                                key="scan.down_rearm", default=600, minimum=0, maximum=86400),
-            routed_subnets=str(
-                _get(cfg, "scan", "routed_subnets", "")
-            ).strip(),
+            routed_subnets=routed_subnets,
             routed_interface=str(
                 _get(cfg, "scan", "routed_interface", "auto")
             ).strip() or "auto",
             auth_required=_as_bool(_get(cfg, "server", "auth_required", "true"),
                                    key="server.auth_required"),
-            db_path=_get(cfg, "server", "db_path", str(apppaths.db_path())),
-            log_dir=_get(cfg, "server", "log_dir", str(apppaths.log_dir())),
+            db_path=db_path,
+            log_dir=log_dir,
             dashboard_dir=str(apppaths.dashboard_dir()),
         )
 
@@ -231,9 +392,10 @@ class Config:
         limpio = str(value).strip() or "auto"
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-        lineas: list[str] = []
-        if CONFIG_FILE.exists():
-            lineas = CONFIG_FILE.read_text(encoding="utf-8").splitlines()
+        # Misma lectura que load(): con BOM, la primera cabecera llegaba como
+        # BOM + "[scan]", no se reconocia y se añadia una seccion [scan] repetida.
+        texto, tenia_bom = _read_config_text()
+        lineas: list[str] = texto.splitlines()
 
         seccion = None
         indice_clave = None
@@ -267,5 +429,8 @@ class Config:
             lineas = ["[scan]", f"routed_interface = {limpio}"]
 
         temp = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
-        temp.write_text(chr(10).join(lineas) + chr(10), encoding="utf-8")
+        # Se respeta el BOM si el archivo lo traia: es lo que el editor del
+        # usuario espera encontrar al volver a abrirlo.
+        temp.write_text(chr(10).join(lineas) + chr(10),
+                        encoding="utf-8-sig" if tenia_bom else "utf-8")
         temp.replace(CONFIG_FILE)

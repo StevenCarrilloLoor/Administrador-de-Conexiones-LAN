@@ -10,27 +10,55 @@ crea nada fuera de `tmp_path`.
 """
 from __future__ import annotations
 
+import codecs
 import dataclasses
+import io
 import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
 
 import pytest
 
+import apppaths
 import api.config as cfgmod
 from api.config import Config
 
+RAIZ = Path(__file__).resolve().parents[1]
+BOM = codecs.BOM_UTF8
+
 
 @pytest.fixture
-def ini(tmp_path, monkeypatch):
+def carpeta_app(tmp_path, monkeypatch):
+    """Carpeta de la aplicacion simulada: ahi caen las rutas por defecto y las
+    relativas, como junto al .exe."""
+    carpeta = tmp_path / "app"
+    carpeta.mkdir()
+    monkeypatch.setattr(apppaths, "app_dir", lambda: carpeta)
+    return carpeta
+
+
+@pytest.fixture
+def ini(carpeta_app, monkeypatch):
     """config.ini temporal y entorno sin ninguna variable LANMGR_* heredada."""
     for clave in [k for k in os.environ if k.upper().startswith("LANMGR_")]:
         monkeypatch.delenv(clave, raising=False)
-    ruta = tmp_path / "config.ini"
+    ruta = carpeta_app / "config.ini"
     monkeypatch.setattr(cfgmod, "CONFIG_FILE", ruta)
     return ruta
 
 
 def _escribe(ruta, texto: str) -> None:
     ruta.write_text(texto, encoding="utf-8")
+
+
+def _abre_y_cierra(db_path: str) -> None:
+    """Abre la base de verdad: es lo que fallaba con "unable to open database file"."""
+    from db.database import Database
+    base = Database(db_path)
+    base.init()
+    base.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -189,3 +217,395 @@ def test_linea_sangrada_se_explica_como_continuacion(ini):
     mensaje = str(exc.value)
     assert "server.port" in mensaje
     assert "continuacion" in mensaje
+
+
+# --------------------------------------------------------------------------- #
+# EM3 - el archivo: BOM, codificacion, repeticiones y mayusculas
+# --------------------------------------------------------------------------- #
+def test_config_con_bom_se_lee_igual_que_sin_el(ini):
+    """El Bloc de notas antiguo y PowerShell 5.1 guardan UTF-8 con BOM. Antes:
+    configparser.MissingSectionHeaderError, que ni siquiera es ValueError."""
+    cuerpo = (b"[server]\r\nhost = 0.0.0.0\r\nport = 9000\r\nauth_required = true\r\n"
+              b"[scan]\r\ninterval = 45\r\n")
+    ini.write_bytes(cuerpo)
+    sin_bom = Config.load()
+    ini.write_bytes(BOM + cuerpo)
+    con_bom = Config.load()
+    assert con_bom == sin_bom
+    assert (con_bom.host, con_bom.port, con_bom.scan_interval) == ("0.0.0.0", 9000, 45)
+
+
+def test_la_plantilla_carga_con_y_sin_bom_y_equivale_a_los_valores_por_defecto(ini):
+    plantilla = (RAIZ / "config.example.ini").read_bytes()
+    por_defecto = Config.load()          # sin archivo
+    ini.write_bytes(plantilla)
+    assert Config.load() == por_defecto
+    ini.write_bytes(BOM + plantilla)
+    assert Config.load() == por_defecto
+
+
+def test_guardar_la_interfaz_en_un_archivo_con_bom_no_duplica_la_seccion(ini):
+    """Con BOM la primera cabecera no se reconocia y se añadia otro [scan]; el
+    siguiente arranque fallaba por seccion repetida."""
+    ini.write_bytes(BOM + b"[scan]\r\nrouted_interface = auto\r\ninterval = 45\r\n")
+    Config.save_routed_interface("29")
+    datos = ini.read_bytes()
+    assert datos.startswith(BOM), "se conserva el BOM que traia el archivo"
+    texto = datos.decode("utf-8-sig")
+    assert texto.lower().count("[scan]") == 1
+    assert texto.count("routed_interface") == 1
+    cfg = Config.load()
+    assert cfg.routed_interface == "29"
+    assert cfg.scan_interval == 45
+
+
+def test_guardar_la_interfaz_no_añade_bom_si_no_lo_habia(ini):
+    _escribe(ini, "[scan]\nrouted_interface = auto\n")
+    Config.save_routed_interface("7")
+    assert not ini.read_bytes().startswith(BOM)
+    assert Config.load().routed_interface == "7"
+
+
+@pytest.mark.parametrize("datos", [
+    "; configuración\r\n[server]\r\nhost = 127.0.0.1\r\n".encode("cp1252"),
+    "[server]\r\nhost = 127.0.0.1\r\n".encode("utf-16"),
+], ids=["ansi-con-tilde", "utf-16"])
+def test_archivo_que_no_es_utf8_lo_dice_con_claridad(ini, datos):
+    ini.write_bytes(datos)
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    mensaje = str(exc.value)
+    assert "UTF-8" in mensaje and "config.ini" in mensaje
+    assert "codec" not in mensaje, "no vale el texto crudo de UnicodeDecodeError"
+
+
+def test_clave_repetida_es_un_error_claro_con_su_linea(ini):
+    _escribe(ini, "[scan]\ninterval = 30\ninterval = 60\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    mensaje = str(exc.value)
+    assert "'interval'" in mensaje and "repetida" in mensaje
+    assert "[scan]" in mensaje and "linea 3" in mensaje
+
+
+def test_seccion_repetida_es_un_error_claro(ini):
+    _escribe(ini, "[scan]\ninterval = 30\n[scan]\nonline_ttl = 60\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "mas de una vez" in str(exc.value)
+    assert "linea 3" in str(exc.value)
+
+
+def test_seccion_repetida_con_otra_capitalizacion_tambien_se_detecta(ini):
+    """[scan] y [Scan] son la misma seccion: no se elige una a escondidas."""
+    _escribe(ini, "[scan]\ninterval = 30\n[Scan]\nonline_ttl = 60\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "mas de una vez" in str(exc.value)
+    assert "[Scan]" in str(exc.value)
+
+
+def test_linea_antes_de_la_primera_seccion_dice_cual_es(ini):
+    _escribe(ini, "host = 0.0.0.0\n[server]\nport = 9000\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    mensaje = str(exc.value)
+    assert "linea 1" in mensaje and "host = 0.0.0.0" in mensaje
+    assert "antes de la primera seccion" in mensaje
+
+
+def test_linea_que_no_es_clave_igual_valor_dice_cual_es(ini):
+    _escribe(ini, "[server]\nesto no es nada\nport = 9000\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    mensaje = str(exc.value)
+    assert "linea 2" in mensaje and "esto no es nada" in mensaje
+
+
+def test_secciones_con_mayuscula_se_leen(ini):
+    """[Server] y [Scan] se ignoraban sin aviso: valian los valores por defecto."""
+    _escribe(ini, "[Server]\nhost = 0.0.0.0\nport = 9000\n[SCAN]\ninterval = 120\n")
+    cfg = Config.load()
+    assert (cfg.host, cfg.port, cfg.scan_interval) == ("0.0.0.0", 9000, 120)
+
+
+def test_la_interfaz_guardada_bajo_una_seccion_con_mayuscula_se_vuelve_a_leer(ini):
+    """save_routed_interface ya escribia bajo [Scan], pero load() no leia esa
+    seccion: el ajuste del panel se perdia al reiniciar."""
+    _escribe(ini, "[Server]\nport = 9000\n\n[Scan]\ninterval = 120\n")
+    Config.save_routed_interface("29")
+    texto = ini.read_text(encoding="utf-8")
+    assert texto.lower().count("[scan]") == 1
+    cfg = Config.load()
+    assert cfg.routed_interface == "29"
+    assert (cfg.port, cfg.scan_interval) == (9000, 120)
+
+
+def test_la_seccion_default_de_configparser_sigue_valiendo(ini):
+    _escribe(ini, "[DEFAULT]\nport = 9100\n")
+    assert Config.load().port == 9100
+
+
+# --------------------------------------------------------------------------- #
+# EM3 - db_path y log_dir: relativos, carpeta inexistente, %VARIABLES%
+# --------------------------------------------------------------------------- #
+def test_db_path_relativo_cuelga_de_la_carpeta_de_la_app_y_no_del_cwd(
+        ini, carpeta_app, tmp_path, monkeypatch):
+    """`db_path = data/lanmanager.db` es el ejemplo de la plantilla. Lanzado
+    con otro directorio de trabajo (tarea programada, acceso directo) SQLite no
+    podia abrir el archivo."""
+    _escribe(ini, "[server]\ndb_path = data/lanmanager.db\nlog_dir = logs\n")
+    otro = tmp_path / "otro_cwd"
+    otro.mkdir()
+    monkeypatch.chdir(otro)
+    cfg = Config.load()
+    assert Path(cfg.db_path) == carpeta_app / "data" / "lanmanager.db"
+    assert Path(cfg.log_dir) == carpeta_app / "logs"
+    assert list(otro.iterdir()) == [], "nada debe caer en el directorio de trabajo"
+    _abre_y_cierra(cfg.db_path)
+    assert Path(cfg.db_path).is_file()
+
+
+def test_db_path_absoluto_en_carpeta_inexistente_crea_la_carpeta(ini, tmp_path):
+    destino = tmp_path / "no_existe" / "sub" / "lan.db"
+    _escribe(ini, f"[server]\ndb_path = {destino.as_posix()}\n")
+    cfg = Config.load()
+    assert cfg.db_path == destino.as_posix(), "una ruta absoluta se respeta tal cual"
+    assert destino.parent.is_dir()
+    _abre_y_cierra(cfg.db_path)
+    assert destino.is_file()
+
+
+def test_db_path_por_variable_de_entorno_tambien_se_resuelve(ini, carpeta_app, monkeypatch):
+    monkeypatch.setenv("LANMGR_DB_PATH", "otra/base.db")
+    monkeypatch.setenv("LANMGR_LOG_DIR", "otros_registros")
+    cfg = Config.load()
+    assert Path(cfg.db_path) == carpeta_app / "otra" / "base.db"
+    assert Path(cfg.log_dir) == carpeta_app / "otros_registros"
+    assert (carpeta_app / "otra").is_dir()
+
+
+def test_variable_de_windows_en_la_ruta_se_sustituye(ini, tmp_path, monkeypatch):
+    """`%APPDATA%\\AdministradorLAN\\lan.db` es lo que escribiria cualquiera en
+    Windows; sin sustituir, la base acababa en una carpeta llamada %APPDATA%."""
+    perfil = tmp_path / "perfil"
+    monkeypatch.setenv("ACL_PRUEBA_PERFIL", str(perfil))
+    _escribe(ini, "[server]\ndb_path = %ACL_PRUEBA_PERFIL%/AdministradorLAN/lan.db\n"
+                  "log_dir = %ACL_PRUEBA_PERFIL%/registros\n")
+    cfg = Config.load()
+    assert Path(cfg.db_path) == perfil / "AdministradorLAN" / "lan.db"
+    assert Path(cfg.log_dir) == perfil / "registros"
+    assert (perfil / "AdministradorLAN").is_dir()
+
+
+def test_un_porcentaje_que_no_es_una_variable_queda_literal(ini, carpeta_app, tmp_path, monkeypatch):
+    destino = tmp_path / "100%datos" / "50%" / "lan.db"
+    _escribe(ini, f"[server]\ndb_path = {destino.as_posix()}\n")
+    assert Path(Config.load().db_path) == destino
+    assert destino.parent.is_dir()
+    # Una variable que no existe no se toca (y, al ser relativa, cuelga de la app).
+    monkeypatch.delenv("ACL_NO_EXISTE", raising=False)
+    _escribe(ini, "[server]\ndb_path = %ACL_NO_EXISTE%/lan.db\n")
+    assert Path(Config.load().db_path) == carpeta_app / "%ACL_NO_EXISTE%" / "lan.db"
+
+
+def test_db_path_y_log_dir_vacios_usan_la_ruta_por_defecto(ini, carpeta_app, monkeypatch):
+    """Vacio significa "la ruta por defecto" (lo mismo que ya entendia Database
+    con una ruta vacia), no una ruta relativa que apunte a la carpeta de la app."""
+    _escribe(ini, "[server]\ndb_path =\nlog_dir =\n")
+    cfg = Config.load()
+    assert Path(cfg.db_path) == carpeta_app / "data" / "lanmanager.db"
+    assert Path(cfg.log_dir) == carpeta_app / "logs"
+    monkeypatch.setenv("LANMGR_DB_PATH", "")
+    assert Path(Config.load().db_path) == carpeta_app / "data" / "lanmanager.db"
+
+
+def test_con_rutas_propias_no_se_crean_las_carpetas_por_defecto(ini, carpeta_app, tmp_path):
+    _escribe(ini, f"[server]\ndb_path = {(tmp_path / 'mia' / 'lan.db').as_posix()}\n"
+                  f"log_dir = {(tmp_path / 'registros').as_posix()}\n")
+    Config.load()
+    assert not (carpeta_app / "data").exists()
+    assert not (carpeta_app / "logs").exists()
+
+
+def test_db_path_que_es_una_carpeta_se_rechaza(ini, tmp_path):
+    carpeta = tmp_path / "soy_una_carpeta"
+    carpeta.mkdir()
+    _escribe(ini, f"[server]\ndb_path = {carpeta.as_posix()}\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "server.db_path" in str(exc.value)
+    assert "no una carpeta" in str(exc.value)
+
+
+def test_carpeta_de_la_base_imposible_de_crear_es_un_error_de_configuracion(ini, tmp_path):
+    estorbo = tmp_path / "estorbo"
+    estorbo.write_text("soy un archivo", encoding="utf-8")
+    _escribe(ini, f"[server]\ndb_path = {(estorbo / 'sub' / 'lan.db').as_posix()}\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "server.db_path" in str(exc.value)
+    assert "no se pudo crear la carpeta" in str(exc.value)
+
+
+# --------------------------------------------------------------------------- #
+# EM3 - routed_subnets se valida al cargar, no con la app a medio montar
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("valor", [
+    "10.1.1.0/24",                              # falta @gateway
+    "10.1.1.0/24@",
+    "abc",
+    "8.8.8.0/24@192.168.0.1",                   # red publica
+    "10.0.0.0/8@192.168.0.1",                   # demasiado grande
+    "10.1.1.0/24@192.168.0.100 ; mi red",       # comentario en linea
+    "10.1.1.0/24@192.168.0.100 # mi red",
+])
+def test_routed_subnets_mal_escrito_se_rechaza_al_cargar(ini, valor):
+    _escribe(ini, f"[scan]\nrouted_subnets = {valor}\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "scan.routed_subnets" in str(exc.value)
+    assert "config.ini" in str(exc.value)
+
+
+@pytest.mark.parametrize("valor", [
+    "",
+    "10.1.1.0/24@192.168.0.100",
+    "10.1.1.0/24@192.168.0.100, 10.2.0.0/24@192.168.0.101",
+    "10.1.1.0/24@192.168.0.100;10.2.0.0/24@192.168.0.101",   # ';' tambien separa
+])
+def test_routed_subnets_valido_se_conserva_tal_cual(ini, valor):
+    from agent.routed_presence import parse_routed_subnets
+    _escribe(ini, f"[scan]\nrouted_subnets = {valor}\n")
+    cfg = Config.load()
+    assert cfg.routed_subnets == valor
+    parse_routed_subnets(cfg.routed_subnets)    # lo mismo que hara create_app
+
+
+def test_routed_subnets_invalido_por_entorno_nombra_la_variable(ini, monkeypatch):
+    monkeypatch.setenv("LANMGR_ROUTED_SUBNETS", "10.1.1.0/24")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "LANMGR_ROUTED_SUBNETS" in str(exc.value)
+
+
+# --------------------------------------------------------------------------- #
+# EM3 - main.py: ningun fallo de arranque previsible sale como traza
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def arranque(ini, monkeypatch):
+    """main.main() sin servidor: uvicorn.run se sustituye y solo anota la llamada."""
+    import uvicorn
+    import main as main_module
+
+    llamadas: list[dict] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: llamadas.append({"app": app, **kw}))
+    monkeypatch.setattr(main_module, "_install_console_close_handler", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["main.py"])
+    return main_module, llamadas
+
+
+def _ini_de_prueba(tmp_path, extra: str = "") -> str:
+    return ("[server]\n"
+            f"db_path = {(tmp_path / 'datos' / 'lan.db').as_posix()}\n"
+            f"log_dir = {(tmp_path / 'registros').as_posix()}\n"
+            f"{extra}"
+            "[scan]\nauto_scan = false\n")
+
+
+def test_main_arranca_con_un_config_valido_guardado_con_bom(ini, arranque, tmp_path, capsys):
+    main_module, llamadas = arranque
+    ini.write_bytes(BOM + _ini_de_prueba(tmp_path, "port = 9000\n").encode("utf-8"))
+    try:
+        assert main_module.main() == 0
+        assert len(llamadas) == 1
+        assert (llamadas[0]["host"], llamadas[0]["port"]) == ("127.0.0.1", 9000)
+        assert "ERROR" not in capsys.readouterr().out
+    finally:
+        for llamada in llamadas:
+            llamada["app"].state.db.close()
+
+
+def test_main_explica_un_booleano_invalido_sin_traza_ni_servidor(ini, arranque, capsys):
+    main_module, llamadas = arranque
+    _escribe(ini, "[server]\nhost = 0.0.0.0\nauth_required = sí, claro\n")
+    assert main_module.main() == 2
+    salida = capsys.readouterr().out
+    assert "ERROR de configuracion" in salida
+    assert "server.auth_required" in salida
+    assert "Traceback" not in salida
+    assert "Dashboard:" not in salida, "no se anuncia un servidor que no arranca"
+    assert llamadas == []
+
+
+def test_main_explica_una_red_enrutada_invalida_antes_de_montar_nada(ini, arranque, capsys):
+    """Antes pasaba Config.load y reventaba en create_app, fuera del try."""
+    main_module, llamadas = arranque
+    _escribe(ini, "[scan]\nrouted_subnets = 10.1.1.0/24\n")
+    assert main_module.main() == 2
+    salida = capsys.readouterr().out
+    assert "ERROR de configuracion" in salida and "scan.routed_subnets" in salida
+    assert "Dashboard:" not in salida
+    assert llamadas == []
+
+
+def test_main_no_muestra_una_traza_si_la_base_no_se_puede_abrir(ini, arranque, tmp_path, capsys):
+    """Caso real: db_path apunta a un archivo que no es una base SQLite."""
+    main_module, llamadas = arranque
+    _escribe(ini, _ini_de_prueba(tmp_path))
+    falsa = tmp_path / "datos" / "lan.db"
+    falsa.parent.mkdir()
+    falsa.write_bytes(b"esto no es una base de datos SQLite " * 64)
+    assert main_module.main() == 2
+    salida = capsys.readouterr().out
+    assert "ERROR al iniciar" in salida
+    assert falsa.as_posix() in salida, "debe decir que archivo es"
+    assert llamadas == []
+
+
+@pytest.mark.parametrize("error,cabecera", [
+    (ValueError("valor imposible"), "ERROR de configuracion"),
+    (sqlite3.OperationalError("unable to open database file"), "ERROR al iniciar"),
+    (PermissionError(13, "Permiso denegado"), "ERROR al iniciar"),
+])
+def test_main_cubre_los_fallos_de_create_app(ini, arranque, tmp_path, monkeypatch, capsys,
+                                            error, cabecera):
+    import api.app as app_module
+    main_module, llamadas = arranque
+    _escribe(ini, _ini_de_prueba(tmp_path))
+
+    def revienta(cfg):
+        raise error
+    monkeypatch.setattr(app_module, "create_app", revienta)
+    assert main_module.main() == 2
+    salida = capsys.readouterr().out
+    assert cabecera in salida
+    assert str(error) in salida or type(error).__name__ in salida
+    assert llamadas == []
+
+
+def test_un_error_inesperado_de_create_app_no_se_disfraza(ini, arranque, tmp_path, monkeypatch):
+    """Solo se traducen los fallos previsibles: un defecto de programacion debe
+    seguir viendose como lo que es."""
+    import api.app as app_module
+    main_module, _ = arranque
+    _escribe(ini, _ini_de_prueba(tmp_path))
+
+    def revienta(cfg):
+        raise RuntimeError("defecto")
+    monkeypatch.setattr(app_module, "create_app", revienta)
+    with pytest.raises(RuntimeError):
+        main_module.main()
+
+
+def test_el_aviso_sobrevive_a_una_consola_que_no_admite_el_caracter(monkeypatch):
+    """Con la salida redirigida a un archivo ASCII, imprimir el valor recibido
+    ('sí') lanzaria UnicodeEncodeError y el aviso se perderia tras una traza."""
+    import main as main_module
+    crudo = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(crudo, encoding="ascii", errors="strict"))
+    assert main_module._config_error(ValueError("valor recibido: 'sí'")) == 2
+    sys.stdout.flush()
+    salida = crudo.getvalue().decode("ascii")
+    assert "ERROR de configuracion" in salida
+    assert "s\\xed" in salida
