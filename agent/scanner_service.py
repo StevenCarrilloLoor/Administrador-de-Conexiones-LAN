@@ -23,12 +23,14 @@ from db.database import Database
 from db.repositories import (
     AlertRepository,
     ConnectionEventRepository,
+    DailyPresenceRepository,
     DeviceRepository,
     parse_iso,
 )
 
 from .discovery import DiscoveredDevice, discover
 from .interfaces import list_active_subnets
+from .presence_daily import local_day
 
 log = logging.getLogger("lanmanager.scanner")
 
@@ -79,6 +81,7 @@ class _Batch:
     devices: DeviceRepository
     events: ConnectionEventRepository
     alerts: AlertRepository
+    daily: DailyPresenceRepository
 
 
 @dataclass
@@ -100,6 +103,13 @@ class _Cycle:
     # ScannerService._observability).
     observed: list = field(default_factory=list)
     blind: dict = field(default_factory=dict)
+    # Solo las LOCALES (barridas por ARP): las unicas en las que no ver a un
+    # equipo prueba que no esta (ver ScannerService._absence_provable).
+    observed_local: list = field(default_factory=list)
+    # Presencia diaria: milisegundos contabilizables desde el ultimo ciclo
+    # confirmado (0 = sin datos) y tramo de escaneo que deja abierto el ciclo.
+    elapsed_ms: int = 0
+    scan_run_id: Optional[int] = None
 
 
 # Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
@@ -113,6 +123,11 @@ INVENTORY_WINDOW = timedelta(minutes=5)
 # siempre contesta ARP); si en una red concreta no lo hace nunca, tras este
 # numero de ciclos se deja de exigir para no silenciar sus avisos para siempre.
 CANARY_MISS_LIMIT = 10
+
+# Presencia diaria: diferencia tolerada entre el reloj de pared y el monotono en
+# el intervalo entre dos ciclos. Si se separan mas, hubo un ajuste de hora o una
+# suspension y ese intervalo no se puede atribuir a nadie.
+CLOCK_JUMP_TOLERANCE = 5.0
 
 
 class ScannerService:
@@ -134,6 +149,7 @@ class ScannerService:
         routed_presence=None,
         down_grace: int = 0,
         down_rearm: int = 0,
+        local_tz=None,
     ):
         self.db = db
         self.interval = max(5, int(interval_seconds))
@@ -141,6 +157,9 @@ class ScannerService:
         self.scan_timeout = scan_timeout
         self.retention_days = max(1, int(retention_days))
         self.metrics_retention_days = max(1, int(metrics_retention_days))
+        # Zona con la que se decide a que DIA pertenece un instante. None = la de
+        # la PC; se puede fijar para probar sin depender de la maquina.
+        self.local_tz = local_tz
         self.health_interval = max(15, int(health_interval))
         self.routed_presence = routed_presence
         self.notifier = notifier
@@ -158,6 +177,18 @@ class ScannerService:
         self.devices = DeviceRepository(db)
         self.events = ConnectionEventRepository(db)
         self.alerts = AlertRepository(db)
+        self.daily = DailyPresenceRepository(db)
+
+        # Presencia diaria (ver _record_daily). Marcas del ultimo ciclo cuya
+        # presencia quedo CONFIRMADA en la base: reloj monotono para medir el
+        # intervalo y hora de pared para detectar saltos. None = aun ninguno.
+        self._daily_mono: Optional[float] = None
+        self._daily_wall: Optional[datetime] = None
+        self._scan_run_id: Optional[int] = None
+        # Copia en memoria de las marcas guardadas en settings (ver _daily_status).
+        self._daily_since: Optional[str] = None
+        self._daily_backfilled = 0
+        self._last_health_rollup: Optional[str] = None
 
         self._online_macs: set[str] = set()
         self._baseline_loaded = False
@@ -287,6 +318,7 @@ class ScannerService:
                 devices=DeviceRepository(batch_db),
                 events=ConnectionEventRepository(batch_db),
                 alerts=AlertRepository(batch_db),
+                daily=DailyPresenceRepository(batch_db),
             )
 
     # -- notificaciones -------------------------------------------------------
@@ -438,6 +470,7 @@ class ScannerService:
             "startup_reconciliation": dict(self._reconciliation),
             "down_alerts": self._down_status(),
             "blind_networks": [dict(item) for item in list(self._blind.values())],
+            "presence_daily": self._daily_status(),
         }
         if self.routed_presence is not None:
             result["routed_presence"] = self.routed_presence.status
@@ -529,7 +562,7 @@ class ScannerService:
         mono_now = time.monotonic()
         self._load_online_baseline(now)
         previous_by_mac = {str(row["mac"]): row for row in known_rows}
-        observed, blind = self._observability(subnets, local_ips, routed_ok)
+        observed, blind, observed_local = self._observability(subnets, local_ips, routed_ok)
 
         current_macs = {d.mac for d in discovered}
         summary = {
@@ -549,7 +582,8 @@ class ScannerService:
                        inventory=self._inventory_networks(subnets, known_rows, now),
                        pending_down=dict(self._pending_down),
                        down_alerted=dict(self._down_alerted),
-                       observed=observed, blind=blind)
+                       observed=observed, blind=blind, observed_local=observed_local,
+                       elapsed_ms=self._daily_elapsed_ms(now, mono_now))
         notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
@@ -596,8 +630,21 @@ class ScannerService:
                                   batch, cycle, current_macs, previous_by_mac):
                 # Se reintenta en el ciclo siguiente con el estado anterior.
                 cycle.pending_down, cycle.down_alerted = pending_before, alerted_before
+            # Presencia diaria: lo ultimo del lote, con `confirmed_online` ya
+            # definitivo y en la MISMA transaccion (o se guarda con el ciclo o no
+            # se guarda). Si falla, su SAVEPOINT se deshace y el ciclo sigue.
+            daily_ok = self._isolated(batch, "contabilizar la presencia diaria",
+                                      self._record_daily, batch, cycle, known_rows,
+                                      confirmed_online, current_macs)
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
+        if daily_ok:
+            # La marca avanza solo cuando el intervalo quedo escrito: si la
+            # presencia fallo, el ciclo siguiente mide desde la marca anterior y
+            # recupera este tramo (o lo descarta entero si ya supera el tope).
+            # Nunca se cuenta dos veces: lo que fallo se deshizo.
+            self._daily_mono, self._daily_wall = mono_now, now
+            self._scan_run_id = cycle.scan_run_id
         for mac in current_macs:
             self._seen_monotonic[mac] = mono_now
         for mac in set(self._seen_monotonic) - confirmed_online:
@@ -666,7 +713,7 @@ class ScannerService:
         }
 
     def _observability(self, subnets, local_ips: set[str],
-                       routed_ok: bool) -> tuple[list, dict]:
+                       routed_ok: bool) -> tuple[list, dict, list]:
         """Que redes se observaron de verdad en este ciclo.
 
         No ver a un equipo solo prueba su ausencia si el barrido de SU red
@@ -686,6 +733,10 @@ class ScannerService:
         activas porque la PC se fue) son "ciegas": en ellas no se confirman
         caidas. Un equipo cuya IP no cae en ninguna red conocida conserva el
         comportamiento anterior.
+
+        Devuelve tambien, aparte, las redes LOCALES observadas: la presencia
+        diaria solo cuenta una ausencia en ellas (en una red enrutada, que un
+        equipo no conteste por TCP no prueba que no este).
         """
         local_addresses = []
         for ip in local_ips:
@@ -694,6 +745,7 @@ class ScannerService:
             except ValueError:
                 continue
         observed: list = []
+        observed_local: list = []
         blind: dict[str, dict] = {}
         listed: set[str] = set()
         for subnet in subnets or ():
@@ -715,6 +767,7 @@ class ScannerService:
             self._canary_misses[cidr] = misses + 1 if answered and not canary_seen else 0
             if answered and (canary_seen or misses >= CANARY_MISS_LIMIT):
                 observed.append(network)
+                observed_local.append(network)
             elif not answered:
                 blind[cidr] = {"cidr": cidr, "reason": "ningun equipo contesto al barrido"}
             else:
@@ -755,7 +808,7 @@ class ScannerService:
         for cidr in self._blind.keys() - blind.keys():
             log.info("La red %s vuelve a observarse con normalidad", cidr)
         self._blind = blind
-        return observed, blind
+        return observed, blind, observed_local
 
     def _observable(self, cycle: _Cycle, ip: Optional[str]) -> bool:
         """Si la ausencia de un equipo con esta IP se puede confirmar ahora."""
@@ -769,6 +822,127 @@ class ScannerService:
             address in network for cidr, network in self._known_networks.items()
             if cidr in cycle.blind
         )
+
+    @staticmethod
+    def _absence_provable(cycle: _Cycle, ip: Optional[str]) -> bool:
+        """Si NO ver a un equipo con esta IP prueba, en este ciclo, que no esta.
+
+        Version estricta de `_observable` para la presencia diaria. Aquel
+        devuelve True cuando no sabe (IP nula, red que este proceso no ha
+        listado, ruta sin instalar): sirve para no retener bajas, pero aqui
+        marcaria como "ausentes" a todos los equipos de una red que la PC ni
+        siquiera esta mirando (los 42 de la otra red del usuario). Solo vale una
+        IP valida dentro de una red LOCAL barrida con fiabilidad en este ciclo;
+        las enrutadas no cuentan: alli solo prueban algo los avistamientos.
+        """
+        try:
+            address = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return False
+        return any(address in network for network in cycle.observed_local)
+
+    # -- presencia diaria ------------------------------------------------------
+    def _daily_elapsed_ms(self, now: datetime, mono_now: float) -> int:
+        """Milisegundos contabilizables desde el ultimo ciclo confirmado.
+
+        0 significa "sin datos" para ese intervalo, y pasa en tres casos:
+
+        * primer ciclo tras arrancar: no hay ciclo anterior con el que medir;
+        * el reloj de pared y el monotono no coinciden (ajuste de hora, o una
+          suspension en la que el monotono no avanza): no se sabe cuanto duro;
+        * el intervalo supera TTL + 2 intervalos (ciclos saltados, suspension):
+          el escaner ya no puede responder de lo que paso en medio. Se DESCARTA
+          entero en vez de recortarlo: recortar seria inventar presencia.
+        """
+        if self._daily_mono is None or self._daily_wall is None:
+            return 0
+        elapsed = mono_now - self._daily_mono
+        wall = (now - self._daily_wall).total_seconds()
+        if abs(wall - elapsed) > CLOCK_JUMP_TOLERANCE:
+            log.warning(
+                "Presencia diaria: el reloj salto entre dos ciclos (%.0f s de pared "
+                "frente a %.0f s reales); ese intervalo queda sin datos", wall, elapsed,
+            )
+            return 0
+        limit = self.online_ttl + 2 * self.interval
+        if elapsed > limit:
+            log.info(
+                "Presencia diaria: %.0f s sin un ciclo confirmado (tope %d s); "
+                "ese intervalo queda sin datos", elapsed, limit,
+            )
+            return 0
+        return max(0, int(round(elapsed * 1000)))
+
+    def _record_daily(self, batch: _Batch, cycle: _Cycle, known_rows: list[dict],
+                      confirmed_online: set[str], current_macs: set[str]) -> None:
+        """Suma el intervalo del ciclo a la presencia del dia local de `now`.
+
+        Para cada equipo conocido:
+
+        * en linea (`confirmed_online`): en linea y observado (y bloqueado si lo
+          esta);
+        * ausente con la ausencia demostrable (ver `_absence_provable`): solo
+          observado, es decir, tiempo ausente;
+        * cualquier otro caso (red sin observar, red enrutada sin respuesta, IP
+          nula, o visto en el ciclo pero sin poder registrarlo): nada. Es "sin
+          datos", no ausencia.
+
+        Todo el intervalo va al dia de `now`, sin partirlo a medianoche: como
+        mucho desplaza un ciclo de un dia al siguiente. `connections` cuenta
+        las altas y reconexiones del ciclo solo si el intervalo se contabilizo:
+        asi no cuentan los arranques de la app ni la vuelta tras un hueco.
+
+        No hay estado pendiente en memoria: si este paso falla, su SAVEPOINT se
+        deshace y el TIEMPO se recupera en el ciclo siguiente (la marca no
+        avanza, ver _do_scan), pero las conexiones de ese ciclo no se cuentan.
+        """
+        elapsed = cycle.elapsed_ms
+        # Tramo de escaneo: se alarga si el intervalo conto; si no (arranque,
+        # hueco, salto de reloj) empieza uno nuevo en este ciclo.
+        cycle.scan_run_id = batch.daily.touch_run(self._scan_run_id, cycle.now,
+                                                  extend=elapsed > 0)
+        if elapsed <= 0:
+            return
+        day = local_day(cycle.now, self.local_tz)
+        connected = {item["id"] for key in ("new", "reconnected")
+                     for item in cycle.summary[key]}
+        rows: list[tuple] = []
+        known: set[str] = set()
+        for row in known_rows:
+            mac = str(row["mac"])
+            known.add(mac)
+            device_id = int(row["id"])
+            if mac in confirmed_online:
+                rows.append((day, elapsed, elapsed,
+                             elapsed if row.get("is_blocked") else 0,
+                             1 if device_id in connected else 0, device_id))
+            elif mac not in current_macs and self._absence_provable(cycle, row.get("ip")):
+                rows.append((day, 0, elapsed, 0, 0, device_id))
+        for item in cycle.summary["new"]:
+            # Descubiertos en este ciclo: aun no estaban entre las filas leidas.
+            if item["mac"] not in known and item["mac"] in confirmed_online:
+                rows.append((day, elapsed, elapsed, 0, 1, int(item["id"])))
+        batch.daily.add_cycle(rows)
+
+    def _apply_daily_state(self, state: dict) -> None:
+        self._daily_since = state.get("since")
+        self._daily_backfilled = int(state.get("backfilled_days") or 0)
+        # El resumen hecho por este proceso es mas reciente que el guardado.
+        self._last_health_rollup = self._last_health_rollup or state.get("health_rollup")
+
+    def _daily_status(self) -> dict:
+        if self._daily_since is None:
+            # Aun sin arrancar (o sin estrenar): se consulta lo guardado. Un
+            # fallo aqui no puede romper /api/status.
+            try:
+                self._apply_daily_state(self.daily.state())
+            except Exception:
+                log.debug("No se pudo leer el estado de la presencia diaria", exc_info=True)
+        return {
+            "tracking_since": self._daily_since,
+            "backfilled_days": self._daily_backfilled,
+            "last_health_rollup": self._last_health_rollup,
+        }
 
     def _persist_unobserved(self, batch: _Batch, dev: dict, mac: str,
                             cycle: _Cycle) -> None:
