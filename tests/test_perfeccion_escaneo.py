@@ -644,6 +644,27 @@ def test_con_la_red_observada_la_caida_real_si_avisa(db, monkeypatch):
     assert svc.status["blind_networks"] == []
 
 
+def test_un_fallo_en_los_avisos_no_impide_guardar_la_presencia(db, monkeypatch):
+    """Caso limite: un paso accesorio que falla se deshace solo y se reintenta."""
+    svc, notificador = _vigilado_en_casa(db, monkeypatch, down_grace=0)
+    original = ScannerService._process_down_alerts
+    estado = {"fallar": True}
+
+    def a_veces(self, *args):
+        if estado["fallar"]:
+            raise RuntimeError("fallo inesperado")
+        return original(self, *args)
+
+    monkeypatch.setattr(ScannerService, "_process_down_alerts", a_veces)
+    _ciclos_en(svc, monkeypatch, [_ROUTER, _TV_CASA], 120)
+
+    assert _presencia(svc, _MOVIL.mac)[-1]["event_type"] == "disconnected"
+    assert _caidas(svc) == []
+    estado["fallar"] = False
+    _ciclos_en(svc, monkeypatch, [_ROUTER, _TV_CASA], 30)
+    assert len(_caidas(svc)) == 1, "el aviso pendiente no se perdio"
+
+
 def test_un_router_que_nunca_contesta_no_silencia_la_red_para_siempre(db, monkeypatch):
     """Caso limite: si el gateway no contesta nunca, el canario deja de exigirse."""
     svc, _ = _vigilado_en_casa(db, monkeypatch, down_grace=0)
