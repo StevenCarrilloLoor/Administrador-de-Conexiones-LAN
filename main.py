@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -63,6 +64,26 @@ def _install_console_close_handler() -> None:
         pass
 
 
+def _say(text: str) -> None:
+    """Imprime sin que la codificacion de la consola pueda tumbar el aviso.
+
+    Un mensaje de error cita el valor recibido tal cual; si la salida esta
+    redirigida a un archivo con una codificacion que no admite algun caracter,
+    `print` lanzaria UnicodeEncodeError y el aviso se perderia tras una traza.
+    """
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(text.encode("ascii", "backslashreplace").decode("ascii"))
+
+
+def _config_error(exc: Exception) -> int:
+    """Explica un fallo de configuracion en dos lineas y devuelve el codigo 2."""
+    _say("ERROR de configuracion: revisa config.ini (o las variables de entorno LANMGR_*).")
+    _say(f"  Detalle: {exc}")
+    return 2
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Administrador de Conexiones LAN")
     parser.add_argument("--host", help="direccion de escucha (override)")
@@ -82,10 +103,8 @@ def main() -> int:
     try:
         cfg = Config.load()
     except ValueError as exc:
-        # Un config.ini con un valor no numerico no debe reventar con un traceback.
-        print("ERROR de configuracion: revisa config.ini.")
-        print(f"  Detalle: {exc}")
-        return 2
+        # Un config.ini mal escrito no debe reventar con un traceback.
+        return _config_error(exc)
     caps = check_capabilities()
     _install_console_close_handler()
 
@@ -110,7 +129,20 @@ def main() -> int:
 
     # Construye la app una sola vez (sin efectos secundarios al importar el modulo).
     from api.app import create_app
-    app = create_app(cfg)
+    try:
+        app = create_app(cfg)
+    except ValueError as exc:
+        # Lo que create_app rechace de la configuracion se explica igual que lo
+        # que rechaza Config.load: antes salia como traceback crudo.
+        return _config_error(exc)
+    except (sqlite3.Error, OSError) as exc:
+        # La base o la carpeta de registros no se pueden abrir (ruta sin
+        # permisos, disco lleno, archivo dañado): se dice cual es y donde esta.
+        _say("ERROR al iniciar: no se pudo abrir la base de datos o la carpeta de registros.")
+        _say(f"  Base de datos: {cfg.db_path}")
+        _say(f"  Registros:     {cfg.log_dir}")
+        _say(f"  Detalle: {type(exc).__name__}: {exc}")
+        return 2
     uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
     return 0
 
