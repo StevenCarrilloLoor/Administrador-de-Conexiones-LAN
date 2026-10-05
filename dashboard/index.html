@@ -408,6 +408,16 @@
               </section>
             </div>
           </div>
+          <section class="panel" id="presence-panel" aria-labelledby="pr-title" hidden>
+            <header class="panel-head"><h2 id="pr-title">Presencia · 30 días</h2>
+              <span class="panel-note">quién ha faltado más, sobre el tiempo que la app estuvo registrando</span>
+              <div class="seg seg-mini" role="group" aria-label="Qué equipos mostrar">
+                <button type="button" data-pr-scope="watched" aria-pressed="true">Vigilados</button>
+                <button type="button" data-pr-scope="all" aria-pressed="false">Todos</button>
+              </div>
+            </header>
+            <div id="presence-ranking"></div>
+          </section>
           <div class="row">
             <section class="panel grow-3" aria-labelledby="bw-title">
               <header class="panel-head"><h2 id="bw-title">Consumo de ancho de banda</h2></header>

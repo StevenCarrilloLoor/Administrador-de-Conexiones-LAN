@@ -38,6 +38,10 @@ const state = {
   drawerId: null,
   drawerTab: "resumen",
   drawerDetail: null,
+  presenceWindow: 30,          // 30 o 90 días en la presencia por día
+  presenceDay: null,           // columna elegida (índice dentro de la ventana)
+  presenceSummary: null,
+  presenceScope: "watched",    // ranking de Análisis: "watched" | "all"
   detailChart: null,
   alertState: "unread",
   alertSev: new Set(),
@@ -458,6 +462,9 @@ async function loadRules() {
   } catch (e) { console.error("rules", e); }
 }
 async function loadInsights(refreshRouter) {
+  // Por su cuenta: el sondeo del router puede tardar segundos (o fallar) y la
+  // presencia no depende de él.
+  loadPresenceSummary();
   try {
     const [health, router] = await Promise.all([
       api("/api/network/health?hours=24"),
@@ -510,7 +517,9 @@ function scheduleRefresh() {
   if (refreshTimer) return;
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
-    const loads = [loadStatus(), loadAlerts(), loadOverview()];
+    // Las subredes también: tras un cambio de red la tarjeta "Red actual" se
+    // quedaba con la foto del arranque hasta recargar la página.
+    const loads = [loadStatus(), loadAlerts(), loadOverview(), loadSubnets()];
     if (!state.deltaSeen) loads.push(loadDevices());
     Promise.all(loads).catch(() => {});
   }, 400);
@@ -662,12 +671,35 @@ function renderStatus() {
 }
 
 /* Tarjeta de red de la barra lateral: la red actual es el contexto de todo. */
+let netCardRefetch = null;
+let netCardChecked = "";
 function renderNetCard() {
   const st = state.status;
-  const active = state.devices.find((d) => d.network_active && d.network_label) ||
-    state.devices.find((d) => d.online && d.network_label);
+  // La red actual es la de ESTA PC ahora (su subred), no la de cualquier equipo
+  // que figure en línea: al cambiar de red, los equipos de la anterior siguen un
+  // rato "en línea" y la tarjeta decía "Red actual: Red anterior · ...".
   const subnet = (state.subnets || []).find((s) => s.installed) || (state.subnets || [])[0];
-  const name = active ? active.network_label.replace(/\.x$/, ".0/24") : (subnet ? subnet.cidr : "Sin red detectada");
+  let active = state.devices.find((d) => d.network_active && d.network_label &&
+    (!subnet || !d.network_cidr || d.network_cidr === subnet.cidr));
+  if (!active) {
+    // Hay equipos en una red activa y ninguno casa con la subred guardada: la
+    // foto está caducada. Manda lo que dice el servidor y se pide otra.
+    active = state.devices.find((d) => d.network_active && d.network_label);
+    // Una sola comprobación por combinación: con dos adaptadores activos el
+    // desajuste es legítimo y no debe convertirse en un sondeo continuo.
+    const firma = `${(state.subnets || []).map((x) => x.cidr).join(",")}|${active ? active.network_cidr : ""}`;
+    if (active && subnet && firma !== netCardChecked && !netCardRefetch) {
+      netCardChecked = firma;
+      netCardRefetch = setTimeout(() => { netCardRefetch = null; loadSubnets(); }, 1500);
+    }
+  }
+  let name = "Sin red detectada";
+  if (active) name = active.network_label.replace(/\.x$/, ".0/24");
+  else if (subnet) {
+    const desc = String(subnet.description || "");
+    const medio = /wi-?fi|wireless|wlan|802\.11/i.test(desc) ? "Wi‑Fi · " : /ethernet|gbe|gigabit/i.test(desc) ? "Ethernet · " : "";
+    name = medio + subnet.cidr;
+  }
   $("#nc-name").textContent = name;
   const gwIp = (subnet && subnet.gateway) || (state.router && state.router.router_ip) || null;
   if (gwIp) {
@@ -1453,13 +1485,15 @@ function stepDrawer(delta) {
 
 async function fetchDrawerDetail(id) {
   try {
-    const [detail, timeline, metrics] = await Promise.all([
+    const [detail, timeline, metrics, presence] = await Promise.all([
       api(`/api/devices/${id}`),
       api(`/api/devices/${id}/timeline?hours=24`).catch(() => null),
       api(`/api/devices/${id}/metrics?hours=24&buckets=96`).catch(() => null),
+      api(`/api/devices/${id}/presence?days=90`).catch(() => null),
     ]);
     if (state.drawerId !== id) return;   // el usuario ya abrió otro equipo
-    state.drawerDetail = { detail, timeline, metrics };
+    state.drawerDetail = { detail, timeline, metrics, presence };
+    state.presenceDay = null;
     renderDrawerPanels();
   } catch (e) {
     if (state.drawerId === id) {
@@ -1559,18 +1593,249 @@ function renderDrawerResumen() {
         ? '<p class="dw-note">Que no responda a todos los ping no significa que se cayera: la presencia la decide el escaneo ARP.</p>' : ""}`;
   }
   const services = uniqueServices(d.services).slice(0, 8);
-  paint($("#dwp-resumen"), `
+  // La presencia por día va en su propio contenedor: cambiar de 30 a 90 días o
+  // mover el día elegido no repinta el resto del resumen (ni la gráfica).
+  const repintado = paint($("#dwp-resumen"), `
     <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
     ${relatedBox(d)}
     <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia · últimas 24 h</h3></div>${presence}</section>
+    <section class="dw-sec" id="dw-presencia"></section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia · últimas 24 h</h3></div>${latency}</section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Identidad</h3>
       <span class="aside">${d.identity_confidence ? `Confianza ${esc(confidenceLabel(d.identity_confidence))} · ${esc(d.identity_confidence)}` : "Sin evidencias"}</span></div>
       ${services.length ? `<div class="chips">${services.map((s) => `<span class="chip">${esc(serviceLabel(s))}</span>`).join("")}</div>` : '<p class="dw-note">No anunció servicios conocidos.</p>'}
       <button type="button" class="inline-link" data-tab="identidad" style="align-self:flex-start">Ver evidencias</button>
     </section>`);
+  if (repintado) state.rendered["dw-presencia"] = null;   // el contenedor es nuevo
+  renderPresenceDaily();
   if (data) drawLatencyChart(data.metrics);
 }
+
+/* ===================== presencia por día (30 / 90 días) =====================
+   Cada columna es UN día de 24 h (hoy: lo transcurrido), apilada desde abajo:
+   en la red, ausente y, sin tinta, lo que no se pudo observar. Así una hora de
+   registro se ve como una hora y no como "todo el día". La palabra es presencia,
+   no disponibilidad: un equipo bloqueado por la app sigue estando en la red. */
+const FMT_DIA_SEM = new Intl.DateTimeFormat("es", { weekday: "short", day: "numeric", month: "short" });
+
+/* "AAAA-MM-DD" es un día LOCAL. new Date("2026-10-05") lo leería como UTC y en
+   esta zona (UTC-5) saldría el día anterior: se construye por componentes. */
+function diaLocal(day) {
+  const [a, m, d] = String(day || "").split("-").map(Number);
+  return a && m && d ? new Date(a, m - 1, d) : null;
+}
+function diaTxt(day, conSemana) {
+  const d = diaLocal(day);
+  if (!d) return "—";
+  return (conSemana ? FMT_DIA_SEM : FMT_DIA).format(d).replace(/\./g, "");
+}
+function horasTxt(seconds) {
+  const s = Math.max(0, Number(seconds || 0));
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 36000) return `${FMT_NUM1.format(s / 3600)} h`;
+  return `${Math.round(s / 3600)} h`;
+}
+
+function presenceSerie() {
+  const p = state.drawerDetail && state.drawerDetail.presence;
+  if (!p || !Array.isArray(p.series) || !p.series.length) return null;
+  const win = state.presenceWindow === 90 ? 90 : 30;
+  const serie = p.series.slice(-win);
+  return { p, win, serie, sum: (p.summaries || {})[String(win)] || (p.summaries || {})[String(p.days)] || {} };
+}
+function presenceDayText(it) {
+  const dia = it.is_today ? `Hoy, ${diaTxt(it.day, false)}` : diaTxt(it.day, true);
+  if (it.state === "antes_de_conocerse") return `${dia} · antes de la primera detección`;
+  if (it.state === "sin_datos") {
+    // Menos de 10 minutos registrados: se dice lo poco que hay, sin porcentaje.
+    return it.observed_seconds >= 60
+      ? `${dia} · solo ${horasTxt(it.observed_seconds)} con registro (en la red ${horasTxt(it.online_seconds)}): muy poco para valorar el día`
+      : `${dia} · sin datos: la app no registró este día`;
+  }
+  if (it.state === "estimado") {
+    return `${dia} · en la red aprox. ${horasTxt(it.online_seconds)} (estimado del historial; el resto no se conoce)`;
+  }
+  const partes = [`en la red ${horasTxt(it.online_seconds)} de ${horasTxt(it.observed_seconds)} con registro`];
+  if (it.absent_seconds >= 60) partes.push(`ausente ${horasTxt(it.absent_seconds)}`);
+  if (it.blocked_seconds >= 60) partes.push(`bloqueado ${horasTxt(it.blocked_seconds)}`);
+  if (it.connections) partes.push(plural(it.connections, "conexión", "conexiones"));
+  return `${dia} · ${partes.join(" · ")}`;
+}
+
+function renderPresenceDaily() {
+  const box = $("#dw-presencia");
+  if (!box) return;
+  if (!state.drawerDetail) { box.hidden = false; paint(box, '<p class="loading">Cargando la presencia por día…</p>'); return; }
+  const ctx = presenceSerie();
+  // Servidor sin este endpoint: la sección no existe, no se inventa nada.
+  if (!ctx) { box.hidden = true; return; }
+  box.hidden = false;
+  const { p, win, serie, sum } = ctx;
+  const n = serie.length;
+  if (state.presenceDay == null || state.presenceDay >= n || state.presenceDay < 0) state.presenceDay = n - 1;
+  const sel = state.presenceDay;
+
+  const cols = serie.map((it, i) => {
+    const marca = p.tracking_since && it.day === p.tracking_since && i > 0 ? " pd-since" : "";
+    const cls = `pd-col pd-${it.state}${i === sel ? " is-sel" : ""}${marca}`;
+    const on = Math.max(0, Math.min(100, Number(it.online_pct_of_day || 0)));
+    const ab = Math.max(0, Math.min(100 - on, Number(it.absent_pct_of_day || 0)));
+    // Lo que existe se ve aunque sea poco: 1,5 % de alto mínimo para no perder 20 minutos.
+    const hOn = on > 0 ? Math.max(on, 1.5) : 0;
+    const hAb = ab > 0 ? Math.max(ab, 1.5) : 0;
+    return `<span class="${cls}" data-i="${i}">${hOn ? `<i class="pd-on" style="height:${hOn.toFixed(2)}%"></i>` : ""}${hAb ? `<i class="pd-abs" style="height:${hAb.toFixed(2)}%"></i>` : ""}</span>`;
+  }).join("");
+
+  const frases = [];
+  if (sum.observed_seconds >= 3600) {
+    frases.push(`En la red <b>${esc(horasTxt(sum.online_seconds))}</b> de ${esc(horasTxt(sum.observed_seconds))} con registro` +
+      (sum.presence_pct != null ? ` (<b>${esc(FMT_NUM1.format(sum.presence_pct))} %</b>)` : "") + ".");
+  } else if (sum.estimated_online_seconds > 0) {
+    frases.push("Todavía no hay registro diario suficiente en este periodo.");
+  } else {
+    frases.push("Sin registro en este periodo: la barra se irá llenando con cada día que la app esté abierta.");
+  }
+  // El total es el tiempo desde que se conoce el equipo: los días anteriores a
+  // su primera detección no son "sin datos", simplemente no existía para la app.
+  const conocido = sum.known_seconds != null ? sum.known_seconds : sum.window_seconds;
+  if (sum.nodata_seconds > 0 && conocido > 0) {
+    frases.push(`Sin datos ${esc(horasTxt(sum.nodata_seconds))} de ${esc(horasTxt(conocido))}${
+      sum.known_seconds != null && sum.known_seconds < sum.window_seconds ? " desde que se conoce el equipo" : ""}.`);
+  }
+  if (sum.blocked_seconds >= 60) frases.push(`Bloqueado por la app ${esc(horasTxt(sum.blocked_seconds))}.`);
+  if (sum.estimated_online_seconds >= 60) frases.push(`Del historial anterior se estiman aprox. ${esc(horasTxt(sum.estimated_online_seconds))} en la red.`);
+  if (p.basis === "tcp") frases.push("Red enrutada: solo cuenta cuando el equipo responde, así que no se registra como ausente.");
+
+  const desde = p.tracking_since && serie.some((it, i) => i > 0 && it.day === p.tracking_since)
+    ? `<span class="pd-since-note">Registro diario desde el ${esc(diaTxt(p.tracking_since, false))}</span>` : "";
+  const filas = [...serie].reverse().filter((it) => it.state !== "antes_de_conocerse").map((it) => `<tr>
+      <td>${esc(it.is_today ? "Hoy" : diaTxt(it.day, true))}</td>
+      <td class="num">${it.state === "sin_datos" && !(it.observed_seconds >= 60) ? "—" : esc(horasTxt(it.online_seconds))}${it.state === "estimado" ? " (est.)" : ""}</td>
+      <td class="num">${it.state === "datos" || (it.state === "sin_datos" && it.observed_seconds >= 60) ? esc(horasTxt(it.absent_seconds)) : "—"}</td>
+      <td class="num">${esc(horasTxt(Math.max(0, it.day_seconds - it.observed_seconds - (it.state === "estimado" ? it.online_seconds : 0))))}</td>
+    </tr>`).join("");
+
+  const tablaAbierta = !!box.querySelector("details.pd-table[open]");
+  paint(box, `
+    <div class="dw-sec-head"><h3>Presencia · ${win} días</h3>
+      <div class="seg seg-mini" role="group" aria-label="Periodo de la presencia por día">
+        <button type="button" data-pd-win="30" aria-pressed="${win === 30}">30 d</button>
+        <button type="button" data-pd-win="90" aria-pressed="${win === 90}">90 d</button>
+      </div></div>
+    <div class="pd pd-${win}" id="pd-strip" role="slider" tabindex="0" aria-label="Presencia por día. Flechas para cambiar de día."
+      aria-valuemin="0" aria-valuemax="${n - 1}" aria-valuenow="${sel}" aria-valuetext="${esc(presenceDayText(serie[sel]))}">${cols}</div>
+    <div class="tl-axis"><span>${esc(diaTxt(serie[0].day, false))}</span>${desde}<span>hoy</span></div>
+    <p class="pd-read" id="pd-read">${esc(presenceDayText(serie[sel]))}</p>
+    <div class="tl-legend"><span><i class="sw-pon"></i>En la red</span><span><i class="sw-abs"></i>Ausente</span>${
+      serie.some((d) => d.state === "estimado") ? '<span><i class="sw-pest"></i>Estimado</span>' : ""}<span><i class="sw-none"></i>Sin datos</span></div>
+    <p class="dw-note">${frases.join(" ")}</p>
+    <details class="pd-table"${tablaAbierta ? " open" : ""}><summary>Ver como tabla</summary>
+      <table class="htable"><thead><tr><th scope="col">Día</th><th scope="col" class="num">En la red</th>
+        <th scope="col" class="num">Ausente</th><th scope="col" class="num">Sin datos</th></tr></thead><tbody>${filas}</tbody></table>
+    </details>`);
+}
+
+/* Cambia el día elegido sin repintar la sección: mover el ratón o las flechas
+   no debe reconstruir 90 columnas ni soltar el foco. */
+function setPresenceDay(i) {
+  const ctx = presenceSerie();
+  const strip = $("#pd-strip");
+  if (!ctx || !strip) return;
+  const idx = Math.max(0, Math.min(ctx.serie.length - 1, i));
+  if (idx === state.presenceDay) return;
+  state.presenceDay = idx;
+  const prev = strip.querySelector(".pd-col.is-sel");
+  if (prev) prev.classList.remove("is-sel");
+  const col = strip.children[idx];
+  if (col) col.classList.add("is-sel");
+  const txt = presenceDayText(ctx.serie[idx]);
+  strip.setAttribute("aria-valuenow", String(idx));
+  strip.setAttribute("aria-valuetext", txt);
+  $("#pd-read").textContent = txt;
+  state.rendered["dw-presencia"] = null;   // el DOM cambió fuera de paint()
+}
+/* Día bajo el puntero. Sale de la columna real: la marca de "registro diario
+   desde…" desplaza unas columnas, así que repartir el ancho en celdas iguales
+   seleccionaba el día de al lado. En los huecos entre columnas, la más cercana. */
+function presenceIndexAt(strip, clientX, target) {
+  const col = target && target.closest ? target.closest(".pd-col") : null;
+  if (col && strip.contains(col)) return Number(col.dataset.i);
+  let mejor = 0;
+  let distancia = Infinity;
+  for (const hija of strip.children) {
+    const r = hija.getBoundingClientRect();
+    const d = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+    if (d < distancia) { distancia = d; mejor = Number(hija.dataset.i); }
+  }
+  return mejor;
+}
+function setPresenceWindow(win) {
+  state.presenceWindow = win === 90 ? 90 : 30;
+  state.presenceDay = null;
+  try { localStorage.setItem("acl-presence-window", String(state.presenceWindow)); } catch (_) {}
+  renderPresenceDaily();
+  const btn = $(`[data-pd-win="${state.presenceWindow}"]`);
+  if (btn) btn.focus();
+}
+
+/* Ranking de Análisis: quién ha faltado más. Por defecto solo los vigilados
+   (los que el usuario marcó como "siempre deberían estar"), ordenados por horas
+   de ausencia y no por porcentaje, que con pocas horas no significa nada. */
+let presenceSummarySupported = null;
+let presenceSummaryFailed = false;
+async function loadPresenceSummary() {
+  if (presenceSummarySupported === false) return;
+  try {
+    state.presenceSummary = await api("/api/devices/presence?days=30");
+    presenceSummarySupported = true;
+    presenceSummaryFailed = false;
+    if (state.view === "analisis") renderPresenceRanking();
+  } catch (e) {
+    if (e.status === 404 || e.status === 405 || e.status === 422) presenceSummarySupported = false;
+    else presenceSummaryFailed = true;
+    renderPresenceRanking();
+  }
+}
+function renderPresenceRanking() {
+  const panel = $("#presence-panel");
+  if (!panel) return;
+  const data = state.presenceSummary;
+  if (presenceSummarySupported === false) { panel.hidden = true; return; }
+  if (!data) {
+    // Sin respuesta todavía no se afirma "nadie tiene registro": o está
+    // cargando (el panel sigue oculto) o falló y se dice.
+    panel.hidden = !presenceSummaryFailed;
+    if (presenceSummaryFailed) {
+      paint($("#presence-ranking"), '<div class="panel-body"><p class="muted">No se pudo cargar la presencia por equipo. Se reintenta con la próxima actualización.</p></div>');
+    }
+    return;
+  }
+  panel.hidden = false;
+  const todos = state.presenceScope === "all";
+  $$("[data-pr-scope]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.prScope === "all") === todos)));
+  const rows = ((data && data.devices) || [])
+    .map((r) => ({ r, d: state.byId.get(r.device_id) }))
+    .filter((x) => x.d && (todos || x.d.is_watched))
+    .sort((a, b) => b.r.absent_seconds - a.r.absent_seconds || b.r.observed_seconds - a.r.observed_seconds);
+  if (!rows.length) {
+    paint($("#presence-ranking"), `<div class="panel-body"><p class="muted">${todos
+      ? "Todavía no hay registro diario. Se irá llenando con cada día que la app esté abierta."
+      : "Ningún equipo vigilado tiene registro diario todavía. Marca como vigilados los que deberían estar siempre."}</p></div>`);
+    return;
+  }
+  paint($("#presence-ranking"), `<div class="table-scroll"><table class="htable"><thead><tr><th scope="col">Equipo</th>
+      <th scope="col">En la red</th><th scope="col" class="num">Ausente</th><th scope="col" class="num">Registrado</th>
+      <th scope="col" class="num">Último día</th></tr></thead><tbody>${rows.slice(0, 15).map(({ r, d }) => {
+    const pct = r.presence_pct;
+    return `<tr><td><button type="button" class="name-btn" data-dev="${d.id}"><b>${esc(d.display_name)}</b><span class="mono">${esc(d.ip || "")}</span></button></td>
+      <td>${pct == null ? '<span class="dim">pocas horas registradas</span>'
+        : `<div class="hbar good"><span><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></span><b>${esc(FMT_NUM1.format(pct))} %</b></div>`}</td>
+      <td class="num${r.absent_seconds ? "" : " dim"}">${esc(horasTxt(r.absent_seconds))}</td>
+      <td class="num">${esc(horasTxt(r.observed_seconds))}</td>
+      <td class="num">${r.last_present_day ? esc(diaTxt(r.last_present_day, false)) : "—"}</td></tr>`;
+  }).join("")}</tbody></table></div>${rows.length > 15 ? `<p class="panel-foot">${esc(plural(rows.length - 15, "equipo más", "equipos más"))}.</p>` : ""}`);
+}
+
 
 function serviceLabel(s) {
   const name = String(s.name || "").replace(/^_/, "").replace(/\._(tcp|udp)\.local\.?$/, "");
@@ -1608,10 +1873,30 @@ function timelineBar(data) {
     return `<span class="tl-seg${s.inferred ? " inferred" : ""}" style="left:${desde.toFixed(3)}%;width:${Math.max(ancho, 0.35).toFixed(3)}%" title="${esc(titulo)}"></span>`;
   }).join("");
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => `<span>${esc(FMT_HORA.format(new Date(inicio + f * total)))}</span>`).join("");
-  const resumen = `${FMT_NUM1.format(data.uptime_pct || 0)} % del tiempo conocido en línea · ${durationText(data.online_seconds)}`;
+  // Horas con la app cerrada: "no lo sabemos", no "no estaba". Antes se quedaban
+  // en blanco, igual que una ausencia real.
+  const huecos = (data.unobserved || []).map((u) => {
+    const desde = ((toDate(u.from).getTime() - inicio) / total) * 100;
+    const ancho = ((toDate(u.to).getTime() - toDate(u.from).getTime()) / total) * 100;
+    return ancho > 0.2 ? `<span class="tl-unknown" style="left:${Math.max(0, desde).toFixed(3)}%;width:${ancho.toFixed(3)}%" title="Sin datos: la aplicación no estaba observando la red de este equipo (${esc(cuando(u.from))} → ${esc(cuando(u.to))})"></span>` : "";
+  }).join("");
+  // El tiempo en línea se cuenta solo dentro de lo registrado: una sesión que
+  // cruza una suspensión de la PC sigue abierta, pero de esas horas no se sabe nada.
+  const enRegistrado = data.online_observed_seconds != null ? data.online_observed_seconds
+    : Math.round((data.observed_seconds || 0) * (data.presence_pct || 0) / 100);
+  // Con registro por tramos (online_observed_seconds no nulo) el porcentaje solo
+  // sale de lo que de verdad se pudo observar de este equipo.
+  const conRegistro = data.online_observed_seconds != null;
+  const resumen = data.presence_pct != null
+    ? `${FMT_NUM1.format(data.presence_pct)} % del tiempo con registro en la red · ${durationText(enRegistrado)} de ${durationText(data.observed_seconds)}`
+    : conRegistro && !(data.observed_seconds > 0)
+      ? "Sin datos en este periodo: la app no estuvo observando la red de este equipo"
+      : conRegistro
+        ? `Solo ${durationText(data.observed_seconds)} con registro: muy poco para un porcentaje`
+        : `${FMT_NUM1.format(data.uptime_pct || 0)} % del tiempo conocido en línea · ${durationText(data.online_seconds)}`;
   return `<div class="tl" role="img" aria-label="Presencia de las últimas ${esc(data.hours)} horas: ${esc(resumen)}">
-      ${sinDatos > 0.5 ? `<span class="tl-unknown" style="width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
-      ${segs}</div>
+      ${segs}${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
+      ${huecos}</div>
     <div class="tl-axis">${ticks}</div>
     <div class="tl-legend"><span><i class="sw-on"></i>En la red</span><span><i class="sw-inf"></i>Estimado</span><span><i class="sw-unk"></i>Sin datos</span>
       <span class="small muted">${esc(resumen)}</span></div>`;
@@ -2316,6 +2601,8 @@ function renderInsights() {
     : `<div class="panel-body"><p class="muted">Sin mediciones en las últimas 24 h. Pulsa “Medir salud ahora”.</p></div>`;
   paint($("#health-ranking"), html);
 
+  renderPresenceRanking();
+
   // Tipos
   const counts = {};
   devs.forEach((d) => { const b = typeBucket(d); counts[b] = (counts[b] || 0) + 1; });
@@ -2638,6 +2925,8 @@ function connectWS() {
   ws.socket = socket;
   setConn(ws.attempts ? "down" : "connecting");
   socket.onopen = () => {
+    // Tras una reconexión (suspensión, cambio de red) la red puede ser otra.
+    if (ws.attempts) loadSubnets();
     ws.attempts = 0;
     ws.lastMessageAt = Date.now();
     setConn("live");
@@ -3005,6 +3294,31 @@ function bindUI() {
     else if (e.key === "Tab") closeMenu();
   });
   $("#dw-tabs").addEventListener("click", (e) => { const t = e.target.closest("[role=tab]"); if (t) selectDrawerTab(t.id.replace("dwt-", ""), true); });
+  // Presencia por día: un solo punto de tabulación; el día sale de la X del
+  // puntero sobre toda la tira (las columnas de 3 px no son dianas usables).
+  const dwBody = $("#dw-body");
+  dwBody.addEventListener("click", (e) => {
+    const w = e.target.closest("[data-pd-win]");
+    if (w) { setPresenceWindow(Number(w.dataset.pdWin)); return; }
+    const strip = e.target.closest("#pd-strip");
+    if (strip) setPresenceDay(presenceIndexAt(strip, e.clientX, e.target));
+  });
+  dwBody.addEventListener("mousemove", (e) => {
+    const strip = e.target.closest("#pd-strip");
+    if (strip) setPresenceDay(presenceIndexAt(strip, e.clientX, e.target));
+  });
+  dwBody.addEventListener("keydown", (e) => {
+    if (!e.target.closest || e.target.id !== "pd-strip") return;
+    const n = e.target.children.length;
+    const paso = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -1, ArrowUp: 1, PageDown: -7, PageUp: 7 }[e.key];
+    if (paso != null) { e.preventDefault(); setPresenceDay((state.presenceDay ?? n - 1) + paso); }
+    else if (e.key === "Home") { e.preventDefault(); setPresenceDay(0); }
+    else if (e.key === "End") { e.preventDefault(); setPresenceDay(n - 1); }
+  });
+  $$("[data-pr-scope]").forEach((b) => b.addEventListener("click", () => {
+    state.presenceScope = b.dataset.prScope === "all" ? "all" : "watched";
+    renderPresenceRanking();
+  }));
   $("#dw-tabs").addEventListener("keydown", (e) => {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     const tabs = $$("#dw-tabs [role=tab]");
@@ -3074,6 +3388,7 @@ function bindUI() {
 function init() {
   applyTheme(readTheme());
   try { state.shortcutsEnabled = localStorage.getItem("acl-shortcuts") !== "0"; } catch (_) {}
+  try { state.presenceWindow = localStorage.getItem("acl-presence-window") === "90" ? 90 : 30; } catch (_) {}
   $("#shortcuts-enabled").checked = state.shortcutsEnabled;
   bindUI();
   restoreFromUrl();
