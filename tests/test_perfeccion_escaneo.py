@@ -896,3 +896,103 @@ def test_la_cache_caduca_y_esta_acotada(monkeypatch):
     reloj["t"] += 2
     cache.resolve(uno, deadline=2.0)
     assert len(consultas) == antes + 1, "caducada: se pregunta de nuevo"
+
+
+# --------------------------------------------------------------------------- #
+# Interfaces: tablas de Scapy al dia y solo segmentos conectados directamente
+# --------------------------------------------------------------------------- #
+def _ip(texto):
+    import ipaddress
+    return int(ipaddress.IPv4Address(texto))
+
+
+class _ScapyFalso:
+    """conf de Scapy simulado: tabla de rutas y recargas contadas, sin tocar el SO."""
+
+    def __init__(self, rutas, fallar=False):
+        test = self
+
+        class Route:
+            routes = list(rutas)
+            resyncs = 0
+
+            def resync(self):
+                if fallar:
+                    raise OSError("GetIpForwardTable2 fallo")
+                Route.resyncs += 1
+                Route.routes = list(test.siguiente)
+
+        class Ifaces:
+            reloads = 0
+
+            def reload(self):
+                Ifaces.reloads += 1
+
+        self.route = Route()
+        self.ifaces = Ifaces()
+        self.siguiente = list(rutas)
+
+
+def _scapy(monkeypatch, conf, descripciones):
+    import sys
+    import types
+    import agent.interfaces as intf
+
+    monkeypatch.setitem(sys.modules, "scapy.all", types.SimpleNamespace(conf=conf))
+    monkeypatch.setattr(intf, "ip_to_description", lambda: dict(descripciones))
+    return intf
+
+
+_RUTAS_CASA = [
+    (0, 0, "192.168.100.1", "wifi", "192.168.100.106", 25),
+    (_ip("192.168.100.0"), _ip("255.255.255.0"), "0.0.0.0", "wifi", "192.168.100.106", 25),
+]
+_RUTAS_OFICINA = [
+    (0, 0, "192.168.0.1", "wifi", "192.168.0.123", 25),
+    (_ip("192.168.0.0"), _ip("255.255.255.0"), "0.0.0.0", "wifi", "192.168.0.123", 25),
+    # Ruta temporal de una red enrutada: tiene siguiente salto, no es un segmento local.
+    (_ip("10.1.1.0"), _ip("255.255.255.0"), "192.168.0.100", "wifi", "192.168.0.123", 30),
+]
+
+
+def test_al_cambiar_de_red_se_recargan_las_tablas_de_scapy(monkeypatch):
+    """Antes: Scapy leia las rutas al importarse y la red nueva no se escaneaba nunca."""
+    import agent.interfaces as intf
+
+    monkeypatch.setattr(intf, "_last_signature", None)
+    conf = _ScapyFalso(_RUTAS_CASA)
+    _scapy(monkeypatch, conf, {"192.168.100.106": "Intel Wi-Fi 6"})
+    assert [s.cidr for s in intf.list_active_subnets()] == ["192.168.100.0/24"]
+    intf.list_active_subnets()
+    assert (conf.route.resyncs, conf.ifaces.reloads) == (0, 0), "sin cambios no se recarga"
+
+    conf.siguiente = _RUTAS_OFICINA                 # la PC se une a otra red
+    _scapy(monkeypatch, conf, {"192.168.0.123": "Intel Wi-Fi 6"})
+    subredes = intf.list_active_subnets()
+
+    assert (conf.route.resyncs, conf.ifaces.reloads) == (1, 1)
+    assert [s.cidr for s in subredes] == ["192.168.0.0/24"]
+    assert subredes[0].gateway == "192.168.0.1"
+
+
+def test_una_ruta_con_siguiente_salto_no_es_una_subred_local(monkeypatch):
+    """Caso limite: la ruta temporal de la red enrutada no se barre por ARP."""
+    import agent.interfaces as intf
+
+    monkeypatch.setattr(intf, "_last_signature", None)
+    _scapy(monkeypatch, _ScapyFalso(_RUTAS_OFICINA), {"192.168.0.123": "Intel Wi-Fi 6"})
+    assert [s.cidr for s in intf.list_active_subnets()] == ["192.168.0.0/24"]
+
+
+def test_si_falla_la_recarga_se_sigue_con_la_tabla_anterior(monkeypatch, caplog):
+    import agent.interfaces as intf
+
+    monkeypatch.setattr(intf, "_last_signature", None)
+    conf = _ScapyFalso(_RUTAS_CASA, fallar=True)
+    _scapy(monkeypatch, conf, {"192.168.100.106": "Intel Wi-Fi 6"})
+    intf.list_active_subnets()
+    _scapy(monkeypatch, conf, {"192.168.100.107": "Intel Wi-Fi 6"})
+    with caplog.at_level("WARNING", logger="lanmanager.interfaces"):
+        subredes = intf.list_active_subnets()
+    assert [s.cidr for s in subredes] == ["192.168.100.0/24"]
+    assert "No se pudo recargar resync" in caplog.text
