@@ -461,6 +461,21 @@ class ArpCutController:
                 if not session.stop_event.is_set()
             }
 
+    def claimed_local_macs(self) -> set[str]:
+        """MACs locales que este controlador usa ahora mismo para envenenar.
+
+        Mientras hay un bloqueo activo esta computadora se anuncia como gateway
+        (y como el objetivo) usando la MAC de su propia interfaz. La defensa
+        anti-spoofing las excluye: ver una MAC propia en la entrada del gateway
+        es el efecto de un bloqueo nuestro, nunca un atacante externo.
+        """
+        with self._lock:
+            return {
+                session.local_mac
+                for session in self._sessions.values()
+                if session.local_mac and not session.stop_event.is_set()
+            }
+
 
 # Compatibilidad para integraciones antiguas. La aplicacion usa una instancia propia.
 _default_controller = ArpCutController()
@@ -474,3 +489,18 @@ def toggle_cut(target_ip: str, action: bool, target_mac: str | None = None) -> d
 
 def stop_all() -> list[dict]:
     return _default_controller.stop_all()
+
+
+def all_claimed_local_macs() -> set[str]:
+    """Union de las MAC locales en uso por CUALQUIER bloqueo activo del proceso.
+
+    La defensa anti-spoofing la consulta para no confundir el envenenamiento
+    propio (nos anunciamos como gateway con nuestra MAC) con un ataque externo.
+    """
+    macs: set[str] = set()
+    for controller in list(_LIVE_CONTROLLERS):
+        try:
+            macs |= controller.claimed_local_macs()
+        except Exception:  # pragma: no cover - defensivo; nunca debe romper la defensa
+            pass
+    return macs

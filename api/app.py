@@ -112,7 +112,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.auth = AuthService(st.settings_repo)
     st.login_throttle = LoginThrottle()
     st.notifier = NotificationManager(st.settings_repo)
-    st.defense = ArpDefense(st.settings_repo)
+    # confirm_reads=2: una MAC ajena debe verse en dos rondas seguidas antes de
+    # declararse suplantacion, para no alertar por un parpadeo aislado de la ARP.
+    st.defense = ArpDefense(st.settings_repo, confirm_reads=2)
     st.capabilities = check_capabilities()
     st.arp_control = ArpCutController()
     st.routed_presence = RoutedPresenceService(
