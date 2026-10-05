@@ -31,7 +31,7 @@ SCHEMA_PATH = apppaths.resource_path("db", "schema.sql")
 # Versionado de esquema (M1). La version base (schema.sql) es la 1. Las futuras
 # migraciones incrementales van en MIGRATIONS: {version: "SQL"} y se aplican en orden
 # a las BD existentes. Se usa PRAGMA user_version para registrar el estado.
-BASE_SCHEMA_VERSION = 4
+BASE_SCHEMA_VERSION = 5
 MIGRATIONS: dict[int, str] = {
     # v2: marca de "vigilado" para alertar si un equipo importante se cae (Fase 3)
     2: "ALTER TABLE devices ADD COLUMN is_watched INTEGER NOT NULL DEFAULT 0;",
@@ -75,6 +75,32 @@ MIGRATIONS: dict[int, str] = {
             ON device_metrics(timestamp);
         CREATE INDEX IF NOT EXISTS idx_alerts_ack_time
             ON alerts(acknowledged, timestamp DESC);
+    """,
+    # v5: presencia y salud agregadas por dia local (barra de 30/90 dias) y
+    # tramos en que la aplicacion estuvo escaneando. Los contadores que se suman
+    # son NOT NULL DEFAULT 0: `col + excluded.col` da NULL si la fila la creo
+    # antes la otra parte (el ciclo de escaneo o el resumen de salud).
+    5: """
+        CREATE TABLE IF NOT EXISTS device_daily (
+            day TEXT NOT NULL,
+            device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            online_ms INTEGER NOT NULL DEFAULT 0,
+            observed_ms INTEGER NOT NULL DEFAULT 0,
+            blocked_ms INTEGER NOT NULL DEFAULT 0,
+            connections INTEGER NOT NULL DEFAULT 0,
+            estimated INTEGER NOT NULL DEFAULT 0,
+            samples INTEGER NOT NULL DEFAULT 0,
+            icmp_ok INTEGER NOT NULL DEFAULT 0,
+            tcp_ok INTEGER NOT NULL DEFAULT 0,
+            silent INTEGER NOT NULL DEFAULT 0,
+            latency_p50_ms REAL, latency_p95_ms REAL, latency_max_ms REAL,
+            PRIMARY KEY (day, device_id)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS scan_runs (
+            id INTEGER PRIMARY KEY,
+            started_at DATETIME NOT NULL,
+            last_cycle_at DATETIME NOT NULL
+        );
     """,
 }
 

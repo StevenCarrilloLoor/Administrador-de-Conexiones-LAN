@@ -757,6 +757,230 @@ class AlertRepository:
             return cur.rowcount
 
 
+class DailyPresenceRepository:
+    """Presencia y salud por dia local (`device_daily`) y tramos de escaneo (`scan_runs`).
+
+    El dia es texto AAAA-MM-DD en la hora LOCAL de la PC: lo calcula quien
+    llama (ver agent.presence_daily), aqui solo se compara como texto.
+
+    Las tres escrituras insertan con `SELECT ... FROM devices WHERE id = ?` en
+    vez de `VALUES`: un equipo borrado entre la lectura y la escritura se salta
+    sin violar la clave foranea, que tumbaria el lote entero.
+    """
+
+    SINCE_KEY = "presence_daily_since"                  # dia de estreno del registro
+    BACKFILLED_KEY = "presence_daily_backfilled_days"   # dias reconstruidos del historial
+    RUNS_SINCE_KEY = "presence_runs_since"              # instante del primer tramo de escaneo
+    HEALTH_ROLLUP_KEY = "presence_daily_health_rollup"  # ultimo resumen de salud
+
+    _COLUMNS = (
+        "day", "online_ms", "observed_ms", "blocked_ms", "connections", "estimated",
+        "samples", "icmp_ok", "tcp_ok", "silent",
+        "latency_p50_ms", "latency_p95_ms", "latency_max_ms",
+    )
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    # -- escritura de cada ciclo ------------------------------------------------
+    def add_cycle(self, rows: list[tuple]) -> int:
+        """Suma un ciclo. `rows`: (day, online_ms, observed_ms, blocked_ms, connections, device_id)."""
+        if not rows:
+            return 0
+        with self.db.connect() as c:
+            c.executemany(
+                """
+                INSERT INTO device_daily
+                    (day, device_id, online_ms, observed_ms, blocked_ms, connections)
+                SELECT ?, id, ?, ?, ?, ? FROM devices WHERE id = ?
+                ON CONFLICT(day, device_id) DO UPDATE SET
+                    online_ms = online_ms + excluded.online_ms,
+                    observed_ms = observed_ms + excluded.observed_ms,
+                    blocked_ms = blocked_ms + excluded.blocked_ms,
+                    connections = connections + excluded.connections
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def touch_run(self, run_id: Optional[int], now: datetime, *, extend: bool) -> int:
+        """Alarga el tramo de escaneo actual o abre uno nuevo; devuelve su id.
+
+        `extend=False` (arranque, hueco, salto de reloj) abre siempre un tramo:
+        el intervalo anterior no se contabilizo y no puede figurar como
+        escaneado.
+        """
+        moment = iso(now)
+        with self.db.connect() as c:
+            if extend and run_id is not None:
+                updated = c.execute(
+                    "UPDATE scan_runs SET last_cycle_at = ? WHERE id = ?", (moment, run_id),
+                ).rowcount
+                if updated:
+                    return int(run_id)
+            cur = c.execute(
+                "INSERT INTO scan_runs (started_at, last_cycle_at) VALUES (?, ?)",
+                (moment, moment),
+            )
+            # Antes de este instante no se sabe si la app escaneaba: es el limite
+            # desde el que el complemento de scan_runs significa "sin datos".
+            c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                      (self.RUNS_SINCE_KEY, moment))
+            return int(cur.lastrowid)
+
+    # -- salud diaria -----------------------------------------------------------
+    def upsert_health(self, rows: list[tuple], rolled_at: Optional[datetime] = None) -> int:
+        """Guarda el resumen de salud de uno o varios dias (idempotente).
+
+        `rows`: (day, samples, icmp_ok, tcp_ok, silent, p50, p95, max, device_id).
+        Solo reemplaza si trae al menos tantas muestras como las guardadas: la
+        purga rodante de device_metrics va dejando cada dia a medias, y sin la
+        guarda un dia completo se pisaria con uno parcial.
+        """
+        with self.db.connect() as c:
+            if rows:
+                c.executemany(
+                    """
+                    INSERT INTO device_daily
+                        (day, device_id, samples, icmp_ok, tcp_ok, silent,
+                         latency_p50_ms, latency_p95_ms, latency_max_ms)
+                    SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM devices WHERE id = ?
+                    ON CONFLICT(day, device_id) DO UPDATE SET
+                        samples = excluded.samples,
+                        icmp_ok = excluded.icmp_ok,
+                        tcp_ok = excluded.tcp_ok,
+                        silent = excluded.silent,
+                        latency_p50_ms = excluded.latency_p50_ms,
+                        latency_p95_ms = excluded.latency_p95_ms,
+                        latency_max_ms = excluded.latency_max_ms
+                    WHERE excluded.samples >= device_daily.samples
+                    """,
+                    rows,
+                )
+            if rolled_at is not None:
+                c.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (self.HEALTH_ROLLUP_KEY, iso(rolled_at)),
+                )
+        return len(rows)
+
+    def last_health_day(self) -> Optional[str]:
+        with self.db.connect() as c:
+            return c.execute(
+                "SELECT MAX(day) FROM device_daily WHERE samples > 0"
+            ).fetchone()[0]
+
+    # -- reconstruccion del historial previo ------------------------------------
+    def backfill(self, rows: list[tuple], *, since_day: str, days: int) -> None:
+        """Guarda la estimacion unica y deja constancia del dia de estreno.
+
+        `rows`: (day, online_ms, device_id). Todo va en una transaccion: si
+        falla no queda la marca y se reintenta en el siguiente arranque. Una
+        fila ya MEDIDA por los ciclos (observed_ms > 0) nunca se pisa con una
+        estimacion.
+        """
+        with self.db.connect() as c:
+            if rows:
+                c.executemany(
+                    """
+                    INSERT INTO device_daily (day, device_id, online_ms, estimated)
+                    SELECT ?, id, ?, 1 FROM devices WHERE id = ?
+                    ON CONFLICT(day, device_id) DO UPDATE SET
+                        online_ms = excluded.online_ms, estimated = 1
+                    WHERE device_daily.observed_ms = 0
+                    """,
+                    rows,
+                )
+            c.executemany(
+                "INSERT INTO settings (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [(self.SINCE_KEY, since_day), (self.BACKFILLED_KEY, str(int(days)))],
+            )
+
+    def state(self) -> dict:
+        """Marcas guardadas en `settings` (una consulta)."""
+        keys = (self.SINCE_KEY, self.BACKFILLED_KEY, self.RUNS_SINCE_KEY,
+                self.HEALTH_ROLLUP_KEY)
+        with self.db.connect() as c:
+            found = {row[0]: row[1] for row in c.execute(
+                f"SELECT key, value FROM settings WHERE key IN ({','.join('?' * len(keys))})",
+                keys,
+            ).fetchall()}
+        try:
+            backfilled = int(found.get(self.BACKFILLED_KEY) or 0)
+        except ValueError:
+            backfilled = 0
+        return {
+            "since": found.get(self.SINCE_KEY) or None,
+            "backfilled_days": backfilled,
+            "runs_since": found.get(self.RUNS_SINCE_KEY) or None,
+            "health_rollup": found.get(self.HEALTH_ROLLUP_KEY) or None,
+        }
+
+    # -- lectura ----------------------------------------------------------------
+    def for_device(self, device_id: int, days: list[str]) -> dict[str, dict]:
+        """{dia: fila} de un equipo: una busqueda por clave primaria por dia."""
+        if not days:
+            return {}
+        with self.db.connect() as c:
+            rows = c.execute(
+                f"SELECT {', '.join(self._COLUMNS)} FROM device_daily"
+                f" WHERE day IN ({','.join('?' * len(days))}) AND device_id = ?",
+                [*days, int(device_id)],
+            ).fetchall()
+        return {str(row["day"]): dict(row) for row in rows}
+
+    def summaries(self, first_day: str, last_day: str) -> list[dict]:
+        """Resumen por equipo de la ventana [first_day, last_day], en UNA consulta.
+
+        Los tiempos salen solo de las filas MEDIDAS; una fila reconstruida no
+        tiene cobertura conocida y falsearia el porcentaje. Los dias con
+        presencia si cuentan las reconstruidas: que el equipo se vio ese dia es
+        un hecho del historial.
+        """
+        with self.db.connect() as c:
+            rows = c.execute(
+                """
+                SELECT device_id,
+                       SUM(CASE WHEN estimated = 0 THEN observed_ms ELSE 0 END) AS observed_ms,
+                       SUM(CASE WHEN estimated = 0 THEN online_ms ELSE 0 END) AS online_ms,
+                       SUM(CASE WHEN estimated = 0 AND observed_ms > online_ms
+                                THEN observed_ms - online_ms ELSE 0 END) AS absent_ms,
+                       SUM(CASE WHEN estimated = 0 THEN blocked_ms ELSE 0 END) AS blocked_ms,
+                       SUM(online_ms > 0) AS days_present,
+                       MAX(CASE WHEN online_ms > 0 THEN day END) AS last_present_day
+                  FROM device_daily
+                 WHERE day >= ? AND day <= ?
+                 GROUP BY device_id
+                 ORDER BY device_id
+                """,
+                (first_day, last_day),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def runs_between(self, start: datetime, end: datetime) -> list[tuple[str, str]]:
+        """Tramos de escaneo que tocan [start, end], por orden de inicio."""
+        with self.db.connect() as c:
+            rows = c.execute(
+                "SELECT started_at, last_cycle_at FROM scan_runs"
+                " WHERE last_cycle_at >= ? AND started_at <= ? ORDER BY started_at, id",
+                (iso(start), iso(end)),
+            ).fetchall()
+        return [(str(row[0]), str(row[1])) for row in rows]
+
+    # -- retencion --------------------------------------------------------------
+    def prune_days_before(self, day: str) -> int:
+        with self.db.connect() as c:
+            return int(c.execute("DELETE FROM device_daily WHERE day < ?", (day,)).rowcount)
+
+    def prune_runs_before(self, cutoff: datetime) -> int:
+        with self.db.connect() as c:
+            return int(c.execute(
+                "DELETE FROM scan_runs WHERE last_cycle_at < ?", (iso(cutoff),)
+            ).rowcount)
+
+
 class RuleRepository:
     def __init__(self, db: Database):
         self.db = db
