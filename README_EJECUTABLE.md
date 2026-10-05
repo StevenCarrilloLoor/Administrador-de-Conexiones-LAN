@@ -33,9 +33,24 @@ Para **cerrar** el programa: ícono de la bandeja → **Salir**.
   datos, nombres, usuario y reglas) y `logs\` (diagnóstico y auditoría). Se recrean
   si faltan, pero borrar `data\` elimina la configuración guardada; haz una copia si
   necesitas reiniciarla o moverla.
-- **Acceso desde el celular u otra PC**: copia `config.example.ini` como `config.ini`
-  junto al `.exe`, usa `host = 0.0.0.0`, conserva `auth_required = true`, permite el
-  puerto 18765 en el firewall privado y abre `http://IP-DE-LA-PC:18765/login`.
+- **Acceso desde el celular u otra PC**: crea con el Bloc de notas un archivo llamado
+  `config.ini` **junto al `.exe`** (el programa no trae ninguno: sin él usa los valores por
+  defecto y solo se puede entrar desde esta PC) con este contenido:
+
+  ```ini
+  [server]
+  host = 0.0.0.0
+  auth_required = true
+  ```
+
+  Después cierra el programa desde la bandeja y vuelve a abrirlo, permite el puerto 18765 en
+  el firewall para redes privadas y abre `http://IP-DE-LA-PC:18765/login`. La cuenta de
+  administrador hay que crearla antes desde esta misma PC. El resto de ajustes está explicado
+  en `config.example.ini`, que viene con el código fuente del proyecto, no con el `.exe`.
+- **Si `config.ini` tiene algo mal escrito, el programa no arranca**: muestra una ventana con
+  la clave y el valor que hay que corregir. Los comentarios van en su propia línea (no detrás
+  de un valor) y sí/no se escribe `true`/`false` (también vale `sí`/`no`); lo que no se
+  entiende no se toma por "no", para que un despiste no deje el panel sin contraseña.
 - **Bloqueo de Internet**: afecta IPv4 dentro de la misma LAN, requiere ejecutar como
   administrador y permanece mientras la aplicación esté abierta. Eliminar la regla o
   usar **Salir** restaura la conexión.
@@ -43,9 +58,16 @@ Para **cerrar** el programa: ícono de la bandeja → **Salir**.
   modelo, servicios, huellas HTTP/TLS y salud de cada equipo. Toda conclusión incluye
   confianza y fuente. En el panel del router puedes sincronizar opcionalmente su lista
   DHCP: solo relaciona MAC exactas y la contraseña se conserva únicamente en memoria.
-- **Hora e historial de conexión**: cada tarjeta diferencia la primera detección, la
-  sesión actual y la última vez visto. El botón `◷` abre la duración, última baja,
-  reconexiones y línea de tiempo; también hay filtros para nuevos y recién conectados.
+- **Hora e historial de conexión**: haz clic en un equipo de la lista para abrir su panel de
+  detalle. La pestaña **Actividad** muestra la sesión actual, la primera detección, la última
+  desconexión, cuántas veces se conectó (24 h, 7 días y total) y la lista de sesiones; el
+  detalle incluye además la presencia de las últimas 24 h y la de 30 o 90 días. En la lista
+  hay vistas rápidas (**En línea**, **Nuevos**, **Vigilados**…) y un filtro
+  **Conexión: Recién conectados**.
+- **Arrancar con Windows**: el programa no se instala como servicio ni se añade solo al
+  inicio. Si lo quieres, crea una tarea en el Programador de tareas que lo abra *al iniciar
+  sesión* y *con los privilegios más altos* (pasos en la sección 12 del `README.md` del
+  proyecto).
 - **Ancho de banda por dispositivo**: solo aparece si el router proporciona contadores
   reales por cliente. Estar conectado por cable no permite que Windows vea por sí solo
   el tráfico que intercambian los demás equipos.
