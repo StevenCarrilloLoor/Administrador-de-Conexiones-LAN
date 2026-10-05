@@ -31,17 +31,30 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   por MAC exacta, hace un intento por acción y mantiene la contraseña únicamente
   en memoria.
 - **Salud por equipo**: latencia, pérdida de respuestas y disponibilidad histórica,
-  con mediciones paralelas y retención acotada.
+  con mediciones paralelas y retención acotada. Cada muestra dice **cómo** se supo que el
+  equipo estaba: respondió al ping, se confirmó por TCP en un puerto que ya tenía abierto, o
+  el escáner lo veía en la red aunque ignorase ambos. Una cámara que no responde al ping ya
+  no aparece como "caída al 40 %".
 - **Detección del router** y de la fuente de telemetría. Si no existen contadores por
   cliente, el dashboard lo explica y no presenta estimaciones engañosas.
 - **Historial de sesiones**: primera detección, conexión actual, duración en línea,
   última desconexión, reconexiones de 24 h/7 días y línea de tiempo. Las bajas usan
-  el TTL configurado para no registrar falsos cortes por una sola respuesta perdida.
+  el TTL configurado para no registrar falsos cortes por una sola respuesta perdida, y una
+  sesión nunca se estira sobre el tiempo en que la aplicación estuvo cerrada.
+- **"Probablemente el mismo equipo"**: agrupa registros distintos del mismo aparato (un
+  iPhone con una MAC privada por red, el portátil por cable y por Wi‑Fi) con el motivo y la
+  confianza del vínculo, y marca **la propia PC** en el inventario por todas sus MAC.
 - **Etiquetado manual**: nombre personalizado y grupo por dispositivo (p. ej.
   "Notebook de Juan", grupo "familia").
-- **Dashboard web en tiempo real** (WebSocket, sin refrescar), con **buscador** por
-  IP/MAC/nombre/fabricante/grupo, filtros y diseño **responsive** (funciona en el
-  celular).
+- **Panel web en tiempo real** (WebSocket, sin refrescar) organizado en seis secciones con
+  navegación lateral, que en el celular pasa a una barra inferior (ver §5.6): **Resumen**,
+  **Dispositivos**, **Alertas**, **Reglas y horarios**, **Análisis** y **Ajustes**.
+- **Resumen** de un vistazo: indicadores, lo que **requiere atención** (alertas críticas,
+  vigilados caídos, bloqueos activos, equipos sin identificar o nuevos), quién está en línea,
+  la actividad reciente con cambios de IP y las redes donde se vieron equipos.
+- **Panel de detalle** junto a la lista (sin tapar la pantalla): presencia de 24 h, latencia
+  p50/p95, sesiones, identidad con sus evidencias, reglas del equipo y registros relacionados.
+  Con el panel abierto, `J`/`K` pasan al equipo siguiente o anterior.
 - **Dos formas de ver el inventario**: tarjetas o **tabla densa** con columnas ordenables,
   cabecera fija, densidad configurable, **selección múltiple** (Mayús+clic para rangos) y
   **acciones en lote** (bloquear, desbloquear, vigilar, agrupar) con **deshacer** durante
@@ -50,13 +63,20 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   datos marcados como tales (nunca rellenos con ceros) y percentiles p50/p95.
 - **Paleta de comandos** (`Ctrl`+`K`) para saltar a un equipo o lanzar cualquier acción, y
   estado de la vista en la URL para recargar o compartir el enlace sin perder los filtros.
-- **Alertas** de dispositivo nuevo, y **API REST + WebSocket** documentada.
+- **Alertas agrupadas por asunto** (todas las MAC privadas nuevas juntas, cada gateway por
+  separado, cada equipo vigilado aparte) con una explicación en lenguaje llano. Un equipo
+  vigilado que parpadea ya no genera decenas de avisos: la baja solo se avisa si sigue ausente
+  tras un periodo de gracia, y el primer escaneo de cada red se resume en una sola alerta.
+- **API REST + WebSocket** documentada, con compresión para la LAN y difusión de solo los
+  equipos que cambiaron.
 - **Autenticación** del dashboard con sesiones firmadas, freno contra fuerza bruta, revocación
   de sesiones al cambiar la contraseña y alta del administrador **solo desde esta computadora**.
 - **Interfaz accesible** (WCAG 2.2 AA): tema claro/oscuro, estado indicado con forma y texto
   además de color, foco visible, diálogos con foco atrapado y atajos de teclado.
 - **Bloqueo IPv4 real** inmediato, por grupo o por horario, con restauración al
-  eliminar la regla o cerrar la aplicación.
+  eliminar la regla o cerrar la aplicación. Las reglas se escriben como una frase ("bloquear
+  internet al grupo Teléfonos de 22:00 a 07:00, de lunes a viernes"), se previsualizan en la
+  semana antes de guardarlas y muestran su estado en vivo y su próximo cambio.
 - **Notificaciones, Wake-on-LAN, test de velocidad y exportación** CSV/JSON.
 - **Equipos detrás de un segundo router** (opcional): comprueba la presencia de equipos ya
   conocidos en una LAN enrutada mediante una ruta IPv4 temporal que se retira al salir. No
@@ -214,6 +234,25 @@ por TCP los equipos que ya tienen una MAC real guardada. La ruta **se retira al 
 Si dejas `routed_subnets` vacío (el valor por defecto), **no se toca la tabla de rutas del
 sistema en ningún momento**.
 
+### 5.6 Recorrido por el panel
+
+| Sección | Para qué sirve |
+|---|---|
+| **Resumen** | Estado de la red de un vistazo y lista de lo que requiere atención, con el botón que lo resuelve al lado. |
+| **Dispositivos** | Inventario completo. Vistas rápidas (Todos, En línea, Nuevos, Vigilados, Sin identificar, Bloqueados), buscador por palabras, filtros por red, tipo, grupo y conexión, tabla ordenable o tarjetas. Clic en una fila abre el detalle. |
+| **Alertas** | Bandeja agrupada por asunto, con filtros por estado y gravedad, detalle con explicación y "marcar como leídas" por asunto o todo. |
+| **Reglas y horarios** | Constructor de reglas en frase, vista previa en la semana y lista de reglas con su estado en vivo. |
+| **Análisis** | Identificación, salud de 24 h desglosada por fuente, tipos y fabricantes (clic para filtrar), ancho de banda y router. |
+| **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación, prueba de velocidad, atajos y límites. |
+
+Atajos de teclado (se pueden desactivar en Ajustes, salvo `Ctrl`+`K`): `Ctrl`+`K` paleta de
+comandos (equipos, filtros y acciones; empieza con `>` para ver solo acciones), `/` filtrar la
+lista, `R` escanear, `V` tabla o tarjetas, `T` tema, `1`…`6` secciones, `J`/`K` siguiente o
+anterior equipo con el detalle abierto, `?` ayuda y `Esc` cerrar.
+
+El tema sigue al sistema por defecto y puede fijarse en claro u oscuro desde la barra lateral.
+Ambos se comprobaron midiendo el contraste de todos los textos visibles (WCAG 2.2 AA).
+
 ---
 
 ## 6. Configuración
@@ -229,10 +268,12 @@ Copia `config.example.ini` a `config.ini` y ajústalo. Las variables de entorno
 | scan | `interval` | `30` | Segundos entre escaneos automáticos. |
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
 | scan | `timeout` | `3.0` | Timeout del escaneo ARP por subred. |
-| scan | `auto_scan` | `true` | Escanear automáticamente al iniciar. |
+| scan | `auto_scan` | `true` | Escanear automáticamente. Con `false` la app tampoco mide la salud ni identifica por su cuenta (a demanda sí); los horarios de bloqueo siguen funcionando. |
 | scan | `retention_days` | `30` | Días de historial de eventos y alertas ya vistas. |
 | scan | `metrics_retention_days` | `7` | Días de mediciones de salud (crecen mucho más rápido). |
 | scan | `health_interval` | `60` | Segundos entre mediciones de latencia/pérdida. |
+| scan | `down_grace` | `180` | Segundos que un equipo vigilado debe **seguir** ausente tras confirmarse la baja antes de avisar. `0` = avisar al confirmarse. |
+| scan | `down_rearm` | `600` | Tras un aviso de caída, segundos seguidos que el equipo debe estar presente antes de poder volver a avisar. |
 | scan | `routed_subnets` | *(vacío)* | Redes detrás de otro router, como `10.1.1.0/24@192.168.0.100`. Separa varias con comas. Ver §5.5. |
 | scan | `routed_interface` | `auto` | Interfaz por la que crear la ruta temporal. `auto` evita VPN y prefiere la LAN física; también admite el índice de Windows. |
 
@@ -245,19 +286,32 @@ rango se acotan (por ejemplo, `interval` nunca baja de 5 s).
 
 ```
 Administrador de Conexiones LAN/
-├── agent/                 # Agente: descubrimiento y (futuro) control
+├── agent/                 # Agente: descubrimiento, identificación y control
 │   ├── discovery.py       # escaneo ARP + enriquecimiento
 │   ├── interfaces.py      # enumeración de subredes activas
 │   ├── oui.py             # fabricante por OUI (IEEE, offline)
 │   ├── device_type.py     # inferencia heurística de tipo
+│   ├── identity_service.py, http_fingerprint.py  # identificación por capas
+│   ├── identity_links.py  # "probablemente el mismo equipo" (función pura)
+│   ├── network_insights.py # salud: ping, confirmación TCP y presencia
+│   ├── presence_history.py # sesiones de conexión normalizadas
+│   ├── routed_presence.py # presencia en redes enrutadas (ruta temporal)
+│   ├── arp_cutter.py, rule_enforcer.py, arp_defense.py  # bloqueo y defensa
+│   ├── notifier.py, wol.py, speedtest.py, router_integration.py
 │   ├── platform_checks.py # detección de Npcap / administrador
 │   ├── scanner_service.py # escaneo periódico + eventos/alertas
 │   └── cli.py             # inventario por consola
 ├── api/                   # Backend FastAPI
-│   ├── app.py             # app: rutas, WebSocket, dashboard estático
-│   ├── config.py, logging_setup.py, models.py, ws.py
-│   └── routers/           # devices, rules, alerts, network
-├── dashboard/             # Frontend (HTML + JS + CSS, responsive)
+│   ├── app.py             # app: rutas, WebSocket, panel estático
+│   ├── middleware.py      # GZip para la LAN y ETag en GET /api/*
+│   ├── config.py, auth.py, logging_setup.py, models.py, ws.py
+│   └── routers/           # devices, overview, alerts, rules, network, tools, auth
+├── dashboard/             # Panel (HTML + CSS + JS vanilla, sin compilación)
+│   ├── index.html         # estructura: navegación, seis secciones, detalle, diálogos
+│   ├── styles.css         # sistema visual: tokens, temas claro/oscuro, responsive
+│   ├── app.js             # lógica del panel
+│   ├── login.html, login.js
+│   └── vendor/chart.umd.min.js
 ├── db/                    # SQLite: esquema + repositorios
 │   ├── schema.sql
 │   ├── database.py
@@ -278,7 +332,9 @@ Administrador de Conexiones LAN/
 
 | Método | Ruta | Estado |
 |---|---|---|
-| GET | `/api/devices` | ✅ lista con estado actual |
+| GET | `/api/overview` | ✅ portada en un solo viaje: conteos, red actual, escáner, alertas por gravedad, "requiere atención", actividad reciente, latencia y equipos de esta PC |
+| GET | `/api/devices` | ✅ lista con estado actual (incluye `is_self` para la propia PC) |
+| GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
 | GET | `/api/devices/{id}` | ✅ detalle + historial |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
 | GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" |
@@ -289,14 +345,14 @@ Administrador de Conexiones LAN/
 | POST | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
 | DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
 | GET / POST / DELETE | `/api/rules` | ✅ persistencia + aplicación activa |
-| GET | `/api/alerts` | ✅ lista reciente, con tope |
+| GET | `/api/alerts` | ✅ lista reciente, con tope; filtros `severity`, `state`, `alert_type`, `device_id` y agrupación `group=1\|device\|type` |
 | POST | `/api/alerts/{id}/ack` | ✅ marca una alerta como vista |
 | POST | `/api/alerts/ack` | ✅ marca muchas de una vez (por ids, por tipo, por equipo o todas) |
 | POST | `/api/network/scan` | ✅ fuerza un escaneo |
 | POST | `/api/network/speedtest` | ✅ mide latencia, descarga y subida |
 | POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
 | POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |
-| GET | `/api/network/health` | ✅ resumen e historial de salud |
+| GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo |
 | GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
 | GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector |
@@ -306,7 +362,11 @@ Administrador de Conexiones LAN/
 | POST | `/api/auth/setup` | ✅ crea el administrador (**solo desde localhost**) |
 | POST | `/api/auth/login` / `logout` | ✅ con freno contra fuerza bruta (429 + `Retry-After`) |
 | POST | `/api/auth/password` | ✅ cambia la contraseña y revoca todas las sesiones |
-| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, con latido `ping`/`pong` |
+| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, `devices_delta` con solo los equipos que cambiaron, latido `ping`/`pong` |
+
+Las respuestas grandes se comprimen con GZip para los clientes de la LAN (no para la propia
+PC, donde solo costaría CPU) y `GET /api/*` lleva `ETag`: si nada cambió, la respuesta es un
+`304` sin cuerpo.
 
 ---
 
