@@ -25,12 +25,18 @@ from db.repositories import (
     ConnectionEventRepository,
     DailyPresenceRepository,
     DeviceRepository,
+    iso,
     parse_iso,
 )
 
 from .discovery import DiscoveredDevice, discover
 from .interfaces import list_active_subnets
-from .presence_daily import local_day
+from .presence_daily import (
+    aggregate_health,
+    day_bounds,
+    local_day,
+    shift_day,
+)
 
 log = logging.getLogger("lanmanager.scanner")
 
@@ -128,6 +134,8 @@ CANARY_MISS_LIMIT = 10
 # el intervalo entre dos ciclos. Si se separan mas, hubo un ajuste de hora o una
 # suspension y ese intervalo no se puede atribuir a nadie.
 CLOCK_JUMP_TOLERANCE = 5.0
+# Cada cuanto se resume la salud del dia (device_metrics -> device_daily).
+HEALTH_ROLLUP_MINUTES = 15
 
 
 class ScannerService:
@@ -149,6 +157,7 @@ class ScannerService:
         routed_presence=None,
         down_grace: int = 0,
         down_rearm: int = 0,
+        daily_retention_days: int = 400,
         local_tz=None,
     ):
         self.db = db
@@ -157,6 +166,7 @@ class ScannerService:
         self.scan_timeout = scan_timeout
         self.retention_days = max(1, int(retention_days))
         self.metrics_retention_days = max(1, int(metrics_retention_days))
+        self.daily_retention_days = max(1, int(daily_retention_days))
         # Zona con la que se decide a que DIA pertenece un instante. None = la de
         # la PC; se puede fijar para probar sin depender de la maquina.
         self.local_tz = local_tz
@@ -189,6 +199,8 @@ class ScannerService:
         self._daily_since: Optional[str] = None
         self._daily_backfilled = 0
         self._last_health_rollup: Optional[str] = None
+        self._health_rollup_lock = threading.Lock()
+        self._health_caught_up = False
 
         self._online_macs: set[str] = set()
         self._baseline_loaded = False
@@ -266,6 +278,16 @@ class ScannerService:
                 id="device_health", max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=4),
             )
+            # Resumen diario de esas mismas muestras: mismo criterio que la
+            # salud (sin escaneo automatico no entran muestras que resumir). La
+            # primera pasada recupera los dias pendientes desde el ultimo
+            # resumen; el resto solo repasa hoy y ayer. La purga lo ejecuta
+            # tambien por su cuenta antes de borrar (ver prune_now).
+            self._scheduler.add_job(
+                self.rollup_health, "interval", minutes=HEALTH_ROLLUP_MINUTES,
+                id="daily_health_rollup", max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc) + timedelta(seconds=20),
+            )
         if self.identity_service is not None and scan_enabled:
             self._scheduler.add_job(
                 self.identify_devices, "interval", minutes=15,
@@ -279,6 +301,10 @@ class ScannerService:
         )
 
     def prune_now(self) -> dict:
+        # La salud del dia se resume SIEMPRE antes de purgar: una muestra
+        # borrada de device_metrics ya no se puede agregar. Si el resumen falla
+        # queda registrado y la purga sigue (la base no puede crecer sin techo).
+        self.rollup_health()
         try:
             ev = self.events.prune_older_than(self.retention_days)
             al = self.alerts.prune_older_than(self.retention_days)
@@ -287,18 +313,84 @@ class ScannerService:
                 self.health_service.metrics.prune_older_than(self.metrics_retention_days)
                 if self.health_service else 0
             )
+            # La presencia diaria tiene su propia retencion (por defecto 400 dias:
+            # una fila por equipo y dia ocupa muy poco); los tramos de escaneo
+            # solo sirven a la linea de tiempo, que no pasa de 30 dias.
+            now = datetime.now(timezone.utc)
+            daily = self.daily.prune_days_before(
+                shift_day(local_day(now, self.local_tz), -self.daily_retention_days))
+            runs = self.daily.prune_runs_before(now - timedelta(days=self.retention_days))
             # VACUUM reescribe la base entera con un bloqueo exclusivo: solo vale la
             # pena cuando hay espacio real que recuperar, no tras borrar unas filas.
             compacted = self.db.maybe_vacuum() if (ev or al or metrics) else False
             log.info(
-                "Retencion: %d eventos, %d alertas y %d metricas purgados (compactado=%s)",
-                ev, al, metrics, compacted,
+                "Retencion: %d eventos, %d alertas, %d metricas, %d filas de presencia "
+                "diaria y %d tramos de escaneo purgados (compactado=%s)",
+                ev, al, metrics, daily, runs, compacted,
             )
             return {"events_pruned": ev, "alerts_pruned": al,
-                    "metrics_pruned": metrics, "compacted": compacted}
+                    "metrics_pruned": metrics, "daily_pruned": daily,
+                    "runs_pruned": runs, "compacted": compacted}
         except Exception as exc:
             log.exception("Fallo en la purga de retencion: %s", exc)
             return {"error": str(exc)}
+
+    def rollup_health(self) -> dict:
+        """Resume `device_metrics` por dia local en `device_daily`. Idempotente.
+
+        La primera pasada de cada proceso recupera lo pendiente: desde el ultimo
+        dia que ya tiene muestras resumidas hasta hoy, sin retroceder mas alla de
+        la metrica mas antigua que conserva la retencion. Despues solo repasa hoy
+        y ayer (ayer, por las muestras que entraron tras el ultimo resumen del
+        dia).
+
+        Cada dia se lee por su rango UTC con el indice por fecha
+        (`idx_metrics_time`) y FUERA de cualquier transaccion de escritura:
+        agrupar la tabla entera con `date(timestamp, 'localtime')` costaba 3,5 s
+        reteniendo el bloqueo de escritura. Aqui la escritura es un unico
+        `executemany` con las filas ya calculadas.
+        """
+        with self._health_rollup_lock:
+            try:
+                now = datetime.now(timezone.utc)
+                today = local_day(now, self.local_tz)
+                first = shift_day(today, -1)
+                if not self._health_caught_up:
+                    first = min(first, self._health_pending_since() or first)
+                    # Tope defensivo: una marca absurda (un reloj puesto en el
+                    # 2000) no puede convertir la puesta al dia en miles de consultas.
+                    first = max(first, shift_day(today, -366))
+                payload: list[tuple] = []
+                day = first
+                while day <= today:
+                    start, end = day_bounds(day, self.local_tz)
+                    with self.db.connect() as c:
+                        totals = aggregate_health(c.execute(
+                            "SELECT device_id, source, reachable, latency_ms"
+                            "  FROM device_metrics INDEXED BY idx_metrics_time"
+                            " WHERE timestamp >= ? AND timestamp < ?",
+                            (iso(start), iso(end)),
+                        ))
+                    payload.extend((day, *values, device_id)
+                                   for device_id, values in totals.items())
+                    day = shift_day(day, 1)
+                self.daily.upsert_health(payload, rolled_at=now)
+                self._health_caught_up = True
+                self._last_health_rollup = now.isoformat()
+                return {"days": [first, today], "rows": len(payload)}
+            except Exception as exc:
+                log.exception("Fallo el resumen diario de salud: %s", exc)
+                return {"error": str(exc)}
+
+    def _health_pending_since(self) -> Optional[str]:
+        """Primer dia que falta por resumir, o None si no hay metricas."""
+        with self.db.connect() as c:
+            oldest = c.execute("SELECT MIN(timestamp) FROM device_metrics").fetchone()[0]
+        oldest_at = parse_iso(oldest)
+        if oldest_at is None:
+            return None
+        oldest_day = local_day(oldest_at, self.local_tz)
+        return max(self.daily.last_health_day() or oldest_day, oldest_day)
 
     @contextmanager
     def _batch(self) -> Iterator[_Batch]:

@@ -67,6 +67,9 @@ class Config:
     auto_scan: bool = True
     retention_days: int = 30
     metrics_retention_days: int = 7
+    # Presencia y salud agregadas por dia (barra de 30/90 dias): una fila por
+    # equipo y dia, asi que puede guardarse mucho mas tiempo que el detalle.
+    daily_retention_days: int = 400
     health_interval: int = 60
     # Histeresis del aviso "equipo vigilado caido" (ver ScannerService).
     down_grace: int = 180
@@ -110,6 +113,9 @@ class Config:
             metrics_retention_days=_as_int(
                 _get(cfg, "scan", "metrics_retention_days", 7),
                 key="scan.metrics_retention_days", default=7, minimum=1, maximum=365),
+            daily_retention_days=_as_int(
+                _get(cfg, "scan", "daily_retention_days", 400),
+                key="scan.daily_retention_days", default=400, minimum=30, maximum=3650),
             health_interval=_as_int(_get(cfg, "scan", "health_interval", 60),
                                     key="scan.health_interval", default=60,
                                     minimum=15, maximum=86400),
