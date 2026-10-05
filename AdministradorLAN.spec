@@ -37,6 +37,9 @@ for pkg in ("uvicorn", "scapy", "apscheduler", "tzdata", "pystray", "fastapi",
     hiddenimports += h
 
 hiddenimports += collect_submodules("uvicorn")
+# Modulos propios cargados con importlib (PyInstaller no ve el import por texto):
+# sin esta linea, "probablemente el mismo equipo" desaparece del .exe sin error.
+hiddenimports += ["agent.identity_links"]
 hiddenimports += [
     "anyio", "h11", "click", "websockets", "httptools", "pydantic",
     "pydantic_core", "PIL.Image", "PIL.ImageDraw",
