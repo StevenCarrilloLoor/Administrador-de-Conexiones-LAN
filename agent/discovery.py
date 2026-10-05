@@ -15,9 +15,9 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from concurrent.futures import TimeoutError as FuturesTimeout
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
@@ -76,6 +76,103 @@ def resolve_hostname(ip: str) -> Optional[str]:
     }:
         return None
     return name
+
+
+class _HostnameCache:
+    """DNS inverso con memoria entre ciclos.
+
+    Antes cada escaneo (cada 30 s) volvia a preguntar el nombre de TODOS los
+    equipos, y los que no contestaban dentro del plazo se abandonaban y se
+    volvian a preguntar en el ciclo siguiente, otra vez sin esperar lo bastante:
+    un equipo cuyo PTR tarda mas que el plazo NUNCA obtenia nombre, y el ciclo
+    pagaba el plazo completo una y otra vez. En el registro real, 568 de 1481
+    escaneos (38 %) agotaron el plazo de 4 s con hasta 23 equipos sin responder.
+
+    Ahora:
+    * los resultados se guardan por (IP, MAC): 30 min si hay nombre y 10 min si
+      no lo hay. Si la IP pasa a otra MAC se vuelve a preguntar;
+    * una consulta que no llego a tiempo NO se repite: sigue en vuelo en un
+      grupo de hilos compartido y, cuando contesta, su resultado queda guardado
+      para el ciclo siguiente;
+    * el tamano esta acotado.
+    """
+
+    POSITIVE_TTL = 30 * 60.0
+    NEGATIVE_TTL = 10 * 60.0
+    MAX_ENTRIES = 4096
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._entries: dict[str, tuple[str, Optional[str], float]] = {}
+        self._inflight: dict[str, tuple[str, Future]] = {}
+        self._pool: Optional[ThreadPoolExecutor] = None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._inflight.clear()
+
+    def _store(self, ip: str, mac: str, future: Future) -> None:
+        try:
+            name = future.result()
+        except Exception:
+            name = None
+        ttl = self.POSITIVE_TTL if name else self.NEGATIVE_TTL
+        with self._lock:
+            if self._inflight.get(ip, (None, None))[1] is future:
+                del self._inflight[ip]
+            self._entries[ip] = (mac, name, time.monotonic() + ttl)
+            if len(self._entries) > self.MAX_ENTRIES:
+                now = time.monotonic()
+                vivos = {k: v for k, v in self._entries.items() if v[2] > now}
+                if len(vivos) > self.MAX_ENTRIES:
+                    # Se quedan los que caducan mas tarde (los mas recientes).
+                    vivos = dict(sorted(vivos.items(), key=lambda kv: kv[1][2])[
+                        -self.MAX_ENTRIES:])
+                self._entries = vivos
+
+    def resolve(self, devices: list["DiscoveredDevice"], deadline: float) -> int:
+        """Rellena ``hostname``; devuelve cuantos quedaron sin respuesta a tiempo."""
+        now = time.monotonic()
+        waiting: dict[Future, list[DiscoveredDevice]] = {}
+        with self._lock:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=32,
+                                                thread_name_prefix="lanmanager-dns")
+            for dev in devices:
+                cached = self._entries.get(dev.ip)
+                if cached and cached[0] == dev.mac and cached[2] > now:
+                    dev.hostname = cached[1]
+                    continue
+                inflight = self._inflight.get(dev.ip)
+                if inflight is None or inflight[0] != dev.mac:
+                    future = self._pool.submit(resolve_hostname, dev.ip)
+                    inflight = (dev.mac, future)
+                    self._inflight[dev.ip] = inflight
+                    # Si ya termino, el callback corre AQUI mismo: por eso el
+                    # cerrojo es reentrante.
+                    future.add_done_callback(
+                        lambda done, ip=dev.ip, mac=dev.mac: self._store(ip, mac, done))
+                waiting.setdefault(inflight[1], []).append(dev)
+        if not waiting:
+            return 0
+        done, pending = wait(list(waiting), timeout=max(0.0, float(deadline)))
+        for future in done:
+            try:
+                name = future.result()
+            except Exception:
+                name = None
+            for dev in waiting[future]:
+                dev.hostname = name
+        return sum(len(waiting[future]) for future in pending)
+
+
+_HOSTNAMES = _HostnameCache()
+
+
+def clear_hostname_cache() -> None:
+    """Olvida los nombres guardados (para pruebas o tras cambiar de red)."""
+    _HOSTNAMES.clear()
 
 
 def arp_scan_subnet(cidr: str, iface: Optional[str] = None,
@@ -346,23 +443,13 @@ def discover(
     # `gethostbyaddr` no admite un tiempo maximo propio: si el DNS de la red no
     # contesta, cada consulta puede tardar segundos. Se espera un plazo razonable
     # y lo que no llegue se deja sin hostname (un dato opcional) en vez de
-    # retrasar el escaneo entero. Los hilos rezagados se abandonan sin bloquear.
+    # retrasar el escaneo entero. Lo que llegue tarde queda en la cache para el
+    # ciclo siguiente (ver _HostnameCache).
     if resolve_hostnames and devices:
-        pool = ThreadPoolExecutor(max_workers=min(32, len(devices)))
-        try:
-            futuros = {pool.submit(resolve_hostname, dev.ip): dev for dev in devices}
-            try:
-                for futuro in as_completed(futuros, timeout=hostname_deadline):
-                    try:
-                        futuros[futuro].hostname = futuro.result()
-                    except Exception:
-                        futuros[futuro].hostname = None
-            except FuturesTimeout:
-                pendientes = sum(1 for f in futuros if not f.done())
-                log.info("Resolucion de nombres incompleta: %d sin responder a tiempo",
-                         pendientes)
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+        pendientes = _HOSTNAMES.resolve(devices, hostname_deadline)
+        if pendientes:
+            log.info("Resolucion de nombres incompleta: %d sin responder a tiempo",
+                     pendientes)
 
     # Inferencia de tipo (etiquetada como suposicion)
     for dev in devices:
