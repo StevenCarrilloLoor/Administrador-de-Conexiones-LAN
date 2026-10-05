@@ -250,7 +250,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             "counts": {
                 "devices": st.device_repo.count(),
                 "alerts_unack": st.alert_repo.unack_count(),
-                "rules": len(st.rule_repo.all()),
+                "rules": st.rule_repo.count(),
             },
             "oui_prefixes": oui.size,
             "config": {
