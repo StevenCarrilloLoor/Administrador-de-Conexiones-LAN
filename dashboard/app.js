@@ -3199,6 +3199,7 @@ async function loadNotif() {
     $("#n-smtp-en").checked = !!(c.email && c.email.enabled);
     $("#n-smtp-host").value = (c.email && c.email.host) || "";
     $("#n-smtp-to").value = (c.email && c.email.to) || "";
+    fillNotifEmail(c.email);
     const estado = (on, configurado, texto) => on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
     const sets = [
       ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`)],
@@ -3207,6 +3208,33 @@ async function loadNotif() {
     ];
     sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
   } catch (e) { console.error("notif", e); }
+}
+/* Lo que el servidor dice tener guardado para el correo. `tls` null = no lo
+   informa (servidor anterior al contrato de notificaciones). */
+const notifSaved = { tls: null, user: "", from: "" };
+let notifTlsTouched = false;
+
+/* Rellena puerto, usuario, remitente y STARTTLS con lo guardado. Antes no se
+   rellenaban: la casilla volvía siempre a su "marcada" de fábrica y cualquier
+   guardado posterior (o "Enviar prueba") reactivaba STARTTLS sin avisar, con lo
+   que un relé SMTP sin STARTTLS dejaba de recibir los correos. Lo que el
+   servidor no envía no se toca: no se inventa un valor ni se borra lo escrito. */
+function fillNotifEmail(email) {
+  const e = email || {};
+  const texto = (v) => (v == null ? "" : String(v));
+  if (e.port !== undefined) $("#n-smtp-port").value = texto(e.port);
+  if (e.user !== undefined) $("#n-smtp-user").value = texto(e.user);
+  if (e.from !== undefined) $("#n-smtp-from").value = texto(e.from);
+  notifSaved.user = texto(e.user);
+  notifSaved.from = texto(e.from);
+  notifSaved.tls = typeof e.tls === "boolean" ? e.tls : null;
+  if (notifSaved.tls != null) $("#n-smtp-tls").checked = notifSaved.tls;
+  notifTlsTouched = false;
+}
+function smtpPortError(port) {
+  if (!port) return "";
+  return /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535
+    ? "" : "El puerto SMTP debe ser un número entre 1 y 65535.";
 }
 function notifPayload() {
   const body = {
@@ -3217,19 +3245,36 @@ function notifPayload() {
     smtp_enabled: $("#n-smtp-en").checked,
     smtp_host: $("#n-smtp-host").value.trim(),
     smtp_to: $("#n-smtp-to").value.trim(),
-    smtp_tls: $("#n-smtp-tls").checked,
   };
+  // STARTTLS solo viaja si la casilla refleja lo guardado (el servidor lo dijo)
+  // o si el usuario la tocó: nunca el valor de fábrica del formulario.
+  if (notifSaved.tls != null || notifTlsTouched) body.smtp_tls = $("#n-smtp-tls").checked;
   // Los secretos solo viajan si se escribieron: no se pisan con vacío.
   const tok = $("#n-tg-token").value.trim(); if (tok) body.telegram_token = tok;
   const chat = $("#n-tg-chat").value.trim(); if (chat) body.telegram_chat_id = chat;
   const port = $("#n-smtp-port").value.trim(); if (port) body.smtp_port = port;
-  const user = $("#n-smtp-user").value.trim(); if (user) body.smtp_user = user;
   const pass = $("#n-smtp-pass").value.trim(); if (pass) body.smtp_password = pass;
-  const from = $("#n-smtp-from").value.trim(); if (from) body.smtp_from = from;
+  // Usuario y remitente ya se ven rellenos: vaciarlos es pedir que se borren,
+  // así que el vacío viaja cuando había un valor guardado.
+  const user = $("#n-smtp-user").value.trim(); if (user || notifSaved.user) body.smtp_user = user;
+  const from = $("#n-smtp-from").value.trim(); if (from || notifSaved.from) body.smtp_from = from;
   return body;
+}
+/* El servidor rechaza (422) un puerto que no sea un número de 1 a 65535; se
+   dice antes de enviar y con el campo a la vista. */
+function notifPortOk() {
+  const campo = $("#n-smtp-port");
+  const fallo = smtpPortError(campo.value.trim());
+  if (!fallo) return true;
+  toast(fallo, "warn");
+  const canal = campo.closest("details");
+  if (canal) canal.open = true;
+  campo.focus();
+  return false;
 }
 async function saveNotif(ev) {
   ev.preventDefault();
+  if (!notifPortOk()) return;
   try {
     await api("/api/notifications", { method: "PUT", body: JSON.stringify(notifPayload()) });
     toast("Notificaciones guardadas", "good");
@@ -3238,6 +3283,7 @@ async function saveNotif(ev) {
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
 async function testNotif() {
+  if (!notifPortOk()) return;
   try {
     await api("/api/notifications", { method: "PUT", body: JSON.stringify(notifPayload()) });
     const r = await api("/api/notifications/test", { method: "POST" });
@@ -3832,6 +3878,7 @@ function bindUI() {
   $("#def-pin").addEventListener("click", defensePin);
   $("#notif-form").addEventListener("submit", saveNotif);
   $("#notif-test").addEventListener("click", testNotif);
+  $("#n-smtp-tls").addEventListener("change", () => { notifTlsTouched = true; });
   $("#password-form").addEventListener("submit", changePassword);
   $$("#password-form [data-reveal]").forEach((b) => b.addEventListener("click", () => {
     const input = setPasswordReveal(b, b.getAttribute("aria-pressed") !== "true");

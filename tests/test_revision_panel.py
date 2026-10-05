@@ -964,3 +964,91 @@ def test_cambiar_la_contrasena_envia_el_contrato_y_trata_422_y_429(js):
                            "cuerpo": {"old_password": "clave-actual", "new_password": "clave-nueva-9"}}
     assert r["campos"] == ["", "", ""] and r["boton"] is False
     assert r["avisos"] == [["Contraseña cambiada", "good"]]
+
+
+# --------------------------------------------------------------------------- #
+# contrato-CO6: guardar notificaciones no reactiva STARTTLS
+# --------------------------------------------------------------------------- #
+# El formulario recien cargado: la casilla STARTTLS nace marcada en index.html.
+FORMULARIO_NUEVO = """
+    __el("#n-smtp-tls").checked = true;
+    const cargar = async (email) => {
+      __respuestas["GET /api/notifications"] = { body: { enabled: true, config: {
+        telegram: { enabled: false, chat_id: "" }, ntfy: { enabled: true, server: "https://ntfy.sh", topic: "casa" }, email } } };
+      await loadNotif();
+    };
+    const campos = () => ({ puerto: __el("#n-smtp-port").value, usuario: __el("#n-smtp-user").value,
+      remitente: __el("#n-smtp-from").value, tls: __el("#n-smtp-tls").checked });
+"""
+
+
+def test_la_casilla_starttls_sigue_marcada_de_fabrica_y_ya_no_viaja_a_ciegas():
+    assert '<input type="checkbox" id="n-smtp-tls" checked />' in INDEX
+    cuerpo = APP_JS[APP_JS.index("function notifPayload()"):APP_JS.index("function notifPortOk()")]
+    assert "if (notifSaved.tls != null || notifTlsTouched) body.smtp_tls" in cuerpo
+    assert cuerpo.count("smtp_tls") == 1
+
+
+@con_node
+def test_notificaciones_rellena_lo_guardado_y_no_reactiva_starttls(js):
+    # Reproduccion: SMTP sin STARTTLS en el puerto 25; se recarga y se cambia solo el topico.
+    r = js(FORMULARIO_NUEVO + """
+        await cargar({ enabled: true, host: "mail.local", to: "yo@local", port: 25, user: "avisos", from: "lan@local", tls: false });
+        const relleno = campos();
+        __el("#n-ntfy-topic").value = "otro-topico";
+        const cuerpo = notifPayload();
+        // Con STARTTLS guardado a true, la casilla lo refleja y tambien viaja.
+        await cargar({ enabled: true, host: "smtp.gmail.com", to: "yo@gmail.com", port: "587", user: "", from: "", tls: true });
+        return { relleno, cuerpo, conTls: [campos().tls, notifPayload().smtp_tls] };
+    """)
+    assert r["relleno"] == {"puerto": "25", "usuario": "avisos", "remitente": "lan@local", "tls": False}
+    assert r["cuerpo"]["smtp_tls"] is False and r["cuerpo"]["smtp_port"] == "25"
+    assert r["cuerpo"]["ntfy_topic"] == "otro-topico"
+    assert r["cuerpo"]["smtp_user"] == "avisos" and r["cuerpo"]["smtp_from"] == "lan@local"
+    # Nunca viajan secretos que no se escribieron.
+    assert "smtp_password" not in r["cuerpo"] and "telegram_token" not in r["cuerpo"]
+    assert r["conTls"] == [True, True]
+
+
+@con_node
+def test_notificaciones_con_un_servidor_que_no_informa_no_inventa_valores(js):
+    r = js(FORMULARIO_NUEVO + """
+        __el("#n-smtp-port").value = "2525";            // escrito por el usuario, sin guardar aun
+        await cargar({ enabled: true, host: "mail.local", to: "yo@local" });
+        const trasCargar = campos();
+        const sinTocar = notifPayload();
+        // Si el usuario cambia la casilla, entonces si viaja.
+        __el("#n-smtp-tls").checked = false;
+        notifTlsTouched = true;
+        const tocada = notifPayload();
+        return { trasCargar, sinTocar: Object.keys(sinTocar).sort(), tocada: tocada.smtp_tls };
+    """)
+    # No se borra lo escrito ni se cambia la casilla cuando el servidor no dice nada.
+    assert r["trasCargar"] == {"puerto": "2525", "usuario": "", "remitente": "", "tls": True}
+    assert "smtp_tls" not in r["sinTocar"]
+    assert "smtp_user" not in r["sinTocar"] and "smtp_from" not in r["sinTocar"]
+    assert "smtp_port" in r["sinTocar"]
+    assert r["tocada"] is False
+
+
+@con_node
+def test_vaciar_usuario_o_remitente_guardados_los_borra_y_el_puerto_se_valida(js):
+    r = js(FORMULARIO_NUEVO + """
+        await cargar({ enabled: true, host: "mail.local", to: "yo@local", port: "25", user: "avisos", from: "lan@local", tls: false });
+        __el("#n-smtp-user").value = "";
+        __el("#n-smtp-from").value = "  ";
+        __el("#n-smtp-port").value = "";
+        const vaciado = notifPayload();
+        // Puerto invalido: ni se guarda ni se prueba; se avisa.
+        __el("#n-smtp-port").value = "veinticinco";
+        __peticiones.length = 0;
+        await saveNotif({ preventDefault() {} });
+        await testNotif();
+        return { vaciado, peticiones: __peticiones.length, avisos: __avisos,
+                 puertos: ["", "25", "65535", "0", "65536", "2 5", "25a", "-1"].map((p) => smtpPortError(p) === "") };
+    """)
+    assert r["vaciado"]["smtp_user"] == "" and r["vaciado"]["smtp_from"] == ""
+    assert "smtp_port" not in r["vaciado"]          # un puerto vacio no se envia nunca
+    assert r["peticiones"] == 0
+    assert r["avisos"] == [["El puerto SMTP debe ser un número entre 1 y 65535.", "warn"]] * 2
+    assert r["puertos"] == [True, True, True, False, False, False, False, False]
