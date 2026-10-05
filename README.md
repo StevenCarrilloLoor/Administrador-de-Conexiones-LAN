@@ -129,8 +129,9 @@ una base **SQLite** local. El diagrama editable está en
 ## 4. Instalación
 
 ### 4.1 Obtener el proyecto
-Copia la carpeta del proyecto a tu disco (ya está en
-`...\TRABAJOS GENERATIVOS\Administrador de Conexiones LAN\`).
+Copia la carpeta del proyecto a tu disco. Puede estar en cualquier ruta: los guiones `.bat`
+trabajan siempre desde la carpeta en la que están, y la base de datos y los registros se
+guardan dentro de ella (`data\` y `logs\`).
 
 ### 4.2 Instalar Npcap (driver de captura)
 1. Descarga el instalador desde **https://npcap.com/#download**.
@@ -162,8 +163,10 @@ Para **escanear la red** necesitas privilegios de administrador:
 
 Luego abre en el navegador: **http://localhost:18765/**
 
-La API queda en `http://localhost:18765/api/status` y la documentación interactiva
-(OpenAPI/Swagger) en `http://localhost:18765/docs`.
+La API queda en `http://localhost:18765/api/status` y su descripción completa (OpenAPI, en
+JSON) en `http://localhost:18765/openapi.json`; la tabla de §8 resume todas las rutas. Las
+páginas interactivas `/docs` y `/redoc` están **desactivadas**: cargaban su interfaz desde un
+CDN externo y la política de seguridad del panel (`script-src 'self'`) las dejaba en blanco.
 
 ### 5.2 Inventario por consola (script de descubrimiento)
 Para ver el inventario directamente en la consola (Entregable Fase 1 #2):
@@ -280,14 +283,16 @@ una ausencia, y su porcentaje se calcula solo sobre lo observado.
 
 ## 6. Configuración
 
-Copia `config.example.ini` a `config.ini` y ajústalo. Las variables de entorno
-`LANMGR_*` tienen prioridad sobre el archivo.
+Copia `config.example.ini` a `config.ini` (en la carpeta del proyecto o, con el ejecutable,
+junto al `.exe`) y ajústalo. Sin `config.ini` valen los valores por defecto.
 
 | Sección | Clave | Por defecto | Descripción |
 |---|---|---|---|
 | server | `host` | `127.0.0.1` | `0.0.0.0` para exponer en la LAN (mantén `auth_required=true`). |
 | server | `port` | `18765` | Puerto del dashboard/API. |
 | server | `auth_required` | `true` | Exige inicio de sesión para todo el panel y la API. |
+| server | `db_path` | `data\lanmanager.db` | Archivo de la base de datos. Una ruta relativa cuelga de la carpeta de la aplicación (no del directorio desde el que se lance), `%VARIABLE%` se sustituye (p. ej. `%APPDATA%\AdministradorLAN\lan.db`) y la carpeta se crea si falta. |
+| server | `log_dir` | `logs` | Carpeta de `app.log` y `audit.log`. Mismas reglas que `db_path`. |
 | scan | `interval` | `30` | Segundos entre escaneos automáticos. |
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
 | scan | `timeout` | `3.0` | Timeout del escaneo ARP por subred. |
@@ -301,8 +306,36 @@ Copia `config.example.ini` a `config.ini` y ajústalo. Las variables de entorno
 | scan | `routed_subnets` | *(vacío)* | Redes detrás de otro router, como `10.1.1.0/24@192.168.0.100`. Separa varias con comas. Ver §5.5. |
 | scan | `routed_interface` | `auto` | Interfaz por la que crear la ruta temporal. `auto` evita VPN y prefiere la LAN física; también admite el índice de Windows. |
 
-Los valores no numéricos se rechazan con un mensaje claro al arrancar y los que quedan fuera de
-rango se acotan (por ejemplo, `interval` nunca baja de 5 s).
+**Variables de entorno.** Cada clave se puede fijar también con una variable `LANMGR_<CLAVE>`,
+que tiene prioridad sobre el archivo. El nombre se forma **solo con la clave, sin la sección**:
+
+`LANMGR_HOST`, `LANMGR_PORT`, `LANMGR_AUTH_REQUIRED`, `LANMGR_DB_PATH`, `LANMGR_LOG_DIR`,
+`LANMGR_INTERVAL`, `LANMGR_ONLINE_TTL`, `LANMGR_TIMEOUT`, `LANMGR_AUTO_SCAN`,
+`LANMGR_RETENTION_DAYS`, `LANMGR_METRICS_RETENTION_DAYS`, `LANMGR_DAILY_RETENTION_DAYS`,
+`LANMGR_HEALTH_INTERVAL`, `LANMGR_DOWN_GRACE`, `LANMGR_DOWN_REARM`, `LANMGR_ROUTED_SUBNETS`,
+`LANMGR_ROUTED_INTERFACE`.
+
+Cualquier otro nombre **se ignora sin aviso**: es `LANMGR_INTERVAL`, no `LANMGR_SCAN_INTERVAL`.
+`python main.py --host 0.0.0.0 --port 9000` equivale a fijar `LANMGR_HOST` y `LANMGR_PORT` para
+esa ejecución.
+
+**Cómo se escribe `config.ini`.**
+
+- Guárdalo en **UTF-8** (con o sin BOM). Da igual `[server]` que `[Server]`.
+- Los **comentarios van en su propia línea** (empezando por `;` o `#`). Detrás de un valor no se
+  admiten: `auth_required = true ; nota` detiene el arranque.
+- **Sí/no** se escribe `true`/`false`, `yes`/`no`, `on`/`off`, `sí`/`no` o `1`/`0`, sin
+  distinguir mayúsculas ni tildes. Cualquier otro texto, o dejar la clave vacía, es un error:
+  **nunca se interpreta como `false`**, para que un despiste no deje el panel sin contraseña.
+- Un **número** mal escrito es un error; uno fuera de rango se ajusta al límite más cercano
+  (por ejemplo, `interval` nunca baja de 5 s).
+- Una **clave o sección repetida**, una línea suelta sin `clave = valor` o un `routed_subnets`
+  mal formado también son errores.
+
+Ante cualquiera de esos errores la aplicación **no arranca** y dice qué corregir:
+`python main.py` imprime `ERROR de configuracion` con la clave, el valor recibido y de dónde
+salió (el archivo o una variable `LANMGR_*`) y termina con código 2; el `.exe` muestra el mismo
+detalle en una ventana.
 
 ---
 
@@ -342,53 +375,80 @@ Administrador de Conexiones LAN/
 │   └── repositories.py
 ├── data/                  # oui.csv (IEEE) y la BD en runtime
 ├── docs/                  # diagrama de arquitectura
+├── tests/                 # suite de pytest (sin Npcap ni red real)
 ├── tools/verify_windows.py
-├── main.py                # punto de entrada del servidor
-├── requirements.txt
+├── main.py                # punto de entrada del servidor (consola)
+├── launcher.py            # punto de entrada del .exe: Npcap, servidor, navegador y bandeja
+├── apppaths.py            # rutas de datos y recursos, en fuente y empaquetado
+├── requirements.txt       # + requirements-dev.txt (pruebas) y requirements-build.txt (.exe)
 ├── setup.bat / run_server.bat / run_server_lan.bat
-├── run_discovery.bat / run_verify.bat
-└── config.example.ini
+├── run_discovery.bat / run_verify.bat / run_tests.bat
+├── build.bat / AdministradorLAN.spec   # compilan el .exe y lo prueban (§12.ter)
+├── README_EJECUTABLE.md   # guía de una página para quien solo usa el .exe
+└── config.example.ini     # plantilla de config.ini (§6)
 ```
 
 ---
 
 ## 8. API
 
+Con `auth_required = true` todo exige sesión iniciada, salvo las rutas de `/api/auth/` (son las
+de entrar; `/api/auth/password` comprueba la sesión por su cuenta). Cada fila es una ruta
+exacta; si admite varios métodos, van separados por `/`. Una prueba
+(`tests/test_revision_config.py`) cruza esta tabla con las rutas reales de la aplicación y
+falla si aparece una sin documentar o se documenta una que no existe.
+
 | Método | Ruta | Estado |
 |---|---|---|
+| GET | `/api/status` | ✅ capacidades, contadores, límites |
 | GET | `/api/overview` | ✅ portada en un solo viaje: conteos, red actual, escáner, alertas por gravedad, "requiere atención", actividad reciente, latencia y equipos de esta PC |
+| GET | `/api/stats/vendors` | ✅ número de equipos por fabricante |
 | GET | `/api/devices` | ✅ lista con estado actual (incluye `is_self` para la propia PC) |
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
-| GET | `/api/devices/{id}` | ✅ detalle + historial |
+| GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
+| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación |
+| GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
+| PATCH | `/api/devices/{id}` | ✅ renombrar / agrupar |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
 | GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" (`unobserved`: horas en que no se pudo saber de ese equipo) y da el porcentaje sobre lo observado |
 | GET | `/api/devices/{id}/presence?days=N` | ✅ presencia día a día (1–366): siempre N días, cada uno con su estado (`datos`, `sin_datos`, `estimado`, `antes_de_conocerse`), segundos en la red / ausente / registrados, salud del día y resúmenes de 30, 90 y N días |
-| GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
-| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos con una sola reconciliación |
-| PATCH | `/api/devices/{id}` | ✅ renombrar / agrupar |
 | POST | `/api/devices/{id}/block` | ✅ bloqueo IPv4 activo y persistente |
 | POST | `/api/devices/{id}/unblock` | ✅ restaura la conexión |
-| POST | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
-| DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
-| GET / POST / DELETE | `/api/rules` | ✅ persistencia + aplicación activa |
+| POST | `/api/devices/{id}/watch` | ✅ marca o desmarca el equipo como vigilado (`{"watched": true}`): si se cae, genera una alerta y dispara las notificaciones |
+| POST | `/api/devices/{id}/wake` | ✅ Wake-on-LAN: envía el paquete mágico a la MAC del equipo |
+| POST / DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
+| GET / POST | `/api/rules` | ✅ lista y crea reglas de bloqueo (inmediato o por horario), con aplicación activa |
+| DELETE | `/api/rules/{id}` | ✅ borra la regla y reconcilia el bloqueo: los equipos que ya no cubre ninguna regla recuperan la conexión |
 | GET | `/api/alerts` | ✅ lista reciente, con tope; filtros `severity`, `state`, `alert_type`, `device_id` y agrupación `group=1\|device\|type` |
-| POST | `/api/alerts/{id}/ack` | ✅ marca una alerta como vista |
 | POST | `/api/alerts/ack` | ✅ marca muchas de una vez (por ids, por tipo, por equipo o todas) |
+| POST | `/api/alerts/{id}/ack` | ✅ marca una alerta como vista |
 | POST | `/api/network/scan` | ✅ fuerza un escaneo |
+| GET | `/api/network/subnets` | ✅ subredes físicas activas y redes enrutadas configuradas (solo lectura) |
 | POST | `/api/network/speedtest` | ✅ mide latencia, descarga y subida |
 | POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
-| POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |
 | GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo |
-| GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
+| POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |
 | GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
 | GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5) |
-| GET | `/api/status` | ✅ capacidades, contadores, límites |
-| POST | `/api/auth/setup` | ✅ crea el administrador (**solo desde localhost**) |
-| POST | `/api/auth/login` / `logout` | ✅ con freno contra fuerza bruta (429 + `Retry-After`) |
-| POST | `/api/auth/password` | ✅ cambia la contraseña y revoca todas las sesiones |
+| GET | `/api/export/devices.csv` | ✅ descarga el inventario (la misma lista que `GET /api/devices`) en CSV |
+| GET | `/api/export/devices.json` | ✅ lo mismo en JSON |
+| GET | `/api/export/events.csv` | ✅ descarga el historial de eventos en CSV; `limit` de 1 a 100000 (5000 por defecto) |
+| GET | `/api/export/events.json` | ✅ lo mismo en JSON |
+| GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
+| POST | `/api/notifications/test` | ✅ envía una notificación de prueba por los canales activos (400 si no hay ninguno) |
+| GET | `/api/defense` | ✅ defensa ARP de esta PC: MAC de referencia y actual del gateway, si hay suplantación (`spoofed`) y si la entrada está fijada (`pinned`, `pinned_mac`) |
+| POST | `/api/defense/baseline` | ✅ toma la MAC actual del gateway como referencia |
+| POST | `/api/defense/pin` | ✅ fija en Windows una entrada ARP estática para el gateway (requiere administrador) |
+| POST | `/api/defense/unpin` | ✅ retira esa entrada estática; responde `{ok, gateway, message}` |
+| GET | `/api/auth/status` | ✅ **pública**: si hay cuenta creada, si la sesión es válida, si se exige autenticación y si el cliente es la propia PC |
+| POST | `/api/auth/setup` | ✅ **pública**: crea el administrador (**solo desde localhost**) |
+| POST | `/api/auth/login` | ✅ **pública**, con freno contra fuerza bruta (429 + `Retry-After`) |
+| POST | `/api/auth/logout` | ✅ cierra la sesión de este navegador |
+| POST | `/api/auth/password` | ✅ cambia la contraseña (`old_password`, `new_password`) y revoca todas las sesiones; 422 si la actual no coincide o la nueva es débil |
 | WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, `devices_delta` con solo los equipos que cambiaron, latido `ping`/`pong` |
+| GET | `/openapi.json` | ✅ descripción OpenAPI de todas las rutas anteriores, en JSON. Las páginas `/docs` y `/redoc` están desactivadas (ver §5.1) |
 
 Las respuestas grandes se comprimen con GZip para los clientes de la LAN (no para la propia
 PC, donde solo costaría CPU) y `GET /api/*` lleva `ETag`: si nada cambió, la respuesta es un
@@ -461,7 +521,9 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 | "La cuenta debe crearse desde la propia computadora" | Es intencional: sin cuenta creada, cualquiera en la red podría quedarse con el panel. Abre `http://localhost:18765/` en esta PC, crea el administrador y luego entra desde el resto de la red. |
 | "Demasiados intentos fallidos" | Protección contra fuerza bruta. Espera los segundos que indica el mensaje; un acierto reinicia el contador. |
 | Cambié la contraseña y se cerró la sesión en otros dispositivos | Es intencional: cambiarla revoca todas las sesiones abiertas. |
-| La gráfica de fabricantes no aparece | Chart.js va incluido en la aplicación (`dashboard/vendor/`), sin CDN ni internet. Si falta el archivo, el panel avisa y el resto funciona igual. |
+| La gráfica de latencia del detalle dice "Gráfica no disponible" | Chart.js va incluido en la aplicación (`dashboard/vendor/chart.umd.min.js`), sin CDN ni internet: la política de seguridad del panel no permite cargarlo de fuera. Si falta el archivo solo se pierde esa gráfica; el resto funciona igual. |
+| Al arrancar sale "ERROR de configuracion" (o una ventana con el mismo detalle en el `.exe`) | `config.ini` o una variable `LANMGR_*` tiene un valor que no se entiende. El mensaje dice la clave, el valor recibido y dónde está; corrígelo y vuelve a arrancar (reglas en §6). No se arranca "a medias" para no dejar, por ejemplo, el panel sin contraseña. |
+| Abro `/docs` y no hay nada | Las páginas interactivas de la API están desactivadas (dependían de un CDN externo). Usa `/openapi.json` y la tabla de §8. |
 | `python` no se reconoce | Reinstala Python marcando *"Add Python to PATH"*, o usa el lanzador `py`. |
 
 Los registros quedan en `logs\app.log` (aplicación) y `logs\audit.log` (acciones
@@ -471,10 +533,25 @@ auditables, con marca de tiempo).
 
 ## 12. Autoarranque con Windows (opcional)
 
-Para que el agente inicie con el sistema, crea una tarea en el **Programador de
-tareas** de Windows que ejecute `run_server.bat` "con los privilegios más altos" al
-iniciar sesión. (El ícono de bandeja y el empaquetado como servicio forman parte del
-*empaquetado final*, ya disponible como `AdministradorLAN.exe`.)
+La aplicación **no se instala como servicio de Windows ni se registra para arrancar sola**:
+ni el código ni el `.exe` crean servicios, tareas programadas o entradas de inicio.
+`AdministradorLAN.exe` es una aplicación de **bandeja del sistema** (un icono junto al reloj
+con "Abrir dashboard" y "Salir") que funciona mientras tu sesión de Windows está abierta. Si
+quieres que arranque al iniciar sesión, crea la tarea a mano:
+
+1. Abre el **Programador de tareas** → *Crear tarea…* (no "Crear tarea básica").
+2. **General**: marca *Ejecutar solo cuando el usuario haya iniciado sesión* y *Ejecutar con
+   los privilegios más altos*. Lo primero hace falta para que el icono de bandeja y el
+   navegador aparezcan en tu escritorio; lo segundo, para escanear y bloquear sin que Windows
+   pida confirmación (UAC) en cada arranque.
+3. **Desencadenadores**: *Al iniciar sesión*.
+4. **Acciones**: *Iniciar un programa* → `AdministradorLAN.exe`. Si usas el código fuente, pon
+   `run_server.bat`: no hay bandeja y queda abierta una ventana de consola (ciérrala o pulsa
+   `Ctrl`+`C` para detenerlo).
+
+A tener en cuenta: el `.exe` **abre el panel en el navegador cada vez que arranca**; los datos
+siguen junto al ejecutable (`data\` y `logs\`), sea cual sea la carpeta "Iniciar en" de la
+tarea; y se cierra desde la bandeja con **Salir**, que además restaura los bloqueos activos.
 
 ---
 
@@ -490,8 +567,33 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest -q
 ```
 
+En Windows, `run_tests.bat` hace lo mismo dentro de `.venv` y deja la salida en
+`logs\tests.log`.
+
 Cada `push` y cada `pull request` disparan el workflow de **GitHub Actions**
 (`.github/workflows/tests.yml`), que corre la suite en Python 3.11, 3.12 y 3.13.
+
+---
+
+## 12.ter Compilar el ejecutable
+
+`build.bat` (después de `setup.bat`) genera con PyInstaller dos ejecutables de un solo archivo
+en `dist\`:
+
+- `AdministradorLAN.exe`: el de entrega. Pide permisos de administrador al abrirse.
+- `AdministradorLAN-test.exe`: el mismo programa sin elevación, para poder probarlo sin
+  intervención.
+
+Que existan los dos archivos no demuestra que arranquen, así que al terminar `build.bat`
+**ejecuta el de prueba** con `--selftest`: levanta el servidor en `127.0.0.1` en un puerto
+libre, con el escaneo automático apagado, comprueba que responde y sale. Lo hace sobre una
+**copia en una carpeta temporal nueva**, con su propia base de datos vacía, para no leer el
+`config.ini` ni tocar los datos que pueda haber en `dist\`. Si el autotest no devuelve 0,
+`build.bat` termina con `RESULTADO: ERROR` aunque los dos `.exe` existan, y conserva esa
+carpeta para revisarla. El detalle queda en `logs\build.log`.
+
+`config.ini`, `data\` y `logs\` no van dentro del `.exe`: viven junto a él (ver
+[`README_EJECUTABLE.md`](README_EJECUTABLE.md)).
 
 ---
 
