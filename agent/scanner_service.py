@@ -107,6 +107,9 @@ class _Cycle:
     inventory: dict = field(default_factory=dict)
     inventory_new: dict = field(default_factory=dict)
     inventory_state: dict = field(default_factory=dict)
+    # Subredes cuyo inventario EMPIEZA en este ciclo (no continuan el anterior):
+    # {cidr: ids de las filas que ya se conocian, pero de otra red}.
+    inventory_fresh: dict = field(default_factory=dict)
     # Copias de trabajo del estado de caidas de vigilados (se aplican tras el commit).
     pending_down: dict = field(default_factory=dict)
     down_alerted: dict = field(default_factory=dict)
@@ -129,10 +132,21 @@ class _Cycle:
     elapsed_ms: int = 0
     scan_run_id: Optional[int] = None
     mono: float = 0.0
+    # El ciclo llega tras un hueco sin ciclos (arranque, suspension, salto de
+    # reloj, ciclos saltados): de lo que paso en medio el escaner no responde.
+    after_gap: bool = False
+    # Sesiones cerradas en este ciclo: {mac: marca del evento 'disconnected'}, y
+    # copia de trabajo de las ausencias retenidas (ver ScannerService._held).
+    closed: dict = field(default_factory=dict)
+    held: dict = field(default_factory=dict)
     # Bajas de este ciclo que no se pueden atribuir al equipo (ver
     # ScannerService._unattributed) y redes anotadas a los equipos vistos.
     unattributed: dict = field(default_factory=dict)
     gateway_changes: dict = field(default_factory=dict)
+    # {equipo: MAC del gateway de la red donde se le vio} al empezar el ciclo, y
+    # {cidr: MAC que contesta AHORA en la IP del gateway de esa subred}.
+    gateways: dict = field(default_factory=dict)
+    gateway_macs: dict = field(default_factory=dict)
 
 
 # Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
@@ -153,6 +167,11 @@ CANARY_MISS_LIMIT = 10
 CLOCK_JUMP_TOLERANCE = 5.0
 # Cada cuanto se resume la salud del dia (device_metrics -> device_daily).
 HEALTH_ROLLUP_MINUTES = 15
+# Cierre: cuanto espera stop() a que termine de GUARDARSE un ciclo que ya estaba
+# escribiendo (milisegundos en la practica). Al descubrimiento no se le espera:
+# puede tardar varios segundos y un cierre brusco de Windows no los concede.
+STOP_COMMIT_WAIT = 3.0
+_STOPPED = {"skipped": True, "reason": "servicio detenido"}
 
 
 def _windows_awake_clock() -> Optional[float]:
@@ -238,6 +257,11 @@ class ScannerService:
         self._daily_wall: Optional[datetime] = None
         self._daily_awake: Optional[float] = None
         self._scan_run_id: Optional[int] = None
+        # Las mismas marcas del ultimo ciclo GUARDADO, se contabilizara o no su
+        # presencia diaria: dicen si el ciclo siguiente llega tras un hueco.
+        self._cycle_mono: Optional[float] = None
+        self._cycle_wall: Optional[datetime] = None
+        self._cycle_awake: Optional[float] = None
         # {equipo: MAC del gateway de la red donde se le vio}; None = sin cargar.
         self._device_gateways: Optional[dict[int, str]] = None
         # MAC cuya sesion se cerro sin poder atribuirlo al equipo: su red dejo de
@@ -245,6 +269,13 @@ class ScannerService:
         # Cuando reaparecen, esa "reconexion" la provoco la PC y no se cuenta en
         # `connections`. Valor: limite en reloj monotono (None = hasta que se vea).
         self._unattributed: dict[str, Optional[float]] = {}
+        # Ausencias RETENIDAS de equipos recien dados de baja (ver _record_daily):
+        # {mac: {"closed_at": marca de la baja, "days": {dia: ms ausente sin
+        # escribir todavia}}}. Si el equipo vuelve dentro de la ventana de fusion
+        # de las sesiones, ese tiempo era un silencio breve y se escribe como en
+        # linea; si la supera, como ausencia. Solo vive en memoria: lo que se
+        # pierda al cerrar queda sin datos.
+        self._held: dict[str, dict] = {}
         # Copia en memoria de las marcas guardadas en settings (ver _daily_status).
         self._daily_since: Optional[str] = None
         self._daily_backfilled = 0
@@ -257,6 +288,10 @@ class ScannerService:
         self._reconciliation: dict = {}
         # Alerta resumen del inventario inicial de cada subred: {cidr: (id, total, privadas)}.
         self._inventory_alerts: dict[str, tuple[int, int, int]] = {}
+        # Inventario en curso de cada subred: {cidr: (cuando empezo, MAC del
+        # gateway o None, ids de las filas que ya se conocian de OTRA red)}.
+        # Ver _inventory_networks.
+        self._inventory_started: dict[str, tuple[datetime, Optional[str], frozenset]] = {}
         # Bajas de vigilados confirmadas que aun estan dentro del periodo de gracia.
         self._pending_down: dict[str, dict] = {}
         # Vigilados con alerta ya emitida: mac -> desde cuando se le vuelve a ver
@@ -273,6 +308,13 @@ class ScannerService:
         self._seen_monotonic: dict[str, float] = {}
         self._stopping = False
         self._lock = threading.Lock()
+        # Cierre ordenado (ver stop). `_commit_lock` cubre la fase en que un
+        # ciclo escribe en la base y avanza el estado en memoria: stop() lo toma
+        # para saber que ya no hay ningun ciclo guardando. `_enforce_lock` cubre
+        # cada reconciliacion de reglas pedida por el escaner, para que la
+        # restauracion del cierre sea siempre la ultima palabra.
+        self._commit_lock = threading.RLock()
+        self._enforce_lock = threading.RLock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
         self._last_error: Optional[str] = None
@@ -351,6 +393,8 @@ class ScannerService:
         )
 
     def prune_now(self) -> dict:
+        if self._stopping:
+            return dict(_STOPPED)
         # La salud del dia se resume SIEMPRE antes de purgar: una muestra
         # borrada de device_metrics ya no se puede agregar. Si el resumen falla
         # queda registrado y la purga sigue (la base no puede crecer sin techo).
@@ -400,6 +444,8 @@ class ScannerService:
         reteniendo el bloqueo de escritura. Aqui la escritura es un unico
         `executemany` con las filas ya calculadas.
         """
+        if self._stopping:
+            return dict(_STOPPED)
         with self._health_rollup_lock:
             try:
                 now = datetime.now(timezone.utc)
@@ -492,7 +538,9 @@ class ScannerService:
             log.exception("Fallo al enviar notificacion")
 
     def _notify(self, title: str, message: str) -> None:
-        if self.notifier is None:
+        # Tras stop() ya no hay hilo de avisos: enviar aqui seria hacerlo en
+        # linea, 10-15 s por canal, justo mientras la aplicacion se cierra.
+        if self.notifier is None or self._stopping:
             return
         pending = self._notify_queue
         if pending is None:
@@ -543,7 +591,7 @@ class ScannerService:
                 pass        # hilo daemon: termina con el proceso
 
     def defense_check(self) -> dict:
-        if self.defense is None:
+        if self.defense is None or self._stopping:
             return {}
         try:
             gateways = list(dict.fromkeys(
@@ -557,6 +605,10 @@ class ScannerService:
             for gateway in gateways:
                 result = self.defense.check(gateway)
                 results.append(result)
+                if self._stopping:
+                    # La lectura coincidio con el cierre: no se escribe ni se
+                    # avisa con la aplicacion ya detenida.
+                    continue
                 if result.get("spoofed") and gateway not in self._spoofed_gateways:
                     msg = (
                         f"Posible ARP spoofing del gateway {gateway}: la MAC cambio "
@@ -579,33 +631,77 @@ class ScannerService:
             return {"error": str(exc)}
 
     def stop(self) -> None:
+        """Detiene el servicio y deja la red como estaba. Tras volver, ningun
+        ciclo de escaneo escribe en la base ni vuelve a aplicar reglas.
+
+        El planificador se apaga sin esperar (`wait=False`), asi que un ciclo
+        puede estar EN VUELO: en el registro real, un escaneo completo se
+        guardo 4 s despues de "Servidor detenido" y, de haber tenido reglas
+        activas, habria vuelto a cortar el ARP que este cierre acababa de
+        restaurar. Para que no pase:
+
+        * `_stopping` se levanta lo primero y lo consultan todos los trabajos.
+          Un ciclo que sale del descubrimiento con el servicio detenido se
+          descarta entero: ni persiste, ni reconcilia reglas, ni programa la
+          identificacion, ni notifica (ver _do_scan y scan_once).
+        * La restauracion (cortes ARP y rutas) va ANTES de cualquier espera: en
+          un cierre brusco Windows concede unos 5 s y lo que no puede quedar a
+          medias es eso. El control se detiene con `shutdown()` si el
+          reconciliador lo ofrece (deja de cortar para siempre en este
+          proceso) y, si no, con `stop_all()`.
+        * NO se espera al descubrimiento en vuelo: son segundos de red (barrido
+          ARP, DNS inverso, sondas enrutadas) y el lanzador solo da 4-12 s al
+          cierre antes de forzar la restauracion de emergencia. Solo se espera,
+          acotado a STOP_COMMIT_WAIT, a que termine de GUARDARSE un ciclo que
+          ya estaba escribiendo (milisegundos): asi, cuando el llamador cierra
+          la base, no queda ninguna escritura del escaneo en curso.
+
+        Los trabajos de salud e identificacion que ya estuvieran sondeando la
+        red no se interrumpen (sus servicios no tienen como): pueden guardar
+        sus resultados despues, sin efecto sobre la red.
+        """
         self._stopping = True
-        if self._scheduler is not None:
-            self._scheduler.shutdown(wait=False)
-            self._scheduler = None
+        scheduler, self._scheduler = self._scheduler, None
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
         self._stop_notify_worker()
         if self.rule_enforcer is not None:
-            self.rule_enforcer.stop_all()
+            # Con el candado, una reconciliacion ya empezada termina antes y
+            # ninguna otra del escaner empieza despues (ver enforce_rules).
+            with self._enforce_lock:
+                getattr(self.rule_enforcer, "shutdown", self.rule_enforcer.stop_all)()
         if self.routed_presence is not None:
             self.routed_presence.stop()
+        if self._commit_lock.acquire(timeout=STOP_COMMIT_WAIT):
+            self._commit_lock.release()
+        else:
+            log.warning(
+                "Un ciclo de escaneo seguia guardando tras %.0f s de espera; el "
+                "cierre continua sin el", STOP_COMMIT_WAIT,
+            )
         log.info("ScannerService detenido")
 
     def enforce_rules(self) -> dict:
         if self.rule_enforcer is None:
             return {}
-        try:
-            return self.rule_enforcer.reconcile()
-        except Exception as exc:
-            log.exception("Fallo al reconciliar reglas de control: %s", exc)
-            return {"status": "error", "message": str(exc)}
+        with self._enforce_lock:
+            if self._stopping:
+                # stop() ya restauro (o esta a punto): reconciliar ahora
+                # volveria a cortar con la aplicacion cerrandose.
+                return {}
+            try:
+                return self.rule_enforcer.reconcile()
+            except Exception as exc:
+                log.exception("Fallo al reconciliar reglas de control: %s", exc)
+                return {"status": "error", "message": str(exc)}
 
     def refresh_health(self) -> dict:
-        if self.health_service is None:
+        if self.health_service is None or self._stopping:
             return {}
         return self.health_service.refresh()
 
     def identify_devices(self, device_ids=None) -> dict:
-        if self.identity_service is None:
+        if self.identity_service is None or self._stopping:
             return {}
         return self.identity_service.refresh(device_ids)
 
@@ -636,6 +732,12 @@ class ScannerService:
             self._scanning = True
         try:
             scan_result = self._do_scan()
+            if scan_result is None:
+                return dict(_STOPPED)
+            if self._stopping:
+                # Guardado justo antes del cierre: ni se reconcilian reglas (el
+                # cierre ya restauro la red) ni se programa la identificacion.
+                return scan_result
             # Reaplica inmediatamente si el objetivo obtuvo una IP nueva.
             self.enforce_rules()
             changed = [item["id"] for key in ("new", "reconnected", "ip_changed")
@@ -684,7 +786,9 @@ class ScannerService:
             self._identity_pending.clear()
         return self.identify_devices(pending) if pending else {}
 
-    def _do_scan(self) -> dict:
+    def _do_scan(self) -> Optional[dict]:
+        """Un ciclo: descubrir, guardar y avisar. None si el servicio se detuvo
+        mientras se descubria (el ciclo se descarta sin guardar nada)."""
         subnets = list_active_subnets()
         known_rows = self.devices.all()
         discovered: list[DiscoveredDevice] = discover(
@@ -708,6 +812,35 @@ class ScannerService:
                 if item.mac not in local_macs:
                     discovered.append(item)
                     local_macs.add(item.mac)
+        # El descubrimiento tarda segundos y stop() no lo espera. La decision
+        # de guardar se toma con el candado que stop() comprueba al final: o el
+        # ciclo se guarda entero antes de que stop() vuelva, o no guarda nada.
+        with self._commit_lock:
+            if self._stopping:
+                log.info("Ciclo de escaneo descartado: el servicio se detuvo "
+                         "durante el descubrimiento")
+                return None
+            cycle = self._commit_cycle(subnets, known_rows, discovered, local_ips, routed_ok)
+        summary = cycle.summary
+        if self._stopping:
+            # Se guardo justo antes del cierre: ya no se avisa ni se difunde.
+            return summary
+        self._notify_grouped(cycle.notifications)
+        if self.broadcast:
+            try:
+                self.broadcast({"type": "scan", "data": summary})
+            except Exception:
+                log.exception("Fallo al difundir el resultado del escaneo")
+        return summary
+
+    def _commit_cycle(self, subnets, known_rows: list[dict],
+                      discovered: list[DiscoveredDevice], local_ips: set[str],
+                      routed_ok: bool) -> _Cycle:
+        """Persiste lo descubierto y avanza el estado en memoria.
+
+        Corre con `_commit_lock` tomado. Devuelve el ciclo con su resumen y los
+        avisos pendientes, que salen despues y fuera del candado.
+        """
         now = datetime.now(timezone.utc)
         mono_now = time.monotonic()
         awake_now = awake_clock()
@@ -730,16 +863,27 @@ class ScannerService:
         # se deshizo por un fallo de la base seria una mentira, y enviar por red
         # dentro de la transaccion retendria el bloqueo de escritura.
         cycle = _Cycle(now=now, summary=summary,
-                       inventory=self._inventory_networks(subnets, known_rows, now),
                        pending_down=dict(self._pending_down),
                        down_alerted=dict(self._down_alerted),
                        observed=observed, blind=blind, observed_local=observed_local,
                        seen_ips={d.mac: d.ip for d in discovered}, mono=mono_now,
                        elapsed_ms=self._daily_elapsed_ms(now, mono_now, awake_now))
         gateway_macs = self._gateway_macs(subnets, discovered)
+        cycle.gateway_macs = gateway_macs
         cycle.observed_ids = [(network, gateway_macs.get(str(network)))
                               for network in observed_local]
         cycle.networks = network_spec(cycle.observed_ids)
+        # La red se identifica por la MAC de su gateway, no solo por su rango:
+        # hace falta ANTES de decidir bajas, avisos e inventario.
+        cycle.gateways = self._known_gateways()
+        cycle.inventory = self._inventory_networks(subnets, known_rows, now, cycle)
+        cycle.held = {mac: {**hold, "days": dict(hold["days"])}
+                      for mac, hold in self._held.items()}
+        # Primer ciclo del proceso, o el anterior queda demasiado lejos (o al
+        # otro lado de una suspension o de un salto de reloj): hubo un hueco.
+        cycle.after_gap = self._interval_ms(
+            now, mono_now, awake_now, self._cycle_mono, self._cycle_wall,
+            self._cycle_awake, quiet=True) <= 0
         notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
@@ -770,21 +914,30 @@ class ScannerService:
                         if age <= self.online_ttl:
                             confirmed_online.add(mac)
                             continue
-                        if self._observable(cycle, dev.get("ip")):
-                            self._persist_gone(batch, dev, mac, cycle)
+                        # En regimen la baja se confirma entre TTL y TTL + un
+                        # intervalo despues de la ultima respuesta, y se fecha
+                        # AHORA. Tras un hueco, o si la ausencia ya supera lo
+                        # que el escaner puede responder, ese "ahora" esta a
+                        # horas de lo ultimo que se observo: se fecha alli.
+                        closed_at = None
+                        if cycle.after_gap or age > self.online_ttl + 2 * self.interval:
+                            closed_at = self._last_observation(batch, dev, now)
+                        if self._device_observable(cycle, dev):
+                            self._persist_gone(batch, dev, mac, cycle, closed_at)
                             if cycle.elapsed_ms <= 0:
                                 # Baja decidida en el primer barrido tras un
                                 # hueco: no se sabe si se fue o aun no ha vuelto.
                                 cycle.unattributed[mac] = (
                                     mono_now + self.online_ttl + 2 * self.interval)
                         else:
-                            self._persist_unobserved(batch, dev, mac, cycle)
+                            self._persist_unobserved(batch, dev, mac, cycle, closed_at)
                             cycle.unattributed[mac] = None
                 except Exception:
                     # Si no se pudo registrar la baja, sigue en linea para
                     # reintentarlo en el proximo ciclo en vez de perderla.
                     summary["failed"] += 1
                     confirmed_online.add(mac)
+                    cycle.closed.pop(mac, None)
                     log.exception("No se pudo registrar la baja de %s", mac)
             pending_before, alerted_before = dict(cycle.pending_down), dict(cycle.down_alerted)
             if not self._isolated(batch, "procesar los avisos de caida",
@@ -800,6 +953,7 @@ class ScannerService:
                                       confirmed_online, current_macs)
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
+        self._cycle_mono, self._cycle_wall, self._cycle_awake = mono_now, now, awake_now
         if daily_ok:
             # La marca avanza solo cuando el intervalo quedo escrito: si la
             # presencia fallo, el ciclo siguiente mide desde la marca anterior y
@@ -810,6 +964,17 @@ class ScannerService:
             self._scan_run_id = cycle.scan_run_id
             self._device_gateways = {**(self._device_gateways or {}),
                                      **cycle.gateway_changes}
+            self._held = cycle.held
+        else:
+            # La contabilidad del ciclo se deshizo y su intervalo se recupera en
+            # el siguiente. Lo retenido sigue como estaba; solo se anotan los
+            # hechos del ciclo, que si quedaron guardados: las bajas nuevas y
+            # cuando reaparecio cada equipo con una ausencia retenida.
+            for mac, closed_at in cycle.closed.items():
+                self._held[mac] = {"closed_at": closed_at, "days": {}}
+            for mac in current_macs:
+                if mac in self._held:
+                    self._held[mac].setdefault("returned_at", now)
         # Reconexiones que no son del equipo: se olvidan al volver a verlo o al
         # caducar; las bajas de este ciclo ya estan confirmadas en la base.
         self._unattributed = {
@@ -826,31 +991,48 @@ class ScannerService:
         self._suppressed_flaps += cycle.suppressed_flaps
         self._inventory_alerts = {
             cidr: state
-            for cidr, state in {**self._inventory_alerts, **cycle.inventory_state}.items()
+            for cidr, state in {
+                **{cidr: state for cidr, state in self._inventory_alerts.items()
+                   if cidr not in cycle.inventory_fresh},
+                **cycle.inventory_state,
+            }.items()
             if cidr in cycle.inventory
         }
+        self._remember_inventory(cycle)
         self._online_macs = confirmed_online
         self._last_scan_at = now
         self._last_error = None
         summary["online_count"] = len(confirmed_online)
-        self._notify_grouped(notifications)
 
         log.info(
             "Escaneo: %d en linea (nuevos=%d, reconectados=%d, bajas=%d, ip_cambiada=%d)",
             len(confirmed_online), len(summary["new"]), len(summary["reconnected"]),
             len(summary["disconnected"]), len(summary["ip_changed"]),
         )
+        return cycle
 
-        if self.broadcast:
+    def _known_gateways(self) -> dict[int, str]:
+        """{equipo: MAC del gateway de la red fisica donde se le vio por ultima vez}.
+
+        Se lee una vez por proceso y despues se mantiene en memoria con lo que
+        anota cada ciclo (ver _record_daily). Un fallo al leerla no puede tumbar
+        el ciclo: sin ella todo sigue con el criterio del rango.
+        """
+        if self._device_gateways is None:
             try:
-                self.broadcast({"type": "scan", "data": summary})
+                self._device_gateways = self.daily.gateways()
             except Exception:
-                log.exception("Fallo al difundir el resultado del escaneo")
-
-        return summary
+                log.exception("No se pudo leer la red anotada de cada equipo")
+                return {}
+        return self._device_gateways
 
     @staticmethod
-    def _inventory_networks(subnets, known_rows: list[dict], now: datetime) -> dict:
+    def _same_network(noted: Optional[str], current: Optional[str]) -> bool:
+        """Si dos MAC de gateway pueden ser la misma red fisica (None = no se sabe)."""
+        return not noted or not current or str(noted).upper() == str(current).upper()
+
+    def _inventory_networks(self, subnets, known_rows: list[dict], now: datetime,
+                            cycle: Optional[_Cycle] = None) -> dict:
         """Subredes locales en fase de inventario inicial.
 
         Al arrancar por primera vez, o cuando la PC se une a una red nueva, TODOS
@@ -860,6 +1042,21 @@ class ScannerService:
         por equipo ahi no avisa de nada: es el inventario. Una subred esta en
         esta fase si no tiene equipos conocidos o si todos se vieron por primera
         vez hace menos de INVENTORY_WINDOW.
+
+        Dos precisiones (con `cycle`, que trae la identidad de red):
+
+        * "Equipos conocidos" son los de ESA red fisica: una fila anotada con
+          otro gateway pertenece a otra red que usa el mismo rango (el de
+          fabrica de medio mundo) y no cuenta. Asi una pareja (rango, gateway)
+          nueva entra como inventario en vez de avisar equipo por equipo. Una
+          fila sin red anotada (anterior a esta version) cuenta por su rango.
+        * Mientras dura un inventario ya empezado no cuentan las filas que
+          entonces ya se conocian de OTRA red (se recuerdan en memoria). Sin
+          esto la fase se cortaba en el segundo barrido: la propia PC, conocida
+          desde hace meses, entra en la red nueva con el primero, su fila pasa
+          a tener una IP de ese rango y la red dejaba de parecer nueva. El
+          plazo sigue saliendo de `first_seen`: los equipos descubiertos en el
+          primer barrido lo fijan.
         """
         networks = {}
         for subnet in subnets or ():
@@ -869,19 +1066,56 @@ class ScannerService:
                 continue
         if not networks:
             return {}
-        oldest: dict[str, datetime] = {}
+        gateways = cycle.gateways if cycle is not None else {}
+        current = {cidr: (cycle.gateway_macs.get(str(network)) if cycle is not None else None)
+                   for cidr, network in networks.items()}
+        # Filas de cada subred (de ESA red fisica): (id, primera vez vista).
+        members: dict[str, list[tuple]] = {cidr: [] for cidr in networks}
         for row in known_rows:
             try:
                 address = ipaddress.ip_address(str(row.get("ip")))
             except ValueError:
                 continue
             first_seen = parse_iso(row.get("first_seen")) or now - INVENTORY_WINDOW
+            noted = gateways.get(row.get("id"))
             for cidr, network in networks.items():
-                if address in network and (cidr not in oldest or first_seen < oldest[cidr]):
-                    oldest[cidr] = first_seen
-        return {
-            cidr: network for cidr, network in networks.items()
-            if cidr not in oldest or now - oldest[cidr] < INVENTORY_WINDOW
+                if address in network and self._same_network(noted, current[cidr]):
+                    members[cidr].append((row.get("id"), first_seen))
+
+        def recent(rows, skip=frozenset()) -> bool:
+            return all(now - first_seen < INVENTORY_WINDOW
+                       for device_id, first_seen in rows if device_id not in skip)
+
+        inventory = {}
+        for cidr, network in networks.items():
+            started = self._inventory_started.get(cidr)
+            if (started is not None and self._same_network(started[1], current[cidr])
+                    and timedelta(0) <= now - started[0] < INVENTORY_WINDOW):
+                # Sigue el inventario ya empezado.
+                if recent(members[cidr], started[2]):
+                    inventory[cidr] = network
+            elif recent(members[cidr]):
+                inventory[cidr] = network
+                if cycle is not None:
+                    own = {device_id for device_id, _ in members[cidr]}
+                    cycle.inventory_fresh[cidr] = frozenset(
+                        row.get("id") for row in known_rows if row.get("id") not in own)
+        return inventory
+
+    def _remember_inventory(self, cycle: _Cycle) -> None:
+        """Anota (tras el commit) cuando empezo el inventario de cada subred."""
+        now = cycle.now
+        started = dict(self._inventory_started)
+        for cidr, network in cycle.inventory.items():
+            current = cycle.gateway_macs.get(str(network))
+            if cidr in cycle.inventory_fresh:
+                started[cidr] = (now, current, cycle.inventory_fresh[cidr])
+            elif cidr in started and started[cidr][1] is None and current:
+                # El gateway no contesto al primer barrido: se anota al conocerlo.
+                started[cidr] = (started[cidr][0], current, started[cidr][2])
+        self._inventory_started = {
+            cidr: item for cidr, item in started.items()
+            if timedelta(0) <= now - item[0] < INVENTORY_WINDOW
         }
 
     def _observability(self, subnets, local_ips: set[str],
@@ -995,6 +1229,32 @@ class ScannerService:
             if cidr in cycle.blind
         )
 
+    def _device_observable(self, cycle: _Cycle, dev: dict) -> bool:
+        """Si la ausencia de ESTE equipo se puede confirmar ahora.
+
+        Ademas de `_observable` (el barrido de su rango funciono) exige que la
+        red que contesta sea la misma red fisica en la que se le vio: en otra
+        red con el mismo rango y la misma IP de gateway (192.168.0.0/24,
+        192.168.100.0/24...) el barrido funciona y los equipos de casa, claro,
+        no contestan. Sin esto recibian una baja real y, los vigilados, el aviso
+        "Equipo vigilado caido". Se compara la MAC del gateway anotada al
+        equipo con la que contesta ahora; si alguna de las dos no se conoce
+        (fila anterior a esta version, red sin gateway identificable) vale el
+        criterio del rango.
+        """
+        ip = dev.get("ip")
+        if not self._observable(cycle, ip):
+            return False
+        noted = cycle.gateways.get(dev.get("id"))
+        if not noted:
+            return True
+        try:
+            address = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return True
+        return all(self._same_network(noted, gateway)
+                   for network, gateway in cycle.observed_ids if address in network)
+
     @staticmethod
     def _absence_provable(cycle: _Cycle, ip: Optional[str],
                           gateway_mac: Optional[str] = None) -> bool:
@@ -1054,30 +1314,44 @@ class ScannerService:
           ya no puede responder de lo que paso en medio. Se DESCARTA entero en
           vez de recortarlo: recortar seria inventar presencia.
         """
-        if self._daily_mono is None or self._daily_wall is None:
+        return self._interval_ms(now, mono_now, awake_now, self._daily_mono,
+                                 self._daily_wall, self._daily_awake)
+
+    def _interval_ms(self, now: datetime, mono_now: float, awake_now: Optional[float],
+                     since_mono: Optional[float], since_wall: Optional[datetime],
+                     since_awake: Optional[float], *, quiet: bool = False) -> int:
+        """Milisegundos de los que el escaner responde desde unas marcas dadas.
+
+        0 = no responde (ver `_daily_elapsed_ms`, que la usa con las marcas del
+        ultimo ciclo contabilizado). `quiet` omite los avisos del registro.
+        """
+        if since_mono is None or since_wall is None:
             return 0
-        elapsed = mono_now - self._daily_mono
-        wall = (now - self._daily_wall).total_seconds()
+        elapsed = mono_now - since_mono
+        wall = (now - since_wall).total_seconds()
         if abs(wall - elapsed) > CLOCK_JUMP_TOLERANCE:
-            log.warning(
-                "Presencia diaria: el reloj salto entre dos ciclos (%.0f s de pared "
-                "frente a %.0f s reales); ese intervalo queda sin datos", wall, elapsed,
-            )
-            return 0
-        if awake_now is not None and self._daily_awake is not None:
-            asleep = elapsed - (awake_now - self._daily_awake)
-            if asleep > CLOCK_JUMP_TOLERANCE:
-                log.info(
-                    "Presencia diaria: la PC estuvo suspendida %.0f s entre dos "
-                    "ciclos; ese intervalo queda sin datos", asleep,
+            if not quiet:
+                log.warning(
+                    "Presencia diaria: el reloj salto entre dos ciclos (%.0f s de pared "
+                    "frente a %.0f s reales); ese intervalo queda sin datos", wall, elapsed,
                 )
+            return 0
+        if awake_now is not None and since_awake is not None:
+            asleep = elapsed - (awake_now - since_awake)
+            if asleep > CLOCK_JUMP_TOLERANCE:
+                if not quiet:
+                    log.info(
+                        "Presencia diaria: la PC estuvo suspendida %.0f s entre dos "
+                        "ciclos; ese intervalo queda sin datos", asleep,
+                    )
                 return 0
         limit = self.online_ttl + 2 * self.interval
         if elapsed > limit:
-            log.info(
-                "Presencia diaria: %.0f s sin un ciclo confirmado (tope %d s); "
-                "ese intervalo queda sin datos", elapsed, limit,
-            )
+            if not quiet:
+                log.info(
+                    "Presencia diaria: %.0f s sin un ciclo confirmado (tope %d s); "
+                    "ese intervalo queda sin datos", elapsed, limit,
+                )
             return 0
         return max(0, int(round(elapsed * 1000)))
 
@@ -1095,6 +1369,27 @@ class ScannerService:
           nula, o visto en el ciclo pero sin poder registrarlo): nada. Es "sin
           datos", no ausencia.
 
+        UN SILENCIO BREVE NO ES UNA AUSENCIA. Las sesiones (y con ellas la barra
+        de 24 h) funden la baja con el alta siguiente cuando entre ambas no
+        pasan mas de TTL + un intervalo: un movil que duerme el Wi-Fi 2-3 min
+        sigue "conectado". Aqui se contaba cada uno de esos silencios como
+        ausencia y como conexion, y el mismo equipo daba 100 % en una vista y
+        93,8 % con 29 conexiones en la otra. Manda la regla de las sesiones, y
+        se aplica SIN corregir hacia atras lo ya escrito: el tiempo ausente de
+        un equipo recien dado de baja no se escribe, se RETIENE en memoria
+        (`_held`), empezando por el intervalo del ciclo que confirma la baja.
+
+        * Si vuelve dentro de la ventana de fusion (misma cuenta que
+          `analyze_presence`: de la marca de la baja a la del alta), lo
+          retenido se escribe como en linea y esa reaparicion no cuenta en
+          `connections`.
+        * Si la ausencia supera la ventana, lo retenido se escribe como
+          ausencia y desde ahi se sigue escribiendo ciclo a ciclo, como antes.
+
+        Para una ausencia larga el resultado es identico al de antes, solo que
+        sus dos primeros minutos se escriben con retraso. Lo retenido que se
+        pierda al cerrar la aplicacion queda como "sin datos": no se inventa.
+
         Todo el intervalo va al dia de `now`, sin partirlo a medianoche: como
         mucho desplaza un ciclo de un dia al siguiente. `connections` cuenta
         las altas y reconexiones del ciclo solo si el intervalo se contabilizo
@@ -1107,9 +1402,10 @@ class ScannerService:
         gateway identificado, la MAC de ese gateway: es lo que permite despues
         afirmar su ausencia solo en ESA red fisica.
 
-        No hay estado pendiente en memoria: si este paso falla, su SAVEPOINT se
-        deshace y el TIEMPO se recupera en el ciclo siguiente (la marca no
-        avanza, ver _do_scan), pero las conexiones de ese ciclo no se cuentan.
+        Si este paso falla, su SAVEPOINT se deshace y el TIEMPO se recupera en
+        el ciclo siguiente (la marca no avanza, ver _commit_cycle), pero las
+        conexiones de ese ciclo no se cuentan. Lo retenido se trabaja sobre una
+        copia (`cycle.held`) que solo pasa a memoria si el paso se guardo.
         """
         elapsed = cycle.elapsed_ms
         # Tramo de escaneo: se alarga si el intervalo conto y las redes
@@ -1121,6 +1417,7 @@ class ScannerService:
 
         gateways = self._device_gateways
         if gateways is None:
+            # Solo si la lectura del principio del ciclo fallo (ver _known_gateways).
             gateways = batch.daily.gateways()
             cycle.gateway_changes = dict(gateways)       # primera carga: pasa a memoria
 
@@ -1154,12 +1451,17 @@ class ScannerService:
         batch.daily.set_gateways([(gateway, device_id)
                                   for device_id, gateway in changes.items()])
         cycle.gateway_changes.update(changes)
-        if elapsed <= 0:
+        # Sin intervalo contabilizable (arranque, hueco) no se suma tiempo, pero
+        # las ausencias retenidas se resuelven igual: sus marcas siguen valiendo.
+        held = cycle.held
+        if elapsed <= 0 and not held and not cycle.closed:
             return
 
         day = local_day(cycle.now, self.local_tz)
         connected = {item["id"] for key in ("new", "reconnected")
                      for item in cycle.summary[key]}
+        # La misma ventana con la que analyze_presence funde dos sesiones.
+        merge_window = self.online_ttl + self.interval
 
         def own_connection(mac: str) -> bool:
             """Si la reconexion es del equipo y no la provoco la propia PC."""
@@ -1169,21 +1471,61 @@ class ScannerService:
             return deadline is not None and cycle.mono > deadline
 
         rows: list[tuple] = []
+
+        def brief(hold: dict) -> bool:
+            """Si el silencio retenido cabe (hasta ahora) en la ventana de fusion."""
+            until = hold.get("returned_at") or cycle.now
+            return max(0, int((until - hold["closed_at"]).total_seconds())) <= merge_window
+
+        def settle(hold: dict, device_id: int, online: bool, blocked: bool = False) -> None:
+            """Escribe lo retenido: como en linea (silencio breve) o como ausencia."""
+            for held_day, amount in hold["days"].items():
+                if amount > 0:
+                    rows.append((held_day, amount if online else 0, amount,
+                                 amount if online and blocked else 0, 0, device_id))
+
         for row in known_rows:
             mac = str(row["mac"])
             device_id = int(row["id"])
+            hold = held.get(mac)
+            if mac in cycle.closed:
+                if hold is not None:
+                    # Volvio y se fue otra vez sin que el ciclo de su vuelta
+                    # llegara a contabilizarse: se resuelve con lo anotado.
+                    settle(hold, device_id, online="returned_at" in hold and brief(hold))
+                hold = held[mac] = {"closed_at": cycle.closed[mac], "days": {}}
             if mac in confirmed_online:
-                rows.append((day, elapsed, elapsed,
-                             elapsed if row.get("is_blocked") else 0,
-                             1 if device_id in connected and own_connection(mac) else 0,
-                             device_id))
-            elif mac not in current_macs and self._absence_provable(
-                    cycle, row.get("ip"), gateways.get(device_id)):
-                rows.append((day, 0, elapsed, 0, 0, device_id))
-        for item in cycle.summary["new"]:
-            # Descubiertos en este ciclo: aun no estaban entre las filas leidas.
-            if item["mac"] not in known and item["mac"] in confirmed_online:
-                rows.append((day, elapsed, elapsed, 0, 1, int(item["id"])))
+                merged = False
+                if hold is not None and mac in current_macs:
+                    del held[mac]
+                    merged = brief(hold)
+                    settle(hold, device_id, online=merged,
+                           blocked=bool(row.get("is_blocked")))
+                if elapsed > 0:
+                    counts = device_id in connected and not merged and own_connection(mac)
+                    rows.append((day, elapsed, elapsed,
+                                 elapsed if row.get("is_blocked") else 0,
+                                 1 if counts else 0, device_id))
+            elif mac not in current_macs:
+                provable = elapsed > 0 and self._absence_provable(
+                    cycle, row.get("ip"), gateways.get(device_id))
+                if hold is not None:
+                    if brief(hold):
+                        if provable:
+                            hold["days"][day] = hold["days"].get(day, 0) + elapsed
+                        continue
+                    # La ausencia ya supera la ventana: lo retenido era ausencia.
+                    del held[mac]
+                    settle(hold, device_id, online=False)
+                if provable:
+                    rows.append((day, 0, elapsed, 0, 0, device_id))
+        for mac in [mac for mac in held if mac not in known]:
+            del held[mac]                       # su fila ya no existe
+        if elapsed > 0:
+            for item in cycle.summary["new"]:
+                # Descubiertos en este ciclo: aun no estaban entre las filas leidas.
+                if item["mac"] not in known and item["mac"] in confirmed_online:
+                    rows.append((day, elapsed, elapsed, 0, 1, int(item["id"])))
         batch.daily.add_cycle(rows)
 
     def _backfill_daily(self, rows: list[dict], now: datetime) -> None:
@@ -1252,16 +1594,19 @@ class ScannerService:
         }
 
     def _persist_unobserved(self, batch: _Batch, dev: dict, mac: str,
-                            cycle: _Cycle) -> None:
+                            cycle: _Cycle, closed_at: Optional[datetime] = None) -> None:
         """Cierra la sesion de un equipo cuya red no se pudo observar.
 
         Se registra la baja (lleva mas que el TTL sin verse y la sesion no puede
         quedar abierta sobre un periodo sin observar), marcada como inferida y
         SIN aviso de caida: no se sabe si el equipo se fue o si fallo la vista.
+        `closed_at` la fecha en la ultima observacion cuando el ciclo llega
+        tras un hueco (ver `_last_observation`).
         """
         label = dev.get("custom_name") or dev.get("hostname") or mac
-        batch.events.add(dev["id"], "disconnected", ts=cycle.now,
+        batch.events.add(dev["id"], "disconnected", ts=closed_at or cycle.now,
                          detail="Inferido: su red no se pudo observar")
+        cycle.closed[mac] = closed_at or cycle.now
         cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label,
                                               "unobserved": True})
 
@@ -1284,8 +1629,9 @@ class ScannerService:
         crear otra: una red nueva = una alerta.
         """
         for cidr, items in cycle.inventory_new.items():
-            previous_id, previous_total, previous_private = self._inventory_alerts.get(
-                cidr, (None, 0, 0))
+            previous_id, previous_total, previous_private = (
+                (None, 0, 0) if cidr in cycle.inventory_fresh
+                else self._inventory_alerts.get(cidr, (None, 0, 0)))
             total = previous_total + len(items)
             private = previous_private + sum(1 for item in items if item["random_mac"])
             message = (
@@ -1398,16 +1744,52 @@ class ScannerService:
             summary["ip_changed"].append({"id": res.device_id, "mac": d.mac,
                                           "from": res.previous_ip, "to": res.new_ip})
 
-    def _persist_gone(self, batch: _Batch, dev: dict, mac: str, cycle: _Cycle) -> None:
+    @staticmethod
+    def _last_observation(batch: _Batch, dev: dict, now: datetime) -> datetime:
+        """Ultima vez que consta que se vio a un equipo cuya sesion sigue abierta.
+
+        Es `last_seen`, pero nunca anterior a su ultimo evento de presencia (una
+        baja fechada antes de su alta dejaria la sesion abierta) ni posterior a
+        ahora (un reloj que retrocedio). Mismo criterio con el que
+        `_reconcile_sessions` cierra las sesiones al arrancar.
+        """
+        marks = [parse_iso(dev.get("last_seen"))]
+        row = batch.connection.execute(
+            "SELECT timestamp FROM connection_events"
+            " WHERE device_id = ? AND event_type IN ('connected', 'disconnected')"
+            " ORDER BY timestamp DESC, id DESC LIMIT 1", (dev["id"],),
+        ).fetchone()
+        if row is not None:
+            marks.append(parse_iso(row[0]))
+        known = [mark for mark in marks if mark is not None]
+        return min(now, max(known)) if known else now
+
+    def _persist_gone(self, batch: _Batch, dev: dict, mac: str, cycle: _Cycle,
+                      closed_at: Optional[datetime] = None) -> None:
         """Registra una baja confirmada; si el equipo es vigilado, arma su aviso.
 
         La baja (el evento) se registra siempre: es un hecho observado. Lo que
         se retrasa es la ALERTA, que pasa por el periodo de gracia.
+
+        `closed_at` es la ultima observacion cuando la baja se decide tras un
+        hueco sin ciclos (PC suspendida, ciclos saltados, salto de reloj). Sin
+        el, la baja se fechaba en el primer barrido al reanudar y la sesion se
+        alargaba sobre horas que nadie observo: 8 h 2 min de "conectado" para
+        un movil visto 120 s antes de suspender. El periodo de gracia del aviso
+        se sigue contando desde ahora, que es cuando se confirmo.
         """
         now = cycle.now
         label = dev.get("custom_name") or dev.get("hostname") or mac
-        batch.events.add(dev["id"], "disconnected", ts=now)
-        cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label})
+        item = {"id": dev["id"], "mac": mac, "label": label}
+        if closed_at is None:
+            batch.events.add(dev["id"], "disconnected", ts=now)
+        else:
+            batch.events.add(
+                dev["id"], "disconnected", ts=closed_at,
+                detail="Inferido: ultima observacion antes de un hueco sin escaneo")
+            item["inferred"] = True
+        cycle.closed[mac] = closed_at or now
+        cycle.summary["disconnected"].append(item)
         if not dev.get("is_watched"):
             return
         back_since = cycle.down_alerted.get(mac)
@@ -1466,9 +1848,10 @@ class ScannerService:
             if (now - pending["confirmed_at"]).total_seconds() < self.down_grace:
                 continue
             row = previous_by_mac.get(mac)
-            if row is not None and not self._observable(cycle, row.get("ip")):
-                # Si su red quedo ciega durante la gracia no se sabe si volvio:
-                # el aviso espera a que se pueda volver a mirar.
+            if row is not None and not self._device_observable(cycle, row):
+                # Si su red quedo ciega durante la gracia (o la PC esta ahora en
+                # otra red fisica con el mismo rango) no se sabe si volvio: el
+                # aviso espera a que se pueda volver a mirar.
                 continue
             del cycle.pending_down[mac]
             if row is None or not row.get("is_watched"):

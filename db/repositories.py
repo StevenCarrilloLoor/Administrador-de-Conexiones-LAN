@@ -40,6 +40,21 @@ def row_to_dict(row: Optional[sqlite3.Row]) -> Optional[dict]:
     return dict(row) if row is not None else None
 
 
+# SQLite guarda los enteros en 64 bits con signo. Un id mayor (una peticion
+# fabricada: /api/devices/99999999999999999999) no existe en ninguna tabla, pero
+# pasarlo como parametro lanza OverflowError y la API respondia 500.
+SQLITE_INT_MAX = 2 ** 63 - 1
+SQLITE_INT_MIN = -(2 ** 63)
+
+
+def storable_id(value: Any) -> bool:
+    """Si `value` cabe en un INTEGER de SQLite (lo contrario nunca es un id real)."""
+    try:
+        return SQLITE_INT_MIN <= int(value) <= SQLITE_INT_MAX
+    except (TypeError, ValueError):
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Resultado de un upsert de escaneo
 # ---------------------------------------------------------------------------
@@ -62,6 +77,8 @@ class DeviceRepository:
             return [dict(r) for r in rows]
 
     def get(self, device_id: int) -> Optional[dict]:
+        if not storable_id(device_id):
+            return None
         with self.db.connect() as c:
             return row_to_dict(
                 c.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
@@ -69,7 +86,7 @@ class DeviceRepository:
 
     def get_many(self, device_ids) -> dict[int, dict]:
         """{id: fila} de los dispositivos pedidos que existen (una consulta)."""
-        ids = sorted({int(value) for value in device_ids})
+        ids = sorted({int(value) for value in device_ids if storable_id(value)})
         if not ids:
             return {}
         with self.db.connect() as c:
@@ -205,6 +222,8 @@ class DeviceProfileRepository:
         return out
 
     def get(self, device_id: int) -> Optional[dict]:
+        if not storable_id(device_id):
+            return None
         with self.db.connect() as c:
             return self._decode(c.execute(
                 "SELECT * FROM device_profiles WHERE device_id = ?", (device_id,)
@@ -218,7 +237,7 @@ class DeviceProfileRepository:
     def map_for(self, device_ids) -> dict[int, dict]:
         """Como `map_all`, pero solo de los equipos pedidos: decodificar el JSON
         de evidencias de TODOS para nombrar 40 alertas era la mitad del coste."""
-        ids = sorted({int(value) for value in device_ids})
+        ids = sorted({int(value) for value in device_ids if storable_id(value)})
         if not ids:
             return {}
         with self.db.connect() as c:
@@ -299,6 +318,8 @@ class DeviceMetricRepository:
         """
         params: list[Any] = []
         if device_id is not None:
+            if not storable_id(device_id):
+                return {}
             query += " WHERE d.id = ?"
             params.append(int(device_id))
         with self.db.connect() as c:
@@ -509,6 +530,8 @@ class ConnectionEventRepository:
     def list_for_device(self, device_id: int, limit: int = 100) -> list[dict]:
         # Desempate por id: dos eventos del mismo escaneo comparten marca de
         # tiempo y, sin el, su orden dependia del plan de la consulta.
+        if not storable_id(device_id):
+            return []
         with self.db.connect() as c:
             rows = c.execute(
                 "SELECT * FROM connection_events WHERE device_id = ?"
@@ -521,11 +544,16 @@ class ConnectionEventRepository:
         """Eventos agrupados por dispositivo, en orden cronologico.
 
         Con `window_days` se traen solo los eventos recientes MAS el ultimo evento
-        anterior a la ventana de cada dispositivo. Ese evento de arrastre es lo que
-        permite saber si la sesion ya estaba abierta antes del corte, asi que la
-        hora de conexion que muestra el panel sigue siendo exacta aunque el equipo
-        lleve semanas encendido. Evita materializar todo el historial de la red en
-        cada refresco. Sin ventana devuelve todo lo retenido. [rendimiento]
+        DE PRESENCIA ('connected' o 'disconnected') anterior a la ventana de cada
+        dispositivo. Ese evento de arrastre es lo que permite saber si la sesion
+        ya estaba abierta antes del corte, asi que la hora de conexion que muestra
+        el panel sigue siendo exacta aunque el equipo lleve semanas encendido.
+        Tiene que ser de presencia: el escaner escribe el 'ip_changed' con la
+        MISMA marca que el alta y un id mayor, asi que "el ultimo evento de
+        cualquier tipo" era ese cambio de IP; la lista se quedaba sin el alta y
+        daba como "conectado desde" la primera deteccion del equipo.
+        Evita materializar todo el historial de la red en cada refresco. Sin
+        ventana devuelve todo lo retenido. [rendimiento]
         """
         if window_days is None:
             query = "SELECT * FROM connection_events ORDER BY device_id, timestamp, id"
@@ -547,6 +575,7 @@ class ConnectionEventRepository:
                   JOIN connection_events e ON e.id = (
                        SELECT e2.id FROM connection_events e2
                         WHERE e2.device_id = d.id AND e2.timestamp < ?
+                          AND e2.event_type IN ('connected', 'disconnected')
                         ORDER BY e2.timestamp DESC, e2.id DESC
                         LIMIT 1
                   )
@@ -575,7 +604,7 @@ class ConnectionEventRepository:
         Una busqueda indexada por equipo; sirve para decir DESDE CUANDO esta
         caido un vigilado sin reconstruir todas sus sesiones.
         """
-        ids = sorted({int(value) for value in device_ids})
+        ids = sorted({int(value) for value in device_ids if storable_id(value)})
         if not ids:
             return {}
         with self.db.connect() as c:
@@ -649,6 +678,8 @@ class AlertRepository:
         `limit=None` devuelve todas las que cumplan (la agrupacion las necesita
         enteras; las no leidas tienen techo por `prune_excess`).
         """
+        if device_id is not None and not storable_id(device_id):
+            return []
         condiciones: list[str] = []
         params: list[Any] = []
         if acknowledged is not None:
@@ -686,6 +717,8 @@ class AlertRepository:
         return out
 
     def acknowledge(self, alert_id: int) -> bool:
+        if not storable_id(alert_id):
+            return False
         with self.db.connect() as c:
             cur = c.execute("UPDATE alerts SET acknowledged = 1 WHERE id = ?", (alert_id,))
             return cur.rowcount > 0
@@ -699,10 +732,12 @@ class AlertRepository:
         transaccion por alerta: con las 131 acumuladas de una red real eso son 131
         viajes al servidor. Aqui es un solo UPDATE.
         """
+        if device_id is not None and not storable_id(device_id):
+            return 0
         condiciones = ["acknowledged = 0"]
         params: list[Any] = []
         if alert_ids is not None:
-            unicos = sorted({int(value) for value in alert_ids})
+            unicos = sorted({int(value) for value in alert_ids if storable_id(value)})
             if not unicos:
                 return 0
             condiciones.append(f"id IN ({','.join('?' * len(unicos))})")
@@ -932,7 +967,7 @@ class DailyPresenceRepository:
     # -- lectura ----------------------------------------------------------------
     def for_device(self, device_id: int, days: list[str]) -> dict[str, dict]:
         """{dia: fila} de un equipo: una busqueda por clave primaria por dia."""
-        if not days:
+        if not days or not storable_id(device_id):
             return {}
         with self.db.connect() as c:
             rows = c.execute(
@@ -991,6 +1026,8 @@ class DailyPresenceRepository:
                 "SELECT device_id, gateway_mac FROM device_networks").fetchall()}
 
     def gateway_of(self, device_id: int) -> Optional[str]:
+        if not storable_id(device_id):
+            return None
         with self.db.connect() as c:
             row = c.execute("SELECT gateway_mac FROM device_networks WHERE device_id = ?",
                             (int(device_id),)).fetchone()
@@ -1058,6 +1095,8 @@ class RuleRepository:
             return int(c.execute("SELECT COUNT(*) FROM rules").fetchone()[0])
 
     def get(self, rule_id: int) -> Optional[dict]:
+        if not storable_id(rule_id):
+            return None
         with self.db.connect() as c:
             return row_to_dict(
                 c.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
@@ -1065,6 +1104,8 @@ class RuleRepository:
 
     def find_active(self, rule_type: str, *, device_id: Optional[int] = None,
                     device_group: Optional[str] = None) -> Optional[dict]:
+        if device_id is not None and not storable_id(device_id):
+            return None
         with self.db.connect() as c:
             return row_to_dict(c.execute(
                 """
@@ -1078,6 +1119,8 @@ class RuleRepository:
             ).fetchone())
 
     def delete_for_device(self, rule_type: str, device_id: int) -> int:
+        if not storable_id(device_id):
+            return 0
         with self.db.connect() as c:
             cur = c.execute(
                 "DELETE FROM rules WHERE rule_type = ? AND device_id = ?",
@@ -1086,6 +1129,8 @@ class RuleRepository:
             return int(cur.rowcount)
 
     def delete(self, rule_id: int) -> bool:
+        if not storable_id(rule_id):
+            return False
         with self.db.connect() as c:
             cur = c.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
             return cur.rowcount > 0

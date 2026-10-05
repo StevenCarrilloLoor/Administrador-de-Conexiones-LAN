@@ -342,6 +342,23 @@ def gaps_between(spans: list[tuple[datetime, datetime]], start: datetime,
     return gaps
 
 
+def merge_spans(spans: Iterable[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Une tramos solapados o contiguos y los devuelve ordenados."""
+    return _merge(spans)
+
+
+def uncovered(spans: Iterable[tuple[datetime, datetime]], start: datetime,
+              end: datetime) -> list[tuple[datetime, datetime]]:
+    """Parte de [start, end] que no cubre ninguno de ``spans`` (huecos de 1 s o mas).
+
+    ``spans`` puede venir desordenado y con solapes; se recorta a la ventana.
+    """
+    if end <= start:
+        return []
+    clipped = [(max(first, start), min(last, end)) for first, last in spans]
+    return gaps_between(_merge(clipped), start, end)
+
+
 def overlap_seconds(a: list[tuple[datetime, datetime]],
                     b: list[tuple[datetime, datetime]]) -> float:
     """Segundos comunes a dos listas de tramos (cada una sin solapes internos)."""

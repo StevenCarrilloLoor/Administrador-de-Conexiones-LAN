@@ -48,7 +48,10 @@ def test_ventana_de_eventos_igual_a_la_fuerza_bruta_con_empates(db):
     esperado = {}
     for device_id, lista in todos.items():
         dentro = [e for e in lista if e["timestamp"] >= corte]
-        fuera = [e for e in lista if e["timestamp"] < corte]
+        # El arrastre es el ultimo evento DE PRESENCIA anterior a la ventana: un
+        # 'ip_changed' no dice si la sesion estaba abierta (ver test_revision_datos).
+        fuera = [e for e in lista if e["timestamp"] < corte
+                 and e["event_type"] in ("connected", "disconnected")]
         if fuera:
             ultimo = max(fuera, key=lambda e: (e["timestamp"], e["id"]))
             dentro = [ultimo] + dentro
