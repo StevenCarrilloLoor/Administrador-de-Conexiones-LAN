@@ -104,13 +104,17 @@ async function api(path, opts) {
   }
   if (!res.ok && res.status !== 501) {
     let msg = res.statusText;
-    try { msg = detailToText((await res.json()).detail, msg); } catch (_) {}
+    let detail = null;
+    try { detail = (await res.json()).detail; msg = detailToText(detail, msg); } catch (_) {}
     if (res.status === 429) {
       const wait = res.headers.get("Retry-After");
       if (wait) msg = `${msg} (reintenta en ${wait} s)`;
     }
     const err = new Error(msg);
     err.status = res.status;
+    // El `detail` tal cual: a veces trae más que el mensaje (p. ej. el informe
+    // de aplicación de las reglas, con el motivo de cada equipo).
+    err.detail = detail;
     throw err;
   }
   if (res.status === 204) return null;
@@ -438,27 +442,135 @@ function setDevices(list) {
 }
 
 /* ================================ carga de datos ================================ */
+/* Cuándo se PIDIÓ por última vez cada cosa: sirve para saber si la bandeja y la
+   portada son anteriores a un cambio del contador de alertas. */
+const pedido = { alerts: 0, overview: 0 };
+let alertRefreshTimer = null;
+
 async function loadStatus() {
+  const inicio = Date.now();
+  const antes = unackFromStatus();
   try {
     state.status = await api("/api/status");
     renderStatus();
+    // El contador de sin leer cambió (alerta de la defensa ARP, otra pestaña que
+    // marcó leídas...) y lo cargado es anterior: bandeja y portada se ponen al día.
+    const ahora = unackFromStatus();
+    if (antes != null && ahora != null && ahora !== antes && !alertRefreshTimer) {
+      alertRefreshTimer = setTimeout(() => {
+        alertRefreshTimer = null;
+        if (pedido.alerts < inicio - 2000) loadAlerts();
+        if (pedido.overview < inicio - 2000) loadOverview();
+      }, 800);
+    }
   } catch (e) { console.error("status", e); }
 }
 async function loadDevices() {
   try { setDevices(await api("/api/devices")); } catch (e) { console.error("devices", e); }
 }
-async function loadAlerts() {
+
+const ALERT_PAGE = 500;   // lo máximo que GET /api/alerts entrega por petición
+
+/* Junta listas de alertas sin repetir ninguna, de la más reciente a la más antigua. */
+function mergeAlerts(...lists) {
+  const byId = new Map();
+  lists.forEach((list) => (Array.isArray(list) ? list : []).forEach((a) => {
+    if (a && a.id != null && !byId.has(a.id)) byId.set(a.id, a);
+  }));
+  return [...byId.values()].sort((a, b) =>
+    (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : Number(b.id) - Number(a.id)));
+}
+/* Las NO LEÍDAS primero. Antes se pedían "las 500 más recientes" sin mirar el
+   estado: las leídas ocupaban sitio y una crítica sin leer antigua se quedaba
+   fuera (el servidor conserva hasta 2000 sin leer). Si la página de no leídas
+   sale llena se piden aparte las críticas sin leer, que no pueden faltar; si
+   sobra sitio, se completa con leídas para la pestaña "Todas". */
+async function fetchAlerts() {
+  let unread;
   try {
-    state.alerts = await api("/api/alerts?limit=500");
+    unread = await api(`/api/alerts?limit=${ALERT_PAGE}&state=unread`);
+  } catch (e) {
+    if (e.status !== 422) throw e;
+    return api(`/api/alerts?limit=${ALERT_PAGE}`);   // servidor sin filtro por estado
+  }
+  if (!Array.isArray(unread)) unread = [];
+  const resto = unread.length >= ALERT_PAGE
+    ? `/api/alerts?limit=${ALERT_PAGE}&state=unread&severity=critical`
+    : `/api/alerts?limit=${ALERT_PAGE - unread.length}&state=read`;
+  const extra = await api(resto).catch(() => []);
+  return mergeAlerts(unread, extra);
+}
+async function loadAlerts() {
+  pedido.alerts = Date.now();
+  try {
+    state.alerts = await fetchAlerts();
     renderChrome();
     if (state.view === "alertas" || state.view === "resumen") renderView();
   } catch (e) { console.error("alerts", e); }
+}
+
+function unackFromStatus() {
+  const c = state.status && state.status.counts;
+  return c && typeof c.alerts_unack === "number" ? c.alerts_unack : null;
+}
+/* Alertas sin leer: total y desglose por gravedad. El panel solo tiene cargada
+   una parte de las alertas, así que el total sale de /api/status y el desglose
+   de /api/overview (alerts_unread), que cuentan TODAS. Lo cargado solo se usa
+   si el servidor no ofrece esos datos. `truncated` avisa de que hay más alertas
+   sin leer que las que la bandeja puede enseñar. */
+function unreadCounts() {
+  const loaded = { total: 0, critical: 0, warning: 0, info: 0 };
+  state.alerts.forEach((a) => {
+    if (a.acknowledged) return;
+    loaded.total += 1;
+    if (a.severity === "critical" || a.severity === "warning" || a.severity === "info") loaded[a.severity] += 1;
+  });
+  const srv = state.overview && state.overview.alerts_unread;
+  const tieneSrv = !!srv && typeof srv.total === "number";
+  const unack = unackFromStatus();
+  const total = unack != null ? unack : (tieneSrv ? srv.total : loaded.total);
+  const de = (k) => Math.min(total, tieneSrv && typeof srv[k] === "number" ? srv[k] : loaded[k]);
+  return {
+    total, critical: de("critical"), warning: de("warning"), info: de("info"),
+    loaded: loaded.total, loadedCritical: loaded.critical,
+    truncated: total > loaded.total && state.alerts.length >= ALERT_PAGE,
+  };
+}
+/* Críticas sin leer que el servidor enumera en la portada (overview.attention)
+   y que la bandeja no tiene cargadas. */
+function missingCriticalAttention() {
+  const att = state.overview && Array.isArray(state.overview.attention) ? state.overview.attention : [];
+  if (!att.length) return [];
+  const loaded = new Set(state.alerts.map((a) => a.id));
+  return att.filter((x) => x && x.kind === "critical_alert" && x.alert_id != null && !loaded.has(x.alert_id));
+}
+/* Tras marcar alertas como leídas se ajustan los contadores en memoria, para
+   que la insignia y la portada no enseñen un instante las cifras de antes; la
+   recarga posterior confirma los números del servidor. */
+function noteLocalAck(alerts) {
+  const srv = state.overview && state.overview.alerts_unread;
+  const ids = new Set(alerts.map((a) => a.id));
+  if (srv) {
+    alerts.forEach((a) => {
+      if (typeof srv.total === "number") srv.total = Math.max(0, srv.total - 1);
+      if (a.severity !== "total" && typeof srv[a.severity] === "number") srv[a.severity] = Math.max(0, srv[a.severity] - 1);
+    });
+  }
+  if (state.overview && Array.isArray(state.overview.attention)) {
+    state.overview.attention = state.overview.attention.filter((x) => !(x.kind === "critical_alert" && ids.has(x.alert_id)));
+  }
+  if (unackFromStatus() != null) {
+    state.status.counts.alerts_unack = Math.max(0, state.status.counts.alerts_unack - alerts.length);
+  }
 }
 async function loadRules() {
   try {
     state.rules = await api("/api/rules");
     if (state.view === "reglas") renderRulesView();
-    if (state.drawerId != null && state.drawerTab === "reglas") renderDrawerRules();
+    if (state.drawerId != null) {
+      renderDrawerHead();   // la marca "Bloqueo pendiente" depende de las reglas
+      if (state.drawerTab === "reglas") renderDrawerRules();
+    }
   } catch (e) { console.error("rules", e); }
 }
 async function loadInsights(refreshRouter) {
@@ -481,12 +593,22 @@ async function loadSubnets() {
 }
 /* Portada en un solo viaje cuando el servidor lo ofrece; si no, se calcula aquí
    con lo que ya está cargado (sin inventar nada: solo se omite lo que falta). */
+let criticalSyncKey = "";
 async function loadOverview() {
   if (state.overviewSupported === false) return;
+  pedido.overview = Date.now();
   try {
     state.overview = await api("/api/overview");
     state.overviewSupported = true;
+    // El desglose de alertas sin leer sale de aquí: insignia y bandeja incluidas.
+    renderChrome();
     if (state.view === "resumen") renderOverview();
+    else if (state.view === "alertas") renderView();
+    // La portada enumera una crítica que la bandeja no tiene: se recarga la
+    // bandeja, una sola vez por conjunto para no entrar en bucle si no aparece.
+    const faltan = missingCriticalAttention().map((x) => x.alert_id).join(",");
+    if (faltan && faltan !== criticalSyncKey) { criticalSyncKey = faltan; loadAlerts(); }
+    else if (!faltan) criticalSyncKey = "";
   } catch (e) {
     if (e.status === 404 || e.status === 405) state.overviewSupported = false;
   }
@@ -589,9 +711,11 @@ function renderSubtitle() {
     const redes = new Set(devs.map((d) => d.network_key).filter(Boolean)).size;
     text = devs.length ? `${plural(devs.length, "registrado", "registrados")} en ${plural(redes, "red", "redes")} · ${online} en línea` : "";
   } else if (state.view === "alertas") {
-    const unread = state.alerts.filter((a) => !a.acknowledged);
-    const grupos = groupAlerts(unread).length;
-    text = unread.length ? `${unread.length} sin leer, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : "Nada pendiente";
+    const c = unreadCounts();
+    const grupos = groupAlerts(state.alerts.filter((a) => !a.acknowledged)).length;
+    if (!c.total) text = "Nada pendiente";
+    else if (c.truncated) text = `${c.total} sin leer · se muestran ${c.loaded}, en ${plural(grupos, "asunto", "asuntos")}`;
+    else text = `${c.total} sin leer${grupos ? `, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : ""}`;
   } else if (state.view === "reglas") {
     text = "Quita internet a un equipo o a un grupo, al momento o según un horario";
   } else if (state.view === "analisis") {
@@ -606,12 +730,14 @@ function renderSubtitle() {
 function renderChrome() {
   const devs = state.devices;
   $("#nav-count-devices").textContent = devs.length || "";
-  const unack = state.status && state.status.counts ? state.status.counts.alerts_unack
-    : state.alerts.filter((a) => !a.acknowledged).length;
+  const sinLeer = unreadCounts();
+  const unack = sinLeer.total;
   const badge = $("#nav-badge-alerts");
   badge.hidden = !unack;
   badge.textContent = unack > 999 ? "999+" : String(unack || "");
-  const crit = state.alerts.some((a) => !a.acknowledged && a.severity === "critical");
+  // Con el recuento del servidor: una crítica sin leer que no entra entre las
+  // alertas cargadas sigue marcando la insignia.
+  const crit = sinLeer.critical > 0;
   badge.classList.toggle("quiet", !crit);
   badge.title = crit ? "Hay alertas críticas sin leer" : "Alertas sin leer";
   const counts = segmentCounts();
@@ -623,7 +749,11 @@ function renderStatus() {
   const st = state.status;
   if (!st) return;
   const caps = st.capabilities || {};
-  $("#logout-btn").hidden = !(st.config && st.config.auth_enabled);
+  // Sin autenticación no hay sesión que cerrar ni contraseña que cambiar.
+  const conCuenta = !!(st.config && st.config.auth_enabled);
+  $("#logout-btn").hidden = !conCuenta;
+  $("#aj-cuenta").hidden = !conCuenta;
+  $("#aj-cuenta-link").hidden = !conCuenta;
   if (st.version) {
     $("#app-version").textContent = `Versión ${st.version}`;
     $("#about-version").textContent = `Administrador LAN ${st.version}`;
@@ -668,6 +798,28 @@ function renderStatus() {
   renderSubtitle();
   if (state.view === "reglas") renderRulesView();
   if (state.view === "resumen") renderOverview();
+  // El detalle abierto también enseña el estado de las reglas y su motivo.
+  if (state.drawerId != null && state.byId.has(state.drawerId)) {
+    renderDrawerHead();
+    if (state.drawerTab === "reglas") renderDrawerRules();
+  }
+}
+
+/* Línea del gateway en la tarjeta de red. El nombre va en UNA línea y se corta
+   con puntos suspensivos (el completo queda en el title): un router llamado
+   "EC220-G5 AC1300 MU-MIMO Wi-Fi Router" partía la tarjeta en tres renglones.
+   La IP va aparte y no se recorta nunca: si no cabe al lado, baja entera. */
+function netCardGatewayHtml(gwIp, subnet) {
+  if (gwIp) {
+    const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
+    // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
+    const gwName = gwDev ? String(gwDev.display_name || "").replace(/\s·\s\.\d{1,3}$/, "").trim() : "";
+    const texto = gwName ? `Gateway ${gwName}` : "Gateway";
+    return `<span class="nc-gw-name"${gwName ? ` title="${esc(texto)}"` : ""}>${esc(texto)}</span>` +
+      `<span class="mono nc-gw-ip">${esc(gwIp)}</span>`;
+  }
+  const desc = subnet && subnet.description ? String(subnet.description) : "";
+  return desc ? `<span class="nc-gw-name" title="${esc(desc)}">${esc(desc)}</span>` : "";
 }
 
 /* Tarjeta de red de la barra lateral: la red actual es el contexto de todo. */
@@ -702,14 +854,7 @@ function renderNetCard() {
   }
   $("#nc-name").textContent = name;
   const gwIp = (subnet && subnet.gateway) || (state.router && state.router.router_ip) || null;
-  if (gwIp) {
-    const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
-    // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
-    const gwName = gwDev ? String(gwDev.display_name).replace(/\s·\s\.\d{1,3}$/, "") : "";
-    $("#nc-gw").innerHTML = `Gateway ${gwName ? esc(gwName) + " · " : ""}<span class="mono">${esc(gwIp)}</span>`;
-  } else {
-    $("#nc-gw").textContent = subnet && subnet.description ? subnet.description : "";
-  }
+  paint($("#nc-gw"), netCardGatewayHtml(gwIp, subnet));
   const scanner = st && st.scanner;
   const dot = $("#nc-dot");
   let text = "Esperando el primer escaneo";
@@ -734,8 +879,10 @@ function renderOverview() {
   const vigilados = devs.filter((d) => d.is_watched);
   const vigiladosCaidos = vigilados.filter((d) => !d.online);
   const unread = state.alerts.filter((a) => !a.acknowledged);
-  const unack = state.status && state.status.counts ? state.status.counts.alerts_unack : unread.length;
-  const criticas = unread.filter((a) => a.severity === "critical").length;
+  // Total y críticas según el servidor (cuenta todas), no según lo cargado.
+  const sinLeer = unreadCounts();
+  const unack = sinLeer.total;
+  const criticas = sinLeer.critical;
   const redesOnline = new Set(online.map((d) => d.network_label).filter(Boolean));
 
   // Latencia: la del servidor (24 h) si la ofrece; si no, la mediana actual de
@@ -789,6 +936,21 @@ function renderAttention({ nuevos, vigiladosCaidos, unread }) {
       actions: [{ label: "Revisar", go: `alert:${g.key}` }],
     });
   });
+  // Críticas que el servidor enumera y la bandeja todavía no tiene cargadas: se
+  // enseñan con su texto en vez de callarlas (antes desaparecían de aquí en
+  // cuanto quedaban fuera de las 500 alertas más recientes).
+  const sinCargar = missingCriticalAttention();
+  sinCargar.slice(0, 5).forEach((x) => {
+    items.push({
+      sev: "crit", ico: "shield", title: x.title || "Alerta crítica", badge: "Crítica",
+      text: x.detail || "", meta: x.at ? cuando(x.at) : "",
+      actions: [{ label: "Ver alertas", go: "view:alertas" }],
+    });
+  });
+  if (sinCargar.length > 5) {
+    items.push({ sev: "crit", ico: "shield", title: `${sinCargar.length - 5} alertas críticas más sin leer`,
+      text: "", actions: [{ label: "Ver alertas", go: "view:alertas" }] });
+  }
   // 2) Equipos vigilados que no están: para eso se vigilan.
   vigiladosCaidos.slice(0, 4).forEach((d) => {
     const twin = relatedOnline(d);
@@ -866,8 +1028,15 @@ function relatedOnline(d) {
 }
 
 function devIcon(d) { return `<span class="dev-ico">${icon(visualOf(d).icon)}</span>`; }
+/* La latencia es un dato de AHORA. La de un equipo sin conexión es la última
+   que tuvo (de hace días o semanas): junto a "Sin conexión" se leía como si
+   siguiera respondiendo. Sin conexión no hay latencia actual que enseñar. */
+function currentLatency(d) {
+  return d.online && d.latency_ms != null && isFinite(Number(d.latency_ms)) ? Number(d.latency_ms) : null;
+}
 function latencyText(d) {
-  if (d.latency_ms != null) return { text: fmtMs(d.latency_ms), dim: false };
+  const ms = currentLatency(d);
+  if (ms != null) return { text: fmtMs(ms), dim: false };
   if (d.online && d.reachable === false) return { text: "no responde a ping", dim: true };
   return { text: "—", dim: true };
 }
@@ -1022,19 +1191,32 @@ const SORTERS = {
   recent: (a, b) => Number(toDate(a.connected_since) || 0) - Number(toDate(b.connected_since) || 0),
   duration: (a, b) => Number(a.current_session_seconds || 0) - Number(b.current_session_seconds || 0),
   confidence: (a, b) => Number(a.identity_confidence || 0) - Number(b.identity_confidence || 0),
-  // Un equipo sin medición va al final en ambos sentidos, no delante de los que responden.
-  latency: (a, b) => Number(a.latency_ms ?? 1e9) - Number(b.latency_ms ?? 1e9),
+  latency: (a, b) => (currentLatency(a) ?? 0) - (currentLatency(b) ?? 0),
 };
 const SORT_DEFAULT_DIR = { seen: "desc", recent: "desc", duration: "desc", confidence: "desc", estado: "asc" };
+/* Columnas donde "sin dato" no es un valor más: esos equipos van al final en
+   AMBOS sentidos. Sin esto, al invertir el orden por latencia los equipos sin
+   conexión (sin medición actual) quedaban por delante de los que responden. */
+const SORT_SIN_DATO = { latency: (d) => currentLatency(d) == null };
+
+function sortDevices(list, column, direction) {
+  const cmp = SORTERS[column] || SORTERS.seen;
+  const dir = direction === "desc" ? -1 : 1;
+  const sinDato = SORT_SIN_DATO[column];
+  return list.sort((a, b) => {
+    if (sinDato) {
+      const fa = sinDato(a), fb = sinDato(b);
+      if (fa !== fb) return fa ? 1 : -1;
+    }
+    return (cmp(a, b) * dir) || SORTERS.ip(a, b);
+  });
+}
 
 /* Lista filtrada y ordenada: fuente única de la tabla, las tarjetas, la selección
    en lote y la navegación J/K, para que "todos" nunca abarque algo invisible. */
 function visibleDevices() {
   const tokens = searchTokens();
-  const list = state.devices.filter((d) => deviceMatches(d, tokens));
-  const cmp = SORTERS[state.sortColumn] || SORTERS.seen;
-  const dir = state.sortDir === "desc" ? -1 : 1;
-  return list.sort((a, b) => (cmp(a, b) * dir) || SORTERS.ip(a, b));
+  return sortDevices(state.devices.filter((d) => deviceMatches(d, tokens)), state.sortColumn, state.sortDir);
 }
 
 function statusCell(d) {
@@ -1311,7 +1493,7 @@ async function runBulk(action) {
     });
     const fallos = r.failed || [];
     toast(r.message + (fallos.length ? ` · ${fallos.length} sin aplicar` : ""), fallos.length ? "warn" : "good");
-    if (fallos.length) toast(`Motivo del primer fallo: ${fallos[0].reason}`, "warn");
+    bulkFailureLines(fallos).forEach((linea) => toast(linea, "bad"));
     const aplicados = r.succeeded || [];
     const cambiaron = aplicados.filter((id) => {
       const previo = estadoPrevio.get(id);
@@ -1344,10 +1526,30 @@ async function runBulk(action) {
         () => api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: inversa, device_ids: cambiaron }) }));
     }
     state.selection = new Set(fallos.map((f) => f.device_id));
-    await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+    // El estado también: trae el motivo por equipo que enseñan las reglas pendientes.
+    await Promise.all([loadDevices(), loadRules(), loadAlerts(), loadStatus()]);
   } catch (e) {
     toast(`No se pudo ${BULK_LABEL[action] || action} la selección: ${e.message}`, "bad");
   }
+}
+/* Fallos de una acción en lote, un aviso por MOTIVO distinto con los equipos a
+   los que afecta. Cada fallo trae el motivo de ESE equipo (contrato 4): enseñar
+   solo "el del primero" escondía, por ejemplo, que uno era el router y otro
+   estaba sin conexión. Como mucho tres líneas. */
+function bulkFailureLines(fallos) {
+  const porMotivo = new Map();
+  (fallos || []).forEach((f) => {
+    if (!f) return;
+    const motivo = String(f.reason || "Sin motivo informado.");
+    if (!porMotivo.has(motivo)) porMotivo.set(motivo, []);
+    porMotivo.get(motivo).push(f.device_id);
+  });
+  const lineas = [...porMotivo.entries()].map(([motivo, ids]) => {
+    const nombres = ids.slice(0, 3).map((id) => (state.byId.get(id) || {}).display_name || `Equipo #${id}`).join(", ");
+    return `${nombres}${ids.length > 3 ? ` y ${ids.length - 3} más` : ""}: ${motivo}`;
+  });
+  if (lineas.length <= 3) return lineas;
+  return [...lineas.slice(0, 2), `Y otros ${lineas.length - 2} motivos distintos en el resto de equipos.`];
 }
 
 /* ------------------------------ vista y densidad ------------------------------ */
@@ -1505,8 +1707,11 @@ async function fetchDrawerDetail(id) {
 function renderDrawerHead() {
   const d = state.byId.get(state.drawerId);
   if (!d) return;
-  $("#dw-icon").innerHTML = icon(visualOf(d).icon);
-  $("#dw-title").textContent = d.display_name;
+  // Con paint(): la cabecera se repasa también en cada sondeo de estado, y
+  // reescribir el mismo DOM hacía perder la selección de texto del título.
+  paint($("#dw-icon"), icon(visualOf(d).icon));
+  const title = $("#dw-title");
+  if (title.textContent !== String(d.display_name)) title.textContent = d.display_name;
   const model = d.detected_model && !String(d.display_name).includes(d.detected_model) ? d.detected_model : "";
   $("#dw-sub").textContent = [makerOf(d), model || visualOf(d).label].filter(Boolean).join(" · ");
   const parts = [statusCell(d)];
@@ -1515,7 +1720,11 @@ function renderDrawerHead() {
     : `visto ${relTime(d.last_seen)}`)}</span>`);
   if (isSelf(d)) parts.push('<span class="tag accent">Este equipo</span>');
   if (d.is_watched) parts.push(`<span class="tag">${icon("eye")}Vigilado</span>`);
-  $("#dw-status").innerHTML = parts.join("");
+  // Una regla guardada que no se está aplicando: que se vea sin abrir Reglas.
+  if (pendingBlockFor(d)) {
+    parts.push(`<span class="tag warn" title="${esc(deviceBlockReason(d.id) || "Hay una regla de bloqueo guardada que ahora no se está aplicando.")}">${icon("ban")}Bloqueo pendiente</span>`);
+  }
+  paint($("#dw-status"), parts.join(""));
   const block = $("#dw-block");
   block.querySelector("span").textContent = d.is_blocked ? "Desbloquear" : "Bloquear internet";
   block.classList.toggle("btn-danger-ghost", !d.is_blocked);
@@ -2045,14 +2254,50 @@ async function toggleBlock(id) {
   }
   const btn = $("#dw-block");
   btn.classList.add("is-busy");
+  const bloqueando = !d.is_blocked;
   try {
-    const r = await api(`/api/devices/${id}/${d.is_blocked ? "unblock" : "block"}`, { method: "POST" });
-    toast(r.message || (d.is_blocked ? "Desbloqueado" : "Bloqueado"), "good");
+    const r = await api(`/api/devices/${id}/${bloqueando ? "block" : "unblock"}`, { method: "POST" });
+    toast(r.message || (bloqueando ? "Bloqueado" : "Desbloqueado"), "good");
     await Promise.all([loadDevices(), loadRules(), loadStatus()]);
   } catch (e) {
-    toast(e.message, "bad");
-    await loadDevices();
+    // 503 al bloquear: la regla SÍ quedó guardada y el corte no se aplicó. Se
+    // dice el motivo de este equipo y se recargan reglas y estado: antes el
+    // detalle seguía con "Ninguna regla afecta a este equipo" con la regla ya
+    // en el servidor, y no había forma de retirarla desde aquí.
+    const guardada = bloqueando && e.status === 503;
+    toast(guardada ? blockFailureText(e, id) : e.message, "bad");
+    await Promise.all([loadDevices(), loadRules(), loadStatus()]);
+    if (guardada && state.drawerId === id) selectDrawerTab("reglas", false);
   } finally { btn.classList.remove("is-busy"); }
+}
+/* Motivo por el que el corte de UN equipo no se aplicó, según el informe de
+   aplicación que se le pase (o el último de /api/status). */
+function deviceBlockReason(deviceId, enforcement) {
+  const enf = enforcement || (state.status && state.status.rule_enforcement);
+  const pend = enf && Array.isArray(enf.pending) ? enf.pending : [];
+  const p = pend.find((x) => x && x.device_id === deviceId && x.reason);
+  return p ? String(p.reason) : "";
+}
+/* Texto del 503 de un bloqueo. El motivo concreto del equipo llega en
+   detail.message (contrato 4); un servidor anterior solo lo deja en
+   detail.enforcement.pending, y de ahí se saca para no perderlo. */
+function blockFailureText(err, deviceId) {
+  const msg = String((err && err.message) || "La regla se guardó, pero no se pudo aplicar el bloqueo.");
+  const enf = err && err.detail && typeof err.detail === "object" ? err.detail.enforcement : null;
+  const motivo = enf ? deviceBlockReason(deviceId, enf) : "";
+  if (!motivo || msg.includes(motivo)) return msg;
+  return `${msg.replace(/[.\s]+$/, "")}: ${motivo}`;
+}
+/* ¿Hay una regla que ahora mismo debería estar cortando a este equipo y no lo
+   hace? (bloqueo guardado sin aplicar, o un horario en su franja) */
+function pendingBlockFor(d) {
+  if (d.is_blocked) return false;
+  return rulesForDevice(d).some((r) => {
+    if (r.active === false) return false;
+    if (r.rule_type === "block") return true;
+    const sch = r.rule_type === "schedule" ? enforcementFor(r) : null;
+    return !!(sch && sch.currently_blocking);
+  });
 }
 async function wakeDevice(id) {
   const d = state.byId.get(id);
@@ -2134,8 +2379,30 @@ async function saveEdit(ev) {
 /* Cientos de avisos casi idénticos (un móvil que entra y sale, MAC privadas que
    rotan) enterraban los importantes. Se agrupan por asunto: equipo + tipo, todas
    las MAC privadas nuevas juntas, y cada gateway por separado. */
+const INVENTARIO_RE = /^Inventario inicial de (\S+): (\d+) equipo\(s\)(?:, (\d+) con MAC privada)?/;
+
+/* El resumen "Inventario inicial de <red>" es un new_device sin equipo: avisa de
+   que esta PC entró en una red nueva, no de una MAC privada. */
+function isInventoryAlert(a) {
+  return a.alert_type === "new_device" && a.device_id == null;
+}
+/* ¿El equipo nuevo usa una MAC privada? Lo dice el servidor en cada alerta
+   (is_random_mac). La gravedad NO sirve para decidirlo: el resumen de inventario
+   también es "info". Solo si el equipo ya se borró (el servidor manda null) queda
+   la gravedad con la que se emitió el aviso. */
+function alertIsPrivateMac(a) {
+  if (typeof a.is_random_mac === "boolean") return a.is_random_mac;
+  const dev = a.device_id != null ? state.byId.get(a.device_id) : null;
+  if (dev && dev.is_random_mac != null) return !!dev.is_random_mac;
+  return a.severity === "info";
+}
 function alertGroupKey(a) {
-  if (a.alert_type === "new_device") return `new_device|${a.severity}`;
+  if (isInventoryAlert(a)) {
+    // Un asunto por red: cada inventario es un hecho distinto.
+    const m = INVENTARIO_RE.exec(a.message || "");
+    return `new_device|inventario${m ? `|${m[1]}` : ""}`;
+  }
+  if (a.alert_type === "new_device") return `new_device|${alertIsPrivateMac(a) ? "privada" : "fabrica"}`;
   if (a.alert_type === "arp_spoof_detected") {
     const m = /gateway\s+([\d.]+)/i.exec(a.message || "");
     return `arp|${m ? m[1] : "?"}`;
@@ -2203,8 +2470,22 @@ function describeAlertGroup(g) {
       device: dev,
     };
   }
+  if (g.tipo === "new_device" && g.key.startsWith("new_device|inventario")) {
+    const m = INVENTARIO_RE.exec(g.message || "");
+    const privadas = m && m[3] ? Number(m[3]) : 0;
+    return {
+      title: m ? `Inventario inicial de ${m[1]}` : "Inventario inicial de una red nueva",
+      // Sin el patrón conocido se enseña el texto del servidor entero, sin recortar.
+      lead: m ? `${plural(Number(m[2]), "equipo encontrado", "equipos encontrados")} al entrar en esta red` +
+        `${privadas ? `, ${privadas} con MAC privada` : ""}.` : g.message,
+      explain: "Al entrar en una red nueva no se avisa equipo por equipo: todo lo que había se resume en este aviso. " +
+        "Los equipos que aparezcan a partir de ahora sí generan su propia alerta.",
+      device: null,
+      inventory: true,
+    };
+  }
   if (g.tipo === "new_device") {
-    const privada = g.severity === "info";
+    const privada = g.key === "new_device|privada";
     return {
       title: privada ? "Equipos nuevos con MAC privada" : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
       lead: privada
@@ -2227,14 +2508,32 @@ function filteredAlertGroups() {
 
 function renderAlertsView() {
   if (state.view !== "alertas") return;
-  const unread = state.alerts.filter((a) => !a.acknowledged);
-  const base = state.alertState === "unread" ? unread : state.alerts;
-  $("#al-n-unread").textContent = unread.length;
-  $("#al-n-all").textContent = state.alerts.length;
-  ["critical", "warning", "info"].forEach((s) => { $(`#al-n-${s}`).textContent = base.filter((a) => a.severity === s).length; });
+  // Los contadores "sin leer" son los del servidor (todas las alertas); a los de
+  // "Todas" se les suman las leídas que hay cargadas.
+  const sinLeer = unreadCounts();
+  const leidas = { total: 0, critical: 0, warning: 0, info: 0 };
+  state.alerts.forEach((a) => {
+    if (!a.acknowledged) return;
+    leidas.total += 1;
+    if (leidas[a.severity] != null && a.severity !== "total") leidas[a.severity] += 1;
+  });
+  const todas = state.alertState !== "unread";
+  $("#al-n-unread").textContent = sinLeer.total;
+  $("#al-n-all").textContent = sinLeer.total + leidas.total;
+  ["critical", "warning", "info"].forEach((s) => { $(`#al-n-${s}`).textContent = sinLeer[s] + (todas ? leidas[s] : 0); });
   $$("[data-alert-state]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.alertState === state.alertState)));
   $$("[data-sev]").forEach((b) => b.setAttribute("aria-pressed", String(state.alertSev.has(b.dataset.sev))));
-  $("#alert-ack-all").disabled = !unread.length;
+  $("#alert-ack-all").disabled = !sinLeer.total;
+
+  // Aviso de recorte: nunca una lista parcial que parezca completa.
+  const aviso = $("#alert-trunc");
+  aviso.hidden = !sinLeer.truncated;
+  if (sinLeer.truncated) {
+    const faltanCriticas = Math.max(0, sinLeer.critical - sinLeer.loadedCritical);
+    aviso.textContent = `Hay ${sinLeer.total} alertas sin leer y aquí se muestran ${sinLeer.loaded}: las más recientes` +
+      (faltanCriticas ? `. Faltan por cargar ${plural(faltanCriticas, "crítica", "críticas")}` : " y todas las críticas") +
+      ". Al marcar asuntos como leídos aparecen las anteriores.";
+  }
 
   const groups = filteredAlertGroups();
   if (!groups.some((g) => g.key === state.alertSel)) state.alertSel = groups.length ? groups[0].key : null;
@@ -2242,8 +2541,13 @@ function renderAlertsView() {
   const SEVICO = { critical: "shield", warning: "wifi-off", info: "plus-circle" };
   const SOFT = { critical: "crit", warning: "warn", info: "info" };
   if (!groups.length) {
+    // "No hay alertas sin leer" solo si de verdad no las hay: con un filtro de
+    // gravedad puesto, o con alertas que aún no se han cargado, se dice eso.
+    const vacio = todas ? "No hay alertas registradas."
+      : !sinLeer.total ? "No hay alertas sin leer."
+        : state.alertSev.size ? "Ninguna alerta sin leer de esa gravedad." : "Cargando las alertas sin leer…";
     paint($("#alert-groups"), `<li class="all-clear"><span class="att-ico">${icon("check")}</span>
-      <span>${state.alertState === "unread" ? "No hay alertas sin leer." : "No hay alertas registradas."}</span></li>`);
+      <span>${vacio}</span></li>`);
   } else {
     paint($("#alert-groups"), groups.map((g) => {
       const info = describeAlertGroup(g);
@@ -2273,11 +2577,13 @@ function renderAlertDetail(g) {
   const info = describeAlertGroup(g);
   const SEVTXT = { critical: "Crítica", warning: "Aviso", info: "Información" };
   const items = [...g.items].sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
-  const multi = g.tipo === "new_device";
+  const multi = g.tipo === "new_device" && !info.inventory;
   const occ = items.slice(0, 80).map((a) => {
     const dev = state.byId.get(a.device_id);
+    // El resumen de inventario es un único aviso cuyo texto ES el contenido: va entero.
     const label = multi && dev ? `<button type="button" class="inline-link" data-dev="${dev.id}">${esc(dev.display_name)}</button> <span class="mono">${esc(dev.ip || "")}</span>`
-      : esc(g.tipo === "device_down" ? "Desconexión" : g.tipo === "arp_spoof_detected" ? "Cambio detectado" : (a.message || "").slice(0, 80));
+      : esc(g.tipo === "device_down" ? "Desconexión" : g.tipo === "arp_spoof_detected" ? "Cambio detectado"
+        : info.inventory ? (a.message || "") : (a.message || "").slice(0, 80));
     return `<li><span>${label}${a.acknowledged ? "" : ' <span class="tag accent">Nueva</span>'}</span><span class="t">${esc(cuando(a.timestamp))}</span></li>`;
   }).join("") + (items.length > 80 ? `<li><span class="muted">y ${items.length - 80} más</span><span></span></li>` : "");
   const actions = [];
@@ -2304,22 +2610,29 @@ async function ackGroup(key) {
   if (!g || !g.unreadIds.length) return;
   try {
     await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({ alert_ids: g.unreadIds }) });
-    state.alerts.forEach((a) => { if (g.unreadIds.includes(a.id)) a.acknowledged = true; });
+    const marcadas = new Set(g.unreadIds);
+    const recortada = unreadCounts().truncated;
+    const afectadas = state.alerts.filter((a) => marcadas.has(a.id) && !a.acknowledged);
+    afectadas.forEach((a) => { a.acknowledged = true; });
+    noteLocalAck(afectadas);
     toast(`${plural(g.unreadIds.length, "alerta marcada", "alertas marcadas")} como leída${g.unreadIds.length === 1 ? "" : "s"}`, "good");
     renderView(); renderChrome();
     loadStatus();
+    loadOverview();
+    // Había más sin leer que las cargadas: las que se acaban de marcar dejan
+    // sitio a las anteriores.
+    if (recortada) loadAlerts();
   } catch (e) { toast("No se pudo marcar: " + e.message, "bad"); }
 }
 async function ackAllAlerts() {
-  const pendientes = state.alerts.filter((a) => !a.acknowledged).length;
-  const total = state.status && state.status.counts ? state.status.counts.alerts_unack : pendientes;
+  const total = unreadCounts().total;
   const ok = await dialogo({ titulo: "¿Marcar todo como leído?", texto: `Se marcarán ${plural(total, "alerta", "alertas")} sin leer. No se borra nada.`, confirmar: "Marcar todo" });
   if (!ok) return;
   try {
     // Sin cuerpo: el servidor marca todas las pendientes, incluidas las no cargadas.
     const r = await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({}) });
     toast(`${plural(r.acknowledged, "alerta marcada", "alertas marcadas")} como leída${r.acknowledged === 1 ? "" : "s"}`, "good");
-    await Promise.all([loadAlerts(), loadStatus()]);
+    await Promise.all([loadAlerts(), loadStatus(), loadOverview()]);
   } catch (e) { toast("No se pudieron marcar: " + e.message, "bad"); }
 }
 
@@ -2439,23 +2752,69 @@ function enforcementFor(rule) {
   const sch = enf && Array.isArray(enf.schedules) ? enf.schedules.find((s) => s.rule_id === rule.id) : null;
   return sch;
 }
+/* Motivos por los que una regla NO se está aplicando, tal como los informa el
+   servidor en rule_enforcement.pending: {device_id, rule_ids, reason} por equipo,
+   o {rule_id, reason} cuando la regla no tiene equipos. */
+function pendingReasons(rule, enforcement) {
+  const enf = enforcement || (state.status && state.status.rule_enforcement);
+  const pend = enf && Array.isArray(enf.pending) ? enf.pending : [];
+  const out = [];
+  pend.forEach((p) => {
+    if (!p || !p.reason) return;
+    const ids = Array.isArray(p.rule_ids) ? p.rule_ids : (p.rule_id != null ? [p.rule_id] : []);
+    if (ids.includes(rule.id) && !out.includes(String(p.reason))) out.push(String(p.reason));
+  });
+  return out;
+}
+function pendingReasonText(rule, enforcement) {
+  const motivos = pendingReasons(rule, enforcement);
+  if (!motivos.length) return "";
+  return motivos.length === 1 ? motivos[0] : `${motivos[0]} (y ${plural(motivos.length - 1, "motivo más", "motivos más")})`;
+}
+/* Una regla sin aplicar con algún equipo EN LÍNEA es un fallo a la vista (ese
+   equipo sigue con internet): se destaca. Si todos están sin conexión todavía
+   no hay nada que cortar y basta con decirlo. */
+function stalledClass(targets) {
+  return targets.some((d) => d.online) ? "pend" : "idle";
+}
+/* Estado en vivo de una regla. "Bloqueando" significa que el corte está
+   APLICADO a algún equipo, no que la regla esté dentro de su franja: un horario
+   en franja cuyo corte falló (sin administrador, IP en conflicto, gateway sin
+   resolver) decía "Bloqueando · se libera 07:00" con el equipo navegando.
+   Devuelve {cls, text, note?, blocking, stalled?}. */
 function ruleState(r) {
   const targets = ruleTargets(r);
   const active = targets.filter((d) => d.is_blocked).length;
   if (r.rule_type === "block") {
-    if (!targets.length) return { cls: "idle", text: "Sin equipos" };
-    if (active === targets.length) return { cls: "on", text: "Bloqueando ahora" };
-    if (active) return { cls: "on", text: `Bloqueando ${active} de ${targets.length}` };
-    return { cls: "idle", text: "Pendiente de aplicar" };
+    if (!targets.length) return { cls: "idle", text: "Sin equipos", blocking: false };
+    if (active === targets.length) return { cls: "on", text: "Bloqueando ahora", blocking: true };
+    const note = pendingReasonText(r);
+    if (active) return { cls: "on", text: `Bloqueando ${active} de ${targets.length}`, note, blocking: true };
+    return { cls: stalledClass(targets), text: "Pendiente de aplicar", note, blocking: false, stalled: true };
   }
   const sch = enforcementFor(r);
   if (sch) {
     const next = sch.next_change_at ? toDate(sch.next_change_at) : null;
     const when = next ? `${esHoy(next) ? "" : DOW[(next.getDay() + 6) % 7].toLowerCase() + " "}${FMT_HORA.format(next)}` : "";
-    if (sch.currently_blocking) return { cls: "on", text: next ? `Bloqueando · se libera ${when}` : "Bloqueando ahora" };
-    return { cls: "idle", text: next ? `Próximo bloqueo ${when}` : "En espera" };
+    if (!sch.currently_blocking) return { cls: "idle", text: next ? `Próximo bloqueo ${when}` : "En espera", blocking: false };
+    // En franja: cuenta a cuántos equipos se les corta DE VERDAD. Lo dice el
+    // servidor (applied_device_ids); si aún no lo envía, is_blocked de los objetivos.
+    const aplicados = Array.isArray(sch.applied_device_ids) ? sch.applied_device_ids.length : active;
+    const total = Math.max(targets.length, aplicados);
+    if (aplicados && aplicados >= total) {
+      return { cls: "on", text: next ? `Bloqueando · se libera ${when}` : "Bloqueando ahora", blocking: true };
+    }
+    const note = pendingReasonText(r);
+    if (aplicados) {
+      return { cls: "on", text: `Bloqueando ${aplicados} de ${total}${next ? ` · se libera ${when}` : ""}`, note, blocking: true };
+    }
+    return {
+      cls: stalledClass(targets), text: `En horario, sin bloquear${next ? ` · termina ${when}` : ""}`,
+      note: note || (targets.length ? "" : "La regla no tiene equipos."), blocking: false, stalled: true,
+    };
   }
-  return active ? { cls: "on", text: `Bloqueando ${active} ahora` } : { cls: "idle", text: "Fuera de horario" };
+  return active ? { cls: "on", text: `Bloqueando ${active} ahora`, blocking: true }
+    : { cls: "idle", text: "Fuera de horario", blocking: false };
 }
 function ruleRow(r) {
   const st = ruleState(r);
@@ -2465,7 +2824,8 @@ function ruleRow(r) {
   return `<div class="rule">
     <span class="rule-ico${st.cls === "on" ? " on" : ""}">${icon(r.rule_type === "schedule" ? "clock" : "ban")}</span>
     <div class="rule-main"><b>${esc(ruleTargetLabel(r))}</b><span>${esc(detalle)}</span>
-      <span class="rule-state ${st.cls}">${esc(st.text)}</span></div>
+      <span class="rule-state ${st.cls}">${esc(st.text)}</span>${st.note ? `
+      <span class="rule-note">${esc(st.note)}</span>` : ""}</div>
     <button type="button" class="btn btn-sm" data-del-rule="${r.id}">Borrar</button>
   </div>`;
 }
@@ -2484,13 +2844,19 @@ function renderCalendar() {
   const bands = Array.from({ length: 7 }, () => []);
   state.rules.filter((r) => r.rule_type === "schedule").forEach((r) => {
     const days = parseDays(r.days_of_week);
-    const sch = enforcementFor(r);
+    // Mismo criterio que la lista: "activa" solo si el corte está aplicado; en
+    // franja y sin aplicar se pinta aparte y el motivo va en el title.
+    const st = ruleState(r);
+    const cls = st.blocking ? "active" : st.stalled ? "pend" : "";
+    const estado = st.blocking ? " — bloqueando ahora"
+      : st.stalled ? ` — en horario, sin bloquear${st.note ? `: ${st.note}` : ""}` : "";
     for (let day = 0; day < 7; day++) {
       if (days.length && !days.includes(day)) continue;
       timeBands(r.schedule_start, r.schedule_end).forEach(([a, b, spill]) => {
         // La parte de madrugada de una franja nocturna cae en el día SIGUIENTE.
         const col = spill ? (day + 1) % 7 : day;
-        bands[col].push({ a, b, label: `${ruleTargetLabel(r)}${spill ? ` · hasta ${r.schedule_end}` : ` · ${r.schedule_start}`}`, cls: sch && sch.currently_blocking ? "active" : "" });
+        const label = `${ruleTargetLabel(r)}${spill ? ` · hasta ${r.schedule_end}` : ` · ${r.schedule_start}`}`;
+        bands[col].push({ a, b, label, tip: label + estado, cls });
       });
     }
   });
@@ -2510,9 +2876,41 @@ function renderCalendar() {
   paint($("#calendar"), `<span></span>${DOW.map((d, i) => `<span class="wk-h${i === today ? " today" : ""}">${d}</span>`).join("")}
     <div class="wk-axis">${axis}</div>
     ${bands.map((list, i) => `<div class="wk-col">${list.map((b) => `<div class="wk-band ${b.cls}" style="top:${(b.a / 1440) * 100}%;height:${Math.max(((b.b - b.a) / 1440) * 100, 1.2)}%"
-      title="${esc(b.label)}">${(b.b - b.a) >= 90 ? esc(b.label) : ""}</div>`).join("")}${i === today ? `<div class="wk-now" style="top:${nowTop.toFixed(2)}%"></div>` : ""}</div>`).join("")}`);
+      title="${esc(b.tip || b.label)}">${(b.b - b.a) >= 90 ? esc(b.label) : ""}</div>`).join("")}${i === today ? `<div class="wk-now" style="top:${nowTop.toFixed(2)}%"></div>` : ""}</div>`).join("")}`);
   const schedules = state.rules.filter((r) => r.rule_type === "schedule").length;
   $("#calendar").setAttribute("aria-label", schedules ? `Semana con ${plural(schedules, "horario", "horarios")} de bloqueo` : "Semana sin horarios de bloqueo");
+}
+/* Aviso tras crear una regla: qué pasó con ESA regla. Antes se mostraba el
+   resumen global del servidor, y al crear un horario fuera de su franja salía
+   "No hay reglas de bloqueo activas." justo después de crearla. */
+function ruleCreatedNotice(created, enforcement) {
+  const rule = created || {};
+  const enf = enforcement || {};
+  const esHorario = rule.rule_type === "schedule";
+  if (rule.id == null || !enf.status) return { text: esHorario ? "Horario creado." : "Regla creada.", kind: "good" };
+  const motivo = pendingReasonText(rule, enf);
+  const targets = ruleTargets(rule);
+  const activos = Array.isArray(enf.active_device_ids) ? enf.active_device_ids : [];
+  let aplicados = targets.filter((d) => activos.includes(d.id)).length;
+  if (esHorario) {
+    const sch = Array.isArray(enf.schedules) ? enf.schedules.find((s) => s.rule_id === rule.id) : null;
+    if (!sch) return { text: "Horario creado.", kind: "good" };
+    if (!sch.currently_blocking) {
+      const next = sch.next_change_at && sch.next_change_blocks !== false ? toDate(sch.next_change_at) : null;
+      return { text: next ? `Horario creado. Empieza ${esHoy(next) ? "hoy" : `el ${DOW_LARGO[(next.getDay() + 6) % 7]}`} a las ${FMT_HORA.format(next)}.`
+        : "Horario creado.", kind: "good" };
+    }
+    if (Array.isArray(sch.applied_device_ids)) aplicados = sch.applied_device_ids.length;
+    const total = Math.max(targets.length, aplicados);
+    if (aplicados && aplicados >= total) return { text: "Horario creado: ya está bloqueando.", kind: "good" };
+    if (aplicados) return { text: `Horario creado: bloqueando ${aplicados} de ${total}.${motivo ? ` ${motivo}` : ""}`, kind: "warn" };
+    return { text: `Horario creado, pero ahora no se está bloqueando${motivo ? `: ${motivo}` : "."}`, kind: "warn" };
+  }
+  if (aplicados && aplicados >= targets.length) {
+    return { text: aplicados > 1 ? `Internet bloqueado para ${aplicados} equipos.` : "Internet bloqueado.", kind: "good" };
+  }
+  if (aplicados) return { text: `Bloqueando ${aplicados} de ${targets.length}.${motivo ? ` ${motivo}` : ""}`, kind: "warn" };
+  return { text: `La regla quedó guardada, pero no se aplicó${motivo ? `: ${motivo}` : "."}`, kind: "warn" };
 }
 async function createRule(ev) {
   ev.preventDefault();
@@ -2535,8 +2933,8 @@ async function createRule(ev) {
   btn.disabled = true;
   try {
     const created = await api("/api/rules", { method: "POST", body: JSON.stringify(body) });
-    const enforcement = (created && created.enforcement) || {};
-    toast(enforcement.message || "Regla creada", ["applied", "inactive"].includes(enforcement.status) ? "good" : "warn");
+    const aviso = ruleCreatedNotice(created, created && created.enforcement);
+    toast(aviso.text, aviso.kind);
     await Promise.all([loadDevices(), loadRules(), loadStatus()]);
   } catch (e) { toast("No se pudo crear la regla: " + e.message, "bad"); }
   finally { btn.disabled = false; }
@@ -2764,9 +3162,37 @@ async function runSpeedtest() {
   } catch (e) { toast("No se pudo medir la velocidad: " + e.message, "bad"); }
   finally { b.classList.remove("is-busy"); b.disabled = false; b.querySelector("span").textContent = "Medir ahora"; }
 }
-async function loadDefense() {
+function defenseMessage(texto, cls) {
+  const el = $("#def-msg");
+  el.hidden = !texto;
+  el.textContent = texto || "";
+  el.className = "status-line" + (cls ? ` ${cls}` : "");
+}
+/* ¿Está fijada (estática) la entrada ARP del gateway? Lo dice el servidor con
+   `pinned` y `pinned_mac`. Antes no se sabía ni había forma de quitarla desde la
+   aplicación: la entrada sobrevivía al cierre y, al cambiar de router, dejaba
+   esta PC sin salida a internet sin pista de por qué. Si el servidor no informa,
+   la fila no se enseña: no se afirma "sin fijar" sin saberlo. */
+function renderDefensePin(r) {
+  const sabe = !!r && typeof r.pinned === "boolean";
+  const fijada = sabe && r.pinned;
+  $("#def-pin-k").hidden = !sabe;
+  const dd = $("#def-pin-state");
+  dd.hidden = !sabe;
+  if (sabe) {
+    paint(dd, fijada
+      ? `Fijada (estática)${r.pinned_mac ? ` en <span class="mono">${esc(r.pinned_mac)}</span>` : ""}` +
+        `<span class="sub">Windows no acepta otra MAC para el gateway mientras siga fijada. Quítala antes de cambiar de router.</span>`
+      : "Sin fijar (dinámica)");
+  }
+  $("#def-unpin").hidden = !fijada;
+  $("#def-pin").hidden = fijada;
+}
+async function loadDefense(keepMessage) {
+  if (keepMessage !== true) defenseMessage("");
   try {
     const r = await api("/api/defense");
+    renderDefensePin(r);
     $("#def-gw").textContent = r.gateway || "—";
     $("#def-base").textContent = r.baseline || "—";
     $("#def-cur").textContent = r.current || "—";
@@ -2786,8 +3212,44 @@ async function defenseBaseline() {
   catch (e) { toast("No se pudo fijar la referencia: " + e.message, "bad"); }
 }
 async function defensePin() {
-  try { const r = await api("/api/defense/pin", { method: "POST" }); toast("Entrada ARP fijada: " + (r.detail || "correcto"), "good"); }
-  catch (e) { toast("No se pudo fijar la ARP (requiere administrador): " + e.message, "bad"); }
+  const ok = await dialogo({
+    titulo: "¿Fijar la entrada ARP del gateway?",
+    texto: "Windows dejará de aceptar cambios en la MAC del gateway, que es lo que hace una suplantación ARP.\n\n" +
+      "Si cambias de router, quita antes la fijación: con la entrada apuntando al router antiguo esta PC se queda " +
+      "sin salida a internet. Requiere ejecutar la aplicación como administrador.",
+    confirmar: "Fijar entrada",
+  });
+  if (!ok) return;
+  try {
+    const r = await api("/api/defense/pin", { method: "POST" });
+    defenseMessage("");
+    toast("Entrada ARP fijada: " + (r.detail || "correcto"), "good");
+  } catch (e) {
+    // 4xx: el servidor se NEGÓ a fijarla y dice por qué (p. ej. la MAC actual no
+    // es la de referencia y fijarla grabaría la del posible atacante). Se enseña
+    // su mensaje tal cual; antes se achacaba todo a la falta de administrador.
+    const negada = e.status >= 400 && e.status < 500;
+    const texto = negada ? e.message : `No se pudo fijar la entrada ARP: ${e.message}`;
+    defenseMessage(texto, "bad");
+    toast(texto, "bad");
+  }
+  loadDefense(true);
+}
+async function defenseUnpin() {
+  const b = $("#def-unpin");
+  b.disabled = true;
+  try {
+    const r = await api("/api/defense/unpin", { method: "POST" });
+    defenseMessage("");
+    toast((r && r.message) || "Entrada ARP fija retirada", "good");
+  } catch (e) {
+    const texto = e.status === 404 || e.status === 405
+      ? "Este servidor todavía no permite quitar la entrada fija desde el panel."
+      : `No se pudo quitar la entrada fija: ${e.message}`;
+    defenseMessage(texto, "bad");
+    toast(texto, "bad");
+  } finally { b.disabled = false; }
+  loadDefense(true);
 }
 async function loadNotif() {
   try {
@@ -2801,6 +3263,7 @@ async function loadNotif() {
     $("#n-smtp-en").checked = !!(c.email && c.email.enabled);
     $("#n-smtp-host").value = (c.email && c.email.host) || "";
     $("#n-smtp-to").value = (c.email && c.email.to) || "";
+    fillNotifEmail(c.email);
     const estado = (on, configurado, texto) => on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
     const sets = [
       ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`)],
@@ -2809,6 +3272,33 @@ async function loadNotif() {
     ];
     sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
   } catch (e) { console.error("notif", e); }
+}
+/* Lo que el servidor dice tener guardado para el correo. `tls` null = no lo
+   informa (servidor anterior al contrato de notificaciones). */
+const notifSaved = { tls: null, user: "", from: "" };
+let notifTlsTouched = false;
+
+/* Rellena puerto, usuario, remitente y STARTTLS con lo guardado. Antes no se
+   rellenaban: la casilla volvía siempre a su "marcada" de fábrica y cualquier
+   guardado posterior (o "Enviar prueba") reactivaba STARTTLS sin avisar, con lo
+   que un relé SMTP sin STARTTLS dejaba de recibir los correos. Lo que el
+   servidor no envía no se toca: no se inventa un valor ni se borra lo escrito. */
+function fillNotifEmail(email) {
+  const e = email || {};
+  const texto = (v) => (v == null ? "" : String(v));
+  if (e.port !== undefined) $("#n-smtp-port").value = texto(e.port);
+  if (e.user !== undefined) $("#n-smtp-user").value = texto(e.user);
+  if (e.from !== undefined) $("#n-smtp-from").value = texto(e.from);
+  notifSaved.user = texto(e.user);
+  notifSaved.from = texto(e.from);
+  notifSaved.tls = typeof e.tls === "boolean" ? e.tls : null;
+  if (notifSaved.tls != null) $("#n-smtp-tls").checked = notifSaved.tls;
+  notifTlsTouched = false;
+}
+function smtpPortError(port) {
+  if (!port) return "";
+  return /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535
+    ? "" : "El puerto SMTP debe ser un número entre 1 y 65535.";
 }
 function notifPayload() {
   const body = {
@@ -2819,19 +3309,36 @@ function notifPayload() {
     smtp_enabled: $("#n-smtp-en").checked,
     smtp_host: $("#n-smtp-host").value.trim(),
     smtp_to: $("#n-smtp-to").value.trim(),
-    smtp_tls: $("#n-smtp-tls").checked,
   };
+  // STARTTLS solo viaja si la casilla refleja lo guardado (el servidor lo dijo)
+  // o si el usuario la tocó: nunca el valor de fábrica del formulario.
+  if (notifSaved.tls != null || notifTlsTouched) body.smtp_tls = $("#n-smtp-tls").checked;
   // Los secretos solo viajan si se escribieron: no se pisan con vacío.
   const tok = $("#n-tg-token").value.trim(); if (tok) body.telegram_token = tok;
   const chat = $("#n-tg-chat").value.trim(); if (chat) body.telegram_chat_id = chat;
   const port = $("#n-smtp-port").value.trim(); if (port) body.smtp_port = port;
-  const user = $("#n-smtp-user").value.trim(); if (user) body.smtp_user = user;
   const pass = $("#n-smtp-pass").value.trim(); if (pass) body.smtp_password = pass;
-  const from = $("#n-smtp-from").value.trim(); if (from) body.smtp_from = from;
+  // Usuario y remitente ya se ven rellenos: vaciarlos es pedir que se borren,
+  // así que el vacío viaja cuando había un valor guardado.
+  const user = $("#n-smtp-user").value.trim(); if (user || notifSaved.user) body.smtp_user = user;
+  const from = $("#n-smtp-from").value.trim(); if (from || notifSaved.from) body.smtp_from = from;
   return body;
+}
+/* El servidor rechaza (422) un puerto que no sea un número de 1 a 65535; se
+   dice antes de enviar y con el campo a la vista. */
+function notifPortOk() {
+  const campo = $("#n-smtp-port");
+  const fallo = smtpPortError(campo.value.trim());
+  if (!fallo) return true;
+  toast(fallo, "warn");
+  const canal = campo.closest("details");
+  if (canal) canal.open = true;
+  campo.focus();
+  return false;
 }
 async function saveNotif(ev) {
   ev.preventDefault();
+  if (!notifPortOk()) return;
   try {
     await api("/api/notifications", { method: "PUT", body: JSON.stringify(notifPayload()) });
     toast("Notificaciones guardadas", "good");
@@ -2840,6 +3347,7 @@ async function saveNotif(ev) {
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
 async function testNotif() {
+  if (!notifPortOk()) return;
   try {
     await api("/api/notifications", { method: "PUT", body: JSON.stringify(notifPayload()) });
     const r = await api("/api/notifications/test", { method: "POST" });
@@ -2847,6 +3355,67 @@ async function testNotif() {
     const ok = results.filter((x) => x.ok).length;
     toast(results.length ? `Prueba enviada: ${ok} de ${results.length} canales correctos` : "No hay ningún canal activado", ok ? "good" : "warn");
   } catch (e) { toast("No se pudo enviar la prueba: " + e.message, "bad"); }
+}
+/* ------------------------- cuenta: cambio de contraseña -------------------------
+   Único camino para rotar la credencial del panel o expulsar una sesión abierta
+   en otro equipo (el servidor revoca todas al cambiarla). Solo se muestra con la
+   autenticación activa. */
+const PASSWORD_MIN = 8;   // el mismo mínimo que exige el servidor
+
+/* Comprobación previa del formulario (el servidor vuelve a validarlo todo).
+   Devuelve {campo, texto} con el primer problema, o null. No se impide repetir
+   la contraseña actual: es la forma de cerrar las demás sesiones sin cambiarla. */
+function passwordFormError(actual, nueva, repetida) {
+  if (!actual) return { campo: "pw-old", texto: "Escribe la contraseña actual." };
+  if (!nueva) return { campo: "pw-new", texto: "Escribe la contraseña nueva." };
+  if (nueva.length < PASSWORD_MIN) {
+    return { campo: "pw-new", texto: `La contraseña nueva debe tener al menos ${PASSWORD_MIN} caracteres.` };
+  }
+  if (nueva !== repetida) return { campo: "pw-new2", texto: "Las dos contraseñas nuevas no coinciden." };
+  return null;
+}
+function passwordStatus(texto, cls) {
+  const el = $("#pw-status");
+  el.textContent = texto;
+  el.className = "status-line" + (cls ? ` ${cls}` : "");
+}
+function setPasswordReveal(btn, visible) {
+  const input = document.getElementById(btn.dataset.reveal);
+  btn.setAttribute("aria-pressed", String(visible));
+  btn.setAttribute("aria-label", visible ? "Ocultar la contraseña" : "Mostrar la contraseña");
+  if (input) input.type = visible ? "text" : "password";
+  return input;
+}
+async function changePassword(ev) {
+  ev.preventDefault();
+  const actual = $("#pw-old").value;
+  const nueva = $("#pw-new").value;
+  const fallo = passwordFormError(actual, nueva, $("#pw-new2").value);
+  if (fallo) { passwordStatus(fallo.texto, "bad"); $(`#${fallo.campo}`).focus(); return; }
+  const b = $("#pw-submit");
+  b.disabled = true;
+  passwordStatus("Cambiando la contraseña…", "");
+  try {
+    await api("/api/auth/password", { method: "POST", body: JSON.stringify({ old_password: actual, new_password: nueva }) });
+    ["pw-old", "pw-new", "pw-new2"].forEach((id) => { $(`#${id}`).value = ""; });
+    $$("#password-form [data-reveal]").forEach((btn) => setPasswordReveal(btn, false));
+    passwordStatus("Contraseña cambiada. Las sesiones abiertas en otros navegadores y equipos se han cerrado; esta sigue abierta.", "good");
+    toast("Contraseña cambiada", "good");
+  } catch (e) {
+    if (e.status === 422) {
+      // La actual no coincide o la nueva es débil: el servidor dice cuál.
+      passwordStatus(e.message, "bad");
+      const campo = $(/actual/i.test(e.message) ? "#pw-old" : "#pw-new");
+      campo.focus(); campo.select();
+    } else if (e.status === 429) {
+      // Demasiados intentos: el texto del servidor ya dice cuánto esperar.
+      passwordStatus(typeof e.detail === "string" && e.detail ? e.detail : e.message, "bad");
+    } else if (e.status === 404 || e.status === 405) {
+      passwordStatus("Este servidor no permite cambiar la contraseña desde el panel.", "bad");
+    } else if (e.status !== 401) {          // con 401 ya se está volviendo a /login
+      passwordStatus(`No se pudo cambiar la contraseña: ${e.message}`, "bad");
+    }
+  } finally { b.disabled = false; }
 }
 function setShortcutsEnabled(activos, avisar) {
   state.shortcutsEnabled = !!activos;
@@ -2978,6 +3547,7 @@ function setConn(kind, retry) {
 const paleta = { items: [], indice: 0 };
 
 function comandosGlobales() {
+  const conCuenta = !!(state.status && state.status.config && state.status.config.auth_enabled);
   return [
     { ico: "scan", texto: "Escanear la red ahora", pista: "R", run: doScan },
     { ico: "search", texto: "Identificar toda la red", run: identifyAll },
@@ -3000,7 +3570,7 @@ function comandosGlobales() {
     { ico: "download", texto: "Exportar dispositivos (CSV)", run: () => { location.href = "/api/export/devices.csv"; } },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
-  ];
+  ].concat(conCuenta ? [{ ico: "lock", texto: "Cambiar la contraseña del panel", run: () => goToSetting("aj-cuenta") }] : []);
 }
 function filtroPorFabricanteOTipo(q) {
   const out = [];
@@ -3370,8 +3940,15 @@ function bindUI() {
   $("#def-refresh").addEventListener("click", loadDefense);
   $("#def-baseline").addEventListener("click", defenseBaseline);
   $("#def-pin").addEventListener("click", defensePin);
+  $("#def-unpin").addEventListener("click", defenseUnpin);
   $("#notif-form").addEventListener("submit", saveNotif);
   $("#notif-test").addEventListener("click", testNotif);
+  $("#n-smtp-tls").addEventListener("change", () => { notifTlsTouched = true; });
+  $("#password-form").addEventListener("submit", changePassword);
+  $$("#password-form [data-reveal]").forEach((b) => b.addEventListener("click", () => {
+    const input = setPasswordReveal(b, b.getAttribute("aria-pressed") !== "true");
+    if (input) input.focus();
+  }));
   $("#shortcuts-enabled").addEventListener("change", (e) => setShortcutsEnabled(e.target.checked, true));
 
   // Paleta y ayuda

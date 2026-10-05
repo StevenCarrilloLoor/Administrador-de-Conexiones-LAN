@@ -132,8 +132,12 @@ kbd{font-family:var(--mono);font-size:11px;line-height:1.4;padding:0 6px;border:
   border-radius:var(--r-lg);background:var(--surface)}
 .nc-k{font-size:var(--fs-xs);color:var(--muted-2)}
 .nc-name{font-weight:var(--fw-semi);overflow-wrap:anywhere}
-.nc-gw{font-size:var(--fs-sm);color:var(--muted);overflow-wrap:anywhere}
-.nc-gw .mono{font-size:var(--fs-xs)}
+/* Nombre del gateway en una sola línea con puntos suspensivos; la IP no encoge
+   y, si no cabe a su lado, baja entera a la línea siguiente. */
+.nc-gw{display:flex;flex-wrap:wrap;align-items:center;gap:0 6px;min-width:0;font-size:var(--fs-sm);color:var(--muted)}
+.nc-gw:empty{display:none}
+.nc-gw-name{flex:0 1 auto;min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nc-gw .mono{flex:none;font-size:var(--fs-xs);white-space:nowrap}
 .nc-scan{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:var(--fs-xs);color:var(--muted)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none;background:var(--off)}
 .dot.on{background:var(--ok)}
@@ -593,6 +597,14 @@ td.c-num{font-variant-numeric:tabular-nums}
   border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--surface);color:var(--text);font-size:var(--fs-md);width:100%}
 .field input:focus,.field select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .field input[type="time"]{font-variant-numeric:tabular-nums}
+/* Campo de contraseña con botón de mostrar, como en la página de acceso. La
+   regla del relleno repite los :not() de arriba para ganarle en especificidad. */
+.pw-wrap{position:relative;display:block}
+.field .pw-wrap input:not([type="checkbox"]):not([type="radio"]){padding-right:42px}
+.pw-reveal{position:absolute;top:1px;right:1px;bottom:1px;width:38px;display:grid;place-items:center;padding:0;border:0;
+  border-radius:0 var(--r-sm) var(--r-sm) 0;background:transparent;color:var(--muted)}
+.pw-reveal:hover{color:var(--text)}
+.pw-reveal[aria-pressed="true"] .eye-open,.pw-reveal[aria-pressed="false"] .eye-closed{display:none}
 .check{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--text);cursor:pointer}
 .check input{width:16px;height:16px;margin:0;accent-color:var(--accent-fill)}
 .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -629,6 +641,9 @@ td.c-num{font-variant-numeric:tabular-nums}
   border:1.5px solid var(--accent);background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--text)}
 .wk-band.draft{border-style:dashed;background:var(--accent-soft);color:var(--accent)}
 .wk-band.active{border-color:var(--crit);background:var(--crit-soft)}
+/* En su franja pero sin corte aplicado: no es "activa" (rojo). Rayada para que
+   no dependa solo del color; el motivo va en el title y en la lista de reglas. */
+.wk-band.pend{border-color:var(--warn);background:repeating-linear-gradient(135deg,var(--warn-soft) 0 6px,transparent 6px 12px)}
 .wk-now{position:absolute;left:-3px;right:-3px;height:2px;background:var(--crit);z-index:2}
 .wk-now::before{content:"";position:absolute;left:-2px;top:-3px;width:8px;height:8px;border-radius:50%;background:var(--crit)}
 .lg-draft,.lg-rule{display:inline-block;width:14px;height:10px;border-radius:2px}
@@ -646,6 +661,9 @@ td.c-num{font-variant-numeric:tabular-nums}
 .rule-state{font-size:var(--fs-xs);font-weight:var(--fw-semi)}
 .rule-state.on{color:var(--crit)}
 .rule-state.idle{color:var(--muted-2)}
+/* Regla que debería estar cortando y no lo hace, con el motivo debajo. */
+.rule-state.pend{color:var(--warn)}
+.rule-main .rule-note{font-size:var(--fs-xs);color:var(--muted-2);overflow-wrap:anywhere}
 .howto{border-top:1px solid var(--line);padding:12px 18px;font-size:var(--fs-sm);color:var(--muted)}
 .howto summary{cursor:pointer;color:var(--text)}
 .howto p{margin-top:10px;max-width:780px}
