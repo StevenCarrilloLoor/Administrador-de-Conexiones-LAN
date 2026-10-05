@@ -6,11 +6,12 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **319 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **603 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
-El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter y §6.quater
-son las tres entregas posteriores (capacidades, rediseño de interfaz y redes enrutadas).
+El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater y
+§6.quinquies son las entregas posteriores (capacidades, rediseño de interfaz, redes enrutadas e
+interfaz rehecha con perfeccionamiento función por función).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -483,9 +484,90 @@ Resultado sobre esos mismos 17: **0 mal resueltos**.
 
 ---
 
+## 6.quinquies Quinta entrega: interfaz rehecha y perfeccionamiento función por función
+
+**Fecha:** 2026-10-05. Rama `auditoria-integral`. Suite: **603 pruebas en verde** (319 al empezar
+esta entrega).
+
+### Cómo se trabajó
+- **Diseño primero.** Lienzo de diseño con 12 pantallas (Resumen, Dispositivos con panel de
+  detalle, Alertas, Reglas, Análisis, Ajustes, las dos primeras en tema claro, inicio de sesión,
+  móvil con lista y detalle, y paleta de comandos) construidas con los **datos reales** de la red
+  (96 equipos en 3 redes, copia de la base, sin cifras inventadas).
+- **Backend en paralelo**, en cuatro bloques independientes (escaneo y presencia, identificación,
+  control y seguridad, datos y API), cada uno en una copia aislada del repositorio y con medidas
+  antes/después. Cada rama se revisó a mano antes de fusionarla; las partes que tocan datos del
+  usuario o la red (pool SQLite, restauración ARP, reparación del historial) se leyeron línea a
+  línea.
+
+### Defectos reales encontrados en los datos del usuario
+| Hallazgo | Causa | Corrección |
+|---|---|---|
+| 8 alertas **críticas** de "suplantación ARP" del gateway | La MAC "atacante" `18:3D:2D:D0:4B:BC` es el adaptador Ethernet de **esta misma PC** | La defensa compara contra todas las MAC locales y los bloqueos propios; confirma en dos lecturas una MAC ajena; una alerta por incidente |
+| El televisor mostraba una sesión de **514 715 s** (casi 6 días) | Altas duplicadas tras cada arranque de la app: la sesión se estiraba sobre el tiempo con la app cerrada (420 duplicadas en la base) | Las sesiones no cruzan periodos sin observación; al arrancar se cierran las sesiones abiertas en su última observación: **514 715 s → 1 889 s**, 48 sesiones de más de 24 h → 0 |
+| 63 alertas "dispositivo nuevo", 43 de ellas en el **primer escaneo** de dos redes | El inventario inicial se notificaba equipo por equipo | Una alerta resumen por red en el escaneo de línea base |
+| 89 alertas "equipo caído" de solo 3 equipos | Móviles vigilados que duermen el Wi‑Fi | Periodo de gracia (`down_grace`, 180 s) y rearme (`down_rearm`, 600 s): 89 → 9 en la simulación |
+| Cámaras y TV "disponibles al 40 %" | La salud solo miraba el ping; muchos equipos lo ignoran estando presentes | Confirmación TCP en un puerto ya conocido y muestra "presente sin responder" en vez de caída; el panel lo desglosa |
+| El mismo iPhone aparecía 3 veces y el portátil 2 | MAC privada distinta por red; Ethernet y Wi‑Fi | Vínculos "probablemente el mismo equipo" con motivo y confianza, y `is_self` para la propia PC |
+| Un grabador Dahua se llamaba solo "Dahua" | Nombre igual a la marca | Nombre por marca y modelo ("Dahua NVR2108HS-I2") y tipo afinado por el modelo |
+
+### Interfaz rehecha (dashboard/)
+- **Navegación lateral** con la red actual y el estado del escáner siempre visibles; en el
+  móvil pasa a una barra inferior. Seis secciones con historial del navegador.
+- **Resumen** nuevo, **panel de detalle** junto a la lista en lugar de tres modales,
+  **bandeja de alertas** agrupada por asunto, **constructor de reglas** en frase con vista
+  previa en la semana, **salud desglosada** por fuente y **Ajustes** con subnavegación.
+- Sprite de iconos SVG en lugar de emojis; diálogo propio en lugar de `confirm()`/`prompt()`;
+  repintado solo cuando el HTML cambia (no roba el foco ni la selección); `devices_delta` por
+  WebSocket en vez de recargar la lista entera; paginado de 200 filas.
+- **Página de acceso** con el mismo sistema visual, botón para mostrar la contraseña y
+  validación propia.
+
+### Rendimiento medido (base real, 96 equipos)
+| Operación | Antes | Después |
+|---|---|---|
+| `GET /api/devices` | 47 ms | 9 ms |
+| `GET /api/status` | 11,4 ms | 1,4 ms |
+| `GET /api/devices/{id}` | 38 ms | 3,9 ms |
+| Resumen de salud (escala de una semana) | 104 ms | 22 ms |
+| Escritura de perfiles de identidad (87 equipos) | 1 072 ms | 13–25 ms |
+| `GET /api/network/routed-interface` (llamadas siguientes) | 2 741 ms | ~0 ms (caché de 30 s) |
+| DNS inverso en los ciclos siguientes | 1 020 ms | 0,5 ms |
+| Ciclo de escaneo persistido | 97 transacciones | 1 transacción |
+| Lista de dispositivos por la LAN | 155 KB | 11,5 KB (GZip) |
+
+### Endurecimiento añadido tras la revisión de las ramas
+- **Reconciliación prudente del historial**: si la retención ya había borrado las muestras de
+  un intervalo, la reparación habría insertado una baja en el mismo instante del alta (una
+  sesión de 0 s que nunca existió). Ahora sin evidencia no se toca y se informa en
+  `startup_reconciliation.skipped_unobserved`; la tolerancia suma `health_interval`.
+- **`auto_scan=false` ya no sondea la red**: salud e identificación periódicas solo con el
+  escaneo automático activo (a demanda siguen disponibles).
+- `GET /api/network/health` expone el desglose por fuente que el panel necesita.
+
+### Verificación de esta entrega
+- Suite completa en verde tras cada fusión (339 → 426 → 546 → 601 → **603**).
+- Navegador sobre copias de la base real (también con la hora desplazada para ver las ventanas de
+  24 h con datos reales): **0 errores de consola**, **contraste WCAG AA medido en 2 018 textos**
+  por tema en las seis secciones, y en panel de detalle, barra de lote y diálogo (0 fallos),
+  móvil a 375 px sin desbordamiento horizontal.
+- Flujos completos ejecutados: lote con deshacer (restaura el estado exacto), regla de horario
+  (creada, dibujada en la semana con su "próximo bloqueo" y borrada), edición de nombre y
+  marcado de alertas por asunto.
+
+### Lo que queda fuera, dicho claramente
+- La barra de disponibilidad de 30/90 días sigue pendiente: requiere una tabla de agregados
+  diarios (las métricas se conservan 7 días).
+- El consumo de ancho de banda por equipo depende de que el router publique contadores.
+- Que el descubrimiento multicast por interfaz recupere la evidencia WS-Discovery de las cámaras
+  de 192.168.0.x solo puede confirmarse en la red real.
+- `data/oui.csv` no se actualizó: hacerlo exige descargar el registro de la IEEE.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 212 pruebas en verde con `pytest`.
+1. **Suite completa**: 603 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
