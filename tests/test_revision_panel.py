@@ -487,10 +487,72 @@ def test_la_bandeja_avisa_cuando_hay_mas_sin_leer_que_las_cargadas(js):
     assert rec["oculto"] is False
     assert "621 alertas sin leer" in rec["texto"] and "se muestran 500" in rec["texto"]
     # Falta por cargar la critica: se dice, no se calla.
-    assert "Faltan por cargar 1 crítica" in rec["texto"]
+    assert "Falta por cargar 1 crítica" in rec["texto"] and "Faltan por cargar" not in rec["texto"]
     assert rec["sinLeer"] == 621 and rec["criticas"] == 1
     assert rec["sub"].startswith("621 sin leer · se muestran 500")
     assert r["normal"] == {"oculto": True, "sinLeer": 4, "sub": "4 sin leer, agrupadas en 1 asunto"}
+
+
+@con_node
+def test_una_critica_ya_cargada_no_desaparece_por_una_portada_vieja_o_caida(js):
+    critica = {"id": 50, "acknowledged": False, "severity": "critical", "alert_type": "arp_spoof_detected",
+               "device_id": None, "message": "Posible ARP spoofing del gateway 192.168.0.1",
+               "timestamp": "2026-10-05T00:10:00.000Z"}
+    r = js(GEN + f"""
+        __equipos({json.dumps([equipo(1)])});
+        state.alerts = gen(3).concat([{json.dumps(critica)}]);
+        state.status = null;
+        // Portada desfasada: aun no cuenta la critica que la bandeja ya tiene.
+        state.overview = {{ alerts_unread: {{ total: 4, critical: 0, warning: 4, info: 0 }}, attention: [], self_device_ids: [] }};
+        const vieja = unreadCounts();
+        renderChrome();
+        renderOverview();
+        const kpis = __el("#kpis").innerHTML;
+        // Portada caida: lo cargado manda.
+        state.overview = null;
+        const caida = unreadCounts();
+        // El servidor sigue pudiendo contar MAS que lo cargado, y el total es el techo.
+        state.status = {{ counts: {{ alerts_unack: 4 }} }};
+        state.overview = {{ alerts_unread: {{ total: 4, critical: 3, warning: 1, info: 0 }}, attention: [] }};
+        const mas = unreadCounts();
+        state.overview = {{ alerts_unread: {{ total: 9, critical: 9, warning: 0, info: 0 }}, attention: [] }};
+        const techo = unreadCounts();
+        return {{ vieja, kpis, caida, mas, techo }};
+    """)
+    assert r["vieja"]["critical"] == 1 and r["vieja"]["warning"] == 4 and r["vieja"]["total"] == 4
+    assert "Ninguna crítica" not in r["kpis"] and "1 crítica" in r["kpis"]
+    assert r["caida"]["critical"] == 1 and r["caida"]["total"] == 4
+    assert r["mas"]["critical"] == 3
+    assert r["techo"]["critical"] == 4                       # nunca más que el total
+
+
+@con_node
+def test_la_concordancia_del_aviso_de_recorte_y_de_requiere_atencion(js):
+    def portada(n):
+        return {"alerts_unread": {"total": 621, "critical": n, "warning": 621 - n, "info": 0},
+                "attention": [{"kind": "critical_alert", "alert_id": 9000 + i, "title": f"Crítica {i}",
+                               "detail": "d", "at": None} for i in range(n)],
+                "self_device_ids": []}
+    r = js(GEN + f"""
+        __equipos({json.dumps([equipo(1)])});
+        state.alerts = gen(500);
+        state.status = {{ counts: {{ alerts_unack: 621 }} }};
+        const portadas = {json.dumps({str(n): portada(n) for n in (2, 6, 7)})};
+        const texto = (n) => {{
+          state.view = "alertas";
+          state.overview = portadas[n];
+          renderAlertsView();
+          const trunc = __el("#alert-trunc").textContent;
+          renderOverview();
+          return {{ trunc, atencion: __el("#attention").innerHTML }};
+        }};
+        return {{ dos: texto(2), seis: texto(6), siete: texto(7) }};
+    """)
+    assert "Faltan por cargar 2 críticas" in r["dos"]["trunc"]
+    # Seis críticas sin cargar: cinco con su texto y una "más" (singular); siete, dos.
+    assert "1 alerta crítica más sin leer" in r["seis"]["atencion"]
+    assert "1 alertas" not in r["seis"]["atencion"]
+    assert "2 alertas críticas más sin leer" in r["siete"]["atencion"]
 
 
 @con_node
@@ -812,6 +874,30 @@ def test_marca_de_bloqueo_pendiente_solo_cuando_hay_una_regla_sin_aplicar(js):
 
 
 @con_node
+def test_la_cabecera_y_la_fila_de_la_regla_coinciden_si_la_lista_va_por_detras(js):
+    horario = dict(HORARIO, device_id=None, device_group="Peques", active=True)
+    r = js(f"""
+        // is_blocked de la lista aun en false, pero el estado ya dice que el corte esta aplicado.
+        const d = {json.dumps(equipo(1, device_group="Peques"))};
+        __equipos([d]);
+        state.rules = [{json.dumps(horario)}];
+        const veredicto = (aplicados) => {{
+          state.status = {{ rule_enforcement: {{ status: "ok", message: "", active_device_ids: [], pending: [],
+            schedules: [Object.assign({{ rule_id: 2, currently_blocking: true, next_change_at: "2099-01-01T07:00:00" }},
+                                      aplicados === undefined ? {{}} : {{ applied_device_ids: aplicados }})] }} }};
+          return {{ pendiente: pendingBlockFor(state.byId.get(1)), fila: ruleState(state.rules[0]).text }};
+        }};
+        return {{ aplicado: veredicto([1]), otroEquipo: veredicto([2]), vacio: veredicto([]), sinCampo: veredicto() }};
+    """)
+    # Aplicado al equipo: la cabecera ya no dice "Bloqueo pendiente" y la fila dice "Bloqueando".
+    assert r["aplicado"]["pendiente"] is False and r["aplicado"]["fila"].startswith("Bloqueando")
+    # Aplicado a otro equipo, a ninguno, o un servidor que no envía el campo: sigue pendiente.
+    assert r["otroEquipo"]["pendiente"] is True
+    assert r["vacio"]["pendiente"] is True and r["vacio"]["fila"].startswith("En horario, sin bloquear")
+    assert r["sinCampo"]["pendiente"] is True
+
+
+@con_node
 def test_el_lote_dice_el_motivo_de_cada_equipo(js):
     apagado = "El dispositivo no esta en linea; la regla se aplicara automaticamente cuando vuelva a conectarse."
     r = js(f"""
@@ -830,6 +916,32 @@ def test_el_lote_dice_el_motivo_de_cada_equipo(js):
     assert r["vacio"] == []
     # Nunca mas de tres avisos, pero se dice que hay mas motivos.
     assert len(r["muchos"]) == 3 and r["muchos"][2] == "Y otros 3 motivos distintos en el resto de equipos."
+
+
+@con_node
+def test_el_aviso_del_lote_no_repite_que_hay_reglas_sin_aplicar(js):
+    servidor = ("1 de 2 dispositivo(s) procesado(s). 1 regla(s) de bloqueo quedaron guardadas sin aplicar: "
+                "se aplicarán solas cuando sea posible, o puedes borrarlas en Reglas.")
+    r = js(f"""
+        __equipos({json.dumps([equipo(1), equipo(2)])});
+        const lote = async (mensaje, fallos) => {{
+          state.selection = new Set([1, 2]);
+          __avisos.length = 0;
+          __respuestas["POST /api/devices/bulk"] = {{ body: {{ action: "block", requested: 2, succeeded: [],
+            failed: fallos, message: mensaje }} }};
+          await runBulk("block");
+          return __avisos[0];
+        }};
+        const fallo = [{{ device_id: 1, reason: "motivo" }}];
+        return {{ guardadas: await lote({json.dumps(servidor)}, fallo),
+                 otro: await lote("1 de 2 dispositivo(s) procesado(s).", fallo),
+                 limpio: await lote("2 dispositivo(s) procesado(s).", []) }};
+    """)
+    # El mensaje del servidor ya habla de las reglas sin aplicar: no se le añade nada.
+    assert r["guardadas"] == [servidor, "warn"]
+    # Un fallo cuyo mensaje no lo dice sí lleva el recuento; sin fallos, el mensaje tal cual.
+    assert r["otro"] == ["1 de 2 dispositivo(s) procesado(s). · 1 sin aplicar", "warn"]
+    assert r["limpio"] == ["2 dispositivo(s) procesado(s).", "good"]
 
 
 def test_el_fallo_de_un_bloqueo_ya_no_recarga_solo_los_equipos():
@@ -1122,10 +1234,52 @@ def test_vaciar_usuario_o_remitente_guardados_los_borra_y_el_puerto_se_valida(js
                  puertos: ["", "25", "65535", "0", "65536", "2 5", "25a", "-1"].map((p) => smtpPortError(p) === "") };
     """)
     assert r["vaciado"]["smtp_user"] == "" and r["vaciado"]["smtp_from"] == ""
-    assert "smtp_port" not in r["vaciado"]          # un puerto vacio no se envia nunca
+    # Vaciar un puerto que habia guardado pide borrarlo (igual que usuario y remitente).
+    assert r["vaciado"]["smtp_port"] == ""
     assert r["peticiones"] == 0
     assert r["avisos"] == [["El puerto SMTP debe ser un número entre 1 y 65535.", "warn"]] * 2
     assert r["puertos"] == [True, True, True, False, False, False, False, False]
+
+
+@con_node
+def test_el_puerto_vacio_solo_se_envia_si_habia_uno_guardado(js):
+    r = js(FORMULARIO_NUEVO + """
+        // Con un puerto guardado, dejar el campo vacío pide borrarlo.
+        await cargar({ enabled: true, host: "mail.local", to: "yo@local", port: "587" });
+        __el("#n-smtp-port").value = "  ";
+        const conGuardado = notifPayload();
+        // Sin nada guardado (el servidor no informa, o lo informa vacío), un puerto vacío no viaja.
+        await cargar({ enabled: true, host: "mail.local", to: "yo@local" });
+        const sinInformar = notifPayload();
+        await cargar({ enabled: true, host: "mail.local", to: "yo@local", port: "" });
+        const vacioGuardado = notifPayload();
+        return { conGuardado, sinInformar, vacioGuardado };
+    """)
+    assert r["conGuardado"]["smtp_port"] == ""
+    assert "smtp_port" not in r["sinInformar"] and "smtp_port" not in r["vacioGuardado"]
+
+
+@con_node
+def test_enviar_prueba_actualiza_lo_guardado_y_luego_se_puede_vaciar(js):
+    r = js(FORMULARIO_NUEVO + """
+        await cargar({ enabled: true, host: "mail.local", to: "yo@local", port: "", user: "", from: "", tls: true });
+        // El usuario rellena puerto, usuario y remitente y pulsa "Enviar prueba" (el PUT guarda).
+        __el("#n-smtp-port").value = "2525";
+        __el("#n-smtp-user").value = "avisos";
+        __el("#n-smtp-from").value = "lan@local";
+        __respuestas["PUT /api/notifications"] = { body: {} };
+        __respuestas["GET /api/notifications"] = { body: { config: { telegram: {}, ntfy: {},
+          email: { enabled: true, host: "mail.local", to: "yo@local", port: "2525", user: "avisos", from: "lan@local", tls: true } } } };
+        __respuestas["POST /api/notifications/test"] = { body: { results: [{ ok: true }] } };
+        await testNotif();
+        // Después los vacía y guarda: el vacío tiene que viajar para que el servidor los borre.
+        __el("#n-smtp-port").value = "";
+        __el("#n-smtp-user").value = "";
+        __el("#n-smtp-from").value = "";
+        return { vaciado: notifPayload(), avisos: __avisos };
+    """)
+    assert r["vaciado"]["smtp_port"] == "" and r["vaciado"]["smtp_user"] == "" and r["vaciado"]["smtp_from"] == ""
+    assert r["avisos"] == [["Prueba enviada: 1 de 1 canales correctos", "good"]]
 
 
 # --------------------------------------------------------------------------- #
