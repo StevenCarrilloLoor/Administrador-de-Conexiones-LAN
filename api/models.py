@@ -59,6 +59,8 @@ class DeviceOut(BaseModel):
     network_label: str = "Red anterior"
     network_cidr: Optional[str] = None
     network_active: bool = False
+    # La MAC pertenece a un adaptador de ESTA PC (cualquiera, no solo el activo).
+    is_self: bool = False
 
 
 class ConnectionEventOut(BaseModel):
