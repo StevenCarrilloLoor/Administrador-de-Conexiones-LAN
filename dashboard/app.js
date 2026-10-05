@@ -438,21 +438,126 @@ function setDevices(list) {
 }
 
 /* ================================ carga de datos ================================ */
+/* Cuándo se PIDIÓ por última vez cada cosa: sirve para saber si la bandeja y la
+   portada son anteriores a un cambio del contador de alertas. */
+const pedido = { alerts: 0, overview: 0 };
+let alertRefreshTimer = null;
+
 async function loadStatus() {
+  const inicio = Date.now();
+  const antes = unackFromStatus();
   try {
     state.status = await api("/api/status");
     renderStatus();
+    // El contador de sin leer cambió (alerta de la defensa ARP, otra pestaña que
+    // marcó leídas...) y lo cargado es anterior: bandeja y portada se ponen al día.
+    const ahora = unackFromStatus();
+    if (antes != null && ahora != null && ahora !== antes && !alertRefreshTimer) {
+      alertRefreshTimer = setTimeout(() => {
+        alertRefreshTimer = null;
+        if (pedido.alerts < inicio - 2000) loadAlerts();
+        if (pedido.overview < inicio - 2000) loadOverview();
+      }, 800);
+    }
   } catch (e) { console.error("status", e); }
 }
 async function loadDevices() {
   try { setDevices(await api("/api/devices")); } catch (e) { console.error("devices", e); }
 }
-async function loadAlerts() {
+
+const ALERT_PAGE = 500;   // lo máximo que GET /api/alerts entrega por petición
+
+/* Junta listas de alertas sin repetir ninguna, de la más reciente a la más antigua. */
+function mergeAlerts(...lists) {
+  const byId = new Map();
+  lists.forEach((list) => (Array.isArray(list) ? list : []).forEach((a) => {
+    if (a && a.id != null && !byId.has(a.id)) byId.set(a.id, a);
+  }));
+  return [...byId.values()].sort((a, b) =>
+    (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : Number(b.id) - Number(a.id)));
+}
+/* Las NO LEÍDAS primero. Antes se pedían "las 500 más recientes" sin mirar el
+   estado: las leídas ocupaban sitio y una crítica sin leer antigua se quedaba
+   fuera (el servidor conserva hasta 2000 sin leer). Si la página de no leídas
+   sale llena se piden aparte las críticas sin leer, que no pueden faltar; si
+   sobra sitio, se completa con leídas para la pestaña "Todas". */
+async function fetchAlerts() {
+  let unread;
   try {
-    state.alerts = await api("/api/alerts?limit=500");
+    unread = await api(`/api/alerts?limit=${ALERT_PAGE}&state=unread`);
+  } catch (e) {
+    if (e.status !== 422) throw e;
+    return api(`/api/alerts?limit=${ALERT_PAGE}`);   // servidor sin filtro por estado
+  }
+  if (!Array.isArray(unread)) unread = [];
+  const resto = unread.length >= ALERT_PAGE
+    ? `/api/alerts?limit=${ALERT_PAGE}&state=unread&severity=critical`
+    : `/api/alerts?limit=${ALERT_PAGE - unread.length}&state=read`;
+  const extra = await api(resto).catch(() => []);
+  return mergeAlerts(unread, extra);
+}
+async function loadAlerts() {
+  pedido.alerts = Date.now();
+  try {
+    state.alerts = await fetchAlerts();
     renderChrome();
     if (state.view === "alertas" || state.view === "resumen") renderView();
   } catch (e) { console.error("alerts", e); }
+}
+
+function unackFromStatus() {
+  const c = state.status && state.status.counts;
+  return c && typeof c.alerts_unack === "number" ? c.alerts_unack : null;
+}
+/* Alertas sin leer: total y desglose por gravedad. El panel solo tiene cargada
+   una parte de las alertas, así que el total sale de /api/status y el desglose
+   de /api/overview (alerts_unread), que cuentan TODAS. Lo cargado solo se usa
+   si el servidor no ofrece esos datos. `truncated` avisa de que hay más alertas
+   sin leer que las que la bandeja puede enseñar. */
+function unreadCounts() {
+  const loaded = { total: 0, critical: 0, warning: 0, info: 0 };
+  state.alerts.forEach((a) => {
+    if (a.acknowledged) return;
+    loaded.total += 1;
+    if (a.severity === "critical" || a.severity === "warning" || a.severity === "info") loaded[a.severity] += 1;
+  });
+  const srv = state.overview && state.overview.alerts_unread;
+  const tieneSrv = !!srv && typeof srv.total === "number";
+  const unack = unackFromStatus();
+  const total = unack != null ? unack : (tieneSrv ? srv.total : loaded.total);
+  const de = (k) => Math.min(total, tieneSrv && typeof srv[k] === "number" ? srv[k] : loaded[k]);
+  return {
+    total, critical: de("critical"), warning: de("warning"), info: de("info"),
+    loaded: loaded.total, loadedCritical: loaded.critical,
+    truncated: total > loaded.total && state.alerts.length >= ALERT_PAGE,
+  };
+}
+/* Críticas sin leer que el servidor enumera en la portada (overview.attention)
+   y que la bandeja no tiene cargadas. */
+function missingCriticalAttention() {
+  const att = state.overview && Array.isArray(state.overview.attention) ? state.overview.attention : [];
+  if (!att.length) return [];
+  const loaded = new Set(state.alerts.map((a) => a.id));
+  return att.filter((x) => x && x.kind === "critical_alert" && x.alert_id != null && !loaded.has(x.alert_id));
+}
+/* Tras marcar alertas como leídas se ajustan los contadores en memoria, para
+   que la insignia y la portada no enseñen un instante las cifras de antes; la
+   recarga posterior confirma los números del servidor. */
+function noteLocalAck(alerts) {
+  const srv = state.overview && state.overview.alerts_unread;
+  const ids = new Set(alerts.map((a) => a.id));
+  if (srv) {
+    alerts.forEach((a) => {
+      if (typeof srv.total === "number") srv.total = Math.max(0, srv.total - 1);
+      if (a.severity !== "total" && typeof srv[a.severity] === "number") srv[a.severity] = Math.max(0, srv[a.severity] - 1);
+    });
+  }
+  if (state.overview && Array.isArray(state.overview.attention)) {
+    state.overview.attention = state.overview.attention.filter((x) => !(x.kind === "critical_alert" && ids.has(x.alert_id)));
+  }
+  if (unackFromStatus() != null) {
+    state.status.counts.alerts_unack = Math.max(0, state.status.counts.alerts_unack - alerts.length);
+  }
 }
 async function loadRules() {
   try {
@@ -481,12 +586,22 @@ async function loadSubnets() {
 }
 /* Portada en un solo viaje cuando el servidor lo ofrece; si no, se calcula aquí
    con lo que ya está cargado (sin inventar nada: solo se omite lo que falta). */
+let criticalSyncKey = "";
 async function loadOverview() {
   if (state.overviewSupported === false) return;
+  pedido.overview = Date.now();
   try {
     state.overview = await api("/api/overview");
     state.overviewSupported = true;
+    // El desglose de alertas sin leer sale de aquí: insignia y bandeja incluidas.
+    renderChrome();
     if (state.view === "resumen") renderOverview();
+    else if (state.view === "alertas") renderView();
+    // La portada enumera una crítica que la bandeja no tiene: se recarga la
+    // bandeja, una sola vez por conjunto para no entrar en bucle si no aparece.
+    const faltan = missingCriticalAttention().map((x) => x.alert_id).join(",");
+    if (faltan && faltan !== criticalSyncKey) { criticalSyncKey = faltan; loadAlerts(); }
+    else if (!faltan) criticalSyncKey = "";
   } catch (e) {
     if (e.status === 404 || e.status === 405) state.overviewSupported = false;
   }
@@ -589,9 +704,11 @@ function renderSubtitle() {
     const redes = new Set(devs.map((d) => d.network_key).filter(Boolean)).size;
     text = devs.length ? `${plural(devs.length, "registrado", "registrados")} en ${plural(redes, "red", "redes")} · ${online} en línea` : "";
   } else if (state.view === "alertas") {
-    const unread = state.alerts.filter((a) => !a.acknowledged);
-    const grupos = groupAlerts(unread).length;
-    text = unread.length ? `${unread.length} sin leer, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : "Nada pendiente";
+    const c = unreadCounts();
+    const grupos = groupAlerts(state.alerts.filter((a) => !a.acknowledged)).length;
+    if (!c.total) text = "Nada pendiente";
+    else if (c.truncated) text = `${c.total} sin leer · se muestran ${c.loaded}, en ${plural(grupos, "asunto", "asuntos")}`;
+    else text = `${c.total} sin leer${grupos ? `, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : ""}`;
   } else if (state.view === "reglas") {
     text = "Quita internet a un equipo o a un grupo, al momento o según un horario";
   } else if (state.view === "analisis") {
@@ -606,12 +723,14 @@ function renderSubtitle() {
 function renderChrome() {
   const devs = state.devices;
   $("#nav-count-devices").textContent = devs.length || "";
-  const unack = state.status && state.status.counts ? state.status.counts.alerts_unack
-    : state.alerts.filter((a) => !a.acknowledged).length;
+  const sinLeer = unreadCounts();
+  const unack = sinLeer.total;
   const badge = $("#nav-badge-alerts");
   badge.hidden = !unack;
   badge.textContent = unack > 999 ? "999+" : String(unack || "");
-  const crit = state.alerts.some((a) => !a.acknowledged && a.severity === "critical");
+  // Con el recuento del servidor: una crítica sin leer que no entra entre las
+  // alertas cargadas sigue marcando la insignia.
+  const crit = sinLeer.critical > 0;
   badge.classList.toggle("quiet", !crit);
   badge.title = crit ? "Hay alertas críticas sin leer" : "Alertas sin leer";
   const counts = segmentCounts();
@@ -744,8 +863,10 @@ function renderOverview() {
   const vigilados = devs.filter((d) => d.is_watched);
   const vigiladosCaidos = vigilados.filter((d) => !d.online);
   const unread = state.alerts.filter((a) => !a.acknowledged);
-  const unack = state.status && state.status.counts ? state.status.counts.alerts_unack : unread.length;
-  const criticas = unread.filter((a) => a.severity === "critical").length;
+  // Total y críticas según el servidor (cuenta todas), no según lo cargado.
+  const sinLeer = unreadCounts();
+  const unack = sinLeer.total;
+  const criticas = sinLeer.critical;
   const redesOnline = new Set(online.map((d) => d.network_label).filter(Boolean));
 
   // Latencia: la del servidor (24 h) si la ofrece; si no, la mediana actual de
@@ -799,6 +920,21 @@ function renderAttention({ nuevos, vigiladosCaidos, unread }) {
       actions: [{ label: "Revisar", go: `alert:${g.key}` }],
     });
   });
+  // Críticas que el servidor enumera y la bandeja todavía no tiene cargadas: se
+  // enseñan con su texto en vez de callarlas (antes desaparecían de aquí en
+  // cuanto quedaban fuera de las 500 alertas más recientes).
+  const sinCargar = missingCriticalAttention();
+  sinCargar.slice(0, 5).forEach((x) => {
+    items.push({
+      sev: "crit", ico: "shield", title: x.title || "Alerta crítica", badge: "Crítica",
+      text: x.detail || "", meta: x.at ? cuando(x.at) : "",
+      actions: [{ label: "Ver alertas", go: "view:alertas" }],
+    });
+  });
+  if (sinCargar.length > 5) {
+    items.push({ sev: "crit", ico: "shield", title: `${sinCargar.length - 5} alertas críticas más sin leer`,
+      text: "", actions: [{ label: "Ver alertas", go: "view:alertas" }] });
+  }
   // 2) Equipos vigilados que no están: para eso se vigilan.
   vigiladosCaidos.slice(0, 4).forEach((d) => {
     const twin = relatedOnline(d);
@@ -2293,14 +2429,32 @@ function filteredAlertGroups() {
 
 function renderAlertsView() {
   if (state.view !== "alertas") return;
-  const unread = state.alerts.filter((a) => !a.acknowledged);
-  const base = state.alertState === "unread" ? unread : state.alerts;
-  $("#al-n-unread").textContent = unread.length;
-  $("#al-n-all").textContent = state.alerts.length;
-  ["critical", "warning", "info"].forEach((s) => { $(`#al-n-${s}`).textContent = base.filter((a) => a.severity === s).length; });
+  // Los contadores "sin leer" son los del servidor (todas las alertas); a los de
+  // "Todas" se les suman las leídas que hay cargadas.
+  const sinLeer = unreadCounts();
+  const leidas = { total: 0, critical: 0, warning: 0, info: 0 };
+  state.alerts.forEach((a) => {
+    if (!a.acknowledged) return;
+    leidas.total += 1;
+    if (leidas[a.severity] != null && a.severity !== "total") leidas[a.severity] += 1;
+  });
+  const todas = state.alertState !== "unread";
+  $("#al-n-unread").textContent = sinLeer.total;
+  $("#al-n-all").textContent = sinLeer.total + leidas.total;
+  ["critical", "warning", "info"].forEach((s) => { $(`#al-n-${s}`).textContent = sinLeer[s] + (todas ? leidas[s] : 0); });
   $$("[data-alert-state]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.alertState === state.alertState)));
   $$("[data-sev]").forEach((b) => b.setAttribute("aria-pressed", String(state.alertSev.has(b.dataset.sev))));
-  $("#alert-ack-all").disabled = !unread.length;
+  $("#alert-ack-all").disabled = !sinLeer.total;
+
+  // Aviso de recorte: nunca una lista parcial que parezca completa.
+  const aviso = $("#alert-trunc");
+  aviso.hidden = !sinLeer.truncated;
+  if (sinLeer.truncated) {
+    const faltanCriticas = Math.max(0, sinLeer.critical - sinLeer.loadedCritical);
+    aviso.textContent = `Hay ${sinLeer.total} alertas sin leer y aquí se muestran ${sinLeer.loaded}: las más recientes` +
+      (faltanCriticas ? `. Faltan por cargar ${plural(faltanCriticas, "crítica", "críticas")}` : " y todas las críticas") +
+      ". Al marcar asuntos como leídos aparecen las anteriores.";
+  }
 
   const groups = filteredAlertGroups();
   if (!groups.some((g) => g.key === state.alertSel)) state.alertSel = groups.length ? groups[0].key : null;
@@ -2308,8 +2462,13 @@ function renderAlertsView() {
   const SEVICO = { critical: "shield", warning: "wifi-off", info: "plus-circle" };
   const SOFT = { critical: "crit", warning: "warn", info: "info" };
   if (!groups.length) {
+    // "No hay alertas sin leer" solo si de verdad no las hay: con un filtro de
+    // gravedad puesto, o con alertas que aún no se han cargado, se dice eso.
+    const vacio = todas ? "No hay alertas registradas."
+      : !sinLeer.total ? "No hay alertas sin leer."
+        : state.alertSev.size ? "Ninguna alerta sin leer de esa gravedad." : "Cargando las alertas sin leer…";
     paint($("#alert-groups"), `<li class="all-clear"><span class="att-ico">${icon("check")}</span>
-      <span>${state.alertState === "unread" ? "No hay alertas sin leer." : "No hay alertas registradas."}</span></li>`);
+      <span>${vacio}</span></li>`);
   } else {
     paint($("#alert-groups"), groups.map((g) => {
       const info = describeAlertGroup(g);
@@ -2372,22 +2531,29 @@ async function ackGroup(key) {
   if (!g || !g.unreadIds.length) return;
   try {
     await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({ alert_ids: g.unreadIds }) });
-    state.alerts.forEach((a) => { if (g.unreadIds.includes(a.id)) a.acknowledged = true; });
+    const marcadas = new Set(g.unreadIds);
+    const recortada = unreadCounts().truncated;
+    const afectadas = state.alerts.filter((a) => marcadas.has(a.id) && !a.acknowledged);
+    afectadas.forEach((a) => { a.acknowledged = true; });
+    noteLocalAck(afectadas);
     toast(`${plural(g.unreadIds.length, "alerta marcada", "alertas marcadas")} como leída${g.unreadIds.length === 1 ? "" : "s"}`, "good");
     renderView(); renderChrome();
     loadStatus();
+    loadOverview();
+    // Había más sin leer que las cargadas: las que se acaban de marcar dejan
+    // sitio a las anteriores.
+    if (recortada) loadAlerts();
   } catch (e) { toast("No se pudo marcar: " + e.message, "bad"); }
 }
 async function ackAllAlerts() {
-  const pendientes = state.alerts.filter((a) => !a.acknowledged).length;
-  const total = state.status && state.status.counts ? state.status.counts.alerts_unack : pendientes;
+  const total = unreadCounts().total;
   const ok = await dialogo({ titulo: "¿Marcar todo como leído?", texto: `Se marcarán ${plural(total, "alerta", "alertas")} sin leer. No se borra nada.`, confirmar: "Marcar todo" });
   if (!ok) return;
   try {
     // Sin cuerpo: el servidor marca todas las pendientes, incluidas las no cargadas.
     const r = await api("/api/alerts/ack", { method: "POST", body: JSON.stringify({}) });
     toast(`${plural(r.acknowledged, "alerta marcada", "alertas marcadas")} como leída${r.acknowledged === 1 ? "" : "s"}`, "good");
-    await Promise.all([loadAlerts(), loadStatus()]);
+    await Promise.all([loadAlerts(), loadStatus(), loadOverview()]);
   } catch (e) { toast("No se pudieron marcar: " + e.message, "bad"); }
 }
 
