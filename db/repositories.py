@@ -336,6 +336,10 @@ class DeviceMetricRepository:
         query = "SELECT * FROM device_metrics WHERE timestamp >= ?"
         params: list[Any] = [cutoff]
         if device_id is not None:
+            # Un id que no cabe en un INTEGER de SQLite no existe: no se consulta
+            # (evita el OverflowError que daba 500 en GET /api/network/health).
+            if not storable_id(device_id):
+                return []
             query += " AND device_id = ?"
             params.append(device_id)
         query += " ORDER BY timestamp ASC"

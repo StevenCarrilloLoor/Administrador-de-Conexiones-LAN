@@ -426,12 +426,15 @@ class Config:
         seccion = None
         indice_clave = None
         fin_de_scan = None
+        vio_scan = False
         for numero, linea in enumerate(lineas):
             desnuda = linea.strip()
             if desnuda.startswith("[") and desnuda.endswith("]"):
                 if seccion == "scan" and fin_de_scan is None:
                     fin_de_scan = numero
                 seccion = desnuda[1:-1].strip().lower()
+                if seccion == "scan":
+                    vio_scan = True
                 continue
             # Un comentario que contenga la clave no es la clave.
             if desnuda.startswith((";", "#")) or "=" not in desnuda:
@@ -445,7 +448,11 @@ class Config:
             nueva = f"routed_interface = {limpio}"
             if fin_de_scan is not None:
                 lineas.insert(fin_de_scan, nueva)
-            elif any(l.strip().lower() == "[scan]" for l in lineas):
+            elif vio_scan:
+                # [scan] ya existe (aunque se escribiera "[ scan ]") y es la ultima
+                # seccion: la clave va al final, DENTRO de ella. Compararla como
+                # texto literal "[scan]" añadia una seccion repetida que luego
+                # hacia abortar el arranque.
                 lineas.append(nueva)
             else:
                 if lineas and lineas[-1].strip():
