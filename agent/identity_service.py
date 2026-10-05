@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import http.client
+import json
 import logging
 import select
 import socket
@@ -1231,6 +1232,52 @@ def merge_profiles(previous: dict | None, fresh: dict) -> dict:
     return output
 
 
+_PROFILE_UPSERT_SQL = """
+    INSERT INTO device_profiles
+        (device_id, detected_name, manufacturer, model, detected_type,
+         confidence, evidence_json, services_json, open_ports_json,
+         last_identified)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(device_id) DO UPDATE SET
+        detected_name=excluded.detected_name,
+        manufacturer=excluded.manufacturer,
+        model=excluded.model,
+        detected_type=excluded.detected_type,
+        confidence=excluded.confidence,
+        evidence_json=excluded.evidence_json,
+        services_json=excluded.services_json,
+        open_ports_json=excluded.open_ports_json,
+        last_identified=excluded.last_identified
+"""
+
+
+def store_profiles(db: Database, items: Iterable[tuple[int, dict]],
+                   identified_at: datetime) -> int:
+    """Guarda todos los perfiles de una ronda en UNA transaccion.
+
+    Mismo efecto por fila que ``DeviceProfileRepository.upsert`` (misma
+    sentencia, mismo recorte de confianza y misma serializacion), pero sin
+    abrir dos conexiones y confirmar una vez por equipo: con 96 equipos de la
+    captura real la escritura pasaba de ~1,1 s a unos milisegundos. Si el
+    repositorio gana un ``upsert_many``, esta funcion debe delegar en el.
+    """
+    when = identified_at.astimezone(timezone.utc).isoformat()
+    rows = [
+        (int(device_id), profile.get("detected_name"), profile.get("manufacturer"),
+         profile.get("model"), profile.get("detected_type"),
+         max(0, min(100, int(profile.get("confidence") or 0))),
+         json.dumps(profile.get("evidence") or [], ensure_ascii=False),
+         json.dumps(profile.get("services") or [], ensure_ascii=False),
+         json.dumps(profile.get("open_ports") or []), when)
+        for device_id, profile in items
+    ]
+    if not rows:
+        return 0
+    with db.connect() as conn:
+        conn.executemany(_PROFILE_UPSERT_SQL, rows)
+    return len(rows)
+
+
 class IdentityService:
     def __init__(self, db: Database, online_ttl: int = 90,
                  router_clients_provider=None):
@@ -1546,7 +1593,10 @@ class IdentityService:
                                     device_id, exc_info=True)
                         probes[device_id] = (None, [], {}, {})
 
+            # Una sola lectura de perfiles en vez de una consulta por equipo.
+            previous_map = self.profiles.map_all()
             identified = 0
+            to_store: list[tuple[int, dict]] = []
             for device in devices:
                 device_id, ip = int(device["id"]), str(device["ip"])
                 nb_name, ports, snmp, web = probes.get(
@@ -1560,15 +1610,16 @@ class IdentityService:
                 observed_at = started.isoformat()
                 for item in fresh["evidence"]:
                     item["observed_at"] = observed_at
-                previous = self.profiles.get(device_id)
+                previous = previous_map.get(device_id)
                 if previous:
                     previous_at = previous.get("last_identified")
                     for item in previous.get("evidence", []):
                         item.setdefault("observed_at", previous_at)
                 profile = merge_profiles(previous, fresh)
-                self.profiles.upsert(device_id, **profile, identified_at=started)
+                to_store.append((device_id, profile))
                 if profile["detected_name"] or profile["detected_type"] or profile["model"]:
                     identified += 1
+            store_profiles(self.profiles.db, to_store, started)
             self._last_refresh = started.isoformat()
             self._last_error = None
             return {
