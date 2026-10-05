@@ -72,6 +72,7 @@ class _BatchDatabase:
 
 @dataclass
 class _Batch:
+    connection: sqlite3.Connection
     devices: DeviceRepository
     events: ConnectionEventRepository
     alerts: AlertRepository
@@ -116,6 +117,7 @@ class ScannerService:
 
         self._online_macs: set[str] = set()
         self._baseline_loaded = False
+        self._reconciliation: dict = {}
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
@@ -214,6 +216,7 @@ class ScannerService:
             connection.execute("BEGIN IMMEDIATE")
             batch_db = _BatchDatabase(connection)
             yield _Batch(
+                connection=connection,
                 devices=DeviceRepository(batch_db),
                 events=ConnectionEventRepository(batch_db),
                 alerts=AlertRepository(batch_db),
@@ -299,6 +302,7 @@ class ScannerService:
             "online_count": len(self._online_macs),
             "last_error": self._last_error,
             "scanning": self._scanning,
+            "startup_reconciliation": dict(self._reconciliation),
         }
         if self.routed_presence is not None:
             result["routed_presence"] = self.routed_presence.status
@@ -483,15 +487,118 @@ class ScannerService:
             notifications.append(("Equipo vigilado caido", msg))
 
     def _load_online_baseline(self, now: Optional[datetime] = None) -> None:
-        """Reconstruye presencia al arrancar sin inventar reconexiones por reinicio."""
+        """Reconstruye presencia al arrancar sin inventar reconexiones por reinicio.
+
+        Un equipo visto dentro del TTL sigue en linea y no recibe otro alta. El
+        resto de sesiones que quedaron abiertas se cierran antes del primer
+        escaneo (ver _reconcile_sessions): si no, el alta que emite el escaner al
+        volver a verlo queda detras de otra alta sin baja en medio, y la sesion
+        anterior se estiraba sobre todo el tiempo que la aplicacion estuvo
+        cerrada.
+        """
         if self._baseline_loaded:
             return
         current = now or datetime.now(timezone.utc)
-        for row in self.devices.all():
+        rows = self.devices.all()
+        try:
+            self._reconciliation = self._reconcile_sessions(rows, current)
+        except Exception:
+            # Reparar el historial es una mejora, no un requisito para escanear.
+            log.exception("No se pudo reconciliar el historial de presencia al arrancar")
+        for row in rows:
             last_seen = parse_iso(row.get("last_seen"))
             if last_seen and (current - last_seen).total_seconds() <= self.online_ttl:
                 self._online_macs.add(str(row["mac"]))
         self._baseline_loaded = True
+
+    def _reconcile_sessions(self, rows: list[dict], now: datetime) -> dict:
+        """Cierra las sesiones abiertas que nadie observo terminar.
+
+        Dos casos, ambos con un ``disconnected`` fechado en la ULTIMA OBSERVACION
+        conocida y marcado como inferido en su detalle:
+
+        * Sesion abierta al arrancar: el equipo no se ve desde hace mas que el
+          TTL, asi que su sesion termino en ``last_seen`` (mientras la
+          aplicacion estaba cerrada). Sin esto, el alta del primer escaneo
+          quedaba detras de otra alta sin baja.
+        * Altas duplicadas que dejaron versiones anteriores (420 en la base real
+          del usuario, concentradas en los arranques): entre las dos altas la
+          ultima observacion es el ultimo evento o la ultima muestra de salud del
+          equipo (que solo existe si su ``last_seen`` ARP estaba dentro del TTL;
+          el resultado ICMP no se mira). Si la siguiente alta llega dentro de la
+          ventana de confirmacion (TTL + intervalo) no hubo hueco real y no se
+          toca nada. Es idempotente: tras repararlas ya no quedan duplicadas.
+        """
+        tolerance = self.online_ttl + self.interval
+        by_id = {int(row["id"]): row for row in rows}
+        repaired = closed = 0
+        with self._batch() as batch:
+            duplicates = batch.connection.execute(
+                """
+                SELECT device_id, previous_ts, timestamp FROM (
+                    SELECT device_id, event_type, timestamp,
+                           LAG(event_type) OVER w AS previous_type,
+                           LAG(timestamp) OVER w AS previous_ts
+                      FROM connection_events
+                     WHERE event_type IN ('connected', 'disconnected')
+                    WINDOW w AS (PARTITION BY device_id ORDER BY timestamp, id)
+                )
+                 WHERE event_type = 'connected' AND previous_type = 'connected'
+                """
+            ).fetchall()
+            for device_id, opened_at, reopened_at in duplicates:
+                evidence = [opened_at]
+                for table in ("connection_events", "device_metrics"):
+                    found = batch.connection.execute(
+                        f"SELECT MAX(timestamp) FROM {table}"
+                        " WHERE device_id = ? AND timestamp >= ? AND timestamp < ?",
+                        (device_id, opened_at, reopened_at),
+                    ).fetchone()[0]
+                    if found:
+                        evidence.append(found)
+                last = max(filter(None, (parse_iso(value) for value in evidence)), default=None)
+                reopened = parse_iso(reopened_at)
+                if last is None or reopened is None:
+                    continue
+                if (reopened - last).total_seconds() <= tolerance:
+                    continue
+                batch.events.add(
+                    int(device_id), "disconnected", ts=last,
+                    detail="Inferido: sin observaciones hasta el siguiente arranque",
+                )
+                repaired += 1
+
+            latest = batch.connection.execute(
+                """
+                SELECT device_id, timestamp FROM (
+                    SELECT device_id, event_type, timestamp,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY device_id ORDER BY timestamp DESC, id DESC
+                           ) AS rn
+                      FROM connection_events
+                     WHERE event_type IN ('connected', 'disconnected')
+                )
+                 WHERE rn = 1 AND event_type = 'connected'
+                """
+            ).fetchall()
+            for device_id, opened_at in latest:
+                row = by_id.get(int(device_id))
+                opened = parse_iso(opened_at)
+                last_seen = parse_iso(row.get("last_seen")) if row else None
+                end = max(filter(None, (opened, last_seen)), default=None)
+                if end is None or (now - end).total_seconds() <= self.online_ttl:
+                    continue
+                batch.events.add(
+                    int(device_id), "disconnected", ts=end,
+                    detail="Inferido al arrancar: ultima observacion antes del cierre",
+                )
+                closed += 1
+        if repaired or closed:
+            log.info(
+                "Historial de presencia reconciliado: %d sesiones abiertas cerradas en su "
+                "ultima observacion y %d huecos sin observar reparados", closed, repaired,
+            )
+        return {"closed_open_sessions": closed, "repaired_gaps": repaired}
 
     def online_macs(self) -> set[str]:
         return set(self._online_macs)
