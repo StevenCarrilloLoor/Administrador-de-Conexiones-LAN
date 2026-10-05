@@ -239,10 +239,10 @@ sistema en ningún momento**.
 | Sección | Para qué sirve |
 |---|---|
 | **Resumen** | Estado de la red de un vistazo y lista de lo que requiere atención, con el botón que lo resuelve al lado. |
-| **Dispositivos** | Inventario completo. Vistas rápidas (Todos, En línea, Nuevos, Vigilados, Sin identificar, Bloqueados), buscador por palabras, filtros por red, tipo, grupo y conexión, tabla ordenable o tarjetas. Clic en una fila abre el detalle. |
+| **Dispositivos** | Inventario completo. Vistas rápidas (Todos, En línea, Nuevos, Vigilados, Sin identificar, Bloqueados), buscador por palabras, filtros por red, tipo, grupo y conexión, tabla ordenable o tarjetas. Clic en una fila abre el detalle, con la presencia de las últimas 24 h y la de **30 o 90 días, día a día**. |
 | **Alertas** | Bandeja agrupada por asunto, con filtros por estado y gravedad, detalle con explicación y "marcar como leídas" por asunto o todo. |
 | **Reglas y horarios** | Constructor de reglas en frase, vista previa en la semana y lista de reglas con su estado en vivo. |
-| **Análisis** | Identificación, salud de 24 h desglosada por fuente, tipos y fabricantes (clic para filtrar), ancho de banda y router. |
+| **Análisis** | Identificación, salud de 24 h desglosada por fuente, presencia de 30 días por equipo (vigilados o todos, ordenados por horas de ausencia), tipos y fabricantes (clic para filtrar), ancho de banda y router. |
 | **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación, prueba de velocidad, atajos y límites. |
 
 Atajos de teclado (se pueden desactivar en Ajustes, salvo `Ctrl`+`K`): `Ctrl`+`K` paleta de
@@ -252,6 +252,29 @@ anterior equipo con el detalle abierto, `?` ayuda y `Esc` cerrar.
 
 El tema sigue al sistema por defecto y puede fijarse en claro u oscuro desde la barra lateral.
 Ambos se comprobaron midiendo el contraste de todos los textos visibles (WCAG 2.2 AA).
+
+#### Presencia por día (30 / 90 días)
+
+En el detalle de cada equipo, una tira con una columna por día muestra cuánto tiempo estuvo
+en la red. Cada columna reparte el día en tres partes que nunca se mezclan:
+
+- **En la red**: el escáner lo tenía en línea.
+- **Ausente**: la app estaba mirando su red **y no estaba**. Solo se afirma en una red local
+  barrida con fiabilidad en ese ciclo y que sea **la misma red física** en la que se vio al
+  equipo: la red se identifica por la MAC de su gateway, no solo por el rango (192.168.0.0/24
+  se repite en medio mundo). En una red enrutada (§5.5) el silencio no prueba nada y no se
+  cuenta.
+- **Sin datos**: la app estaba cerrada, la PC suspendida, conectada a otra red, o esa red no se
+  pudo observar. **No es una ausencia** y no entra en el porcentaje.
+
+El porcentaje de presencia es *tiempo en la red ÷ tiempo registrado*, y solo se muestra con
+registro suficiente (10 minutos en un día, una hora en el periodo, un día entero para comparar
+equipos). Los días anteriores a la versión que estrena este registro se **estiman** a partir
+del historial de conexiones y se dibujan con trazos: se sabe cuánto se vio al equipo, no
+cuánto se miró. Con el teclado, las flechas recorren los días y "Ver como tabla" da las
+mismas cifras en texto. La barra de 24 h sigue el mismo criterio: marca como "sin datos" las
+horas en que la app no estaba observando la red de ese equipo, que antes se pintaban igual que
+una ausencia, y su porcentaje se calcula solo sobre lo observado.
 
 ---
 
@@ -271,6 +294,7 @@ Copia `config.example.ini` a `config.ini` y ajústalo. Las variables de entorno
 | scan | `auto_scan` | `true` | Escanear automáticamente. Con `false` la app tampoco mide la salud ni identifica por su cuenta (a demanda sí); los horarios de bloqueo siguen funcionando. |
 | scan | `retention_days` | `30` | Días de historial de eventos y alertas ya vistas. |
 | scan | `metrics_retention_days` | `7` | Días de mediciones de salud (crecen mucho más rápido). |
+| scan | `daily_retention_days` | `400` | Días de **presencia diaria** (la tira de 30/90 días): una fila por equipo y día, unos 3 MB con 96 equipos y 400 días. Entre 30 y 3650. |
 | scan | `health_interval` | `60` | Segundos entre mediciones de latencia/pérdida. |
 | scan | `down_grace` | `180` | Segundos que un equipo vigilado debe **seguir** ausente tras confirmarse la baja antes de avisar. `0` = avisar al confirmarse. |
 | scan | `down_rearm` | `600` | Tras un aviso de caída, segundos seguidos que el equipo debe estar presente antes de poder volver a avisar. |
@@ -337,7 +361,9 @@ Administrador de Conexiones LAN/
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
 | GET | `/api/devices/{id}` | ✅ detalle + historial |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
-| GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" |
+| GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" (`unobserved`: horas en que no se pudo saber de ese equipo) y da el porcentaje sobre lo observado |
+| GET | `/api/devices/{id}/presence?days=N` | ✅ presencia día a día (1–366): siempre N días, cada uno con su estado (`datos`, `sin_datos`, `estimado`, `antes_de_conocerse`), segundos en la red / ausente / registrados, salud del día y resúmenes de 30, 90 y N días |
+| GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
 | POST | `/api/devices/bulk` | ✅ acción sobre varios equipos con una sola reconciliación |
 | PATCH | `/api/devices/{id}` | ✅ renombrar / agrupar |
 | POST | `/api/devices/{id}/block` | ✅ bloqueo IPv4 activo y persistente |
@@ -372,13 +398,16 @@ PC, donde solo costaría CPU) y `GET /api/*` lleva `ETag`: si nada cambió, la r
 
 ## 9. Modelo de datos (SQLite)
 
-Tablas principales: `devices`, `device_profiles`, `device_metrics`,
-`router_traffic_samples`, `connection_events`, `rules`, `alerts`, `settings` — fiel al
+Tablas principales: `devices`, `device_profiles`, `device_metrics`, `device_daily`
+(presencia y salud agregadas por equipo y día local), `scan_runs` (tramos en que la app
+estuvo escaneando y qué redes observó), `device_networks` (red física de cada equipo, por la
+MAC de su gateway), `router_traffic_samples`, `connection_events`, `rules`, `alerts`,
+`settings` — fiel al
 modelo especificado, con extensiones documentadas en `devices`
 (`device_type` para el tipo inferido, `is_random_mac` para MAC aleatoria) e índices
 para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 
-El esquema está **versionado** (`PRAGMA user_version`, actualmente 4) y se migra solo al
+El esquema está **versionado** (`PRAGMA user_version`, actualmente 5) y se migra solo al
 iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
 Los secretos (token de Telegram, contraseña SMTP, clave de firma de sesiones) se guardan
 **cifrados en reposo** con la protección de datos de Windows (DPAPI).
@@ -405,6 +434,13 @@ Los secretos (token de Telegram, contraseña SMTP, clave de firma de sesiones) s
   casos la aplicación conserva la última evidencia válida, muestra su antigüedad y no
   inventa un nombre/modelo. SNMP solo aporta datos cuando el propio equipo expone el
   grupo `system` con la comunidad pública de lectura.
+- La **presencia por día** solo registra mientras la aplicación está abierta y escaneando:
+  el resto del tiempo es "sin datos", no ausencia. Los días anteriores a la versión que la
+  estrena son una estimación del historial, y en redes enrutadas solo se cuentan los
+  avistamientos. Un equipo que no se haya visto desde que se instaló esa versión no figura
+  "ausente" hasta su primera detección (aún no se sabe en qué red física está), y una red sin
+  gateway identificable se distingue solo por su rango. Las bajas y los avisos de caída
+  siguen identificando la red por su rango.
 - El Huawei EG8145V5/NETLIFE2 administra por HTTP sin TLS: su contraseña viaja en
   Base64, que no es cifrado. La integración exige una acción explícita desde
   `localhost`, no reintenta un fallo y nunca guarda esa contraseña en disco.
