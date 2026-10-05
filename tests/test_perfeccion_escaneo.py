@@ -806,3 +806,93 @@ def test_un_ciclo_que_coincide_con_el_cierre_no_es_un_error(db, monkeypatch):
     assert resultado == {"skipped": True, "reason": "servicio detenido"}
     assert svc.status["last_error"] is None
     assert svc.scan_once()["reason"] == "servicio detenido"
+
+
+# --------------------------------------------------------------------------- #
+# DNS inverso con memoria entre ciclos
+# --------------------------------------------------------------------------- #
+def _dns(monkeypatch, respuestas, retardo=None, consultas=None):
+    """Sustituye gethostbyaddr: nunca sale a la red."""
+    import agent.discovery as discovery
+    import time
+
+    def falso(ip):
+        if consultas is not None:
+            consultas.append(ip)
+        if retardo and ip in retardo:
+            retardo[ip].wait(5)
+        nombre = respuestas.get(ip)
+        if nombre is None:
+            raise OSError("sin PTR")
+        return (nombre, [], [ip])
+
+    monkeypatch.setattr(discovery.socket, "gethostbyaddr", falso)
+    return discovery._HostnameCache()
+
+
+def _dispositivo(ip, mac):
+    return DiscoveredDevice(mac=mac, ip=ip, iface="eth0")
+
+
+def test_un_nombre_que_llega_tarde_se_aprovecha_en_el_ciclo_siguiente(monkeypatch):
+    """Antes: un PTR mas lento que el plazo no se obtenia NUNCA."""
+    import threading
+
+    soltar = threading.Event()
+    consultas = []
+    cache = _dns(monkeypatch, {"192.168.1.9": "tarde.lan", "192.168.1.5": "rapido.lan"},
+                 retardo={"192.168.1.9": soltar}, consultas=consultas)
+    lento, rapido = _dispositivo("192.168.1.9", "AA:00:00:00:00:09"), _dispositivo(
+        "192.168.1.5", "AA:00:00:00:00:05")
+
+    assert cache.resolve([lento, rapido], deadline=0.3) == 1
+    assert (lento.hostname, rapido.hostname) == (None, "rapido.lan")
+    # Segundo ciclo con la consulta aun en vuelo: no se pregunta otra vez.
+    assert cache.resolve([_dispositivo("192.168.1.9", "AA:00:00:00:00:09")], 0.05) == 1
+    soltar.set()
+
+    siguiente = _dispositivo("192.168.1.9", "AA:00:00:00:00:09")
+    assert cache.resolve([siguiente], deadline=1.0) == 0
+    assert siguiente.hostname == "tarde.lan"
+    assert consultas.count("192.168.1.9") == 1
+
+
+def test_la_cache_distingue_la_mac_y_recuerda_los_negativos(monkeypatch):
+    consultas = []
+    cache = _dns(monkeypatch, {"192.168.1.20": "tv.lan"}, consultas=consultas)
+    cache.resolve([_dispositivo("192.168.1.20", "AA:00:00:00:00:20"),
+                   _dispositivo("192.168.1.21", "AA:00:00:00:00:21")], deadline=1.0)
+    cache.resolve([_dispositivo("192.168.1.20", "AA:00:00:00:00:20"),
+                   _dispositivo("192.168.1.21", "AA:00:00:00:00:21")], deadline=1.0)
+    assert sorted(consultas) == ["192.168.1.20", "192.168.1.21"], "sin PTR tambien se recuerda"
+
+    # La IP pasa a otro equipo (otra MAC): se vuelve a preguntar.
+    otro = _dispositivo("192.168.1.20", "AA:00:00:00:00:99")
+    cache.resolve([otro], deadline=1.0)
+    assert consultas.count("192.168.1.20") == 2
+
+
+def test_la_cache_caduca_y_esta_acotada(monkeypatch):
+    """Caso limite: entradas caducadas se vuelven a consultar y el tamano tiene techo."""
+    import agent.discovery as discovery
+
+    consultas = []
+    cache = _dns(monkeypatch, {f"10.0.0.{i}": f"h{i}" for i in range(1, 30)},
+                 consultas=consultas)
+    cache.MAX_ENTRIES = 10
+    reloj = {"t": 1000.0}
+    monkeypatch.setattr(discovery.time, "monotonic", lambda: reloj["t"])
+    equipos = [_dispositivo(f"10.0.0.{i}", f"AA:00:00:00:01:{i:02X}") for i in range(1, 30)]
+    cache.resolve(equipos, deadline=2.0)
+    assert len(cache._entries) <= 10
+
+    uno = [_dispositivo("10.0.0.1", "AA:00:00:00:01:01")]
+    cache.clear()
+    cache.resolve(uno, deadline=2.0)
+    reloj["t"] += cache.POSITIVE_TTL - 1
+    antes = len(consultas)
+    cache.resolve(uno, deadline=2.0)
+    assert len(consultas) == antes, "vigente: no se pregunta"
+    reloj["t"] += 2
+    cache.resolve(uno, deadline=2.0)
+    assert len(consultas) == antes + 1, "caducada: se pregunta de nuevo"
