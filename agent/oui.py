@@ -194,6 +194,20 @@ _RUIDO = {
 
 
 @lru_cache(maxsize=4096)
+def brand_of(text: Optional[str]) -> Optional[str]:
+    """Marca conocida mencionada como palabra en ``text``; None si no hay.
+
+    A diferencia de short_vendor no recorta ni adivina: solo responde si el
+    texto nombra una marca de la lista ("Dahua" -> "Dahua", "Mi router" -> None).
+    """
+    bajo = str(text or "").lower()
+    for token, etiqueta in _MARCAS:
+        if token in bajo and contains_word(bajo, token):
+            return etiqueta
+    return None
+
+
+@lru_cache(maxsize=4096)
 def short_vendor(vendor: Optional[str], max_words: int = 2) -> Optional[str]:
     """Reduce la razon social del fabricante a la marca reconocible.
 
@@ -215,9 +229,9 @@ def short_vendor(vendor: Optional[str], max_words: int = 2) -> Optional[str]:
     bajo = texto.lower()
     if bajo.startswith("mac aleatoria"):
         return "MAC aleatoria"
-    for token, etiqueta in _MARCAS:
-        if token in bajo and contains_word(bajo, token):
-            return etiqueta
+    marca = brand_of(texto)
+    if marca:
+        return marca
     # Sin marca conocida: quitar el ruido corporativo y quedarse con lo distintivo.
     limpio = re.sub(r"[.,;]+", " ", texto)
     palabras = [p for p in limpio.split() if p.lower().strip(".,") not in _RUIDO]
