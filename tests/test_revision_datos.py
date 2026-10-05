@@ -6,8 +6,11 @@ un doble y los relojes (de pared y monotono) se mueven a mano.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
+import api.routers.devices as devices_router
 from db.repositories import (
     AlertRepository,
     ConnectionEventRepository,
@@ -18,6 +21,7 @@ from db.repositories import (
     RuleRepository,
     SQLITE_INT_MAX,
     SQLITE_INT_MIN,
+    iso,
 )
 
 # Un id que ninguna tabla puede contener: no cabe en un INTEGER de SQLite.
@@ -316,3 +320,88 @@ async def test_el_lote_que_se_aplica_entero_no_habla_de_reglas_pendientes(client
     vigilar = (await client.post("/api/devices/bulk",
                                  json={"action": "watch", "device_ids": [a, 999999]})).json()
     assert vigilar["message"] == "1 de 2 dispositivo(s) procesado(s)."
+
+
+# --------------------------------------------------------------------------- #
+# DA6 (contrato 5): la salud de un equipo sin conexion no se publica como actual
+# --------------------------------------------------------------------------- #
+def _visto_hace(app, device_id, **hace):
+    cuando = datetime.now(timezone.utc) - timedelta(**hace)
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?", (iso(cuando), device_id))
+    return cuando
+
+
+async def test_la_lista_no_publica_la_latencia_vieja_de_un_equipo_sin_conexion(
+        client, app, seed):
+    """El caso real: 21 equipos de otras redes, sin conexion desde hacia 65-70
+    dias, salian con 'reachable: true' y su ultimo ping en la columna."""
+    apagado = seed(app, mac="AA:BB:CC:00:06:01", ip="192.168.1.61").device_id
+    visto = _visto_hace(app, apagado, days=65)
+    medido = visto + timedelta(minutes=2)
+    app.state.metric_repo.add(apagado, reachable=True, latency_ms=60.0,
+                              packet_loss_pct=50.0, ts=medido)
+
+    for ruta, extraer in (("/api/devices", lambda datos: datos[0]),
+                          (f"/api/devices/{apagado}", lambda datos: datos)):
+        equipo = extraer((await client.get(ruta)).json())
+        assert equipo["online"] is False
+        assert equipo["reachable"] is None and equipo["latency_ms"] is None
+        assert equipo["packet_loss_pct"] is None
+        assert equipo["metric_at"] == iso(medido), "se conserva de cuando es la muestra"
+    # La exportacion sale de la misma lista.
+    exportado = (await client.get("/api/export/devices.json")).json()[0]
+    assert exportado["latency_ms"] is None and exportado["metric_at"] == iso(medido)
+
+
+async def test_un_equipo_en_linea_conserva_su_ultima_muestra(client, app, seed):
+    """Caso bueno, y el limite del contrato: en linea vale aunque sea antigua."""
+    vivo = seed(app, mac="AA:BB:CC:00:06:02", ip="192.168.1.62").device_id
+    ahora = datetime.now(timezone.utc)
+    app.state.metric_repo.add(vivo, reachable=True, latency_ms=1.7, packet_loss_pct=0.0,
+                              ts=ahora - timedelta(hours=3))
+
+    equipo = (await client.get("/api/devices")).json()[0]
+
+    assert equipo["online"] is True
+    assert (equipo["reachable"], equipo["latency_ms"], equipo["packet_loss_pct"]) == (
+        True, 1.7, 0.0)
+
+
+async def test_recien_desconectado_con_muestra_reciente_aun_la_muestra(client, app, seed):
+    """Caso limite: fuera del TTL pero medido hace 5 min (ventana: 3 rondas de
+    salud, minimo 10 min) se publica; pasada la ventana, ya no."""
+    equipo_id = seed(app, mac="AA:BB:CC:00:06:03", ip="192.168.1.63").device_id
+    _visto_hace(app, equipo_id, minutes=5)
+    ahora = datetime.now(timezone.utc)
+    app.state.metric_repo.add(equipo_id, reachable=False, latency_ms=None,
+                              packet_loss_pct=100.0, ts=ahora - timedelta(minutes=5))
+
+    reciente = (await client.get(f"/api/devices/{equipo_id}")).json()
+    assert reciente["online"] is False
+    assert reciente["reachable"] is False and reciente["packet_loss_pct"] == 100.0
+
+    with app.state.db.connect() as c:
+        c.execute("UPDATE device_metrics SET timestamp = ?",
+                  (iso(ahora - timedelta(minutes=11)),))
+    pasada = (await client.get(f"/api/devices/{equipo_id}")).json()
+    assert pasada["reachable"] is None and pasada["packet_loss_pct"] is None
+    assert pasada["metric_at"] is not None
+
+
+def test_la_ventana_de_la_salud_sigue_a_health_interval():
+    """Mismo criterio que la latencia de la portada: 3 rondas, minimo 10 min."""
+    assert devices_router.metric_window_minutes(60) == 10
+    assert devices_router.metric_window_minutes(300) == 15
+    assert devices_router.metric_window_minutes(None) == 10
+    fila = {"id": 1, "mac": "AA:BB:CC:00:06:04", "ip": "192.168.1.64",
+            "last_seen": iso(datetime.now(timezone.utc) - timedelta(hours=2))}
+    muestra = {"reachable": True, "latency_ms": 4.0, "packet_loss_pct": 0.0,
+               "timestamp": iso(datetime.now(timezone.utc) - timedelta(minutes=12))}
+    # Con salud cada 5 min la ventana es de 15: una muestra de hace 12 aun vale.
+    lenta = devices_router.to_device_out(fila, 90, metric=muestra, local_macs=frozenset(),
+                                         health_interval=300)
+    normal = devices_router.to_device_out(fila, 90, metric=muestra, local_macs=frozenset(),
+                                          health_interval=60)
+    assert lenta["latency_ms"] == 4.0 and normal["latency_ms"] is None
+    assert normal["metric_at"] == muestra["timestamp"]

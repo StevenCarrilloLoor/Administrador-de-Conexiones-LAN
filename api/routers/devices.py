@@ -471,11 +471,29 @@ def is_identified(row: dict, profile: dict | None = None) -> bool:
 _TIPO_REDUNDANTE = {"red", "pc", "otro", "desconocido"}
 
 
+def metric_window_minutes(health_interval: int | None) -> int:
+    """Minutos durante los que la ultima muestra de salud describe el presente.
+
+    Tres rondas de `health_interval`, con un minimo de 10 minutos: el mismo
+    criterio con el que la portada calcula la latencia de la red.
+    """
+    return max(10, -(-3 * int(health_interval or 60) // 60))
+
+
+def _metric_is_recent(metric: dict, health_interval: int | None) -> bool:
+    taken = parse_iso(metric.get("timestamp"))
+    if taken is None:
+        return False
+    limit = timedelta(minutes=metric_window_minutes(health_interval))
+    return datetime.now(timezone.utc) - taken < limit
+
+
 def to_device_out(row: dict, ttl: int, profile: dict | None = None,
                   metric: dict | None = None, events: list[dict] | None = None,
                   scan_interval: int = 30, presence: dict | None = None,
                   networks: list[ActiveSubnet] | None = None, *,
-                  local_macs: frozenset[str] | None = None) -> dict:
+                  local_macs: frozenset[str] | None = None,
+                  health_interval: int | None = None) -> dict:
     out = dict(row)
     out["hostname"] = usable_hostname(row.get("hostname"))
     out["is_random_mac"] = bool(row.get("is_random_mac"))
@@ -506,9 +524,15 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["open_ports"] = profile.get("open_ports") or []
     out["last_identified"] = profile.get("last_identified")
     metric = metric or {}
-    out["reachable"] = metric.get("reachable")
-    out["latency_ms"] = metric.get("latency_ms")
-    out["packet_loss_pct"] = metric.get("packet_loss_pct")
+    # La ultima muestra solo se publica como estado ACTUAL si el equipo esta en
+    # linea o si es reciente. `latest_map` devuelve la ultima que exista, y un
+    # equipo apagado hace dias salia con "reachable: true" y su ultimo ping en
+    # la columna de latencia, mezclado con los vivos al ordenar. `metric_at`
+    # se conserva: dice de cuando es lo ultimo que se midio.
+    vigente = out["online"] or _metric_is_recent(metric, health_interval)
+    out["reachable"] = metric.get("reachable") if vigente else None
+    out["latency_ms"] = metric.get("latency_ms") if vigente else None
+    out["packet_loss_pct"] = metric.get("packet_loss_pct") if vigente else None
     out["metric_at"] = metric.get("timestamp")
     presence = presence or analyze_presence(
         row, events or [], online=out["online"],
@@ -543,6 +567,7 @@ def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
             row, cfg.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
             events.get(int(row["id"]), []), cfg.scan_interval,
             networks=networks, local_macs=macs,
+            health_interval=getattr(cfg, "health_interval", None),
         )
         for row in rows
     ]
@@ -697,6 +722,7 @@ def get_device(device_id: int, request: Request):
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id), events,
         st.config.scan_interval, presence, current_networks(request),
+        health_interval=getattr(st.config, "health_interval", None),
     )
     out["history"] = events[:200]
     out["sessions"] = presence["sessions"][:100]
@@ -880,6 +906,7 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
         networks=current_networks(request),
+        health_interval=getattr(st.config, "health_interval", None),
     )
 
 
@@ -901,6 +928,7 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
         networks=current_networks(request),
+        health_interval=getattr(st.config, "health_interval", None),
     )
 
 
