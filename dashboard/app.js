@@ -670,6 +670,23 @@ function renderStatus() {
   if (state.view === "resumen") renderOverview();
 }
 
+/* Línea del gateway en la tarjeta de red. El nombre va en UNA línea y se corta
+   con puntos suspensivos (el completo queda en el title): un router llamado
+   "EC220-G5 AC1300 MU-MIMO Wi-Fi Router" partía la tarjeta en tres renglones.
+   La IP va aparte y no se recorta nunca: si no cabe al lado, baja entera. */
+function netCardGatewayHtml(gwIp, subnet) {
+  if (gwIp) {
+    const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
+    // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
+    const gwName = gwDev ? String(gwDev.display_name || "").replace(/\s·\s\.\d{1,3}$/, "").trim() : "";
+    const texto = gwName ? `Gateway ${gwName}` : "Gateway";
+    return `<span class="nc-gw-name"${gwName ? ` title="${esc(texto)}"` : ""}>${esc(texto)}</span>` +
+      `<span class="mono nc-gw-ip">${esc(gwIp)}</span>`;
+  }
+  const desc = subnet && subnet.description ? String(subnet.description) : "";
+  return desc ? `<span class="nc-gw-name" title="${esc(desc)}">${esc(desc)}</span>` : "";
+}
+
 /* Tarjeta de red de la barra lateral: la red actual es el contexto de todo. */
 let netCardRefetch = null;
 let netCardChecked = "";
@@ -702,14 +719,7 @@ function renderNetCard() {
   }
   $("#nc-name").textContent = name;
   const gwIp = (subnet && subnet.gateway) || (state.router && state.router.router_ip) || null;
-  if (gwIp) {
-    const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
-    // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
-    const gwName = gwDev ? String(gwDev.display_name).replace(/\s·\s\.\d{1,3}$/, "") : "";
-    $("#nc-gw").innerHTML = `Gateway ${gwName ? esc(gwName) + " · " : ""}<span class="mono">${esc(gwIp)}</span>`;
-  } else {
-    $("#nc-gw").textContent = subnet && subnet.description ? subnet.description : "";
-  }
+  paint($("#nc-gw"), netCardGatewayHtml(gwIp, subnet));
   const scanner = st && st.scanner;
   const dot = $("#nc-dot");
   let text = "Esperando el primer escaneo";
