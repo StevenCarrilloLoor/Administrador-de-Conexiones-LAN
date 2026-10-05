@@ -148,3 +148,39 @@ CREATE TABLE IF NOT EXISTS router_traffic_samples (
 
 CREATE INDEX IF NOT EXISTS idx_router_traffic_time
     ON router_traffic_samples(timestamp DESC);
+
+-- ---------------------------------------------------------------------------
+-- Presencia y salud agregadas POR DIA LOCAL de la PC (barra de 30/90 dias).
+-- La escribe el escaner en cada ciclo confirmado (online/observed/blocked/
+-- connections) y un trabajo idempotente que resume device_metrics (samples...).
+-- Todos los contadores que se suman son NOT NULL DEFAULT 0: sin eso,
+-- `col + excluded.col` da NULL cuando la otra parte creo la fila antes.
+-- La clave empieza por el dia: las filas de hoy quedan contiguas para la
+-- escritura de cada ciclo, y el detalle de un equipo se lee con
+-- `day IN (...) AND device_id = ?`.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS device_daily (
+    day             TEXT NOT NULL,               -- AAAA-MM-DD en hora LOCAL de la PC
+    device_id       INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    online_ms       INTEGER NOT NULL DEFAULT 0,  -- en linea segun el escaner
+    observed_ms     INTEGER NOT NULL DEFAULT 0,  -- tiempo en que se pudo saber si estaba
+    blocked_ms      INTEGER NOT NULL DEFAULT 0,  -- en linea y con el bloqueo aplicado
+    connections     INTEGER NOT NULL DEFAULT 0,  -- altas y reconexiones observadas
+    estimated       INTEGER NOT NULL DEFAULT 0,  -- 1 = reconstruido del historial, cobertura desconocida
+    samples         INTEGER NOT NULL DEFAULT 0,  -- muestras de salud del dia
+    icmp_ok         INTEGER NOT NULL DEFAULT 0,
+    tcp_ok          INTEGER NOT NULL DEFAULT 0,
+    silent          INTEGER NOT NULL DEFAULT 0,  -- presente pero sin responder a nada
+    latency_p50_ms  REAL,
+    latency_p95_ms  REAL,
+    latency_max_ms  REAL,
+    PRIMARY KEY (day, device_id)
+) WITHOUT ROWID;
+
+-- Tramos en que la aplicacion estuvo escaneando de verdad. Su complemento son
+-- las horas "sin datos" (app cerrada, PC suspendida), que no son ausencias.
+CREATE TABLE IF NOT EXISTS scan_runs (
+    id             INTEGER PRIMARY KEY,
+    started_at     DATETIME NOT NULL,
+    last_cycle_at  DATETIME NOT NULL
+);
