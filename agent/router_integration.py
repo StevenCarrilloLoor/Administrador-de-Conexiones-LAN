@@ -360,6 +360,11 @@ class RouterIdentityService:
         self._last_report: Optional[dict] = None
         self._cache_at = 0.0
         self._lock = threading.Lock()
+        # Cambia con cada configure/forget que invalida la cache. Un sync en
+        # curso solo publica su resultado si nadie la invalido mientras tanto:
+        # antes, "olvidar" durante una sincronizacion quedaba deshecho al
+        # terminar esta (clientes del router de nuevo en cache 15 minutos).
+        self._generation = 0
 
     def _config(self) -> tuple[str, str]:
         base_url = str(self.settings.get("router_identity_url", "") or "")
@@ -398,6 +403,7 @@ class RouterIdentityService:
         self.settings.set("router_identity_url", normalized)
         self.settings.set("router_identity_username", username)
         if previous != (normalized, username):
+            self._generation += 1
             self._password = None
             self._clients = {}
             self._cache_at = 0.0
@@ -406,6 +412,7 @@ class RouterIdentityService:
         return self.status
 
     def forget(self) -> dict:
+        self._generation += 1
         self.settings.set("router_identity_url", "")
         self.settings.set("router_identity_username", "")
         self._password = None
@@ -443,7 +450,13 @@ class RouterIdentityService:
             client = HuaweiEG8145V5Client(
                 current_url, current_user, self._password,
             )
+            generation = self._generation
             clients = client.fetch_once()  # exactamente un intento
+            if generation != self._generation:
+                raise RouterIntegrationError(
+                    "La configuración del router cambió durante la sincronización; "
+                    "se descartó el resultado."
+                )
             cached = {item["mac"]: item for item in clients}
             known = {str(row["mac"]).upper(): row for row in self.devices.all()}
             matched = sum(1 for mac in cached if mac in known)

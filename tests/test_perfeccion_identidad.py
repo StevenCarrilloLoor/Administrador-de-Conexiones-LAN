@@ -26,6 +26,7 @@ def sin_red(monkeypatch):
         raise AssertionError("la prueba intento abrir un socket real")
 
     monkeypatch.setattr(identity, "_udp_socket", prohibido)
+    monkeypatch.setattr(identity, "_unicast_socket", prohibido)
     monkeypatch.setattr(identity, "_multicast_interfaces", lambda: ())
     identity.clear_upnp_cache()
     yield
@@ -741,3 +742,120 @@ def test_refresh_completo_reclasifica_equipos_fuera_de_linea(db, monkeypatch):
     assert IdentityService(db).refresh()["reclassified"] == 0
     # Una ronda parcial (device_ids) nunca reclasifica a otros.
     assert IdentityService(db).refresh([999])["reclassified"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# Fallos aislados y respuestas ajenas
+# --------------------------------------------------------------------------- #
+def test_un_protocolo_de_descubrimiento_roto_no_anula_la_identificacion(db, monkeypatch):
+    result = DeviceRepository(db).upsert_seen(
+        "AA:BB:CC:00:00:59", "192.168.0.121", None, None, None, False,
+    )
+
+    def roto():
+        raise RuntimeError("socket multicast imposible")
+
+    monkeypatch.setattr(identity, "mdns_discover", roto)
+    monkeypatch.setattr(identity, "wsd_discover", lambda: {})
+    monkeypatch.setattr(identity, "ssdp_discover", lambda: {
+        "192.168.0.121": [{"friendly_name": "Sala de estar", "manufacturer": "KONKA",
+                           "model": "TEKNO U4K Google TV"}],
+    })
+    monkeypatch.setattr(IdentityService, "_probe_one",
+                        staticmethod(lambda ip: (None, [8008, 8009], {}, {})))
+    report = IdentityService(db).refresh()
+    assert report["status"] == "ok"
+    perfil = DeviceProfileRepository(db).get(result.device_id)
+    assert perfil["detected_name"] == "Sala de estar"
+    assert perfil["detected_type"] == "TV / Streaming"
+
+
+class _UnicastFalso:
+    def __init__(self, respuestas):
+        self.respuestas = respuestas
+        self.enviado = None
+        self.cerrado = False
+
+    def settimeout(self, value):
+        pass
+
+    def sendto(self, payload, address):
+        self.enviado = (payload, address)
+
+    def recvfrom(self, size):
+        if not self.respuestas:
+            raise TimeoutError()
+        return self.respuestas.pop(0)(self.enviado[0])
+
+    def close(self):
+        self.cerrado = True
+
+
+def _respuesta_netbios(txid: int, nombre: bytes) -> bytes:
+    import struct
+    rdata = bytes([1]) + nombre.ljust(15) + b"\x00" + b"\x04\x00"
+    return (struct.pack("!HHHHHH", txid, 0x8400, 0, 1, 0, 0)
+            + identity._netbios_encoded_name()
+            + struct.pack("!HHIH", 0x21, 1, 0, len(rdata)) + rdata)
+
+
+def test_netbios_ignora_respuestas_ajenas_y_espera_la_buena(monkeypatch):
+    import struct
+
+    def txid(enviado):
+        return struct.unpack("!H", enviado[:2])[0]
+
+    sock = _UnicastFalso([
+        # Otra IP contesta primero: antes se abandonaba aqui.
+        lambda enviado: (_respuesta_netbios(txid(enviado), b"INTRUSO"), ("192.168.0.66", 137)),
+        # La IP buena, pero con otra transaccion.
+        lambda enviado: (_respuesta_netbios(txid(enviado) ^ 1, b"VIEJO"), ("192.168.0.100", 137)),
+        lambda enviado: (_respuesta_netbios(txid(enviado), b"RECEPCIONPC"), ("192.168.0.100", 137)),
+    ])
+    monkeypatch.setattr(identity, "_unicast_socket", lambda: sock)
+    assert identity.netbios_name("192.168.0.100") == "RECEPCIONPC"
+    assert sock.enviado[1] == ("192.168.0.100", 137) and sock.cerrado
+
+
+def test_snmp_ignora_respuestas_ajenas(monkeypatch):
+    def respuesta(request_id: int) -> bytes:
+        binding = identity._ber_tlv(
+            0x30, identity._ber_oid("1.3.6.1.2.1.1.5.0") + identity._ber_tlv(0x04, b"NVR"),
+        )
+        return identity._ber_tlv(
+            0x30,
+            identity._ber_integer(1) + identity._ber_tlv(0x04, b"public") +
+            identity._ber_tlv(0xA2, identity._ber_integer(request_id) +
+                              identity._ber_integer(0) + identity._ber_integer(0) +
+                              identity._ber_tlv(0x30, binding)),
+        )
+
+    monkeypatch.setattr(identity, "_request_id", lambda bits: 4242)
+    sock = _UnicastFalso([
+        lambda enviado: (respuesta(1), ("10.1.1.172", 161)),       # otra peticion
+        lambda enviado: (respuesta(4242), ("10.1.1.172", 161)),
+    ])
+    monkeypatch.setattr(identity, "_unicast_socket", lambda: sock)
+    assert identity.snmp_system_info("10.1.1.172") == {"name": "NVR"}
+    sock_vacio = _UnicastFalso([])
+    monkeypatch.setattr(identity, "_unicast_socket", lambda: sock_vacio)
+    assert identity.snmp_system_info("10.1.1.172", timeout=0.05) == {}
+    assert sock_vacio.cerrado
+
+
+def test_olvidar_el_router_durante_una_sincronizacion_no_se_deshace(db, monkeypatch):
+    from agent.router_integration import RouterIdentityService, RouterIntegrationError
+    from db.repositories import SettingsRepository
+    service = RouterIdentityService(db, SettingsRepository(db),
+                                    gateway_provider=lambda: "192.168.1.1")
+
+    def fetch(self):
+        service.forget()  # el usuario pulsa "olvidar" mientras se lee el router
+        return [{"mac": "AA:BB:CC:00:00:01", "ip": "192.168.1.10", "hostname": "PC"}]
+
+    monkeypatch.setattr("agent.router_integration.HuaweiEG8145V5Client.fetch_once", fetch)
+    with pytest.raises(RouterIntegrationError):
+        service.sync(base_url="http://192.168.1.1", username="admin", password="x")
+    assert service.clients_by_mac() == {}
+    assert service.status["configured"] is False
+    assert service.status["password_in_memory"] is False
