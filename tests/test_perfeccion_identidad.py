@@ -404,3 +404,82 @@ def test_store_profiles_equivale_al_upsert_del_repositorio(db):
     assert obtenido == esperado
     assert obtenido["confidence"] == 100
     assert identity.store_profiles(db, [], when) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Fabricantes: marca y tipo por palabra, no por subcadena
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("razon_social, marca", [
+    # Fabricantes presentes en la captura real.
+    ("Zhejiang Dahua Technology Co., Ltd.", "Dahua"),
+    ("Hangzhou Hikvision Digital Technology Co.,Ltd.", "Hikvision"),
+    ("Shenzhen Cudy Technology Co., Ltd.", "Cudy"),
+    ("Tuya Smart Inc.", "Tuya"),
+    ("HUAWEI TECHNOLOGIES CO.,LTD", "Huawei"),
+    ("TP-Link Corporation Limited", "TP-Link"),
+    ("ASUSTek COMPUTER INC.", "ASUS"),
+    ("KONKA", "Konka"),
+    ("Sur-Gard Security", "Sur-Gard"),
+    ("Hui Zhou Gaoshengda Technology Co.,LTD", "Gaoshengda"),
+    ("Apple, Inc.", "Apple"),
+    ("Lumi United Technology Co., Ltd", "Lumi (Aqara)"),
+    # Falsos positivos de la busqueda por subcadena (registro IEEE real).
+    ("Vivotek, Inc.", "Vivotek"),
+    ("Phicomm (Shanghai) Co., Ltd.", "Phicomm"),
+    ("LenovoEMC Products USA, LLC", "Lenovo"),
+])
+def test_short_vendor_cubre_los_fabricantes_reales(razon_social, marca):
+    from agent.oui import short_vendor
+    assert short_vendor(razon_social) == marca
+
+
+@pytest.mark.parametrize("razon_social, prohibida", [
+    ("Beijing Wanwei Intelligent Technology Co., Ltd.", "Intel"),
+    ("Pegasus Technologies Inc.", "ASUS"),
+    ("Aztech Electronics Pte Ltd", "ZTE"),
+    ("Advanced Illumination", "Lumi (Aqara)"),
+    ("Digitron da Amazonia S/A", "Amazon"),
+    ("Apacer Technology Inc.", "Acer"),
+])
+def test_short_vendor_no_confunde_palabras_que_contienen_una_marca(razon_social, prohibida):
+    from agent.oui import short_vendor
+    assert short_vendor(razon_social) != prohibida
+
+
+def test_contains_word_limites():
+    from agent.oui import contains_word
+    assert contains_word("tp-link technologies", "tp-link")
+    assert contains_word("apple, inc.", "apple")
+    assert not contains_word("intelligent systems", "intel")
+    assert contains_word("intelligent intel corp", "intel")  # segunda aparicion
+    assert not contains_word("", "intel")
+
+
+@pytest.mark.parametrize("fabricante, tipo", [
+    ("Shenzhen Cudy Technology Co., Ltd.", "Red (router/AP Cudy)"),
+    ("Sur-Gard Security", "Seguridad (comunicador de alarma)"),
+    ("Konka Group Co., Ltd.", "TV / movil (Konka)"),
+    ("Sony Interactive Entertainment Inc.", "Consola (PlayStation)"),
+    ("Hui Zhou Gaoshengda Technology Co.,LTD", "Equipo con modulo Wi-Fi (Gaoshengda)"),
+    ("Shenzhen iComm Semiconductor CO.,LTD", "IoT / TV box (chip Wi-Fi iComm)"),
+    ("Zhejiang Dahua Technology Co., Ltd.", "Camara IP"),
+    ("Tuya Smart Inc.", "IoT (smart home)"),
+    # Antes: "Camara / Timbre" por la subcadena "ring" y "PC / laptop" por "intel".
+    ("Banner Engineering", None),
+    ("Armstrong Monitoring Corp", None),
+    ("Arounds Intelligent Equipment Co., Ltd.", None),
+])
+def test_infer_device_type_por_fabricante(fabricante, tipo):
+    from agent.device_type import infer_device_type
+    assert infer_device_type(fabricante, None) == tipo
+
+
+def test_infer_device_type_por_hostname_corto():
+    from agent.device_type import infer_device_type
+    # El NVR Dahua de la captura se anunciaba por DNS como "NVR.lan".
+    assert infer_device_type("Zhejiang Dahua Technology Co., Ltd.", "NVR.lan") == "Grabador NVR"
+    assert infer_device_type(None, "SamsungTV") == "TV / Streaming"
+    assert infer_device_type(None, "tv-sala") == "TV / Streaming"
+    # "tv" o "nvr" metidos dentro de una palabra no son pistas.
+    assert infer_device_type(None, "atvx1") is None
+    assert infer_device_type(None, "envrx") is None
