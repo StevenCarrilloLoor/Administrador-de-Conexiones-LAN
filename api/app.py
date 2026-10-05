@@ -87,8 +87,26 @@ def create_app(config: Config | None = None) -> FastAPI:
         finally:
             # shutdown
             app.state.scanner.stop()
-            # Las conexiones del pool se cierran al final: el escaner ya paro y
-            # no quedan escrituras en curso. [pool]
+            # [CI1] scanner.stop() detiene el planificador sin esperar al ciclo en
+            # vuelo, que puede terminar DESPUES y llamar a reconcile(). shutdown()
+            # marca el control como detenido: a partir de aqui reconcile() restaura
+            # en vez de volver a cortar, asi un ciclo tardio no re-crea un bloqueo
+            # ya revertido. Es idempotente (el escaner tambien puede llamarla).
+            try:
+                getattr(app.state.rule_enforcer, "shutdown",
+                        app.state.rule_enforcer.stop_all)()
+            except Exception:
+                log.exception("Fallo al detener el control de reglas en el cierre")
+            # [CI2] Retira las entradas ARP estaticas fijadas por la defensa
+            # (arp -d): son un cambio persistente del sistema que no debe
+            # sobrevivir al cierre de la aplicacion.
+            try:
+                from agent.arp_defense import remove_all_pins
+                remove_all_pins()
+            except Exception:
+                log.exception("Fallo al retirar las entradas ARP fijadas en el cierre")
+            # El pool se cierra al final: con el control ya detenido, ningun
+            # reconcile posterior volvera a escribir cortes en la base. [pool]
             db.close()
 
     app = FastAPI(
@@ -99,6 +117,12 @@ def create_app(config: Config | None = None) -> FastAPI:
                      "(Wake-on-LAN, test de velocidad, exportacion), control ARP y "
                      "defensa anti-spoofing del propio equipo."),
         lifespan=lifespan,
+        # Swagger UI y ReDoc cargan su bundle y un script en linea desde un CDN
+        # externo, que la CSP de la app (script-src 'self') bloquea: /docs y /redoc
+        # salian en blanco y contradecian el "sin CDN ni internet". Se desactivan;
+        # el contrato de la API queda en /openapi.json (sin scripts). [contrato-CO3/EM4]
+        docs_url=None,
+        redoc_url=None,
     )
     # Sin CORS: el dashboard se sirve desde el MISMO origen que la API (app.mount("/")),
     # asi que no se necesita CORS. No habilitar comodin cross-origin en un servicio local
@@ -123,7 +147,11 @@ def create_app(config: Config | None = None) -> FastAPI:
     # declararse suplantacion, para no alertar por un parpadeo aislado de la ARP.
     st.defense = ArpDefense(st.settings_repo, confirm_reads=2)
     st.capabilities = check_capabilities()
-    st.arp_control = ArpCutController()
+    # ownership_confirmations=2: una lectura que ve el objetivo con una MAC AJENA
+    # distinta de la esperada debe repetirse antes de cancelar el bloqueo, para que
+    # una resolucion ARP intermitente (Wi-Fi/Npcap) no derribe un corte sano. Las
+    # MAC propias nunca lo derriban. [control-CO1]
+    st.arp_control = ArpCutController(ownership_confirmations=2)
     st.routed_presence = RoutedPresenceService(
         parse_routed_subnets(cfg.routed_subnets),
         interface_preference=cfg.routed_interface,
@@ -133,6 +161,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         cutter=st.arp_control,
         control_allowed=lambda: st.capabilities.can_control,
         online_ttl=cfg.online_ttl,
+        # Con el escaneo automatico desactivado nadie refresca last_seen; en ese
+        # caso la presencia la decide la resolucion ARP del cortador, no last_seen,
+        # para que bloqueos y horarios no caduquen a los online_ttl. [control-CO3]
+        scan_enabled=lambda: bool(cfg.auto_scan and st.capabilities.can_scan),
     )
     st.health_service = DeviceHealthService(
         db, online_ttl=cfg.online_ttl,
