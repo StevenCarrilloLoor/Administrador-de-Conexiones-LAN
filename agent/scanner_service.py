@@ -135,6 +135,10 @@ class _Cycle:
     # El ciclo llega tras un hueco sin ciclos (arranque, suspension, salto de
     # reloj, ciclos saltados): de lo que paso en medio el escaner no responde.
     after_gap: bool = False
+    # Sesiones cerradas en este ciclo: {mac: marca del evento 'disconnected'}, y
+    # copia de trabajo de las ausencias retenidas (ver ScannerService._held).
+    closed: dict = field(default_factory=dict)
+    held: dict = field(default_factory=dict)
     # Bajas de este ciclo que no se pueden atribuir al equipo (ver
     # ScannerService._unattributed) y redes anotadas a los equipos vistos.
     unattributed: dict = field(default_factory=dict)
@@ -265,6 +269,13 @@ class ScannerService:
         # Cuando reaparecen, esa "reconexion" la provoco la PC y no se cuenta en
         # `connections`. Valor: limite en reloj monotono (None = hasta que se vea).
         self._unattributed: dict[str, Optional[float]] = {}
+        # Ausencias RETENIDAS de equipos recien dados de baja (ver _record_daily):
+        # {mac: {"closed_at": marca de la baja, "days": {dia: ms ausente sin
+        # escribir todavia}}}. Si el equipo vuelve dentro de la ventana de fusion
+        # de las sesiones, ese tiempo era un silencio breve y se escribe como en
+        # linea; si la supera, como ausencia. Solo vive en memoria: lo que se
+        # pierda al cerrar queda sin datos.
+        self._held: dict[str, dict] = {}
         # Copia en memoria de las marcas guardadas en settings (ver _daily_status).
         self._daily_since: Optional[str] = None
         self._daily_backfilled = 0
@@ -866,6 +877,8 @@ class ScannerService:
         # hace falta ANTES de decidir bajas, avisos e inventario.
         cycle.gateways = self._known_gateways()
         cycle.inventory = self._inventory_networks(subnets, known_rows, now, cycle)
+        cycle.held = {mac: {**hold, "days": dict(hold["days"])}
+                      for mac, hold in self._held.items()}
         # Primer ciclo del proceso, o el anterior queda demasiado lejos (o al
         # otro lado de una suspension o de un salto de reloj): hubo un hueco.
         cycle.after_gap = self._interval_ms(
@@ -924,6 +937,7 @@ class ScannerService:
                     # reintentarlo en el proximo ciclo en vez de perderla.
                     summary["failed"] += 1
                     confirmed_online.add(mac)
+                    cycle.closed.pop(mac, None)
                     log.exception("No se pudo registrar la baja de %s", mac)
             pending_before, alerted_before = dict(cycle.pending_down), dict(cycle.down_alerted)
             if not self._isolated(batch, "procesar los avisos de caida",
@@ -950,6 +964,17 @@ class ScannerService:
             self._scan_run_id = cycle.scan_run_id
             self._device_gateways = {**(self._device_gateways or {}),
                                      **cycle.gateway_changes}
+            self._held = cycle.held
+        else:
+            # La contabilidad del ciclo se deshizo y su intervalo se recupera en
+            # el siguiente. Lo retenido sigue como estaba; solo se anotan los
+            # hechos del ciclo, que si quedaron guardados: las bajas nuevas y
+            # cuando reaparecio cada equipo con una ausencia retenida.
+            for mac, closed_at in cycle.closed.items():
+                self._held[mac] = {"closed_at": closed_at, "days": {}}
+            for mac in current_macs:
+                if mac in self._held:
+                    self._held[mac].setdefault("returned_at", now)
         # Reconexiones que no son del equipo: se olvidan al volver a verlo o al
         # caducar; las bajas de este ciclo ya estan confirmadas en la base.
         self._unattributed = {
@@ -1344,6 +1369,27 @@ class ScannerService:
           nula, o visto en el ciclo pero sin poder registrarlo): nada. Es "sin
           datos", no ausencia.
 
+        UN SILENCIO BREVE NO ES UNA AUSENCIA. Las sesiones (y con ellas la barra
+        de 24 h) funden la baja con el alta siguiente cuando entre ambas no
+        pasan mas de TTL + un intervalo: un movil que duerme el Wi-Fi 2-3 min
+        sigue "conectado". Aqui se contaba cada uno de esos silencios como
+        ausencia y como conexion, y el mismo equipo daba 100 % en una vista y
+        93,8 % con 29 conexiones en la otra. Manda la regla de las sesiones, y
+        se aplica SIN corregir hacia atras lo ya escrito: el tiempo ausente de
+        un equipo recien dado de baja no se escribe, se RETIENE en memoria
+        (`_held`), empezando por el intervalo del ciclo que confirma la baja.
+
+        * Si vuelve dentro de la ventana de fusion (misma cuenta que
+          `analyze_presence`: de la marca de la baja a la del alta), lo
+          retenido se escribe como en linea y esa reaparicion no cuenta en
+          `connections`.
+        * Si la ausencia supera la ventana, lo retenido se escribe como
+          ausencia y desde ahi se sigue escribiendo ciclo a ciclo, como antes.
+
+        Para una ausencia larga el resultado es identico al de antes, solo que
+        sus dos primeros minutos se escriben con retraso. Lo retenido que se
+        pierda al cerrar la aplicacion queda como "sin datos": no se inventa.
+
         Todo el intervalo va al dia de `now`, sin partirlo a medianoche: como
         mucho desplaza un ciclo de un dia al siguiente. `connections` cuenta
         las altas y reconexiones del ciclo solo si el intervalo se contabilizo
@@ -1356,9 +1402,10 @@ class ScannerService:
         gateway identificado, la MAC de ese gateway: es lo que permite despues
         afirmar su ausencia solo en ESA red fisica.
 
-        No hay estado pendiente en memoria: si este paso falla, su SAVEPOINT se
-        deshace y el TIEMPO se recupera en el ciclo siguiente (la marca no
-        avanza, ver _do_scan), pero las conexiones de ese ciclo no se cuentan.
+        Si este paso falla, su SAVEPOINT se deshace y el TIEMPO se recupera en
+        el ciclo siguiente (la marca no avanza, ver _commit_cycle), pero las
+        conexiones de ese ciclo no se cuentan. Lo retenido se trabaja sobre una
+        copia (`cycle.held`) que solo pasa a memoria si el paso se guardo.
         """
         elapsed = cycle.elapsed_ms
         # Tramo de escaneo: se alarga si el intervalo conto y las redes
@@ -1404,12 +1451,17 @@ class ScannerService:
         batch.daily.set_gateways([(gateway, device_id)
                                   for device_id, gateway in changes.items()])
         cycle.gateway_changes.update(changes)
-        if elapsed <= 0:
+        # Sin intervalo contabilizable (arranque, hueco) no se suma tiempo, pero
+        # las ausencias retenidas se resuelven igual: sus marcas siguen valiendo.
+        held = cycle.held
+        if elapsed <= 0 and not held and not cycle.closed:
             return
 
         day = local_day(cycle.now, self.local_tz)
         connected = {item["id"] for key in ("new", "reconnected")
                      for item in cycle.summary[key]}
+        # La misma ventana con la que analyze_presence funde dos sesiones.
+        merge_window = self.online_ttl + self.interval
 
         def own_connection(mac: str) -> bool:
             """Si la reconexion es del equipo y no la provoco la propia PC."""
@@ -1419,21 +1471,61 @@ class ScannerService:
             return deadline is not None and cycle.mono > deadline
 
         rows: list[tuple] = []
+
+        def brief(hold: dict) -> bool:
+            """Si el silencio retenido cabe (hasta ahora) en la ventana de fusion."""
+            until = hold.get("returned_at") or cycle.now
+            return max(0, int((until - hold["closed_at"]).total_seconds())) <= merge_window
+
+        def settle(hold: dict, device_id: int, online: bool, blocked: bool = False) -> None:
+            """Escribe lo retenido: como en linea (silencio breve) o como ausencia."""
+            for held_day, amount in hold["days"].items():
+                if amount > 0:
+                    rows.append((held_day, amount if online else 0, amount,
+                                 amount if online and blocked else 0, 0, device_id))
+
         for row in known_rows:
             mac = str(row["mac"])
             device_id = int(row["id"])
+            hold = held.get(mac)
+            if mac in cycle.closed:
+                if hold is not None:
+                    # Volvio y se fue otra vez sin que el ciclo de su vuelta
+                    # llegara a contabilizarse: se resuelve con lo anotado.
+                    settle(hold, device_id, online="returned_at" in hold and brief(hold))
+                hold = held[mac] = {"closed_at": cycle.closed[mac], "days": {}}
             if mac in confirmed_online:
-                rows.append((day, elapsed, elapsed,
-                             elapsed if row.get("is_blocked") else 0,
-                             1 if device_id in connected and own_connection(mac) else 0,
-                             device_id))
-            elif mac not in current_macs and self._absence_provable(
-                    cycle, row.get("ip"), gateways.get(device_id)):
-                rows.append((day, 0, elapsed, 0, 0, device_id))
-        for item in cycle.summary["new"]:
-            # Descubiertos en este ciclo: aun no estaban entre las filas leidas.
-            if item["mac"] not in known and item["mac"] in confirmed_online:
-                rows.append((day, elapsed, elapsed, 0, 1, int(item["id"])))
+                merged = False
+                if hold is not None and mac in current_macs:
+                    del held[mac]
+                    merged = brief(hold)
+                    settle(hold, device_id, online=merged,
+                           blocked=bool(row.get("is_blocked")))
+                if elapsed > 0:
+                    counts = device_id in connected and not merged and own_connection(mac)
+                    rows.append((day, elapsed, elapsed,
+                                 elapsed if row.get("is_blocked") else 0,
+                                 1 if counts else 0, device_id))
+            elif mac not in current_macs:
+                provable = elapsed > 0 and self._absence_provable(
+                    cycle, row.get("ip"), gateways.get(device_id))
+                if hold is not None:
+                    if brief(hold):
+                        if provable:
+                            hold["days"][day] = hold["days"].get(day, 0) + elapsed
+                        continue
+                    # La ausencia ya supera la ventana: lo retenido era ausencia.
+                    del held[mac]
+                    settle(hold, device_id, online=False)
+                if provable:
+                    rows.append((day, 0, elapsed, 0, 0, device_id))
+        for mac in [mac for mac in held if mac not in known]:
+            del held[mac]                       # su fila ya no existe
+        if elapsed > 0:
+            for item in cycle.summary["new"]:
+                # Descubiertos en este ciclo: aun no estaban entre las filas leidas.
+                if item["mac"] not in known and item["mac"] in confirmed_online:
+                    rows.append((day, elapsed, elapsed, 0, 1, int(item["id"])))
         batch.daily.add_cycle(rows)
 
     def _backfill_daily(self, rows: list[dict], now: datetime) -> None:
@@ -1514,6 +1606,7 @@ class ScannerService:
         label = dev.get("custom_name") or dev.get("hostname") or mac
         batch.events.add(dev["id"], "disconnected", ts=closed_at or cycle.now,
                          detail="Inferido: su red no se pudo observar")
+        cycle.closed[mac] = closed_at or cycle.now
         cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label,
                                               "unobserved": True})
 
@@ -1695,6 +1788,7 @@ class ScannerService:
                 dev["id"], "disconnected", ts=closed_at,
                 detail="Inferido: ultima observacion antes de un hueco sin escaneo")
             item["inferred"] = True
+        cycle.closed[mac] = closed_at or now
         cycle.summary["disconnected"].append(item)
         if not dev.get("is_watched"):
             return

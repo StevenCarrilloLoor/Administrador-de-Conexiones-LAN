@@ -566,7 +566,11 @@ def test_las_conexiones_cuentan_reconexiones_y_altas_observadas(db, monkeypatch)
     assert _fila(db, TV.mac)["connections"] == 0
 
     _red(monkeypatch, [ROUTER])
-    _ciclos(svc, tiempo, 4)                     # 120 s sin verla: baja confirmada
+    # 270 s sin verla: baja confirmada a los 120 s y 150 s mas de ausencia, ya
+    # fuera de la ventana en que las sesiones funden un silencio breve (TTL +
+    # un intervalo). Con menos, la vuelta no es una conexion nueva: ver
+    # tests/test_revision_datos.py (DA2).
+    _ciclos(svc, tiempo, 9)
     _red(monkeypatch, [ROUTER, TV, MOVIL])      # vuelve, y aparece un equipo nuevo
     _ciclos(svc, tiempo)
 
@@ -1540,7 +1544,9 @@ def test_la_vuelta_de_una_red_ciega_no_cuenta_como_conexion_del_equipo(db, monke
 
     # Caso limite: despues, una reconexion DEL EQUIPO vuelve a contar.
     _red(monkeypatch, [ROUTER])
-    _ciclos(svc, tiempo, 5)                     # la TV se va con su red bien observada
+    # La TV se va con su red bien observada, y mas tiempo del que las sesiones
+    # funden como silencio breve (baja a los 120 s + ventana de 120 s).
+    _ciclos(svc, tiempo, 9)
     _red(monkeypatch, [ROUTER, TV])
     _ciclos(svc, tiempo)
     assert _fila(db, TV.mac)["connections"] == 1
