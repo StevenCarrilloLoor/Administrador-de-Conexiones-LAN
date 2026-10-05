@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import ipaddress
+import threading
+import time
+from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -33,16 +37,71 @@ _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
 PRESENCE_WINDOW_DAYS = 8
 
 
-def current_networks(request: Request | None = None) -> list[ActiveSubnet]:
+# --------------------------------------------------------------------------- #
+# Adaptadores de ESTE equipo (con cache)
+# --------------------------------------------------------------------------- #
+# Enumerar los adaptadores de Windows (GetAdaptersAddresses, via scapy) cuesta
+# 23-35 ms y se hacia en CADA peticion de la lista, del detalle, de cada PATCH y
+# del saludo del WebSocket: era el 40-60 % del tiempo de GET /api/devices. Los
+# adaptadores cambian muy rara vez; el TTL acota cuanto tarda en verse un cambio
+# (conectar el cable, cambiar de Wi-Fi) sin pagarlo en cada refresco. [rendimiento]
+NETWORKS_TTL_SECONDS = 15.0
+
+
+class TtlCache:
+    """Cache de un solo valor con caducidad, segura entre hilos.
+
+    Tambien se invalida si cambia la funcion que produce el valor (por ejemplo,
+    un monkeypatch en pruebas): nunca sirve un dato calculado por otra fuente.
+    Los fallos no se cachean: el siguiente uso lo vuelve a intentar.
+    """
+
+    def __init__(self, ttl_seconds: float):
+        self.ttl = float(ttl_seconds)
+        self._lock = threading.Lock()
+        self._source: Callable[[], Any] | None = None
+        self._at = 0.0
+        self._value: Any = None
+
+    def get(self, producer: Callable[[], Any]) -> Any:
+        # El calculo va DENTRO del candado: peticiones simultaneas esperan al
+        # mismo resultado en vez de enumerar los adaptadores N veces a la vez.
+        with self._lock:
+            if (self._source is producer and self._value is not None
+                    and time.monotonic() - self._at < self.ttl):
+                return self._value
+            value = producer()
+            self._source, self._value, self._at = producer, value, time.monotonic()
+            return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._source, self._value, self._at = None, None, 0.0
+
+
+_networks_cache = TtlCache(NETWORKS_TTL_SECONDS)
+
+
+def _physical_subnets() -> list[ActiveSubnet]:
+    return _networks_cache.get(list_active_subnets)
+
+
+def current_networks(request: Request | None = None, *,
+                     state: Any = None) -> list[ActiveSubnet]:
     """Interfaces físicas y redes enrutadas activas para presentación.
 
     Las redes remotas se añaden solo a este contexto visual. No entran en
     ``list_active_subnets`` ni en el controlador ARP, porque un equipo situado
     detrás de otro router no puede bloquearse de forma segura mediante ARP.
+
+    `state` permite llamarla sin peticion HTTP (saludo del WebSocket,
+    diferencias en vivo): antes esos caminos omitian las redes enrutadas y un
+    equipo remoto aparecia como "Red anterior" hasta el siguiente refresco.
     """
     try:
-        networks = list_active_subnets()
-        state = getattr(getattr(request, "app", None), "state", None)
+        networks = list(_physical_subnets())
+        if state is None:
+            state = getattr(getattr(request, "app", None), "state", None)
         service = getattr(state, "routed_presence", None)
         if service is not None:
             for spec in service.active_specs():
@@ -59,6 +118,7 @@ def current_networks(request: Request | None = None) -> list[ActiveSubnet]:
         return []
 
 
+@lru_cache(maxsize=1024)
 def _short_network(cidr: str) -> str:
     try:
         network = ipaddress.ip_network(cidr, strict=False)
@@ -69,21 +129,39 @@ def _short_network(cidr: str) -> str:
         return str(cidr)
 
 
+# `network_context` corre una vez por equipo y por red en cada refresco: volver a
+# interpretar las mismas cadenas con `ipaddress` costaba ~8 ms por lista de 96
+# equipos. Los textos son pocos y estables, asi que se interpretan una sola vez.
+@lru_cache(maxsize=512)
+def _parse_network(cidr: str):
+    return ipaddress.ip_network(cidr, strict=False)
+
+
+@lru_cache(maxsize=8192)
+def _parse_ip(ip: str):
+    return ipaddress.ip_address(ip)
+
+
+@lru_cache(maxsize=8192)
+def _historical_cidr(ip: str) -> str:
+    return str(ipaddress.ip_network(f"{ip}/24", strict=False))
+
+
 def network_context(ip: str | None, subnets: list[ActiveSubnet]) -> dict:
     """Clasifica una IP por el adaptador físico que alcanza su segmento."""
     address = None
     try:
-        address = ipaddress.ip_address(ip) if ip else None
+        address = _parse_ip(str(ip)) if ip else None
     except ValueError:
         pass
 
     if address is not None:
         for subnet in subnets:
             try:
-                network = ipaddress.ip_network(subnet.cidr, strict=False)
+                network = _parse_network(str(subnet.cidr))
             except ValueError:
                 continue
-            if address not in network:
+            if address.version != network.version or address not in network:
                 continue
             description = f"{subnet.description} {subnet.iface}".lower()
             if "red enrutada" in description or "routed:" in description:
@@ -107,7 +185,7 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet]) -> dict:
     # explícitamente como histórico en lugar de confundirse con los conectados.
     historical_cidr = None
     if isinstance(address, ipaddress.IPv4Address):
-        historical_cidr = str(ipaddress.ip_network(f"{address}/24", strict=False))
+        historical_cidr = _historical_cidr(str(address))
     return {
         "network_key": f"historical:{historical_cidr or 'unknown'}",
         "network_kind": "historical",
@@ -246,20 +324,32 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     return out
 
 
+def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
+    """Inventario enriquecido completo (lo que devuelve GET /api/devices).
+
+    Una sola implementacion para la API, el saludo del WebSocket y la
+    exportacion: antes cada camino montaba su propia lista y dos de ellos
+    olvidaban las redes enrutadas.
+    """
+    cfg = state.config
+    rows = state.device_repo.all()
+    profiles = state.profile_repo.map_all()
+    metrics = state.metric_repo.latest_map()
+    events = state.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
+    networks = current_networks(request, state=state)
+    return [
+        to_device_out(
+            row, cfg.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
+            events.get(int(row["id"]), []), cfg.scan_interval,
+            networks=networks,
+        )
+        for row in rows
+    ]
+
+
 @router.get("", response_model=list[DeviceOut])
 def list_devices(request: Request):
-    st = request.app.state
-    ttl = st.config.online_ttl
-    profiles = st.profile_repo.map_all()
-    metrics = st.metric_repo.latest_map()
-    events = st.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
-    networks = current_networks(request)
-    return [to_device_out(
-                r, ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
-                events.get(int(r["id"]), []), st.config.scan_interval,
-                networks=networks,
-            )
-            for r in st.device_repo.all()]
+    return build_device_list(request.app.state, request)
 
 
 @router.get("/{device_id}", response_model=DeviceDetailOut)

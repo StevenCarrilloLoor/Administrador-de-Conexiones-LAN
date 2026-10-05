@@ -281,21 +281,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             return
         await st.ws.connect(ws)
         try:
-            # Estado inicial al conectar. La lectura SQLite (bloqueante) va a un
-            # threadpool para no bloquear el event loop. [M4]
-            rows = await run_in_threadpool(st.device_repo.all)
-            profiles = await run_in_threadpool(st.profile_repo.map_all)
-            metrics = await run_in_threadpool(st.metric_repo.latest_map)
-            events = await run_in_threadpool(
-                st.event_repo.map_by_device, devices_router.PRESENCE_WINDOW_DAYS,
-            )
-            networks = await run_in_threadpool(devices_router.current_networks)
+            # Estado inicial al conectar: la MISMA lista que GET /api/devices, en
+            # un solo salto al threadpool (SQLite bloquea). Antes eran cinco
+            # saltos y se omitian las redes enrutadas. [M4]
+            devices = await run_in_threadpool(devices_router.build_device_list, st)
             await ws.send_json({"type": "hello", "data": {
-                "devices": [devices_router.to_device_out(
-                    r, cfg.online_ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
-                    events.get(int(r["id"]), []), cfg.scan_interval,
-                    networks=networks,
-                ) for r in rows],
+                "devices": devices,
                 "scanner": st.scanner.status,
             }})
             while True:
