@@ -140,7 +140,11 @@ def health_summary(request: Request, hours: int = 24, device_id: int | None = No
     hours = max(1, min(24 * 30, int(hours)))
     return {
         "hours": hours,
-        "summaries": st.metric_repo.summaries(hours=hours),
+        # Resumen del servicio de salud: conserva las columnas de siempre y AÑADE
+        # icmp_response_pct / tcp_confirmed_pct / silent_present_pct y una nota,
+        # para que el panel no presente como caída a un equipo que solo ignora
+        # el ping mientras el escáner lo sigue viendo en la red.
+        "summaries": st.health_service.summaries(hours=hours),
         "samples": st.metric_repo.recent(hours=hours, device_id=device_id) if device_id else [],
         "status": st.health_service.status,
     }
