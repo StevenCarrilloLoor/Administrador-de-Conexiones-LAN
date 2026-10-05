@@ -582,3 +582,147 @@ def test_si_cambia_el_contador_de_sin_leer_se_ponen_al_dia_bandeja_y_portada(js)
     assert r["igual"] == 0 and r["programados"] == 1
     assert r["trasCambio"] == ["/api/status", "/api/alerts", "/api/overview"]
     assert r["recientes"] == ["/api/status"]
+
+
+# --------------------------------------------------------------------------- #
+# contrato-CO1: "Bloqueando" solo si el corte esta aplicado de verdad
+# --------------------------------------------------------------------------- #
+SIN_ADMIN = "El control activo requiere ejecutar la aplicacion como administrador."
+HORARIO = {"id": 2, "rule_type": "schedule", "device_id": 1, "device_group": None,
+           "schedule_start": "22:00", "schedule_end": "07:00", "days_of_week": "0,1,2,3,4,5,6"}
+
+
+def aplicacion(*, en_franja=True, aplicados=None, pendientes=(), activos=(), estado="pending",
+               regla=2, mensaje="Las reglas quedaron guardadas, pero el bloqueo no pudo aplicarse todavia."):
+    """rule_enforcement como lo devuelve el servidor (contrato 3 si `aplicados` no es None)."""
+    horario = {"rule_id": regla, "currently_blocking": en_franja,
+               "next_change_at": "2099-01-01T07:00:00", "next_change_blocks": not en_franja}
+    if aplicados is not None:
+        horario["applied_device_ids"] = list(aplicados)
+    return {"status": estado, "message": mensaje, "active_device_ids": list(activos),
+            "pending": [{"device_id": d, "rule_ids": [regla], "reason": motivo} for d, motivo in pendientes],
+            "schedules": [horario]}
+
+
+@con_node
+def test_horario_en_franja_sin_corte_aplicado_no_dice_bloqueando(js):
+    # Reproduccion de la revision: en franja, sin administrador, nada bloqueado.
+    con_campo = aplicacion(aplicados=[], pendientes=[(1, SIN_ADMIN)], estado="unavailable")
+    sin_campo = aplicacion(pendientes=[(1, SIN_ADMIN)], estado="unavailable")
+    r = js(f"""
+        __equipos({json.dumps([equipo(1, is_blocked=False)])});
+        const regla = {json.dumps(HORARIO)};
+        state.status = {{ rule_enforcement: {json.dumps(con_campo)} }};
+        const nuevo = ruleState(regla);
+        const fila = ruleRow(regla);
+        // Servidor que aun no envia applied_device_ids: se mira is_blocked del objetivo.
+        state.status = {{ rule_enforcement: {json.dumps(sin_campo)} }};
+        return {{ nuevo, fila, antiguo: ruleState(regla) }};
+    """)
+    for estado in (r["nuevo"], r["antiguo"]):
+        assert "Bloqueando" not in estado["text"]
+        assert estado["text"].startswith("En horario, sin bloquear · termina ")
+        assert estado["note"] == SIN_ADMIN
+        assert estado["blocking"] is False and estado["stalled"] is True
+        assert estado["cls"] == "pend"            # el equipo esta en linea y sigue con internet
+    assert '<span class="rule-state pend">En horario, sin bloquear' in r["fila"]
+    assert f'<span class="rule-note">{SIN_ADMIN}</span>' in r["fila"]
+    assert 'class="rule-ico"' in r["fila"]          # sin el rojo de "bloqueando"
+    assert 'data-del-rule="2"' in r["fila"]
+
+
+@con_node
+def test_horario_aplicado_si_dice_bloqueando_y_el_parcial_dice_cuantos(js):
+    grupo = dict(HORARIO, device_id=None, device_group="Peques")
+    equipos = [equipo(i, device_group="Peques") for i in (1, 2, 3)]
+    parcial = aplicacion(aplicados=[1], activos=[1], estado="partial",
+                         pendientes=[(2, "No se pudo resolver la MAC del gateway."),
+                                     (3, "No se pudo resolver la MAC del gateway.")])
+    r = js(f"""
+        __equipos({json.dumps(equipos)});
+        const regla = {json.dumps(grupo)};
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(aplicados=[1, 2, 3], activos=[1, 2, 3], estado="applied"))} }};
+        const todo = ruleState(regla);
+        state.status = {{ rule_enforcement: {json.dumps(parcial)} }};
+        const parte = ruleState(regla);
+        // Fuera de franja no cambia nada: proximo bloqueo.
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(en_franja=False, aplicados=[], estado="inactive"))} }};
+        const fuera = ruleState(regla);
+        // Sin applied_device_ids pero con el equipo ya marcado como bloqueado.
+        __equipos({json.dumps([equipo(1, is_blocked=True)])});
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(activos=[1], estado="applied"))} }};
+        const porEstado = ruleState({json.dumps(HORARIO)});
+        return {{ todo, parte, fuera, porEstado }};
+    """)
+    assert r["todo"]["text"].startswith("Bloqueando · se libera ") and r["todo"]["cls"] == "on"
+    assert r["todo"]["blocking"] is True
+    assert r["parte"]["text"].startswith("Bloqueando 1 de 3 · se libera ")
+    assert r["parte"]["note"] == "No se pudo resolver la MAC del gateway."
+    assert r["fuera"]["text"].startswith("Próximo bloqueo ") and r["fuera"]["blocking"] is False
+    assert r["porEstado"]["text"].startswith("Bloqueando · se libera ")
+
+
+@con_node
+def test_sin_aplicar_con_el_equipo_apagado_no_se_destaca_y_el_bloqueo_fijo_dice_el_motivo(js):
+    apagado = "El dispositivo no esta en linea; la regla se aplicara automaticamente cuando vuelva a conectarse."
+    bloqueo = {"id": 5, "rule_type": "block", "device_id": 1, "device_group": None}
+    r = js(f"""
+        __equipos({json.dumps([equipo(1, online=False)])});
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(aplicados=[], pendientes=[(1, apagado)]))} }};
+        const horario = ruleState({json.dumps(HORARIO)});
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(regla=5, pendientes=[(1, "No se puede bloquear <b>el router</b>/gateway.")]))} }};
+        __equipos({json.dumps([equipo(1, online=True)])});
+        return {{ horario, bloqueo: ruleState({json.dumps(bloqueo)}), fila: ruleRow({json.dumps(bloqueo)}) }};
+    """)
+    assert r["horario"]["cls"] == "idle" and r["horario"]["note"] == apagado
+    assert r["bloqueo"]["text"] == "Pendiente de aplicar" and r["bloqueo"]["cls"] == "pend"
+    assert r["bloqueo"]["note"] == "No se puede bloquear <b>el router</b>/gateway."
+    # El motivo viene del servidor: sale escapado.
+    assert "No se puede bloquear &lt;b&gt;el router&lt;/b&gt;/gateway." in r["fila"]
+    assert "<b>el router</b>" not in r["fila"]
+
+
+@con_node
+def test_el_calendario_solo_marca_activa_la_franja_que_bloquea(js):
+    r = js(f"""
+        __equipos({json.dumps([equipo(1)])});
+        state.rules = [{json.dumps(HORARIO)}];
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(aplicados=[], pendientes=[(1, SIN_ADMIN)]))} }};
+        renderCalendar();
+        const sinAplicar = __el("#calendar").innerHTML;
+        state.status = {{ rule_enforcement: {json.dumps(aplicacion(aplicados=[1], activos=[1], estado="applied"))} }};
+        renderCalendar();
+        return {{ sinAplicar, aplicada: __el("#calendar").innerHTML }};
+    """)
+    assert "wk-band pend" in r["sinAplicar"] and "wk-band active" not in r["sinAplicar"]
+    assert f"en horario, sin bloquear: {SIN_ADMIN}" in r["sinAplicar"]
+    assert "wk-band active" in r["aplicada"] and "wk-band pend" not in r["aplicada"]
+    assert ".wk-band.pend" in CSS and ".rule-state.pend" in CSS
+
+
+@con_node
+def test_el_aviso_al_crear_una_regla_habla_de_esa_regla(js):
+    creada = dict(HORARIO, active=True, created_at="2026-10-05T18:00:00+00:00")
+    inactiva = aplicacion(en_franja=False, aplicados=[], estado="inactive",
+                          mensaje="No hay reglas de bloqueo activas.")
+    bloqueo = {"id": 5, "rule_type": "block", "device_id": 1, "device_group": None}
+    r = js(f"""
+        __equipos({json.dumps([equipo(1)])});
+        const creada = {json.dumps(creada)};
+        return {{
+          fuera: ruleCreatedNotice(creada, {json.dumps(inactiva)}),
+          sinAplicar: ruleCreatedNotice(creada, {json.dumps(aplicacion(aplicados=[], pendientes=[(1, SIN_ADMIN)], estado="unavailable"))}),
+          aplicada: ruleCreatedNotice(creada, {json.dumps(aplicacion(aplicados=[1], activos=[1], estado="applied"))}),
+          bloqueoOk: ruleCreatedNotice({json.dumps(bloqueo)}, {json.dumps(aplicacion(regla=5, activos=[1], estado="applied"))}),
+          bloqueoMal: ruleCreatedNotice({json.dumps(bloqueo)}, {json.dumps(aplicacion(regla=5, pendientes=[(1, SIN_ADMIN)]))}),
+          sinDatos: ruleCreatedNotice(creada, null),
+        }};
+    """)
+    # El defecto: "No hay reglas de bloqueo activas." justo despues de crear el horario.
+    assert r["fuera"]["text"].startswith("Horario creado. Empieza ") and r["fuera"]["kind"] == "good"
+    assert "No hay reglas" not in r["fuera"]["text"]
+    assert r["sinAplicar"] == {"text": f"Horario creado, pero ahora no se está bloqueando: {SIN_ADMIN}", "kind": "warn"}
+    assert r["aplicada"] == {"text": "Horario creado: ya está bloqueando.", "kind": "good"}
+    assert r["bloqueoOk"] == {"text": "Internet bloqueado.", "kind": "good"}
+    assert r["bloqueoMal"] == {"text": f"La regla quedó guardada, pero no se aplicó: {SIN_ADMIN}", "kind": "warn"}
+    assert r["sinDatos"] == {"text": "Horario creado.", "kind": "good"}
