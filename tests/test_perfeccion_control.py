@@ -5,15 +5,18 @@ Todo con mocks: no se envian paquetes, no se lee la red real ni se mandan avisos
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 
 import agent.arp_defense as ad
 import agent.speedtest as speedtest
 from agent.arp_cutter import ArpCutController, all_claimed_local_macs
 from agent.arp_defense import ArpDefense
 from agent.interfaces import ActiveSubnet
-from db.repositories import SettingsRepository
+from agent.rule_enforcer import RuleEnforcer, next_schedule_change
+from db.repositories import DeviceRepository, RuleRepository, SettingsRepository
 
 from test_arp_cutter import FakeBackend
+from test_rule_enforcer import FakeCutter, _device
 
 
 # --------------------------------------------------------------------------- #
@@ -201,3 +204,64 @@ def test_speedtest_descarga_normal_no_se_marca_truncada(monkeypatch):
     assert res["ok"] is True
     assert res["truncated"] is False
     assert res["downloaded_bytes"] == 2 * 65536
+
+
+# --------------------------------------------------------------------------- #
+# Proximo cambio de una regla de horario (para la interfaz).
+# --------------------------------------------------------------------------- #
+# Calendario 2026: lunes 20/7 ... sabado 25/7, domingo 26/7. weekday: lunes=0.
+DIURNA_LUNES = {"rule_type": "schedule", "schedule_start": "09:00",
+                "schedule_end": "18:00", "days_of_week": "0"}
+NOCHE_SABADO = {"rule_type": "schedule", "schedule_start": "22:00",
+                "schedule_end": "07:00", "days_of_week": "5"}
+
+
+def test_proximo_cambio_franja_diurna():
+    # Antes de empezar: el proximo cambio es el INICIO del bloqueo.
+    antes = next_schedule_change(DIURNA_LUNES, datetime(2026, 7, 20, 8, 0))
+    assert antes["at"] == datetime(2026, 7, 20, 9, 0)
+    assert antes["will_block"] is True
+    assert antes["currently_blocking"] is False
+    # Dentro de la franja: el proximo cambio es el FIN del bloqueo.
+    dentro = next_schedule_change(DIURNA_LUNES, datetime(2026, 7, 20, 12, 0))
+    assert dentro["at"] == datetime(2026, 7, 20, 18, 0)
+    assert dentro["will_block"] is False
+    assert dentro["currently_blocking"] is True
+
+
+def test_proximo_cambio_franja_nocturna_cruza_medianoche():
+    # Sabado 23:00, bloqueando: se desbloquea el DOMINGO a las 07:00.
+    dentro = next_schedule_change(NOCHE_SABADO, datetime(2026, 7, 25, 23, 0))
+    assert dentro["at"] == datetime(2026, 7, 26, 7, 0)
+    assert dentro["will_block"] is False
+    assert dentro["currently_blocking"] is True
+    # Sabado al mediodia: se bloqueara a las 22:00 del propio sabado.
+    fuera = next_schedule_change(NOCHE_SABADO, datetime(2026, 7, 25, 12, 0))
+    assert fuera["at"] == datetime(2026, 7, 25, 22, 0)
+    assert fuera["will_block"] is True
+
+
+def test_franja_24h_todos_los_dias_no_tiene_proximo_cambio():
+    regla = {"rule_type": "schedule", "schedule_start": "00:00", "schedule_end": "00:00"}
+    assert next_schedule_change(regla, datetime(2026, 7, 20, 12, 0)) is None
+
+
+def test_regla_sin_horario_no_tiene_proximo_cambio():
+    assert next_schedule_change({"rule_type": "block"}, datetime(2026, 7, 20, 12, 0)) is None
+
+
+def test_reconcile_publica_el_proximo_cambio(db):
+    devices, rules, cutter = DeviceRepository(db), RuleRepository(db), FakeCutter()
+    device_id = _device(devices, "AA:BB:CC:00:00:21", "192.168.1.71")
+    rules.add("schedule", device_id=device_id, schedule_start="22:00",
+              schedule_end="07:00", days_of_week="5")   # sabado
+    service = RuleEnforcer(db, cutter=cutter)
+
+    resultado = service.reconcile(datetime(2026, 7, 25, 23, 0))   # sabado, bloqueando
+    assert resultado["status"] == "applied"
+    assert len(resultado["schedules"]) == 1
+    horario = resultado["schedules"][0]
+    assert horario["currently_blocking"] is True
+    assert horario["next_change_at"] == datetime(2026, 7, 26, 7, 0).isoformat()
+    assert horario["next_change_blocks"] is False
+    assert resultado["next_change"]["rule_id"] == horario["rule_id"]

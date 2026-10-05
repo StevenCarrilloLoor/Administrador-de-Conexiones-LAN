@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timezone
-from typing import Callable
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Optional
 
 from db.database import Database
 from db.repositories import DeviceRepository, RuleRepository, parse_iso
@@ -56,6 +56,48 @@ def schedule_is_active(rule: dict, now: datetime) -> bool:
     return False
 
 
+def next_schedule_change(rule: dict, now: datetime, horizon_days: int = 8) -> Optional[dict]:
+    """Devuelve cuando una regla de horario cambiara de estado y a cual.
+
+    Resultado: {"at": datetime, "will_block": bool, "currently_blocking": bool} o
+    None si no hay cambio previsible dentro de `horizon_days` (p. ej. una franja
+    de 24 h todos los dias, que nunca se libera, o una regla sin horario).
+
+    Permite que la interfaz muestre "se desbloquea a las 07:00" o "se bloqueara el
+    sabado a las 22:00". Solo evalua los instantes donde el estado PUEDE cambiar
+    (medianoche, inicio y fin de franja), no minuto a minuto. [proximo cambio]
+    """
+    start = rule.get("schedule_start")
+    end = rule.get("schedule_end")
+    if not start or not end:
+        return None
+    try:
+        sh, sm = (int(x) for x in str(start).split(":"))
+        eh, em = (int(x) for x in str(end).split(":"))
+    except (TypeError, ValueError):
+        return None
+
+    current = schedule_is_active(rule, now)
+    base = now.replace(second=0, microsecond=0)
+    candidates: set[datetime] = set()
+    for day in range(horizon_days + 1):
+        midnight = (base + timedelta(days=day)).replace(hour=0, minute=0)
+        candidates.add(midnight)                                   # cambio de dia
+        candidates.add(midnight.replace(hour=sh, minute=sm))       # inicio de franja
+        candidates.add(midnight.replace(hour=eh, minute=em))       # fin de franja
+
+    for probe in sorted(candidates):
+        if probe <= now:
+            continue
+        if schedule_is_active(rule, probe) != current:
+            return {
+                "at": probe,
+                "will_block": not current,
+                "currently_blocking": current,
+            }
+    return None
+
+
 class RuleEnforcer:
     """Reconcilia el estado deseado de las reglas con los cortes ARP activos."""
 
@@ -87,10 +129,12 @@ class RuleEnforcer:
         return bool(self.control_allowed() if callable(self.control_allowed) else self.control_allowed)
 
     def _desired(self, now: datetime,
-                 devices: list[dict] | None = None) -> tuple[dict[int, list[int]], list[dict]]:
-        # `devices` se recibe ya leido para no consultar dos veces la misma tabla
-        # en cada reconciliacion (corre cada 5 segundos).
+                 devices: list[dict] | None = None,
+                 rules: list[dict] | None = None) -> tuple[dict[int, list[int]], list[dict]]:
+        # `devices` y `rules` se reciben ya leidos para no consultar dos veces las
+        # mismas tablas en cada reconciliacion (corre cada 5 segundos).
         devices = self.devices.all() if devices is None else devices
+        rules = self.rules.all(active_only=True) if rules is None else rules
         by_group: dict[str, list[int]] = {}
         for device in devices:
             group = device.get("device_group")
@@ -99,7 +143,7 @@ class RuleEnforcer:
 
         desired: dict[int, list[int]] = {}
         empty_targets: list[dict] = []
-        for rule in self.rules.all(active_only=True):
+        for rule in rules:
             rule_type = rule.get("rule_type")
             should_block = rule_type == "block" or (
                 rule_type == "schedule" and schedule_is_active(rule, now)
@@ -128,11 +172,37 @@ class RuleEnforcer:
         result["sessions"] = list(self.cutter.active_targets().values())
         return result
 
+    def _schedule_summary(self, rules: list[dict], now: datetime) -> list[dict]:
+        """Para cada regla de horario activa: si bloquea ahora y su proximo cambio.
+
+        Pensado para que la interfaz anuncie "se desbloquea a las HH:MM" sin tener
+        que recalcular los horarios por su cuenta.
+        """
+        summary: list[dict] = []
+        for rule in rules:
+            if rule.get("rule_type") != "schedule":
+                continue
+            change = next_schedule_change(rule, now)
+            summary.append({
+                "rule_id": int(rule["id"]),
+                "device_id": rule.get("device_id"),
+                "device_group": rule.get("device_group"),
+                "schedule_start": rule.get("schedule_start"),
+                "schedule_end": rule.get("schedule_end"),
+                "days_of_week": rule.get("days_of_week"),
+                "currently_blocking": schedule_is_active(rule, now),
+                "next_change_at": change["at"].isoformat() if change else None,
+                "next_change_blocks": change["will_block"] if change else None,
+            })
+        return summary
+
     def reconcile(self, now: datetime | None = None) -> dict:
         with self._lock:
             current_time = now or self.now_provider()
             filas = self.devices.all()
-            desired, pending = self._desired(current_time, filas)
+            active_rules = self.rules.all(active_only=True)
+            desired, pending = self._desired(current_time, filas, active_rules)
+            schedules = self._schedule_summary(active_rules, current_time)
             devices = {int(row["id"]): row for row in filas}
 
             if not self._is_allowed():
@@ -156,6 +226,7 @@ class RuleEnforcer:
                     "active_device_ids": [],
                     "pending": pending,
                     "restored": restored,
+                    "schedules": schedules,
                 }
                 return dict(self._last_result)
 
@@ -241,6 +312,12 @@ class RuleEnforcer:
                 "active_device_ids": sorted(active_device_ids),
                 "pending": pending,
                 "restored": restored,
+                "schedules": schedules,
+                # Cambio de horario mas proximo (el que la interfaz destaca).
+                "next_change": min(
+                    (s for s in schedules if s["next_change_at"]),
+                    key=lambda s: s["next_change_at"], default=None,
+                ),
             }
             if pending and pending != previous_pending:
                 log.warning("Reglas pendientes de aplicar: %s", pending)
