@@ -7,7 +7,7 @@ import io
 import json as _json
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -34,17 +34,11 @@ def _attachment(content: str, filename: str, media: str) -> Response:
 
 
 def _enriched_devices(request: Request) -> list[dict]:
-    from .devices import PRESENCE_WINDOW_DAYS, current_networks, to_device_out
-    st = request.app.state
-    profiles = st.profile_repo.map_all()
-    metrics = st.metric_repo.latest_map()
-    events = st.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
-    networks = current_networks()
-    return [to_device_out(
-        row, st.config.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
-        events.get(int(row["id"]), []), st.config.scan_interval,
-        networks=networks,
-    ) for row in st.device_repo.all()]
+    # La misma lista que GET /api/devices. Antes se montaba aparte y sin la
+    # peticion, asi que los equipos de una red enrutada se exportaban como
+    # "Red anterior" aunque el panel los mostrara bien.
+    from .devices import build_device_list
+    return build_device_list(request.app.state, request)
 
 
 @router.get("/api/export/devices.json")
@@ -69,19 +63,26 @@ def export_devices_csv(request: Request):
               "connected_since", "last_disconnected", "current_session_seconds",
               "last_session_seconds", "connection_count", "connections_24h",
               "connections_7d", "recently_connected", "long_connection",
-              "is_new_device"]
+              "is_new_device",
+              # Al final para no mover las columnas que ya usaba quien importe el CSV.
+              "display_name", "is_self"]
     return _attachment(_csv(rows, fields), "dispositivos.csv", "text/csv")
 
 
+# Un `limit` negativo llegaba tal cual al LIMIT de SQLite, que lo interpreta como
+# "sin limite": `?limit=-1` volcaba el historial entero en memoria de una vez.
+_EXPORT_LIMIT = Query(default=5000, ge=1, le=100000)
+
+
 @router.get("/api/export/events.json")
-def export_events_json(request: Request, limit: int = 5000):
+def export_events_json(request: Request, limit: int = _EXPORT_LIMIT):
     data = request.app.state.event_repo.recent(limit=limit)
     return _attachment(_json.dumps(data, ensure_ascii=False, indent=2),
                        "eventos.json", "application/json")
 
 
 @router.get("/api/export/events.csv")
-def export_events_csv(request: Request, limit: int = 5000):
+def export_events_csv(request: Request, limit: int = _EXPORT_LIMIT):
     rows = request.app.state.event_repo.recent(limit=limit)
     fields = ["id", "device_id", "event_type", "detail", "timestamp"]
     return _attachment(_csv(rows, fields), "eventos.csv", "text/csv")
