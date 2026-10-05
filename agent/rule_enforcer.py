@@ -109,6 +109,7 @@ class RuleEnforcer:
         control_allowed: bool | Callable[[], bool] = True,
         now_provider: Callable[[], datetime] = datetime.now,
         online_ttl: int = 90,
+        scan_enabled: bool | Callable[[], bool] = True,
     ):
         self.devices = DeviceRepository(db)
         self.rules = RuleRepository(db)
@@ -116,6 +117,14 @@ class RuleEnforcer:
         self.control_allowed = control_allowed
         self.now_provider = now_provider
         self.online_ttl = max(1, int(online_ttl))
+        # Con el escaneo automatico ACTIVO, last_seen se refresca en cada ciclo y es
+        # la senal fiable de presencia. Con el escaneo DESACTIVADO nadie lo refresca,
+        # asi que no puede usarse como puerta (ver reconcile y [control-CO3]).
+        self.scan_enabled = scan_enabled
+        # Una vez detenido con shutdown(), el control no vuelve a cortar en este
+        # proceso: un ciclo de escaneo en vuelo que reconcilie tras el cierre no
+        # puede re-crear un bloqueo ya restaurado. [CI1]
+        self._shutdown = False
         self._lock = threading.RLock()
         self._last_result: dict = {
             "status": "inactive",
@@ -127,6 +136,9 @@ class RuleEnforcer:
 
     def _is_allowed(self) -> bool:
         return bool(self.control_allowed() if callable(self.control_allowed) else self.control_allowed)
+
+    def _scan_enabled(self) -> bool:
+        return bool(self.scan_enabled() if callable(self.scan_enabled) else self.scan_enabled)
 
     def _desired(self, now: datetime,
                  devices: list[dict] | None = None,
@@ -191,6 +203,12 @@ class RuleEnforcer:
                 "schedule_end": rule.get("schedule_end"),
                 "days_of_week": rule.get("days_of_week"),
                 "currently_blocking": schedule_is_active(rule, now),
+                # Equipos a los que el corte esta aplicado DE VERDAD ahora mismo.
+                # "currently_blocking" solo dice que la franja esta activa; esto
+                # dice si el bloqueo llego a aplicarse (puede estar en franja pero
+                # sin aplicar por falta de privilegios o equipo fuera de linea).
+                # reconcile() lo rellena al conocer los cortes efectivos. [contrato-CO1]
+                "applied_device_ids": [],
                 "next_change_at": change["at"].isoformat() if change else None,
                 "next_change_blocks": change["will_block"] if change else None,
             })
@@ -198,6 +216,12 @@ class RuleEnforcer:
 
     def reconcile(self, now: datetime | None = None) -> dict:
         with self._lock:
+            if self._shutdown:
+                # [CI1] El control esta detenido para siempre en este proceso:
+                # shutdown() ya restauro todo. Un ciclo de escaneo que entro en
+                # vuelo antes del cierre y llega aqui despues NO vuelve a cortar ni
+                # a tocar is_blocked, y no escribe nada en la base.
+                return dict(self._last_result)
             current_time = now or self.now_provider()
             filas = self.devices.all()
             active_rules = self.rules.all(active_only=True)
@@ -256,7 +280,16 @@ class RuleEnforcer:
                     (datetime.now(timezone.utc) - last_seen).total_seconds()
                     if last_seen else float("inf")
                 )
-                if age > self.online_ttl:
+                # [control-CO3] La puerta de online_ttl solo tiene sentido con el
+                # escaneo automatico activo, que refresca last_seen en cada ciclo.
+                # Con el escaneo DESACTIVADO nadie lo refresca: usarlo retiraria los
+                # bloqueos ~online_ttl despues del ultimo escaneo manual (contra lo
+                # que promete el README). En ese caso la presencia la decide la
+                # propia resolucion ARP del cortador (start() resuelve la MAC del
+                # objetivo; si no esta, devuelve error y la regla queda pendiente),
+                # que es tolerante a un fallo suelto porque una sesion ya activa no
+                # se vuelve a resolver (ver ArpCutController.start).
+                if self._scan_enabled() and age > self.online_ttl:
                     self.devices.set_blocked(device_id, False)
                     pending.append({
                         "device_id": device_id,
@@ -290,6 +323,17 @@ class RuleEnforcer:
             for device_id, device in devices.items():
                 if device_id not in active_set and device.get("is_blocked"):
                     self.devices.set_blocked(device_id, False)
+
+            # [contrato-CO1] Para cada horario, los equipos a los que el corte esta
+            # aplicado DE VERDAD ahora (interseccion de sus objetivos con los cortes
+            # efectivos). La interfaz lo usa para no decir "Bloqueando" cuando la
+            # franja esta activa pero el corte no llego a aplicarse.
+            for sch in schedules:
+                rule_id = sch["rule_id"]
+                sch["applied_device_ids"] = sorted(
+                    device_id for device_id in active_device_ids
+                    if rule_id in desired.get(device_id, [])
+                )
 
             if desired and not pending:
                 status = "applied"
@@ -338,3 +382,17 @@ class RuleEnforcer:
                 "restored": results,
             }
             return results
+
+    def shutdown(self) -> list[dict]:
+        """Detiene el control de forma DEFINITIVA en este proceso. [CI1, contrato 8]
+
+        Igual que stop_all() (restaura todos los cortes y limpia is_blocked), pero
+        ademas marca el enforcer como detenido: a partir de aqui reconcile() ya no
+        vuelve a cortar ni a marcar is_blocked, de modo que un ciclo de escaneo que
+        termine despues del cierre no pueda re-crear un bloqueo ya restaurado (el
+        fallo que toda la maquinaria de cierre seguro existe para impedir). Es
+        idempotente: llamarla mas de una vez restaura de nuevo y no lanza.
+        """
+        with self._lock:
+            self._shutdown = True
+        return self.stop_all()
