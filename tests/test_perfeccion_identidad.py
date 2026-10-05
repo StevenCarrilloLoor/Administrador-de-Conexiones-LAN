@@ -483,3 +483,261 @@ def test_infer_device_type_por_hostname_corto():
     # "tv" o "nvr" metidos dentro de una palabra no son pistas.
     assert infer_device_type(None, "atvx1") is None
     assert infer_device_type(None, "envrx") is None
+
+
+# --------------------------------------------------------------------------- #
+# Clasificacion: nombre util, familia del modelo y fusion coherente
+# --------------------------------------------------------------------------- #
+_ONVIF = ["dn:NetworkVideoTransmitter", "tds:Device"]
+
+
+def _fila(**kwargs):
+    base = {"id": 1, "mac": "E4:24:6C:00:00:50", "ip": "10.1.1.172", "hostname": None,
+            "vendor": "Zhejiang Dahua Technology Co., Ltd.", "device_type": "Camara IP",
+            "custom_name": None}
+    base.update(kwargs)
+    return base
+
+
+def test_el_modelo_del_nvr_afina_el_tipo_y_la_marca_no_es_nombre(db):
+    """Caso real del dispositivo 50: WS-Discovery decia nombre "Dahua"."""
+    service = IdentityService(db)
+    perfil = service._profile(
+        _fila(hostname="NVR.lan"), {}, [],
+        [{"name": "Dahua", "hardware": "DHI-NVR2108HS-I2", "types": _ONVIF}],
+        None, [80, 554], {},
+    )
+    assert perfil["detected_type"] == "Grabador NVR"
+    assert perfil["detected_name"] is None  # ni la marca ni "NVR" identifican
+    assert perfil["model"] == "DHI-NVR2108HS-I2"
+    tipo = next(item for item in perfil["evidence"] if item["kind"] == "type")
+    assert tipo["source"] == "Familia del modelo" and tipo["confidence"] == 97
+
+
+def test_camara_comun_conserva_onvif_y_un_nombre_real_se_mantiene(db):
+    perfil = IdentityService(db)._profile(
+        _fila(ip="192.168.0.110"), {}, [],
+        [{"name": "Camara Patio", "hardware": "DH-IPC-HFW1239S1-LED-S5", "types": _ONVIF}],
+        None, [80, 554], {},
+    )
+    assert perfil["detected_type"] == "Camara IP / ONVIF"
+    assert perfil["detected_name"] == "Camara Patio"
+
+
+@pytest.mark.parametrize("modelo, contexto, esperado", [
+    ("DHI-NVR2108HS-I2", "", "Grabador NVR"),
+    ("XVR5108HS-I3", "", "Grabador DVR/XVR"),
+    ("DHI-VTO2111D-P-S3", "", "Videoportero (exterior)"),
+    ("DHI-VTH5221D", "", "Videoportero (monitor interior)"),
+    ("DH-SD22A204TN-GNI-W", "", "Camara IP PTZ"),
+    ("DS-7608NI-K2", "Hikvision", "Grabador NVR"),
+    ("DS-7208HQHI-K1", "", "Grabador DVR/XVR"),
+    ("DS-2DE4225IW-DE", "", "Camara IP PTZ"),
+    ("DS-KV6113-WPE1", "", "Videoportero (exterior)"),
+    ("DS-KH6320-WTE1", "", "Videoportero (monitor interior)"),
+    # Una camara normal no se "afina": ya lo dice ONVIF.
+    ("DH-IPC-HFW1239S1-LED-S5", "Dahua", None),
+    ("DS-2CD2043G0-I", "", None),
+    # Sin contexto de videovigilancia, "SD"/"VTO" no significan nada.
+    ("XR-SD500", "Netgear", None),
+    ("EC220-G5", "TP-Link", None),
+    (None, "Dahua", None),
+])
+def test_familia_del_modelo(modelo, contexto, esperado):
+    assert identity.type_from_model(modelo, contexto)[0] == esperado
+
+
+@pytest.mark.parametrize("nombre, fabricante, modelo, util", [
+    ("Dahua", "Zhejiang Dahua Technology Co., Ltd", "DHI-NVR2108HS-I2", False),
+    ("TP-LINK", None, None, False),
+    ("M1300", "Cudy", "M1300", False),
+    ("DH-SD22A204TN-GNI-W-1A00BC1DEF2GH3J", "Dahua", "DH-SD22A204TN-GNI-W", False),
+    ("80afcad00384@m1300", "Cudy", "M1300", False),
+    ("1A00BC1DEF2GH3J", None, None, False),
+    ("NVR", "Dahua", None, False),
+    ("host.docker.internal", None, None, False),
+    ("Sala de estar", "KONKA", "TEKNO U4K Google TV", True),
+    ("MARINA_LEGION", None, None, True),
+    ("RECEPCIONPC", None, None, True),
+    ("EC220-G5 AC1300 MU-MIMO Wi-Fi Router", "TP-Link", "EC220-G5", True),
+    ("Huawei P30 de Ana", "Huawei", None, True),
+])
+def test_nombre_informativo(nombre, fabricante, modelo, util):
+    assert identity.informative_name(nombre, manufacturers=(fabricante,), model=modelo) is util
+
+
+def test_el_dominio_local_no_forma_parte_del_nombre(db):
+    perfil = IdentityService(db)._profile(
+        _fila(hostname="MARINA_LEGION.lan", vendor=None, device_type=None),
+        {}, [], [], None, [139, 445], {},
+    )
+    assert perfil["detected_name"] == "MARINA_LEGION"
+    assert perfil["detected_type"] == "PC / Servidor Windows"
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("Panasonic Viera", None),           # antes: "NAS / Servidor"
+    ("MyNAS", "NAS / Servidor"),
+    ("DiskStation DS920+", "NAS / Servidor"),
+    ("EchoStar receiver", None),         # antes: "IoT / Amazon Echo"
+    ("Amazon Echo Dot", "IoT / Amazon Echo"),
+    ("Telefono X", "Movil"),
+    ("TELEVISOR DESCONOCIDO", "TV / Streaming"),
+    ("Grandstream IP Phone", "Telefono IP (VoIP)"),
+    ("Dahua NVR", "Grabador NVR"),
+])
+def test_pistas_de_texto_por_palabra(texto, esperado):
+    assert identity._type_from_text(texto)[0] == esperado
+
+
+def test_servicios_smb_solo_no_es_windows_y_9100_es_probable():
+    assert identity._type_from_services([], [445])[0] == "Computadora / Servidor"
+    assert identity._type_from_services([], [139, 445])[0] == "PC / Servidor Windows"
+    assert identity._type_from_services([], [3389])[0] == "PC / Servidor Windows"
+    label, score = identity._type_from_services([], [9100])
+    assert label == "Impresora (probable)" and score < 70
+    assert identity._type_from_services([], [631])[0] == "Impresora"
+
+
+def test_nombre_generico_del_usuario_rellena_sin_pisar_evidencia_concreta(db):
+    service = IdentityService(db)
+    solo_nombre = service._profile(
+        _fila(vendor="MAC aleatoria / localmente administrada", device_type=None,
+              custom_name="Telefono X"), {}, [], [], None, [], {},
+    )
+    assert solo_nombre["detected_type"] == "Movil"
+    con_puerto_apple = service._profile(
+        _fila(vendor="MAC aleatoria / localmente administrada", device_type=None,
+              custom_name="Telefono X"), {}, [], [], None, [62078], {},
+    )
+    assert con_puerto_apple["detected_type"] == "Apple (iPhone/iPad probable)"
+    consola = service._profile(
+        _fila(vendor="Sony Interactive Entertainment Inc.", device_type="Sony (consola/TV)",
+              custom_name="Consola?"), {}, [], [], None, [], {},
+    )
+    assert consola["detected_type"] == "Consola (PlayStation)"
+    concreto = service._profile(
+        _fila(vendor=None, device_type=None, custom_name="IPHONE MARINA"),
+        {}, [], [], None, [], {},
+    )
+    assert concreto["detected_type"] == "Apple (iPhone)"
+    assert next(e for e in concreto["evidence"] if e["kind"] == "type")["confidence"] == 94
+
+
+def test_fabricante_visto_en_la_web_da_tipo_a_una_mac_privada(db):
+    perfil = IdentityService(db)._profile(
+        _fila(vendor="MAC aleatoria / localmente administrada", device_type=None),
+        {}, [], [], None, [80], {},
+        {"observations": [{"kind": "manufacturer", "value": "TP-Link",
+                           "source": "HTTP 80", "confidence": 88}]},
+    )
+    assert perfil["detected_type"] == "Red (router/AP TP-Link)"
+    tipo = next(e for e in perfil["evidence"] if e["kind"] == "type")
+    assert tipo["source"] == "Fabricante (HTTP 80)" and tipo["confidence"] == 60
+
+
+def test_fusion_descarta_nombre_marca_previo_y_afina_tipo_con_el_modelo():
+    previo = {
+        "detected_name": "Dahua", "manufacturer": "Zhejiang Dahua Technology Co., Ltd",
+        "model": "DHI-NVR2108HS-I2", "detected_type": "Camara IP / ONVIF",
+        "evidence": [
+            {"kind": "name", "source": "WS-Discovery/ONVIF", "value": "Dahua",
+             "confidence": 92, "observed_at": "2026-08-01T22:23:11+00:00"},
+            {"kind": "model", "source": "WS-Discovery/ONVIF", "value": "DHI-NVR2108HS-I2",
+             "confidence": 93, "observed_at": "2026-08-01T22:23:11+00:00"},
+            {"kind": "type", "source": "WS-Discovery/ONVIF", "value": "Camara IP / ONVIF",
+             "confidence": 96, "observed_at": "2026-08-01T22:23:11+00:00"},
+            {"kind": "location", "source": "WS-Discovery/ONVIF", "value": "country China",
+             "confidence": 72},
+        ],
+        "services": [{"name": "Video RTSP", "port": 554, "protocol": "tcp"}],
+    }
+    # Ronda en la que ONVIF no respondio: solo puertos y la conexion del router.
+    nuevo = {
+        "detected_name": None, "manufacturer": None, "model": None,
+        "detected_type": "Camara IP", "confidence": 86,
+        "evidence": [
+            {"kind": "type", "source": "Servicios de red", "value": "Camara IP",
+             "confidence": 86},
+            {"kind": "connection", "source": "Tabla de clientes del router",
+             "value": "WiFi SSID1", "confidence": 78},
+        ],
+        "services": [], "open_ports": [80, 554],
+    }
+    fusion = identity.merge_profiles(previo, nuevo)
+    assert fusion["detected_name"] is None
+    assert fusion["model"] == "DHI-NVR2108HS-I2"
+    assert fusion["detected_type"] == "Grabador NVR"
+    tipos = [e for e in fusion["evidence"] if e["kind"] == "type"]
+    assert tipos == [{"kind": "type", "source": "Familia del modelo",
+                      "value": "Grabador NVR", "confidence": 97,
+                      "observed_at": "2026-08-01T22:23:11+00:00"}]
+    # Antes la ubicacion de ONVIF se perdia en cuanto llegaba otra evidencia
+    # secundaria (la conexion); ahora conviven.
+    assert {e["kind"] for e in fusion["evidence"]} >= {"location", "connection"}
+
+
+def test_reclasificacion_sin_red_de_un_perfil_guardado():
+    guardado = {
+        "detected_name": "DH-SD22A204TN-GNI-W-1A00BC1DEF2GH3J", "manufacturer": "Dahua",
+        "model": "DH-SD22A204TN-GNI-W", "detected_type": "Camara IP / ONVIF",
+        "confidence": 96, "last_identified": "2026-08-01T21:56:19+00:00",
+        "evidence": [
+            {"kind": "name", "source": "SSDP/UPnP",
+             "value": "DH-SD22A204TN-GNI-W-1A00BC1DEF2GH3J", "confidence": 95},
+            {"kind": "manufacturer", "source": "SSDP/UPnP", "value": "Dahua",
+             "confidence": 92},
+            {"kind": "model", "source": "SSDP/UPnP", "value": "DH-SD22A204TN-GNI-W",
+             "confidence": 96},
+            {"kind": "type", "source": "WS-Discovery/ONVIF", "value": "Camara IP / ONVIF",
+             "confidence": 96},
+        ],
+        "services": [{"name": "Video RTSP", "port": 554, "protocol": "tcp"}],
+        "open_ports": [],
+    }
+    nuevo = identity.reclassify_profile(_fila(ip="192.168.0.102"), guardado)
+    assert nuevo["detected_name"] is None
+    assert nuevo["detected_type"] == "Camara IP PTZ"
+    assert nuevo["confidence"] == 97
+    # Sin evidencia nueva no se inventa nada mas: fabricante y modelo intactos.
+    assert (nuevo["manufacturer"], nuevo["model"]) == ("Dahua", "DH-SD22A204TN-GNI-W")
+    # Idempotente.
+    assert identity.reclassify_profile(_fila(ip="192.168.0.102"), {
+        **nuevo, "last_identified": guardado["last_identified"],
+    })["detected_type"] == "Camara IP PTZ"
+
+
+def test_refresh_completo_reclasifica_equipos_fuera_de_linea(db, monkeypatch):
+    from datetime import timedelta
+    repo = DeviceRepository(db)
+    hace_dias = datetime.now(timezone.utc) - timedelta(days=3)
+    viejo = repo.upsert_seen("E4:24:6C:00:00:50", "10.1.1.172", "NVR.lan",
+                             "Zhejiang Dahua Technology Co., Ltd.", "Camara IP", False,
+                             seen_at=hace_dias)
+    profiles = DeviceProfileRepository(db)
+    profiles.upsert(
+        viejo.device_id, detected_name="Dahua", model="DHI-NVR2108HS-I2",
+        detected_type="Camara IP / ONVIF", confidence=96,
+        evidence=[
+            {"kind": "name", "source": "WS-Discovery/ONVIF", "value": "Dahua", "confidence": 92},
+            {"kind": "model", "source": "WS-Discovery/ONVIF", "value": "DHI-NVR2108HS-I2",
+             "confidence": 93},
+            {"kind": "type", "source": "WS-Discovery/ONVIF", "value": "Camara IP / ONVIF",
+             "confidence": 96},
+        ],
+        identified_at=hace_dias,
+    )
+    antes = profiles.get(viejo.device_id)["last_identified"]
+    monkeypatch.setattr(identity, "mdns_discover", lambda: {})
+    monkeypatch.setattr(identity, "ssdp_discover", lambda: {})
+    monkeypatch.setattr(identity, "wsd_discover", lambda: {})
+    report = IdentityService(db).refresh()
+    assert report["scanned"] == 0 and report["reclassified"] == 1
+    perfil = profiles.get(viejo.device_id)
+    assert perfil["detected_type"] == "Grabador NVR"
+    assert perfil["detected_name"] is None
+    assert perfil["last_identified"] == antes  # reclasificar no es re-identificar
+    # Una segunda ronda no reescribe nada: ya esta al dia.
+    assert IdentityService(db).refresh()["reclassified"] == 0
+    # Una ronda parcial (device_ids) nunca reclasifica a otros.
+    assert IdentityService(db).refresh([999])["reclassified"] == 0
