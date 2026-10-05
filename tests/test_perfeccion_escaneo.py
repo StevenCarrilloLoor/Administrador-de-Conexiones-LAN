@@ -567,6 +567,35 @@ def test_sin_gracia_se_avisa_en_el_mismo_ciclo(db, monkeypatch):
     assert len(notificador.enviadas) == 1
 
 
+def test_un_reloj_que_retrocede_no_deja_equipos_en_linea(db, monkeypatch):
+    """Ajuste manual o pila de la BIOS: la hora de pared salta una hora atras."""
+    import types
+
+    notificador = _Notificador()
+    _Reloj.actual = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    monotono = {"t": 5000.0}
+    monkeypatch.setattr(ss, "datetime", _Reloj)
+    monkeypatch.setattr(ss, "time", types.SimpleNamespace(monotonic=lambda: monotono["t"]))
+    svc = ScannerService(db, notifier=notificador, online_ttl=90)
+    _red(monkeypatch, [_MOVIL])
+    svc.scan_once()
+    svc.devices.set_watched(svc.devices.get_by_mac(_MOVIL.mac)["id"], True)
+
+    _Reloj.avanzar(-3600)
+    _red(monkeypatch, [])
+    for _ in range(4):
+        _Reloj.avanzar(30)
+        monotono["t"] += 30
+        svc.scan_once()
+
+    # Con el reloj hacia atras la marca de la baja es anterior a la del alta: se
+    # mira el orden de insercion.
+    ultimo = max(svc.events.list_for_device(svc.devices.get_by_mac(_MOVIL.mac)["id"]),
+                 key=lambda e: e["id"])
+    assert ultimo["event_type"] == "disconnected"
+    assert len(_caidas(svc)) == 1, "antes: en linea (sin aviso) durante toda la hora"
+
+
 def test_config_de_la_histeresis(tmp_path, monkeypatch):
     import api.config as config_module
     from api.config import Config
