@@ -59,6 +59,36 @@ class DeviceOut(BaseModel):
     network_label: str = "Red anterior"
     network_cidr: Optional[str] = None
     network_active: bool = False
+    # La MAC pertenece a un adaptador de ESTA PC (cualquiera, no solo el activo).
+    is_self: bool = False
+
+
+class RelatedDeviceRefOut(BaseModel):
+    id: int
+    display_name: str
+    mac: Optional[str] = None
+    ip: Optional[str] = None
+    online: bool = False
+    is_random_mac: bool = False
+    is_self: bool = False
+    last_seen: Optional[str] = None
+
+
+class RelatedGroupOut(BaseModel):
+    key: str
+    reason: str = ""
+    confidence: int = 0
+    device_ids: list[int] = Field(default_factory=list)
+    devices: list[RelatedDeviceRefOut] = Field(default_factory=list)
+
+
+class RelatedDevicesOut(BaseModel):
+    """Grupos de 'probablemente el mismo equipo' (ver GET /api/devices/related)."""
+    available: bool = False
+    groups: list[RelatedGroupOut] = Field(default_factory=list)
+    # Los mismos grupos con el nombre que consume el panel nuevo.
+    clusters: list[RelatedGroupOut] = Field(default_factory=list)
+    detail: Optional[str] = None
 
 
 class ConnectionEventOut(BaseModel):
@@ -123,6 +153,113 @@ class AlertOut(BaseModel):
     severity: str = "info"
     timestamp: str
     acknowledged: bool = False
+    # Nombre visible actual del equipo (None si la alerta no tiene equipo o ya
+    # no existe). Evita que la interfaz cruce cada alerta con el inventario.
+    device_name: Optional[str] = None
+    is_random_mac: Optional[bool] = None
+
+
+class AlertGroupOut(BaseModel):
+    """Alertas repetidas resumidas en una fila (GET /api/alerts?group=...)."""
+    key: str
+    alert_type: str
+    device_id: Optional[int] = None
+    device_ids: list[int] = Field(default_factory=list)
+    device_name: Optional[str] = None
+    severity: str = "info"
+    count: int = 0
+    unread: int = 0
+    first_at: str
+    last_at: str
+    last_message: str = ""
+    last_alert_id: int
+    alert_ids: list[int] = Field(default_factory=list)
+    random_mac: bool = False
+
+
+class SeverityCountsOut(BaseModel):
+    total: int = 0
+    critical: int = 0
+    warning: int = 0
+    info: int = 0
+
+
+class OverviewCountsOut(BaseModel):
+    total: int = 0
+    online: int = 0
+    new_24h: int = 0
+    watched: int = 0
+    watched_offline: int = 0
+    blocked: int = 0
+    unidentified: int = 0
+    random_mac: int = 0
+
+
+class OverviewNetworkOut(BaseModel):
+    label: str
+    kind: str
+    cidr: Optional[str] = None
+    gateway: Optional[str] = None
+    local_ip: Optional[str] = None
+    interface: Optional[str] = None
+    description: Optional[str] = None
+
+
+class OverviewScannerOut(BaseModel):
+    auto_scan: bool = False
+    interval_seconds: int = 30
+    last_scan_at: Optional[str] = None
+    scanning: bool = False
+    online_count: int = 0
+    last_error: Optional[str] = None
+
+
+class AttentionItemOut(BaseModel):
+    kind: str = Field(description="'watched_down' | 'new_unidentified' | 'critical_alert'")
+    device_id: Optional[int] = None
+    title: str
+    detail: str = ""
+    at: Optional[str] = None
+    severity: str = "warning"
+    alert_id: Optional[int] = None
+
+
+class ActivityItemOut(BaseModel):
+    id: int
+    device_id: int
+    event_type: str
+    detail: Optional[str] = None
+    at: str
+    device_name: str
+    online: bool = False
+    is_self: bool = False
+    # Alias con los nombres que usa el panel nuevo (mismo valor que at/device_name).
+    timestamp: Optional[str] = None
+    display_name: Optional[str] = None
+    name: Optional[str] = None
+    ip: Optional[str] = None
+
+
+class OverviewLatencyOut(BaseModel):
+    """Mediana de la ultima latencia medida de cada equipo alcanzable."""
+    median_ms: Optional[float] = None
+    samples: int = 0
+    window_minutes: int = 10
+
+
+class OverviewOut(BaseModel):
+    generated_at: str
+    counts: OverviewCountsOut
+    network: Optional[OverviewNetworkOut] = None
+    networks: list[OverviewNetworkOut] = Field(default_factory=list)
+    scanner: OverviewScannerOut
+    alerts_unread: SeverityCountsOut
+    attention: list[AttentionItemOut] = Field(default_factory=list)
+    recent_activity: list[ActivityItemOut] = Field(default_factory=list)
+    # La misma lista con el nombre que consume el panel nuevo.
+    activity: list[ActivityItemOut] = Field(default_factory=list)
+    latency: OverviewLatencyOut = Field(default_factory=OverviewLatencyOut)
+    self_device_ids: list[int] = Field(default_factory=list)
 
 
 class RuleOut(BaseModel):

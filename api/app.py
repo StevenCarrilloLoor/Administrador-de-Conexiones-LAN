@@ -39,13 +39,15 @@ from db.repositories import (
 from .auth import COOKIE_NAME, AuthService, LoginThrottle
 from .config import Config
 from .logging_setup import setup_logging
+from .middleware import ETagMiddleware, LanGZipMiddleware
 from .routers import alerts as alerts_router
 from .routers import auth as auth_router
 from .routers import devices as devices_router
 from .routers import network as network_router
+from .routers import overview as overview_router
 from .routers import rules as rules_router
 from .routers import tools as tools_router
-from .ws import ConnectionManager
+from .ws import ConnectionManager, DeviceDeltaTracker
 
 # Rutas publicas (accesibles sin sesion): endpoints de auth, la pagina de login y
 # su script. La lista es EXACTA para que un prefijo suelto como "/login" no deje
@@ -84,6 +86,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         finally:
             # shutdown
             app.state.scanner.stop()
+            # Las conexiones del pool se cierran al final: el escaner ya paro y
+            # no quedan escrituras en curso. [pool]
+            db.close()
 
     app = FastAPI(
         title="Administrador de Conexiones LAN",
@@ -149,9 +154,31 @@ def create_app(config: Config | None = None) -> FastAPI:
         router_clients_provider=st.router_identity.clients_by_mac,
     )
     st.ws = ConnectionManager()
+    st.device_delta = DeviceDeltaTracker()
+
+    def _broadcast_from_scanner(message: dict) -> None:
+        """Difunde el resumen del escaneo y, detras, los equipos que cambiaron.
+
+        Corre en el hilo del escaner. Solo se monta la lista si hay alguien
+        escuchando: sin panel abierto no se gasta nada. El mensaje
+        `devices_delta` ({"rev", "changed": [DeviceOut...], "removed": [id...]})
+        permite al panel actualizar solo esas filas en vez de volver a pedir el
+        inventario completo; los clientes que no lo conocen lo ignoran.
+        """
+        st.ws.broadcast_threadsafe(message)
+        if message.get("type") != "scan" or not st.ws.client_count:
+            return
+        try:
+            delta = st.device_delta.diff(devices_router.build_device_list(st))
+        except Exception:
+            log.exception("No se pudieron calcular los cambios de dispositivos")
+            return
+        if delta:
+            st.ws.broadcast_threadsafe({"type": "devices_delta", "data": delta})
+
     st.scanner = ScannerService(
         db, interval_seconds=cfg.scan_interval,
-        broadcast=st.ws.broadcast_threadsafe, scan_timeout=cfg.scan_timeout,
+        broadcast=_broadcast_from_scanner, scan_timeout=cfg.scan_timeout,
         retention_days=cfg.retention_days, notifier=st.notifier, defense=st.defense,
         rule_enforcer=st.rule_enforcer,
         identity_service=st.identity_service, health_service=st.health_service,
@@ -225,12 +252,19 @@ def create_app(config: Config | None = None) -> FastAPI:
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
+    # Transporte (ASGI puro). El ultimo registrado es el mas externo: la GZip
+    # comprime lo que ya lleva cabeceras y ETag, y el ETag se calcula sobre el
+    # JSON sin comprimir (etiqueta debil, valida para cualquier codificacion).
+    app.add_middleware(ETagMiddleware)
+    app.add_middleware(LanGZipMiddleware)
+
     # Routers
     app.include_router(auth_router.router)
     app.include_router(devices_router.router)
     app.include_router(rules_router.router)
     app.include_router(alerts_router.router)
     app.include_router(network_router.router)
+    app.include_router(overview_router.router)
     app.include_router(tools_router.router)
 
     @app.get("/api/status", tags=["status"])
@@ -249,7 +283,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             "counts": {
                 "devices": st.device_repo.count(),
                 "alerts_unack": st.alert_repo.unack_count(),
-                "rules": len(st.rule_repo.all()),
+                "rules": st.rule_repo.count(),
             },
             "oui_prefixes": oui.size,
             "config": {
@@ -280,22 +314,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             return
         await st.ws.connect(ws)
         try:
-            # Estado inicial al conectar. La lectura SQLite (bloqueante) va a un
-            # threadpool para no bloquear el event loop. [M4]
-            rows = await run_in_threadpool(st.device_repo.all)
-            profiles = await run_in_threadpool(st.profile_repo.map_all)
-            metrics = await run_in_threadpool(st.metric_repo.latest_map)
-            events = await run_in_threadpool(
-                st.event_repo.map_by_device, devices_router.PRESENCE_WINDOW_DAYS,
-            )
-            networks = await run_in_threadpool(devices_router.current_networks)
+            # Estado inicial al conectar: la MISMA lista que GET /api/devices, en
+            # un solo salto al threadpool (SQLite bloquea). Antes eran cinco
+            # saltos y se omitian las redes enrutadas. [M4]
+            devices = await run_in_threadpool(devices_router.build_device_list, st)
             await ws.send_json({"type": "hello", "data": {
-                "devices": [devices_router.to_device_out(
-                    r, cfg.online_ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
-                    events.get(int(r["id"]), []), cfg.scan_interval,
-                    networks=networks,
-                ) for r in rows],
+                "devices": devices,
                 "scanner": st.scanner.status,
+                "rev": st.device_delta.rev,
             }})
             while True:
                 # Latido: el cliente envia "ping" periodicamente y necesita una

@@ -2,7 +2,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+import importlib
 import ipaddress
+import logging
+import re
+import threading
+import time
+import uuid
+from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -17,10 +25,12 @@ from ..models import (
     DeviceDetailOut,
     DeviceOut,
     DeviceUpdateIn,
+    RelatedDevicesOut,
     WatchIn,
 )
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
+log = logging.getLogger("lanmanager.api")
 
 _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
               "No se guardo ningun limite que la aplicacion no pueda cumplir.")
@@ -33,16 +43,130 @@ _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
 PRESENCE_WINDOW_DAYS = 8
 
 
-def current_networks(request: Request | None = None) -> list[ActiveSubnet]:
+# --------------------------------------------------------------------------- #
+# Adaptadores de ESTE equipo (con cache)
+# --------------------------------------------------------------------------- #
+# Enumerar los adaptadores de Windows (GetAdaptersAddresses, via scapy) cuesta
+# 23-35 ms y se hacia en CADA peticion de la lista, del detalle, de cada PATCH y
+# del saludo del WebSocket: era el 40-60 % del tiempo de GET /api/devices. Los
+# adaptadores cambian muy rara vez; el TTL acota cuanto tarda en verse un cambio
+# (conectar el cable, cambiar de Wi-Fi) sin pagarlo en cada refresco. [rendimiento]
+NETWORKS_TTL_SECONDS = 15.0
+LOCAL_MACS_TTL_SECONDS = 60.0
+
+_MAC_RE = re.compile(r"^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$")
+
+
+class TtlCache:
+    """Cache de un solo valor con caducidad, segura entre hilos.
+
+    Tambien se invalida si cambia la funcion que produce el valor (por ejemplo,
+    un monkeypatch en pruebas): nunca sirve un dato calculado por otra fuente.
+    Los fallos no se cachean: el siguiente uso lo vuelve a intentar.
+    """
+
+    def __init__(self, ttl_seconds: float):
+        self.ttl = float(ttl_seconds)
+        self._lock = threading.Lock()
+        self._source: Callable[[], Any] | None = None
+        self._at = 0.0
+        self._value: Any = None
+
+    def get(self, producer: Callable[[], Any]) -> Any:
+        # El calculo va DENTRO del candado: peticiones simultaneas esperan al
+        # mismo resultado en vez de enumerar los adaptadores N veces a la vez.
+        with self._lock:
+            if (self._source is producer and self._value is not None
+                    and time.monotonic() - self._at < self.ttl):
+                return self._value
+            value = producer()
+            self._source, self._value, self._at = producer, value, time.monotonic()
+            return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._source, self._value, self._at = None, None, 0.0
+
+
+_networks_cache = TtlCache(NETWORKS_TTL_SECONDS)
+_local_macs_cache = TtlCache(LOCAL_MACS_TTL_SECONDS)
+
+
+def normalize_mac(value: Any) -> str | None:
+    """'b8-f7-75-d0-6c-db' -> 'B8:F7:75:D0:6C:DB'; None si no es una MAC util."""
+    if not value:
+        return None
+    texto = str(value).strip().upper().replace("-", ":")
+    if not _MAC_RE.match(texto) or texto in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}:
+        return None
+    return texto
+
+
+def _read_local_macs() -> frozenset[str]:
+    """MAC de TODOS los adaptadores de esta PC (fisicos, virtuales y apagados).
+
+    Se incluyen todos a proposito: la PC aparece en el inventario con la MAC del
+    adaptador por el que la vio el escaner, y ese puede no ser el activo ahora
+    (cable y Wi-Fi a la vez, o una red anterior).
+    """
+    macs: set[str] = set()
+    try:
+        from scapy.arch.windows import get_windows_if_list  # solo Windows
+        for item in get_windows_if_list():
+            mac = normalize_mac(item.get("mac"))
+            if mac:
+                macs.add(mac)
+    except Exception:
+        try:
+            from scapy.all import get_if_hwaddr, get_if_list
+            for name in get_if_list():
+                try:
+                    mac = normalize_mac(get_if_hwaddr(name))
+                except Exception:
+                    continue
+                if mac:
+                    macs.add(mac)
+        except Exception:
+            pass
+    if not macs:
+        # Ultimo recurso: la MAC que conoce el propio Python. Si el bit de
+        # multidifusion esta activo, getnode() la invento al azar y no sirve.
+        node = uuid.getnode()
+        if not (node >> 40) & 1:
+            mac = normalize_mac(":".join(f"{(node >> s) & 0xFF:02X}" for s in range(40, -1, -8)))
+            if mac:
+                macs.add(mac)
+    return frozenset(macs)
+
+
+def local_mac_addresses() -> frozenset[str]:
+    """MAC locales con cache (TTL de LOCAL_MACS_TTL_SECONDS). Nunca lanza."""
+    try:
+        return _local_macs_cache.get(_read_local_macs)
+    except Exception:
+        return frozenset()
+
+
+def _physical_subnets() -> list[ActiveSubnet]:
+    return _networks_cache.get(list_active_subnets)
+
+
+def current_networks(request: Request | None = None, *,
+                     state: Any = None) -> list[ActiveSubnet]:
     """Interfaces físicas y redes enrutadas activas para presentación.
 
     Las redes remotas se añaden solo a este contexto visual. No entran en
     ``list_active_subnets`` ni en el controlador ARP, porque un equipo situado
     detrás de otro router no puede bloquearse de forma segura mediante ARP.
+
+    `state` permite llamarla sin peticion HTTP (saludo del WebSocket,
+    diferencias en vivo): antes esos caminos omitian las redes enrutadas y un
+    equipo remoto aparecia como "Red anterior" hasta el siguiente refresco.
     """
     try:
-        networks = list_active_subnets()
-        state = getattr(getattr(request, "app", None), "state", None)
+        networks = list(_physical_subnets())
+        if state is None:
+            state = getattr(getattr(request, "app", None), "state", None)
         service = getattr(state, "routed_presence", None)
         if service is not None:
             for spec in service.active_specs():
@@ -59,6 +183,7 @@ def current_networks(request: Request | None = None) -> list[ActiveSubnet]:
         return []
 
 
+@lru_cache(maxsize=1024)
 def _short_network(cidr: str) -> str:
     try:
         network = ipaddress.ip_network(cidr, strict=False)
@@ -69,21 +194,39 @@ def _short_network(cidr: str) -> str:
         return str(cidr)
 
 
+# `network_context` corre una vez por equipo y por red en cada refresco: volver a
+# interpretar las mismas cadenas con `ipaddress` costaba ~8 ms por lista de 96
+# equipos. Los textos son pocos y estables, asi que se interpretan una sola vez.
+@lru_cache(maxsize=512)
+def _parse_network(cidr: str):
+    return ipaddress.ip_network(cidr, strict=False)
+
+
+@lru_cache(maxsize=8192)
+def _parse_ip(ip: str):
+    return ipaddress.ip_address(ip)
+
+
+@lru_cache(maxsize=8192)
+def _historical_cidr(ip: str) -> str:
+    return str(ipaddress.ip_network(f"{ip}/24", strict=False))
+
+
 def network_context(ip: str | None, subnets: list[ActiveSubnet]) -> dict:
     """Clasifica una IP por el adaptador físico que alcanza su segmento."""
     address = None
     try:
-        address = ipaddress.ip_address(ip) if ip else None
+        address = _parse_ip(str(ip)) if ip else None
     except ValueError:
         pass
 
     if address is not None:
         for subnet in subnets:
             try:
-                network = ipaddress.ip_network(subnet.cidr, strict=False)
+                network = _parse_network(str(subnet.cidr))
             except ValueError:
                 continue
-            if address not in network:
+            if address.version != network.version or address not in network:
                 continue
             description = f"{subnet.description} {subnet.iface}".lower()
             if "red enrutada" in description or "routed:" in description:
@@ -107,7 +250,7 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet]) -> dict:
     # explícitamente como histórico en lugar de confundirse con los conectados.
     historical_cidr = None
     if isinstance(address, ipaddress.IPv4Address):
-        historical_cidr = str(ipaddress.ip_network(f"{address}/24", strict=False))
+        historical_cidr = _historical_cidr(str(address))
     return {
         "network_key": f"historical:{historical_cidr or 'unknown'}",
         "network_kind": "historical",
@@ -137,6 +280,100 @@ def compute_online(last_seen: str | None, ttl_seconds: int) -> bool:
     return (datetime.now(timezone.utc) - dt).total_seconds() <= ttl_seconds
 
 
+# --------------------------------------------------------------------------- #
+# Nombre visible
+# --------------------------------------------------------------------------- #
+# Prefijos de catalogo que solo abrevian la marca: en "Dahua DHI-NVR2108HS-I2" el
+# "DHI-" repite "Dahua". El fabricante vende ese equipo como "NVR2108HS-I2".
+_PREFIJOS_DE_MARCA: dict[str, tuple[str, ...]] = {
+    "dahua": ("DHI-", "DH-"),
+}
+# Numero de serie o MAC pegados al modelo: "DH-SD22A204TN-GNI-W-1A00BC1DEF2GH3J"
+# (mayusculas y digitos) o "80afcad00384@m1300" (MAC en hexadecimal).
+_SERIE_RE = re.compile(r"[A-Z0-9]{6,}")
+_HEX_RE = re.compile(r"[0-9A-Fa-f]{6,}")
+
+
+def _parece_serie(texto: str) -> bool:
+    if sum(ch.isdigit() for ch in texto) < 2:
+        return False
+    return bool(_SERIE_RE.fullmatch(texto) or _HEX_RE.fullmatch(texto))
+
+
+def _clave(texto: Any) -> str:
+    """Forma comparable de un nombre: minusculas y solo letras y digitos."""
+    return "".join(ch for ch in str(texto or "").casefold() if ch.isalnum())
+
+
+def _marca(row: dict, profile: dict) -> str | None:
+    marca = short_vendor(profile.get("manufacturer") or row.get("vendor"))
+    # "MAC aleatoria" describe la direccion, no a un fabricante.
+    if marca and marca.casefold() == "mac aleatoria":
+        return None
+    return marca
+
+
+def model_name(row: dict, profile: dict | None = None) -> str | None:
+    """Marca + modelo legible ("Dahua NVR2108HS-I2"); None si no hay modelo."""
+    profile = profile or {}
+    modelo = str(profile.get("model") or "").strip()
+    if not modelo:
+        return None
+    marca = _marca(row, profile)
+    if not marca:
+        return modelo
+    for prefijo in _PREFIJOS_DE_MARCA.get(marca.casefold(), ()):
+        if modelo.upper().startswith(prefijo) and len(modelo) > len(prefijo):
+            modelo = modelo[len(prefijo):]
+            break
+    # "TP-Link EC220" ya lleva la marca: no se antepone dos veces.
+    if _clave(marca) in _clave(modelo):
+        return modelo
+    return f"{marca} {modelo}"
+
+
+def _nombre_poco_informativo(nombre: str, row: dict, profile: dict) -> bool:
+    """El nombre detectado no dice mas que la marca o es el modelo en bruto.
+
+    Pasa con las camaras Dahua, que por ONVIF anuncian como nombre "Dahua" a
+    secas (o el modelo con el numero de serie pegado) mientras publican el modelo
+    exacto en otro campo. Solo se considera cuando HAY modelo con que mejorarlo.
+    """
+    modelo = str(profile.get("model") or "").strip()
+    if not modelo:
+        return False
+    clave = _clave(nombre)
+    if not clave:
+        return True
+    marcas = {
+        _clave(valor) for valor in (
+            profile.get("manufacturer"), row.get("vendor"),
+            short_vendor(profile.get("manufacturer")), short_vendor(row.get("vendor")),
+        ) if valor
+    }
+    if clave in marcas:
+        return True
+    if clave == _clave(modelo):
+        return True
+    # El modelo con un numero de serie o una MAC delante o detras.
+    texto = nombre.strip()
+    posicion = texto.upper().find(modelo.upper())
+    if posicion >= 0:
+        resto = (texto[:posicion] + " " + texto[posicion + len(modelo):]).strip(" -_#:/@.")
+        if resto and _parece_serie(resto):
+            return True
+    return False
+
+
+def _detected_visible(row: dict, profile: dict) -> str | None:
+    detected = str(profile.get("detected_name") or "").strip()
+    if not detected:
+        return None
+    if _nombre_poco_informativo(detected, row, profile):
+        return model_name(row, profile) or detected
+    return detected
+
+
 def display_name(row: dict, profile: dict | None = None) -> str:
     """Nombre legible del dispositivo cuando el equipo no anuncia ninguno.
 
@@ -147,14 +384,22 @@ def display_name(row: dict, profile: dict | None = None) -> str:
 
     Ahora el titulo responde a "que es esto": marca y tipo ("Huawei · Router"), y
     el ultimo octeto de la IP como distintivo corto para separar varios equipos
-    iguales ("Tuya · IoT · .82"). Si no hay ni marca ni tipo, se cae a la MAC, que
-    al menos es estable. [legibilidad]
+    iguales ("Tuya · IoT · .82"). Si se conoce el modelo exacto, va en lugar de
+    marca y tipo ("Dahua IPC-HDW1239T1-LED-S5 · .51"). Si no hay ni marca ni
+    tipo, se cae a la MAC, que al menos es estable. [legibilidad]
     """
     preferred = row.get("custom_name") or usable_hostname(row.get("hostname"))
     if preferred:
         return str(preferred)
 
     profile = profile or {}
+    ip = row.get("ip")
+    sufijo = f".{str(ip).rsplit('.', 1)[-1]}" if ip and "." in str(ip) else None
+
+    por_modelo = model_name(row, profile)
+    if por_modelo:
+        return " · ".join([por_modelo] + ([sufijo] if sufijo else []))
+
     marca = short_vendor(profile.get("manufacturer") or row.get("vendor"))
     tipo = profile.get("detected_type") or row.get("device_type")
     # El tipo inferido viene con parentesis explicativos y alternativas separadas
@@ -168,14 +413,49 @@ def display_name(row: dict, profile: dict | None = None) -> str:
     if len(partes) == 2 and partes[0].lower() in partes[1].lower():
         partes = [partes[1]]
 
-    ip = row.get("ip")
-    sufijo = f".{str(ip).rsplit('.', 1)[-1]}" if ip and "." in str(ip) else None
-
     if partes:
         return " · ".join(partes + ([sufijo] if sufijo else []))
     if sufijo:
         return f"Sin identificar · {sufijo}"
     return str(row.get("mac") or "Desconocido")
+
+
+def _name_score(profile: dict) -> int:
+    return max((
+        int(item.get("confidence") or 0)
+        for item in (profile.get("evidence") or [])
+        if item.get("kind") == "name"
+    ), default=0)
+
+
+def visible_name(row: dict, profile: dict | None = None) -> str:
+    """El `display_name` que publica la API, reutilizable fuera de la lista.
+
+    Prioridad: nombre manual > nombre detectado con evidencia fuerte > nombre DNS
+    > nombre detectado debil > nombre deducido (`display_name`). Un nombre
+    detectado que es solo la marca se sustituye por marca + modelo.
+    """
+    profile = profile or {}
+    if row.get("custom_name"):
+        return str(row["custom_name"])
+    detected = _detected_visible(row, profile)
+    # Un alias DHCP/mDNS/UPnP bien enlazado es mas informativo que un DNS
+    # inverso debil. El nombre manual conserva siempre la prioridad absoluta.
+    if detected and _name_score(profile) >= 75:
+        return detected
+    host = usable_hostname(row.get("hostname"))
+    if host:
+        return str(host)
+    if detected:
+        return detected
+    return display_name(row, profile)
+
+
+def is_identified(row: dict, profile: dict | None = None) -> bool:
+    """Tiene un nombre propio: manual, DNS, anunciado por el equipo o un modelo."""
+    profile = profile or {}
+    return bool(row.get("custom_name") or usable_hostname(row.get("hostname"))
+                or profile.get("detected_name") or profile.get("model"))
 
 
 # Tipos que, por si solos, no dicen mas que la marca en un titulo corto.
@@ -185,7 +465,8 @@ _TIPO_REDUNDANTE = {"red", "pc", "otro", "desconocido"}
 def to_device_out(row: dict, ttl: int, profile: dict | None = None,
                   metric: dict | None = None, events: list[dict] | None = None,
                   scan_interval: int = 30, presence: dict | None = None,
-                  networks: list[ActiveSubnet] | None = None) -> dict:
+                  networks: list[ActiveSubnet] | None = None, *,
+                  local_macs: frozenset[str] | None = None) -> dict:
     out = dict(row)
     out["hostname"] = usable_hostname(row.get("hostname"))
     out["is_random_mac"] = bool(row.get("is_random_mac"))
@@ -193,23 +474,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["is_watched"] = bool(row.get("is_watched"))
     profile = profile or {}
     out["online"] = compute_online(row.get("last_seen"), ttl)
-    name_score = max((
-        int(item.get("confidence") or 0)
-        for item in (profile.get("evidence") or [])
-        if item.get("kind") == "name"
-    ), default=0)
-    # Un alias DHCP/mDNS/UPnP bien enlazado es mas informativo que un DNS
-    # inverso debil. El nombre manual conserva siempre la prioridad absoluta.
-    if row.get("custom_name"):
-        out["display_name"] = str(row["custom_name"])
-    elif profile.get("detected_name") and name_score >= 75:
-        out["display_name"] = str(profile["detected_name"])
-    elif usable_hostname(row.get("hostname")):
-        out["display_name"] = str(usable_hostname(row.get("hostname")))
-    elif profile.get("detected_name"):
-        out["display_name"] = str(profile["detected_name"])
-    else:
-        out["display_name"] = display_name(row, profile)
+    out["display_name"] = visible_name(row, profile)
     out["detected_name"] = profile.get("detected_name")
     out["detected_manufacturer"] = profile.get("manufacturer")
     # Marca corta para la interfaz; el nombre legal completo sigue en `vendor`.
@@ -243,23 +508,117 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     )
     out.update({key: value for key, value in presence.items() if key != "sessions"})
     out.update(network_context(row.get("ip"), networks or []))
+    # La propia PC aparece en el inventario (una vez por adaptador con el que la
+    # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
+    macs = local_macs if local_macs is not None else local_mac_addresses()
+    out["is_self"] = normalize_mac(row.get("mac")) in macs
     return out
+
+
+def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
+    """Inventario enriquecido completo (lo que devuelve GET /api/devices).
+
+    Una sola implementacion para la API, el saludo y las diferencias del
+    WebSocket y la exportacion: antes cada camino montaba su propia lista y dos
+    de ellos olvidaban las redes enrutadas.
+    """
+    cfg = state.config
+    rows = state.device_repo.all()
+    profiles = state.profile_repo.map_all()
+    metrics = state.metric_repo.latest_map()
+    events = state.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
+    networks = current_networks(request, state=state)
+    macs = local_mac_addresses()
+    return [
+        to_device_out(
+            row, cfg.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
+            events.get(int(row["id"]), []), cfg.scan_interval,
+            networks=networks, local_macs=macs,
+        )
+        for row in rows
+    ]
 
 
 @router.get("", response_model=list[DeviceOut])
 def list_devices(request: Request):
+    return build_device_list(request.app.state, request)
+
+
+@router.get("/related", response_model=RelatedDevicesOut)
+def related_devices(request: Request):
+    """Grupos de dispositivos que probablemente son el MISMO equipo.
+
+    Un movil que rota su MAC privada, o un PC con cable y Wi-Fi, aparecen como
+    varias filas del inventario. La deteccion vive en
+    `agent.identity_links.find_related(devices, profiles)`; si ese modulo no esta
+    disponible en esta version, la respuesta lo dice en vez de inventar grupos.
+
+    Contrato (siempre 200):
+        {
+          "available": bool,     # false si agent.identity_links no existe
+          "groups": [
+            {"key": str, "reason": str, "confidence": int 0-100,
+             "device_ids": [int, ...],          # >= 2, todos existentes
+             "devices": [{"id", "display_name", "mac", "ip", "online",
+                          "is_random_mac", "is_self", "last_seen"}]}
+          ],                     # de mayor a menor confianza
+          "clusters": [...],     # los MISMOS grupos (nombre que usa el panel)
+          "detail": str | null   # motivo cuando no hay deteccion o fallo
+        }
+    `find_related` recibe las filas de `devices` (dicts) y el mapa
+    {device_id: perfil} de `device_profiles` ya decodificado.
+    """
+    try:
+        modulo = importlib.import_module("agent.identity_links")
+        find_related = getattr(modulo, "find_related")
+    except (ImportError, AttributeError):
+        return {"available": False, "groups": [], "clusters": [],
+                "detail": "La deteccion de equipos relacionados no esta disponible."}
+
     st = request.app.state
-    ttl = st.config.online_ttl
+    rows = st.device_repo.all()
     profiles = st.profile_repo.map_all()
-    metrics = st.metric_repo.latest_map()
-    events = st.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
-    networks = current_networks(request)
-    return [to_device_out(
-                r, ttl, profiles.get(int(r["id"])), metrics.get(int(r["id"])),
-                events.get(int(r["id"]), []), st.config.scan_interval,
-                networks=networks,
-            )
-            for r in st.device_repo.all()]
+    try:
+        crudos = find_related(rows, profiles) or []
+    except Exception as exc:
+        log.exception("Fallo find_related: %s", exc)
+        return {"available": True, "groups": [], "clusters": [],
+                "detail": "No se pudo calcular los equipos relacionados."}
+
+    por_id = {int(row["id"]): row for row in rows}
+    ttl = st.config.online_ttl
+    macs = local_mac_addresses()
+    grupos = []
+    for item in crudos:
+        try:
+            ids = list(dict.fromkeys(int(value) for value in item.get("device_ids") or []))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        ids = [device_id for device_id in ids if device_id in por_id]
+        if len(ids) < 2:
+            continue   # un "grupo" de un solo equipo no relaciona nada
+        try:
+            confianza = max(0, min(100, int(item.get("confidence") or 0)))
+        except (TypeError, ValueError):
+            confianza = 0
+        grupos.append({
+            "key": str(item.get("key") or "-".join(str(i) for i in sorted(ids))),
+            "reason": str(item.get("reason") or ""),
+            "confidence": confianza,
+            "device_ids": ids,
+            "devices": [{
+                "id": device_id,
+                "display_name": visible_name(por_id[device_id], profiles.get(device_id)),
+                "mac": por_id[device_id].get("mac"),
+                "ip": por_id[device_id].get("ip"),
+                "online": compute_online(por_id[device_id].get("last_seen"), ttl),
+                "is_random_mac": bool(por_id[device_id].get("is_random_mac")),
+                "is_self": normalize_mac(por_id[device_id].get("mac")) in macs,
+                "last_seen": por_id[device_id].get("last_seen"),
+            } for device_id in ids],
+        })
+    grupos.sort(key=lambda grupo: (-grupo["confidence"], grupo["key"]))
+    return {"available": True, "groups": grupos, "clusters": grupos, "detail": None}
 
 
 @router.get("/{device_id}", response_model=DeviceDetailOut)
