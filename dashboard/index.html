@@ -26,6 +26,8 @@
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h4v16h-4 M10 8l-4 4 4 4 M6 12h11"/></symbol>
     <symbol id="i-ban" viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z M6.3 6.3l11.4 11.4"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18 M10.6 5.1A10.5 10.5 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9 M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6z M8.5 11V8a3.5 3.5 0 0 1 7 0v3 M12 15v2"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z M13 7l4 4"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01 M12 12h.01 M19 12h.01" stroke-width="3"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12 M18 6L6 18"/></symbol>
@@ -312,6 +314,8 @@
             <button type="button" class="chip-toggle" data-sev="info" aria-pressed="false">
               <i class="sev sev-info" aria-hidden="true"></i>Información · <span id="al-n-info">0</span></button>
           </div>
+          <!-- Solo aparece cuando hay más alertas sin leer que las que caben en la bandeja. -->
+          <div id="alert-trunc" class="banner banner-warn inline" role="status" hidden></div>
           <div class="split">
             <section class="panel split-main" aria-label="Asuntos agrupados">
               <ul class="alert-groups" id="alert-groups"></ul>
@@ -445,6 +449,7 @@
               <a href="#aj-router">Router</a>
               <a href="#aj-avisos">Notificaciones</a>
               <a href="#aj-defensa">Defensa ARP</a>
+              <a href="#aj-cuenta" id="aj-cuenta-link" hidden>Cuenta</a>
               <a href="#aj-datos">Datos y exportación</a>
               <a href="#aj-velocidad">Prueba de velocidad</a>
               <a href="#aj-teclado">Teclado y accesibilidad</a>
@@ -540,13 +545,48 @@
                     <dt>MAC de referencia</dt><dd class="mono" id="def-base">—</dd>
                     <dt>MAC actual</dt><dd class="mono" id="def-cur">—</dd>
                     <dt>Estado</dt><dd id="def-state">—</dd>
+                    <!-- Solo si el servidor informa de si la entrada está fijada. -->
+                    <dt id="def-pin-k" hidden>Entrada ARP</dt><dd id="def-pin-state" hidden>—</dd>
                   </dl>
                   <div class="btn-row">
                     <button type="button" class="btn btn-sm" id="def-refresh">Comprobar ahora</button>
                     <button type="button" class="btn btn-sm" id="def-baseline">Fijar referencia</button>
                     <button type="button" class="btn btn-sm" id="def-pin" title="Requiere administrador">Fijar entrada ARP estática</button>
+                    <button type="button" class="btn btn-sm" id="def-unpin" hidden>Quitar la entrada fija</button>
                   </div>
+                  <!-- Motivo por el que no se fijó o no se quitó la entrada (queda a la vista). -->
+                  <p id="def-msg" class="status-line" style="margin-top:10px" role="status" aria-live="polite" hidden></p>
                 </div>
+              </section>
+
+              <!-- Solo con la autenticación activa (lo decide app.js con /api/status).
+                   Era la única vía de cambiar la contraseña o de expulsar una sesión
+                   abierta en otro equipo, y no tenía pantalla. -->
+              <section class="panel" id="aj-cuenta" aria-labelledby="aj-cuenta-t" hidden>
+                <header class="panel-head stacked"><h2 id="aj-cuenta-t">Cuenta</h2>
+                  <p>Cambia la contraseña del administrador del panel. Al guardarla se cierran las sesiones
+                    abiertas en los demás navegadores y equipos; esta sigue abierta.</p></header>
+                <form id="password-form" class="panel-body form-grid" novalidate>
+                  <label class="field">Contraseña actual
+                    <span class="pw-wrap"><input id="pw-old" type="password" autocomplete="current-password" maxlength="256" />
+                      <button type="button" class="pw-reveal" data-reveal="pw-old" aria-pressed="false" aria-label="Mostrar la contraseña">
+                        <svg class="ico ico-sm eye-open" aria-hidden="true"><use href="#i-eye"/></svg>
+                        <svg class="ico ico-sm eye-closed" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
+                  <label class="field">Contraseña nueva
+                    <span class="pw-wrap"><input id="pw-new" type="password" autocomplete="new-password" minlength="8" maxlength="256" />
+                      <button type="button" class="pw-reveal" data-reveal="pw-new" aria-pressed="false" aria-label="Mostrar la contraseña">
+                        <svg class="ico ico-sm eye-open" aria-hidden="true"><use href="#i-eye"/></svg>
+                        <svg class="ico ico-sm eye-closed" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
+                  <label class="field">Repetir la contraseña nueva
+                    <span class="pw-wrap"><input id="pw-new2" type="password" autocomplete="new-password" minlength="8" maxlength="256" />
+                      <button type="button" class="pw-reveal" data-reveal="pw-new2" aria-pressed="false" aria-label="Mostrar la contraseña">
+                        <svg class="ico ico-sm eye-open" aria-hidden="true"><use href="#i-eye"/></svg>
+                        <svg class="ico ico-sm eye-closed" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
+                  <div class="form-actions span-all">
+                    <button type="submit" class="btn btn-primary" id="pw-submit">Cambiar contraseña</button>
+                    <span id="pw-status" class="status-line" role="status" aria-live="polite">Mínimo 8 caracteres. No se puede recuperar: anótala en un lugar seguro.</span>
+                  </div>
+                </form>
               </section>
 
               <section class="panel" id="aj-datos" aria-labelledby="aj-datos-t">
@@ -597,7 +637,9 @@
                 <header class="panel-head stacked"><h2 id="aj-acerca-t">Acerca de</h2>
                   <p>Uso exclusivo en redes propias o administradas con autorización.</p></header>
                 <div class="panel-body btn-row">
-                  <a class="btn btn-sm" href="/docs" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>API (OpenAPI)</a>
+                  <!-- /openapi.json y no /docs: la interfaz de Swagger carga scripts de un CDN y
+                       en línea, que la CSP de la propia aplicación bloquea (salía en blanco). -->
+                  <a class="btn btn-sm" href="/openapi.json" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>API (OpenAPI)</a>
                   <a class="btn btn-sm" href="/api/status" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>Estado en JSON</a>
                   <span class="status-line" id="about-version"></span>
                 </div>
