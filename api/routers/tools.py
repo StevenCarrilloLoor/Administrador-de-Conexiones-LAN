@@ -226,9 +226,9 @@ def defense_pin(request: Request):
     if status.get("spoofed"):
         raise HTTPException(
             status_code=409,
-            detail=("Se sospecha una suplantacion ARP del gateway: no se fija la MAC "
-                    "actual (seria la del atacante). Verifica la red y restablece la "
-                    "referencia desde una conexion de confianza antes de fijar."),
+            detail=("Se sospecha una suplantación ARP del gateway: no se fija la MAC "
+                    "actual (sería la del atacante). Verifica la red y restablece la "
+                    "referencia desde una conexión de confianza antes de fijar."),
         )
     mac = status.get("baseline") or gateway_mac(gw)
     if not mac:
