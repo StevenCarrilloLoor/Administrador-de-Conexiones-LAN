@@ -749,7 +749,11 @@ function renderStatus() {
   const st = state.status;
   if (!st) return;
   const caps = st.capabilities || {};
-  $("#logout-btn").hidden = !(st.config && st.config.auth_enabled);
+  // Sin autenticación no hay sesión que cerrar ni contraseña que cambiar.
+  const conCuenta = !!(st.config && st.config.auth_enabled);
+  $("#logout-btn").hidden = !conCuenta;
+  $("#aj-cuenta").hidden = !conCuenta;
+  $("#aj-cuenta-link").hidden = !conCuenta;
   if (st.version) {
     $("#app-version").textContent = `Versión ${st.version}`;
     $("#about-version").textContent = `Administrador LAN ${st.version}`;
@@ -3242,6 +3246,67 @@ async function testNotif() {
     toast(results.length ? `Prueba enviada: ${ok} de ${results.length} canales correctos` : "No hay ningún canal activado", ok ? "good" : "warn");
   } catch (e) { toast("No se pudo enviar la prueba: " + e.message, "bad"); }
 }
+/* ------------------------- cuenta: cambio de contraseña -------------------------
+   Único camino para rotar la credencial del panel o expulsar una sesión abierta
+   en otro equipo (el servidor revoca todas al cambiarla). Solo se muestra con la
+   autenticación activa. */
+const PASSWORD_MIN = 8;   // el mismo mínimo que exige el servidor
+
+/* Comprobación previa del formulario (el servidor vuelve a validarlo todo).
+   Devuelve {campo, texto} con el primer problema, o null. No se impide repetir
+   la contraseña actual: es la forma de cerrar las demás sesiones sin cambiarla. */
+function passwordFormError(actual, nueva, repetida) {
+  if (!actual) return { campo: "pw-old", texto: "Escribe la contraseña actual." };
+  if (!nueva) return { campo: "pw-new", texto: "Escribe la contraseña nueva." };
+  if (nueva.length < PASSWORD_MIN) {
+    return { campo: "pw-new", texto: `La contraseña nueva debe tener al menos ${PASSWORD_MIN} caracteres.` };
+  }
+  if (nueva !== repetida) return { campo: "pw-new2", texto: "Las dos contraseñas nuevas no coinciden." };
+  return null;
+}
+function passwordStatus(texto, cls) {
+  const el = $("#pw-status");
+  el.textContent = texto;
+  el.className = "status-line" + (cls ? ` ${cls}` : "");
+}
+function setPasswordReveal(btn, visible) {
+  const input = document.getElementById(btn.dataset.reveal);
+  btn.setAttribute("aria-pressed", String(visible));
+  btn.setAttribute("aria-label", visible ? "Ocultar la contraseña" : "Mostrar la contraseña");
+  if (input) input.type = visible ? "text" : "password";
+  return input;
+}
+async function changePassword(ev) {
+  ev.preventDefault();
+  const actual = $("#pw-old").value;
+  const nueva = $("#pw-new").value;
+  const fallo = passwordFormError(actual, nueva, $("#pw-new2").value);
+  if (fallo) { passwordStatus(fallo.texto, "bad"); $(`#${fallo.campo}`).focus(); return; }
+  const b = $("#pw-submit");
+  b.disabled = true;
+  passwordStatus("Cambiando la contraseña…", "");
+  try {
+    await api("/api/auth/password", { method: "POST", body: JSON.stringify({ old_password: actual, new_password: nueva }) });
+    ["pw-old", "pw-new", "pw-new2"].forEach((id) => { $(`#${id}`).value = ""; });
+    $$("#password-form [data-reveal]").forEach((btn) => setPasswordReveal(btn, false));
+    passwordStatus("Contraseña cambiada. Las sesiones abiertas en otros navegadores y equipos se han cerrado; esta sigue abierta.", "good");
+    toast("Contraseña cambiada", "good");
+  } catch (e) {
+    if (e.status === 422) {
+      // La actual no coincide o la nueva es débil: el servidor dice cuál.
+      passwordStatus(e.message, "bad");
+      const campo = $(/actual/i.test(e.message) ? "#pw-old" : "#pw-new");
+      campo.focus(); campo.select();
+    } else if (e.status === 429) {
+      // Demasiados intentos: el texto del servidor ya dice cuánto esperar.
+      passwordStatus(typeof e.detail === "string" && e.detail ? e.detail : e.message, "bad");
+    } else if (e.status === 404 || e.status === 405) {
+      passwordStatus("Este servidor no permite cambiar la contraseña desde el panel.", "bad");
+    } else if (e.status !== 401) {          // con 401 ya se está volviendo a /login
+      passwordStatus(`No se pudo cambiar la contraseña: ${e.message}`, "bad");
+    }
+  } finally { b.disabled = false; }
+}
 function setShortcutsEnabled(activos, avisar) {
   state.shortcutsEnabled = !!activos;
   try { localStorage.setItem("acl-shortcuts", state.shortcutsEnabled ? "1" : "0"); } catch (_) {}
@@ -3372,6 +3437,7 @@ function setConn(kind, retry) {
 const paleta = { items: [], indice: 0 };
 
 function comandosGlobales() {
+  const conCuenta = !!(state.status && state.status.config && state.status.config.auth_enabled);
   return [
     { ico: "scan", texto: "Escanear la red ahora", pista: "R", run: doScan },
     { ico: "search", texto: "Identificar toda la red", run: identifyAll },
@@ -3394,7 +3460,7 @@ function comandosGlobales() {
     { ico: "download", texto: "Exportar dispositivos (CSV)", run: () => { location.href = "/api/export/devices.csv"; } },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
-  ];
+  ].concat(conCuenta ? [{ ico: "lock", texto: "Cambiar la contraseña del panel", run: () => goToSetting("aj-cuenta") }] : []);
 }
 function filtroPorFabricanteOTipo(q) {
   const out = [];
@@ -3766,6 +3832,11 @@ function bindUI() {
   $("#def-pin").addEventListener("click", defensePin);
   $("#notif-form").addEventListener("submit", saveNotif);
   $("#notif-test").addEventListener("click", testNotif);
+  $("#password-form").addEventListener("submit", changePassword);
+  $$("#password-form [data-reveal]").forEach((b) => b.addEventListener("click", () => {
+    const input = setPasswordReveal(b, b.getAttribute("aria-pressed") !== "true");
+    if (input) input.focus();
+  }));
   $("#shortcuts-enabled").addEventListener("change", (e) => setShortcutsEnabled(e.target.checked, true));
 
   // Paleta y ayuda
