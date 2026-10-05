@@ -50,6 +50,9 @@ _LIMIT_MSG = ("El limite de ancho de banda aun no esta implementado. "
 # inicio de una sesion abierta hace mas tiempo. El detalle de un dispositivo sigue
 # leyendo su historial completo. [rendimiento]
 PRESENCE_WINDOW_DAYS = 8
+# Rutas de exportacion (api/routers/tools.py): piden la misma lista, pero con el
+# historial completo (ver build_device_list).
+EXPORT_PREFIX = "/api/export/"
 
 
 # --------------------------------------------------------------------------- #
@@ -548,18 +551,40 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     return out
 
 
-def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
+def _is_export(request: Request | None) -> bool:
+    try:
+        return str(request.url.path).startswith(EXPORT_PREFIX)
+    except AttributeError:
+        return False
+
+
+def build_device_list(state: Any, request: Request | None = None, *,
+                      full_history: bool | None = None) -> list[dict]:
     """Inventario enriquecido completo (lo que devuelve GET /api/devices).
 
     Una sola implementacion para la API, el saludo y las diferencias del
     WebSocket y la exportacion: antes cada camino montaba su propia lista y dos
     de ellos olvidaban las redes enrutadas.
+
+    `full_history=True` reconstruye las sesiones con TODO el historial retenido
+    en vez de con la ventana de PRESENCE_WINDOW_DAYS. La ventana basta para lo
+    que pinta el panel ("conectado desde", conexiones de 24 h y 7 dias), pero
+    los TOTALES que salen de ella no son totales: `connection_count`,
+    `last_disconnected` y `last_session_seconds` de un equipo cuya ultima sesion
+    acabo hace mas de 8 dias quedaban en 0 y vacios, mientras su detalle daba 16
+    conexiones y una fecha (95 de 98 equipos en la base real). La exportacion
+    es un volcado, no un refresco: paga leer el historial entero para que sus
+    columnas digan lo mismo que el detalle. Sin indicarlo (None) se activa
+    sola en las rutas de exportacion.
     """
     cfg = state.config
     rows = state.device_repo.all()
     profiles = state.profile_repo.map_all()
     metrics = state.metric_repo.latest_map()
-    events = state.event_repo.map_by_device(window_days=PRESENCE_WINDOW_DAYS)
+    if full_history is None:
+        full_history = _is_export(request)
+    events = state.event_repo.map_by_device(
+        window_days=None if full_history else PRESENCE_WINDOW_DAYS)
     networks = current_networks(request, state=state)
     macs = local_mac_addresses()
     return [

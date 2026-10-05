@@ -544,11 +544,16 @@ class ConnectionEventRepository:
         """Eventos agrupados por dispositivo, en orden cronologico.
 
         Con `window_days` se traen solo los eventos recientes MAS el ultimo evento
-        anterior a la ventana de cada dispositivo. Ese evento de arrastre es lo que
-        permite saber si la sesion ya estaba abierta antes del corte, asi que la
-        hora de conexion que muestra el panel sigue siendo exacta aunque el equipo
-        lleve semanas encendido. Evita materializar todo el historial de la red en
-        cada refresco. Sin ventana devuelve todo lo retenido. [rendimiento]
+        DE PRESENCIA ('connected' o 'disconnected') anterior a la ventana de cada
+        dispositivo. Ese evento de arrastre es lo que permite saber si la sesion
+        ya estaba abierta antes del corte, asi que la hora de conexion que muestra
+        el panel sigue siendo exacta aunque el equipo lleve semanas encendido.
+        Tiene que ser de presencia: el escaner escribe el 'ip_changed' con la
+        MISMA marca que el alta y un id mayor, asi que "el ultimo evento de
+        cualquier tipo" era ese cambio de IP; la lista se quedaba sin el alta y
+        daba como "conectado desde" la primera deteccion del equipo.
+        Evita materializar todo el historial de la red en cada refresco. Sin
+        ventana devuelve todo lo retenido. [rendimiento]
         """
         if window_days is None:
             query = "SELECT * FROM connection_events ORDER BY device_id, timestamp, id"
@@ -570,6 +575,7 @@ class ConnectionEventRepository:
                   JOIN connection_events e ON e.id = (
                        SELECT e2.id FROM connection_events e2
                         WHERE e2.device_id = d.id AND e2.timestamp < ?
+                          AND e2.event_type IN ('connected', 'disconnected')
                         ORDER BY e2.timestamp DESC, e2.id DESC
                         LIMIT 1
                   )

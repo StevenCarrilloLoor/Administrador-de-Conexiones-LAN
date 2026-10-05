@@ -47,6 +47,11 @@ class DeviceOut(BaseModel):
     packet_loss_pct: Optional[float] = None
     metric_at: Optional[str] = None
     connected_since: Optional[str] = None
+    # OJO: last_disconnected, last_session_seconds y connection_count salen de
+    # las sesiones que se reconstruyen. En la LISTA (GET /api/devices y el
+    # WebSocket) eso es la ventana de 8 dias mas un evento de arrastre; en el
+    # detalle y en la exportacion, todo el historial retenido. Solo estos dos
+    # ultimos son totales.
     last_disconnected: Optional[str] = None
     current_session_seconds: Optional[int] = None
     last_session_seconds: Optional[int] = None
