@@ -73,7 +73,14 @@ class SmtpNotifier(Notifier):
     def __init__(self, host: str, port: int, user: str, password: str,
                  sender: str, recipient: str, use_tls: bool = True):
         self.host = host
-        self.port = int(port or 587)
+        # Un puerto invalido guardado en settings (p. ej. 'abc' por un error de
+        # tecleo) NO debe tumbar la construccion del backend: degrada a 587 en
+        # vez de lanzar, para que GET/PUT /api/notifications y los avisos sigan
+        # funcionando. La validacion dura (422) esta en la API. [control-CO4]
+        try:
+            self.port = int(str(port).strip()) if port not in (None, "") else 587
+        except (TypeError, ValueError):
+            self.port = 587
         self.user = user
         self.password = password
         self.sender = sender or user
@@ -227,7 +234,12 @@ class NotificationManager:
             self._last_sent.pop(key, None)
 
     def public_config(self) -> dict:
-        """Config sin secretos, para mostrar en el dashboard."""
+        """Config sin secretos, para mostrar en el dashboard.
+
+        En email se devuelven host, port, user, from, to y tls (bool) para que el
+        panel refleje lo guardado y no reenvie valores por defecto al recargar; la
+        contrasena SMTP y el token de Telegram NUNCA salen de aqui. [contrato-CO6]
+        """
         return {
             "telegram": {"enabled": _as_bool(self._cfg("telegram_enabled")),
                          "chat_id": self._cfg("telegram_chat_id")},
@@ -235,5 +247,10 @@ class NotificationManager:
                      "server": self._cfg("ntfy_server", "https://ntfy.sh"),
                      "topic": self._cfg("ntfy_topic")},
             "email": {"enabled": _as_bool(self._cfg("smtp_enabled")),
-                      "host": self._cfg("smtp_host"), "to": self._cfg("smtp_to")},
+                      "host": self._cfg("smtp_host"),
+                      "port": self._cfg("smtp_port"),
+                      "user": self._cfg("smtp_user"),
+                      "from": self._cfg("smtp_from"),
+                      "to": self._cfg("smtp_to"),
+                      "tls": _as_bool(self._cfg("smtp_tls", "true"))},
         }
