@@ -11,6 +11,7 @@ import http.client
 import json
 import logging
 import re
+import secrets
 import select
 import socket
 import ssl
@@ -836,22 +837,51 @@ def parse_netbios_node_status(data: bytes) -> Optional[str]:
     return None
 
 
-def netbios_name(ip: str, timeout: float = 0.45) -> Optional[str]:
-    transaction = int(time.time_ns()) & 0xFFFF
-    query = struct.pack("!HHHHHH", transaction, 0, 1, 0, 0, 0)
-    query += _netbios_encoded_name() + struct.pack("!HH", 0x21, 1)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def _unicast_socket() -> socket.socket:
+    return socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+
+def _request_id(bits: int) -> int:
+    # Aleatorio de verdad: el reloj hacia predecible el identificador y un
+    # equipo de la LAN podia colar una respuesta falsa (nombre o sysDescr).
+    return secrets.randbits(bits)
+
+
+def _udp_exchange(ip: str, port: int, payload: bytes, timeout: float,
+                  accept) -> Optional[bytes]:
+    """Envia ``payload`` y espera la primera respuesta VALIDA del propio equipo.
+
+    Antes se abandonaba al primer datagrama recibido: uno ajeno (otra IP u otra
+    transaccion) hacia perder la respuesta buena que llegaba despues. Ahora se
+    descartan y se sigue esperando hasta agotar el mismo plazo total.
+    """
+    sock = _unicast_socket()
     try:
-        sock.settimeout(timeout)
-        sock.sendto(query, (ip, 137))
-        payload, _ = sock.recvfrom(65535)
-        if len(payload) >= 2 and struct.unpack("!H", payload[:2])[0] == transaction:
-            return _clean(parse_netbios_node_status(payload))
+        deadline = time.monotonic() + max(0.05, timeout)
+        sock.sendto(payload, (ip, port))
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            sock.settimeout(remaining)
+            data, address = sock.recvfrom(65535)
+            if address and address[0] == ip and accept(data):
+                return data
     except OSError:
         return None
     finally:
         sock.close()
-    return None
+
+
+def netbios_name(ip: str, timeout: float = 0.45) -> Optional[str]:
+    transaction = _request_id(16)
+    query = struct.pack("!HHHHHH", transaction, 0, 1, 0, 0, 0)
+    query += _netbios_encoded_name() + struct.pack("!HH", 0x21, 1)
+    payload = _udp_exchange(
+        ip, 137, query, timeout,
+        lambda data: len(data) >= 2 and struct.unpack("!H", data[:2])[0] == transaction,
+    )
+    return _clean(parse_netbios_node_status(payload)) if payload else None
 
 
 SNMP_SYSTEM_OIDS = {
@@ -1013,20 +1043,13 @@ def parse_snmp_response(data: bytes, expected_request_id: int | None = None) -> 
 
 def snmp_system_info(ip: str, timeout: float = 0.45) -> dict[str, str]:
     """Lee el grupo system publico de SNMP; no cambia configuracion."""
-    request_id = int(time.time_ns() & 0x7FFFFFFF)
+    request_id = _request_id(31)
     packet = build_snmp_get(request_id)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.settimeout(timeout)
-        sock.sendto(packet, (ip, 161))
-        payload, address = sock.recvfrom(65535)
-        if address[0] != ip:
-            return {}
-        return parse_snmp_response(payload, request_id)
-    except OSError:
-        return {}
-    finally:
-        sock.close()
+    payload = _udp_exchange(
+        ip, 161, packet, timeout,
+        lambda data: bool(parse_snmp_response(data, request_id)),
+    )
+    return parse_snmp_response(payload, request_id) if payload else {}
 
 
 def probe_open_ports(ip: str, ports: Iterable[int] = COMMON_PORTS,
@@ -1946,12 +1969,21 @@ class IdentityService:
                 }
 
             with ThreadPoolExecutor(max_workers=3) as pool:
-                mdns_future = pool.submit(mdns_discover)
-                ssdp_future = pool.submit(ssdp_discover)
-                wsd_future = pool.submit(wsd_discover)
-                mdns_map = mdns_future.result()
-                ssdp_map = ssdp_future.result()
-                wsd_map = wsd_future.result()
+                discovery = {
+                    "mDNS": pool.submit(mdns_discover),
+                    "SSDP": pool.submit(ssdp_discover),
+                    "WS-Discovery": pool.submit(wsd_discover),
+                }
+                maps: dict[str, dict] = {}
+                for protocol, future in discovery.items():
+                    try:
+                        maps[protocol] = future.result() or {}
+                    except Exception:
+                        # Un protocolo roto no anula la identificacion: los
+                        # otros dos y los sondeos por equipo siguen valiendo.
+                        log.warning("Descubrimiento %s fallido", protocol, exc_info=True)
+                        maps[protocol] = {}
+                mdns_map, ssdp_map, wsd_map = maps["mDNS"], maps["SSDP"], maps["WS-Discovery"]
 
             router_map = {}
             if self.router_clients_provider:
