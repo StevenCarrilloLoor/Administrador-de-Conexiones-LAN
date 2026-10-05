@@ -518,9 +518,9 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
 def build_device_list(state: Any, request: Request | None = None) -> list[dict]:
     """Inventario enriquecido completo (lo que devuelve GET /api/devices).
 
-    Una sola implementacion para la API, el saludo del WebSocket y la
-    exportacion: antes cada camino montaba su propia lista y dos de ellos
-    olvidaban las redes enrutadas.
+    Una sola implementacion para la API, el saludo y las diferencias del
+    WebSocket y la exportacion: antes cada camino montaba su propia lista y dos
+    de ellos olvidaban las redes enrutadas.
     """
     cfg = state.config
     rows = state.device_repo.all()

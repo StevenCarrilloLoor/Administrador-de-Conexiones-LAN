@@ -39,6 +39,7 @@ from db.repositories import (
 from .auth import COOKIE_NAME, AuthService, LoginThrottle
 from .config import Config
 from .logging_setup import setup_logging
+from .middleware import ETagMiddleware, LanGZipMiddleware
 from .routers import alerts as alerts_router
 from .routers import auth as auth_router
 from .routers import devices as devices_router
@@ -46,7 +47,7 @@ from .routers import network as network_router
 from .routers import overview as overview_router
 from .routers import rules as rules_router
 from .routers import tools as tools_router
-from .ws import ConnectionManager
+from .ws import ConnectionManager, DeviceDeltaTracker
 
 # Rutas publicas (accesibles sin sesion): endpoints de auth, la pagina de login y
 # su script. La lista es EXACTA para que un prefijo suelto como "/login" no deje
@@ -151,9 +152,31 @@ def create_app(config: Config | None = None) -> FastAPI:
         router_clients_provider=st.router_identity.clients_by_mac,
     )
     st.ws = ConnectionManager()
+    st.device_delta = DeviceDeltaTracker()
+
+    def _broadcast_from_scanner(message: dict) -> None:
+        """Difunde el resumen del escaneo y, detras, los equipos que cambiaron.
+
+        Corre en el hilo del escaner. Solo se monta la lista si hay alguien
+        escuchando: sin panel abierto no se gasta nada. El mensaje
+        `devices_delta` ({"rev", "changed": [DeviceOut...], "removed": [id...]})
+        permite al panel actualizar solo esas filas en vez de volver a pedir el
+        inventario completo; los clientes que no lo conocen lo ignoran.
+        """
+        st.ws.broadcast_threadsafe(message)
+        if message.get("type") != "scan" or not st.ws.client_count:
+            return
+        try:
+            delta = st.device_delta.diff(devices_router.build_device_list(st))
+        except Exception:
+            log.exception("No se pudieron calcular los cambios de dispositivos")
+            return
+        if delta:
+            st.ws.broadcast_threadsafe({"type": "devices_delta", "data": delta})
+
     st.scanner = ScannerService(
         db, interval_seconds=cfg.scan_interval,
-        broadcast=st.ws.broadcast_threadsafe, scan_timeout=cfg.scan_timeout,
+        broadcast=_broadcast_from_scanner, scan_timeout=cfg.scan_timeout,
         retention_days=cfg.retention_days, notifier=st.notifier, defense=st.defense,
         rule_enforcer=st.rule_enforcer,
         identity_service=st.identity_service, health_service=st.health_service,
@@ -227,6 +250,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
+    # Transporte (ASGI puro). El ultimo registrado es el mas externo: la GZip
+    # comprime lo que ya lleva cabeceras y ETag, y el ETag se calcula sobre el
+    # JSON sin comprimir (etiqueta debil, valida para cualquier codificacion).
+    app.add_middleware(ETagMiddleware)
+    app.add_middleware(LanGZipMiddleware)
+
     # Routers
     app.include_router(auth_router.router)
     app.include_router(devices_router.router)
@@ -290,6 +319,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             await ws.send_json({"type": "hello", "data": {
                 "devices": devices,
                 "scanner": st.scanner.status,
+                "rev": st.device_delta.rev,
             }})
             while True:
                 # Latido: el cliente envia "ping" periodicamente y necesita una
