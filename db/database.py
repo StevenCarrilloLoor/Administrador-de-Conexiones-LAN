@@ -76,8 +76,9 @@ MIGRATIONS: dict[int, str] = {
         CREATE INDEX IF NOT EXISTS idx_alerts_ack_time
             ON alerts(acknowledged, timestamp DESC);
     """,
-    # v5: presencia y salud agregadas por dia local (barra de 30/90 dias) y
-    # tramos en que la aplicacion estuvo escaneando. Los contadores que se suman
+    # v5: presencia y salud agregadas por dia local (barra de 30/90 dias),
+    # tramos en que la aplicacion estuvo escaneando (con las redes que observo)
+    # y red fisica de cada equipo (MAC del gateway). Los contadores que se suman
     # son NOT NULL DEFAULT 0: `col + excluded.col` da NULL si la fila la creo
     # antes la otra parte (el ciclo de escaneo o el resumen de salud).
     5: """
@@ -99,7 +100,12 @@ MIGRATIONS: dict[int, str] = {
         CREATE TABLE IF NOT EXISTS scan_runs (
             id INTEGER PRIMARY KEY,
             started_at DATETIME NOT NULL,
-            last_cycle_at DATETIME NOT NULL
+            last_cycle_at DATETIME NOT NULL,
+            networks TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS device_networks (
+            device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+            gateway_mac TEXT NOT NULL
         );
     """,
 }

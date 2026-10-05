@@ -6,10 +6,12 @@ notificar en vivo.
 """
 from __future__ import annotations
 
+import ctypes
 import ipaddress
 import logging
 import queue
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -32,10 +34,12 @@ from db.repositories import (
 from .discovery import DiscoveredDevice, discover
 from .interfaces import list_active_subnets
 from .presence_daily import (
+    absence_provable,
     aggregate_health,
     day_bounds,
     estimate_days,
     local_day,
+    network_spec,
     shift_day,
 )
 from .presence_history import analyze_presence
@@ -114,10 +118,21 @@ class _Cycle:
     # Solo las LOCALES (barridas por ARP): las unicas en las que no ver a un
     # equipo prueba que no esta (ver ScannerService._absence_provable).
     observed_local: list = field(default_factory=list)
+    # Las mismas con su identidad fisica: (red, MAC del gateway que contesto o
+    # None). El rango solo no distingue dos redes distintas con el mismo CIDR.
+    observed_ids: list = field(default_factory=list)
+    networks: str = ""
+    # IP con la que se vio a cada MAC en este ciclo.
+    seen_ips: dict = field(default_factory=dict)
     # Presencia diaria: milisegundos contabilizables desde el ultimo ciclo
     # confirmado (0 = sin datos) y tramo de escaneo que deja abierto el ciclo.
     elapsed_ms: int = 0
     scan_run_id: Optional[int] = None
+    mono: float = 0.0
+    # Bajas de este ciclo que no se pueden atribuir al equipo (ver
+    # ScannerService._unattributed) y redes anotadas a los equipos vistos.
+    unattributed: dict = field(default_factory=dict)
+    gateway_changes: dict = field(default_factory=dict)
 
 
 # Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
@@ -138,6 +153,31 @@ CANARY_MISS_LIMIT = 10
 CLOCK_JUMP_TOLERANCE = 5.0
 # Cada cuanto se resume la salud del dia (device_metrics -> device_daily).
 HEALTH_ROLLUP_MINUTES = 15
+
+
+def _windows_awake_clock() -> Optional[float]:
+    """Segundos que la maquina lleva DESPIERTA; la suspension no cuenta.
+
+    En Windows `time.monotonic()` es QueryPerformanceCounter, que SIGUE contando
+    mientras la PC esta suspendida: comparado con el reloj de pared no delata
+    ninguna suspension. QueryUnbiasedInterruptTime si la excluye, asi que la
+    diferencia entre ambos es justo el tiempo dormido. En otros sistemas el
+    monotono ya no avanza al suspender y basta la comparacion con la hora de
+    pared: aqui se devuelve None.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        value = ctypes.c_ulonglong(0)
+        if ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(value)):
+            return value.value / 10_000_000          # unidades de 100 ns
+    except Exception:
+        log.debug("No se pudo leer el tiempo despierto de Windows", exc_info=True)
+    return None
+
+
+# Sustituible en las pruebas, que mueven el reloj monotono a mano.
+awake_clock = _windows_awake_clock
 
 
 class ScannerService:
@@ -196,7 +236,15 @@ class ScannerService:
         # intervalo y hora de pared para detectar saltos. None = aun ninguno.
         self._daily_mono: Optional[float] = None
         self._daily_wall: Optional[datetime] = None
+        self._daily_awake: Optional[float] = None
         self._scan_run_id: Optional[int] = None
+        # {equipo: MAC del gateway de la red donde se le vio}; None = sin cargar.
+        self._device_gateways: Optional[dict[int, str]] = None
+        # MAC cuya sesion se cerro sin poder atribuirlo al equipo: su red dejo de
+        # observarse, o la baja se decidio en el primer barrido tras un hueco.
+        # Cuando reaparecen, esa "reconexion" la provoco la PC y no se cuenta en
+        # `connections`. Valor: limite en reloj monotono (None = hasta que se vea).
+        self._unattributed: dict[str, Optional[float]] = {}
         # Copia en memoria de las marcas guardadas en settings (ver _daily_status).
         self._daily_since: Optional[str] = None
         self._daily_backfilled = 0
@@ -357,11 +405,19 @@ class ScannerService:
                 now = datetime.now(timezone.utc)
                 today = local_day(now, self.local_tz)
                 first = shift_day(today, -1)
+                # Desde el dia del ultimo resumen correcto: si el proceso paso
+                # varios dias sin resumir (PC suspendida de viernes a lunes con
+                # la app abierta), las muestras que entraron entre aquel resumen
+                # y la suspension siguen en device_metrics y hay que releer ese
+                # dia. En regimen coincide con hoy o ayer y no cuesta nada.
+                previous = parse_iso(self._last_health_rollup)
+                if previous is not None:
+                    first = min(first, local_day(previous, self.local_tz))
                 if not self._health_caught_up:
                     first = min(first, self._health_pending_since() or first)
-                    # Tope defensivo: una marca absurda (un reloj puesto en el
-                    # 2000) no puede convertir la puesta al dia en miles de consultas.
-                    first = max(first, shift_day(today, -366))
+                # Tope defensivo: una marca absurda (un reloj puesto en el 2000)
+                # no puede convertir la puesta al dia en miles de consultas.
+                first = max(first, shift_day(today, -366))
                 payload: list[tuple] = []
                 day = first
                 while day <= today:
@@ -654,6 +710,7 @@ class ScannerService:
                     local_macs.add(item.mac)
         now = datetime.now(timezone.utc)
         mono_now = time.monotonic()
+        awake_now = awake_clock()
         self._load_online_baseline(now)
         previous_by_mac = {str(row["mac"]): row for row in known_rows}
         observed, blind, observed_local = self._observability(subnets, local_ips, routed_ok)
@@ -677,7 +734,12 @@ class ScannerService:
                        pending_down=dict(self._pending_down),
                        down_alerted=dict(self._down_alerted),
                        observed=observed, blind=blind, observed_local=observed_local,
-                       elapsed_ms=self._daily_elapsed_ms(now, mono_now))
+                       seen_ips={d.mac: d.ip for d in discovered}, mono=mono_now,
+                       elapsed_ms=self._daily_elapsed_ms(now, mono_now, awake_now))
+        gateway_macs = self._gateway_macs(subnets, discovered)
+        cycle.observed_ids = [(network, gateway_macs.get(str(network)))
+                              for network in observed_local]
+        cycle.networks = network_spec(cycle.observed_ids)
         notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
@@ -710,8 +772,14 @@ class ScannerService:
                             continue
                         if self._observable(cycle, dev.get("ip")):
                             self._persist_gone(batch, dev, mac, cycle)
+                            if cycle.elapsed_ms <= 0:
+                                # Baja decidida en el primer barrido tras un
+                                # hueco: no se sabe si se fue o aun no ha vuelto.
+                                cycle.unattributed[mac] = (
+                                    mono_now + self.online_ttl + 2 * self.interval)
                         else:
                             self._persist_unobserved(batch, dev, mac, cycle)
+                            cycle.unattributed[mac] = None
                 except Exception:
                     # Si no se pudo registrar la baja, sigue en linea para
                     # reintentarlo en el proximo ciclo en vez de perderla.
@@ -738,7 +806,17 @@ class ScannerService:
             # recupera este tramo (o lo descarta entero si ya supera el tope).
             # Nunca se cuenta dos veces: lo que fallo se deshizo.
             self._daily_mono, self._daily_wall = mono_now, now
+            self._daily_awake = awake_now
             self._scan_run_id = cycle.scan_run_id
+            self._device_gateways = {**(self._device_gateways or {}),
+                                     **cycle.gateway_changes}
+        # Reconexiones que no son del equipo: se olvidan al volver a verlo o al
+        # caducar; las bajas de este ciclo ya estan confirmadas en la base.
+        self._unattributed = {
+            mac: deadline for mac, deadline in self._unattributed.items()
+            if mac not in current_macs and (deadline is None or deadline >= mono_now)
+        }
+        self._unattributed.update(cycle.unattributed)
         for mac in current_macs:
             self._seen_monotonic[mac] = mono_now
         for mac in set(self._seen_monotonic) - confirmed_online:
@@ -918,7 +996,8 @@ class ScannerService:
         )
 
     @staticmethod
-    def _absence_provable(cycle: _Cycle, ip: Optional[str]) -> bool:
+    def _absence_provable(cycle: _Cycle, ip: Optional[str],
+                          gateway_mac: Optional[str] = None) -> bool:
         """Si NO ver a un equipo con esta IP prueba, en este ciclo, que no esta.
 
         Version estricta de `_observable` para la presencia diaria. Aquel
@@ -928,25 +1007,52 @@ class ScannerService:
         siquiera esta mirando (los 42 de la otra red del usuario). Solo vale una
         IP valida dentro de una red LOCAL barrida con fiabilidad en este ciclo;
         las enrutadas no cuentan: alli solo prueban algo los avistamientos.
+
+        Y tiene que ser la MISMA red fisica en la que se vio al equipo: el rango
+        no basta (192.168.0.0/24 y 192.168.100.0/24 vienen de fabrica en medio
+        mundo). Se compara `gateway_mac`, la MAC del gateway con el que se vio
+        al equipo por ultima vez, con la que contesta ahora; si difieren o aun
+        no se conoce, no se afirma nada (ver presence_daily.absence_provable).
         """
-        try:
-            address = ipaddress.ip_address(str(ip))
-        except ValueError:
-            return False
-        return any(address in network for network in cycle.observed_local)
+        return absence_provable(cycle.observed_ids, ip, gateway_mac)
+
+    @staticmethod
+    def _gateway_macs(subnets, discovered) -> dict[str, str]:
+        """MAC que contesto en la IP del gateway de cada subred local, por CIDR."""
+        by_ip = {str(item.ip): str(item.mac).upper()
+                 for item in discovered if item.ip and item.mac}
+        result: dict[str, str] = {}
+        for subnet in subnets or ():
+            gateway = getattr(subnet, "gateway", None)
+            if not gateway:
+                continue
+            try:
+                network = ipaddress.ip_network(str(subnet.cidr), strict=False)
+                inside = ipaddress.ip_address(str(gateway)) in network
+            except (AttributeError, ValueError):
+                continue
+            mac = by_ip.get(str(gateway))
+            if inside and mac:
+                result[str(network)] = mac
+        return result
 
     # -- presencia diaria ------------------------------------------------------
-    def _daily_elapsed_ms(self, now: datetime, mono_now: float) -> int:
+    def _daily_elapsed_ms(self, now: datetime, mono_now: float,
+                          awake_now: Optional[float] = None) -> int:
         """Milisegundos contabilizables desde el ultimo ciclo confirmado.
 
-        0 significa "sin datos" para ese intervalo, y pasa en tres casos:
+        0 significa "sin datos" para ese intervalo, y pasa en cuatro casos:
 
         * primer ciclo tras arrancar: no hay ciclo anterior con el que medir;
-        * el reloj de pared y el monotono no coinciden (ajuste de hora, o una
-          suspension en la que el monotono no avanza): no se sabe cuanto duro;
-        * el intervalo supera TTL + 2 intervalos (ciclos saltados, suspension):
-          el escaner ya no puede responder de lo que paso en medio. Se DESCARTA
-          entero en vez de recortarlo: recortar seria inventar presencia.
+        * el reloj de pared y el monotono no coinciden (ajuste de hora; fuera de
+          Windows, tambien una suspension): no se sabe cuanto duro;
+        * la PC estuvo suspendida en medio. En Windows el monotono sigue
+          contando mientras duerme, asi que se compara con el tiempo despierto
+          (ver _windows_awake_clock): de lo que paso dormida no se sabe nada,
+          por corta que fuera la siesta;
+        * el intervalo supera TTL + 2 intervalos (ciclos saltados): el escaner
+          ya no puede responder de lo que paso en medio. Se DESCARTA entero en
+          vez de recortarlo: recortar seria inventar presencia.
         """
         if self._daily_mono is None or self._daily_wall is None:
             return 0
@@ -958,6 +1064,14 @@ class ScannerService:
                 "frente a %.0f s reales); ese intervalo queda sin datos", wall, elapsed,
             )
             return 0
+        if awake_now is not None and self._daily_awake is not None:
+            asleep = elapsed - (awake_now - self._daily_awake)
+            if asleep > CLOCK_JUMP_TOLERANCE:
+                log.info(
+                    "Presencia diaria: la PC estuvo suspendida %.0f s entre dos "
+                    "ciclos; ese intervalo queda sin datos", asleep,
+                )
+                return 0
         limit = self.online_ttl + 2 * self.interval
         if elapsed > limit:
             log.info(
@@ -983,34 +1097,88 @@ class ScannerService:
 
         Todo el intervalo va al dia de `now`, sin partirlo a medianoche: como
         mucho desplaza un ciclo de un dia al siguiente. `connections` cuenta
-        las altas y reconexiones del ciclo solo si el intervalo se contabilizo:
-        asi no cuentan los arranques de la app ni la vuelta tras un hueco.
+        las altas y reconexiones del ciclo solo si el intervalo se contabilizo
+        y la reconexion es del equipo: no cuentan los arranques de la app, la
+        vuelta tras un hueco ni la reaparicion de un equipo cuya sesion cerro
+        la propia PC (red que dejo de observarse, primer barrido tras reanudar;
+        ver `_unattributed`).
+
+        De paso anota, para cada equipo visto por ARP en una red local con
+        gateway identificado, la MAC de ese gateway: es lo que permite despues
+        afirmar su ausencia solo en ESA red fisica.
 
         No hay estado pendiente en memoria: si este paso falla, su SAVEPOINT se
         deshace y el TIEMPO se recupera en el ciclo siguiente (la marca no
         avanza, ver _do_scan), pero las conexiones de ese ciclo no se cuentan.
         """
         elapsed = cycle.elapsed_ms
-        # Tramo de escaneo: se alarga si el intervalo conto; si no (arranque,
-        # hueco, salto de reloj) empieza uno nuevo en este ciclo.
-        cycle.scan_run_id = batch.daily.touch_run(self._scan_run_id, cycle.now,
-                                                  extend=elapsed > 0)
-        if elapsed <= 0:
-            return
-        day = local_day(cycle.now, self.local_tz)
-        connected = {item["id"] for key in ("new", "reconnected")
-                     for item in cycle.summary[key]}
-        rows: list[tuple] = []
+        # Tramo de escaneo: se alarga si el intervalo conto y las redes
+        # observadas son las mismas; si no (arranque, hueco, salto de reloj,
+        # cambio de red) empieza uno nuevo.
+        cycle.scan_run_id = batch.daily.touch_run(
+            self._scan_run_id, cycle.now, extend=elapsed > 0,
+            networks=cycle.networks, since=self._daily_wall)
+
+        gateways = self._device_gateways
+        if gateways is None:
+            gateways = batch.daily.gateways()
+            cycle.gateway_changes = dict(gateways)       # primera carga: pasa a memoria
+
+        def note_network(device_id: int, mac: str) -> None:
+            """Anota en que red fisica se acaba de ver a este equipo."""
+            try:
+                address = ipaddress.ip_address(str(cycle.seen_ips.get(mac)))
+            except ValueError:
+                return
+            gateway = next((gw for network, gw in cycle.observed_ids
+                            if gw and address in network), None)
+            if gateway and gateways.get(device_id) != gateway:
+                changes[device_id] = gateway
+
+        changes: dict[int, str] = {}
         known: set[str] = set()
+        identified = {gw for _, gw in cycle.observed_ids if gw}
+        # Lo normal es una sola red local y el equipo ya anotado en ella: ahi no
+        # hay nada que comprobar y se ahorra interpretar su IP en cada ciclo.
+        single = next(iter(identified)) if len(identified) == 1 else None
         for row in known_rows:
             mac = str(row["mac"])
             known.add(mac)
+            if identified and mac in current_macs:
+                device_id = int(row["id"])
+                if single is None or gateways.get(device_id) != single:
+                    note_network(device_id, mac)
+        for item in cycle.summary["new"]:
+            if identified and item["mac"] not in known:
+                note_network(int(item["id"]), item["mac"])
+        batch.daily.set_gateways([(gateway, device_id)
+                                  for device_id, gateway in changes.items()])
+        cycle.gateway_changes.update(changes)
+        if elapsed <= 0:
+            return
+
+        day = local_day(cycle.now, self.local_tz)
+        connected = {item["id"] for key in ("new", "reconnected")
+                     for item in cycle.summary[key]}
+
+        def own_connection(mac: str) -> bool:
+            """Si la reconexion es del equipo y no la provoco la propia PC."""
+            if mac not in self._unattributed:
+                return True
+            deadline = self._unattributed[mac]
+            return deadline is not None and cycle.mono > deadline
+
+        rows: list[tuple] = []
+        for row in known_rows:
+            mac = str(row["mac"])
             device_id = int(row["id"])
             if mac in confirmed_online:
                 rows.append((day, elapsed, elapsed,
                              elapsed if row.get("is_blocked") else 0,
-                             1 if device_id in connected else 0, device_id))
-            elif mac not in current_macs and self._absence_provable(cycle, row.get("ip")):
+                             1 if device_id in connected and own_connection(mac) else 0,
+                             device_id))
+            elif mac not in current_macs and self._absence_provable(
+                    cycle, row.get("ip"), gateways.get(device_id)):
                 rows.append((day, 0, elapsed, 0, 0, device_id))
         for item in cycle.summary["new"]:
             # Descubiertos en este ciclo: aun no estaban entre las filas leidas.

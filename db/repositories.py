@@ -803,24 +803,35 @@ class DailyPresenceRepository:
             )
         return len(rows)
 
-    def touch_run(self, run_id: Optional[int], now: datetime, *, extend: bool) -> int:
+    def touch_run(self, run_id: Optional[int], now: datetime, *, extend: bool,
+                  networks: str = "", since: Optional[datetime] = None) -> int:
         """Alarga el tramo de escaneo actual o abre uno nuevo; devuelve su id.
 
         `extend=False` (arranque, hueco, salto de reloj) abre siempre un tramo:
         el intervalo anterior no se contabilizo y no puede figurar como
         escaneado.
+
+        `networks` son las redes locales observadas en este ciclo (ver
+        agent.presence_daily.network_spec). Un tramo solo se alarga si son las
+        mismas con las que nacio: si cambian (la PC paso a otra red, un barrido
+        quedo ciego) se abre otro. Ese tramo nuevo empieza en `since`, el ciclo
+        confirmado anterior, cuando el intervalo SI se contabilizo: device_daily
+        lo apunto con las redes de este ciclo, y asi no queda entre los dos
+        tramos un hueco que la suma diaria si conto.
         """
         moment = iso(now)
         with self.db.connect() as c:
             if extend and run_id is not None:
                 updated = c.execute(
-                    "UPDATE scan_runs SET last_cycle_at = ? WHERE id = ?", (moment, run_id),
+                    "UPDATE scan_runs SET last_cycle_at = ? WHERE id = ? AND networks = ?",
+                    (moment, run_id, networks),
                 ).rowcount
                 if updated:
                     return int(run_id)
+            started = iso(since) if (extend and since is not None) else moment
             cur = c.execute(
-                "INSERT INTO scan_runs (started_at, last_cycle_at) VALUES (?, ?)",
-                (moment, moment),
+                "INSERT INTO scan_runs (started_at, last_cycle_at, networks) VALUES (?, ?, ?)",
+                (started, moment, networks),
             )
             # Antes de este instante no se sabe si la app escaneaba: es el limite
             # desde el que el complemento de scan_runs significa "sin datos".
@@ -959,15 +970,46 @@ class DailyPresenceRepository:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def runs_between(self, start: datetime, end: datetime) -> list[tuple[str, str]]:
-        """Tramos de escaneo que tocan [start, end], por orden de inicio."""
+    def runs_between(self, start: datetime, end: datetime) -> list[tuple[str, str, str]]:
+        """Tramos de escaneo que tocan [start, end], por orden de inicio.
+
+        Cada uno: (inicio, ultimo ciclo, redes locales observadas).
+        """
         with self.db.connect() as c:
             rows = c.execute(
-                "SELECT started_at, last_cycle_at FROM scan_runs"
+                "SELECT started_at, last_cycle_at, networks FROM scan_runs"
                 " WHERE last_cycle_at >= ? AND started_at <= ? ORDER BY started_at, id",
                 (iso(start), iso(end)),
             ).fetchall()
-        return [(str(row[0]), str(row[1])) for row in rows]
+        return [(str(row[0]), str(row[1]), str(row[2] or "")) for row in rows]
+
+    # -- red fisica de cada equipo ----------------------------------------------
+    def gateways(self) -> dict[int, str]:
+        """{equipo: MAC del gateway de la red local donde se le vio por ultima vez}."""
+        with self.db.connect() as c:
+            return {int(row[0]): str(row[1]) for row in c.execute(
+                "SELECT device_id, gateway_mac FROM device_networks").fetchall()}
+
+    def gateway_of(self, device_id: int) -> Optional[str]:
+        with self.db.connect() as c:
+            row = c.execute("SELECT gateway_mac FROM device_networks WHERE device_id = ?",
+                            (int(device_id),)).fetchone()
+        return str(row[0]) if row else None
+
+    def set_gateways(self, rows: list[tuple]) -> int:
+        """Anota la red de varios equipos. `rows`: (gateway_mac, device_id)."""
+        if not rows:
+            return 0
+        with self.db.connect() as c:
+            c.executemany(
+                """
+                INSERT INTO device_networks (device_id, gateway_mac)
+                SELECT id, ? FROM devices WHERE id = ?
+                ON CONFLICT(device_id) DO UPDATE SET gateway_mac = excluded.gateway_mac
+                """,
+                rows,
+            )
+        return len(rows)
 
     # -- retencion --------------------------------------------------------------
     def prune_days_before(self, day: str) -> int:
