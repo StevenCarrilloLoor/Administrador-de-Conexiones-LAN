@@ -94,6 +94,10 @@ class _Cycle:
     pending_down: dict = field(default_factory=dict)
     down_alerted: dict = field(default_factory=dict)
     suppressed_flaps: int = 0
+    # Redes observadas con fiabilidad en este ciclo y redes "ciegas" (ver
+    # ScannerService._observability).
+    observed: list = field(default_factory=list)
+    blind: dict = field(default_factory=dict)
 
 
 # Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
@@ -101,6 +105,12 @@ class _Cycle:
 # hace menos de este plazo. Cubre los barridos iniciales incompletos: el primer
 # ARP de una red recien unida rara vez contesta todo el mundo a la primera.
 INVENTORY_WINDOW = timedelta(minutes=5)
+
+# Ciclos seguidos en que una red contesta pero su gateway no. El gateway es el
+# "canario" de que el barrido funciono (un router que da salida a Internet
+# siempre contesta ARP); si en una red concreta no lo hace nunca, tras este
+# numero de ciclos se deja de exigir para no silenciar sus avisos para siempre.
+CANARY_MISS_LIMIT = 10
 
 
 class ScannerService:
@@ -158,6 +168,10 @@ class ScannerService:
         # (None mientras siga fuera). Sirve para no repetir el aviso si parpadea.
         self._down_alerted: dict[str, Optional[datetime]] = {}
         self._suppressed_flaps = 0
+        # Observabilidad por red (ver _observability).
+        self._known_networks: dict[str, ipaddress.IPv4Network] = {}
+        self._canary_misses: dict[str, int] = {}
+        self._blind: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
@@ -344,6 +358,7 @@ class ScannerService:
             "scanning": self._scanning,
             "startup_reconciliation": dict(self._reconciliation),
             "down_alerts": self._down_status(),
+            "blind_networks": [dict(item) for item in list(self._blind.values())],
         }
         if self.routed_presence is not None:
             result["routed_presence"] = self.routed_presence.status
@@ -382,23 +397,34 @@ class ScannerService:
         discovered: list[DiscoveredDevice] = discover(
             subnets=subnets, timeout=self.scan_timeout
         )
+        local_ips = {item.ip for item in discovered}
+        routed_ok = True
         if self.routed_presence is not None:
             # Una red enrutada no publica las MAC de sus clientes en la WAN.
             # Solo refrescamos filas cuya MAC ya se obtuvo en un escaneo local
             # anterior y preferimos siempre una observacion ARP local real.
             local_macs = {item.mac for item in discovered}
-            for item in self.routed_presence.probe_known(known_rows):
+            try:
+                routed = self.routed_presence.probe_known(known_rows)
+            except Exception:
+                # Fallo PARCIAL: lo observado en la LAN local sigue valiendo. Las
+                # redes enrutadas quedan como no observadas en este ciclo.
+                routed_ok, routed = False, []
+                log.exception("Fallo la comprobacion de redes enrutadas")
+            for item in routed:
                 if item.mac not in local_macs:
                     discovered.append(item)
                     local_macs.add(item.mac)
         now = datetime.now(timezone.utc)
         self._load_online_baseline(now)
         previous_by_mac = {str(row["mac"]): row for row in known_rows}
+        observed, blind = self._observability(subnets, local_ips, routed_ok)
 
         current_macs = {d.mac for d in discovered}
         summary = {
             "new": [], "reconnected": [], "disconnected": [],
             "ip_changed": [], "online_count": 0, "failed": 0,
+            "blind_networks": [dict(item) for item in blind.values()],
             "scanned_subnets": [s.as_dict() for s in subnets] + (
                 self.routed_presence.status.get("routes", [])
                 if self.routed_presence is not None else []
@@ -411,7 +437,8 @@ class ScannerService:
         cycle = _Cycle(now=now, summary=summary,
                        inventory=self._inventory_networks(subnets, known_rows, now),
                        pending_down=dict(self._pending_down),
-                       down_alerted=dict(self._down_alerted))
+                       down_alerted=dict(self._down_alerted),
+                       observed=observed, blind=blind)
         notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
@@ -441,7 +468,10 @@ class ScannerService:
                         if age <= self.online_ttl:
                             confirmed_online.add(mac)
                             continue
-                        self._persist_gone(batch, dev, mac, cycle)
+                        if self._observable(cycle, dev.get("ip")):
+                            self._persist_gone(batch, dev, mac, cycle)
+                        else:
+                            self._persist_unobserved(batch, dev, mac, cycle)
                 except Exception:
                     # Si no se pudo registrar la baja, sigue en linea para
                     # reintentarlo en el proximo ciclo en vez de perderla.
@@ -514,6 +544,125 @@ class ScannerService:
             cidr: network for cidr, network in networks.items()
             if cidr not in oldest or now - oldest[cidr] < INVENTORY_WINDOW
         }
+
+    def _observability(self, subnets, local_ips: set[str],
+                       routed_ok: bool) -> tuple[list, dict]:
+        """Que redes se observaron de verdad en este ciclo.
+
+        No ver a un equipo solo prueba su ausencia si el barrido de SU red
+        funciono. Antes cualquier ciclo ciego (Npcap que deja de entregar
+        respuestas, Wi-Fi reasociandose, PC desconectada o movida a otra red)
+        se leia como "todos se fueron": bajas en masa y un aviso de caida por
+        cada equipo vigilado. Ahora una red cuenta como observada si:
+
+        * local: contesto al menos un equipo de esa subred y, si su gateway esta
+          dentro de ella, el gateway tambien (el canario: un router que da
+          salida contesta siempre). Si en una red el gateway no contesta nunca
+          aunque otros si, tras CANARY_MISS_LIMIT ciclos se deja de exigir.
+        * enrutada: la ruta esta instalada, la sonda no fallo y su siguiente
+          salto contesto en la LAN local.
+
+        Las redes conocidas que no cumplen (incluidas las que ya no estan
+        activas porque la PC se fue) son "ciegas": en ellas no se confirman
+        caidas. Un equipo cuya IP no cae en ninguna red conocida conserva el
+        comportamiento anterior.
+        """
+        local_addresses = []
+        for ip in local_ips:
+            try:
+                local_addresses.append(ipaddress.ip_address(str(ip)))
+            except ValueError:
+                continue
+        observed: list = []
+        blind: dict[str, dict] = {}
+        listed: set[str] = set()
+        for subnet in subnets or ():
+            try:
+                network = ipaddress.ip_network(str(subnet.cidr), strict=False)
+            except (AttributeError, ValueError):
+                continue
+            cidr = str(network)
+            listed.add(cidr)
+            self._known_networks[cidr] = network
+            answered = any(address in network for address in local_addresses)
+            gateway = getattr(subnet, "gateway", None)
+            try:
+                canary = bool(gateway) and ipaddress.ip_address(str(gateway)) in network
+            except ValueError:
+                canary = False
+            canary_seen = not canary or str(gateway) in local_ips
+            misses = self._canary_misses.get(cidr, 0)
+            self._canary_misses[cidr] = misses + 1 if answered and not canary_seen else 0
+            if answered and (canary_seen or misses >= CANARY_MISS_LIMIT):
+                observed.append(network)
+            elif not answered:
+                blind[cidr] = {"cidr": cidr, "reason": "ningun equipo contesto al barrido"}
+            else:
+                blind[cidr] = {"cidr": cidr,
+                               "reason": f"el gateway {gateway} no contesto al barrido"}
+        if self.routed_presence is not None:
+            try:
+                routes = list(self.routed_presence.status.get("routes", []))
+            except Exception:
+                routes = []
+            for route in routes:
+                try:
+                    network = ipaddress.ip_network(str(route.get("cidr")), strict=False)
+                except ValueError:
+                    continue
+                if not route.get("installed"):
+                    continue
+                cidr = str(network)
+                listed.add(cidr)
+                self._known_networks[cidr] = network
+                next_hop = route.get("gateway")
+                if routed_ok and (not next_hop or str(next_hop) in local_ips):
+                    observed.append(network)
+                else:
+                    blind[cidr] = {"cidr": cidr, "reason": (
+                        "fallo la sonda de la red enrutada" if not routed_ok
+                        else f"el siguiente salto {next_hop} no contesto"
+                    )}
+        for cidr in self._known_networks.keys() - listed:
+            blind[cidr] = {"cidr": cidr, "reason": "la red ya no esta activa en este equipo"}
+
+        for cidr, item in blind.items():
+            if cidr not in self._blind:
+                log.warning(
+                    "No se pudo observar %s (%s): no se confirman bajas ni se avisan "
+                    "caidas en esa red mientras dure", cidr, item["reason"],
+                )
+        for cidr in self._blind.keys() - blind.keys():
+            log.info("La red %s vuelve a observarse con normalidad", cidr)
+        self._blind = blind
+        return observed, blind
+
+    def _observable(self, cycle: _Cycle, ip: Optional[str]) -> bool:
+        """Si la ausencia de un equipo con esta IP se puede confirmar ahora."""
+        try:
+            address = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return True
+        if any(address in network for network in cycle.observed):
+            return True
+        return not any(
+            address in network for cidr, network in self._known_networks.items()
+            if cidr in cycle.blind
+        )
+
+    def _persist_unobserved(self, batch: _Batch, dev: dict, mac: str,
+                            cycle: _Cycle) -> None:
+        """Cierra la sesion de un equipo cuya red no se pudo observar.
+
+        Se registra la baja (lleva mas que el TTL sin verse y la sesion no puede
+        quedar abierta sobre un periodo sin observar), marcada como inferida y
+        SIN aviso de caida: no se sabe si el equipo se fue o si fallo la vista.
+        """
+        label = dev.get("custom_name") or dev.get("hostname") or mac
+        batch.events.add(dev["id"], "disconnected", ts=cycle.now,
+                         detail="Inferido: su red no se pudo observar")
+        cycle.summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label,
+                                              "unobserved": True})
 
     @staticmethod
     def _inventory_cidr(cycle: _Cycle, ip: Optional[str]) -> Optional[str]:
@@ -682,8 +831,12 @@ class ScannerService:
         for mac, pending in list(cycle.pending_down.items()):
             if (now - pending["confirmed_at"]).total_seconds() < self.down_grace:
                 continue
-            del cycle.pending_down[mac]
             row = previous_by_mac.get(mac)
+            if row is not None and not self._observable(cycle, row.get("ip")):
+                # Si su red quedo ciega durante la gracia no se sabe si volvio:
+                # el aviso espera a que se pueda volver a mirar.
+                continue
+            del cycle.pending_down[mac]
             if row is None or not row.get("is_watched"):
                 continue          # se borro o se dejo de vigilar mientras tanto
             label = row.get("custom_name") or row.get("hostname") or mac
