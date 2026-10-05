@@ -7,9 +7,12 @@ notificar en vivo.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -27,6 +30,51 @@ from .interfaces import list_active_subnets
 log = logging.getLogger("lanmanager.scanner")
 
 BroadcastFn = Callable[[dict], None]
+
+
+class _BatchDatabase:
+    """Sustituto de ``Database`` que agrupa un lote en UNA transaccion.
+
+    Los repositorios solo usan ``db.connect()``. Con la base normal cada llamada
+    abre una conexion y hace su propio commit, y en Windows cerrar una conexion
+    que escribio cuesta ~5 ms: el ciclo de escaneo de 96 equipos abria 97
+    conexiones y tardaba ~1 s solo en persistir. Aqui todas las operaciones del
+    lote comparten la conexion y cada una es un SAVEPOINT: si una falla se
+    deshace solo ella (la misma atomicidad por operacion de antes) y el resto
+    del lote sigue adelante. [rendimiento]
+    """
+
+    def __init__(self, connection: sqlite3.Connection):
+        self._connection = connection
+        self._depth = 0
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        self._depth += 1
+        name = f"lote_{self._depth}"
+        self._connection.execute(f"SAVEPOINT {name}")
+        try:
+            yield self._connection
+        except BaseException:
+            try:
+                self._connection.execute(f"ROLLBACK TO {name}")
+                self._connection.execute(f"RELEASE {name}")
+            except sqlite3.Error:
+                # La transaccion ya no existe (SQLite la aborto entera): el
+                # error original es el que hay que propagar, no este.
+                pass
+            raise
+        else:
+            self._connection.execute(f"RELEASE {name}")
+        finally:
+            self._depth -= 1
+
+
+@dataclass
+class _Batch:
+    devices: DeviceRepository
+    events: ConnectionEventRepository
+    alerts: AlertRepository
 
 
 class ScannerService:
@@ -151,6 +199,25 @@ class ScannerService:
         except Exception as exc:
             log.exception("Fallo en la purga de retencion: %s", exc)
             return {"error": str(exc)}
+
+    @contextmanager
+    def _batch(self) -> Iterator[_Batch]:
+        """Repositorios que escriben todos en una sola transaccion.
+
+        ``BEGIN IMMEDIATE`` toma el bloqueo de escritura al empezar: un lote que
+        empieza leyendo y luego escribe podria recibir SQLITE_BUSY sin esperar
+        (el busy_timeout no aplica al promocionar una lectura en WAL). El
+        bloqueo dura lo que tarda el lote en memoria (milisegundos): la red ya
+        se consulto antes de abrirlo.
+        """
+        with self.db.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            batch_db = _BatchDatabase(connection)
+            yield _Batch(
+                devices=DeviceRepository(batch_db),
+                events=ConnectionEventRepository(batch_db),
+                alerts=AlertRepository(batch_db),
+            )
 
     def _notify(self, title: str, message: str) -> None:
         if self.notifier is not None:
@@ -282,91 +349,63 @@ class ScannerService:
         now = datetime.now(timezone.utc)
         self._load_online_baseline(now)
         previous_by_mac = {str(row["mac"]): row for row in known_rows}
-        self._last_scan_at = now
-        self._last_error = None
 
         current_macs = {d.mac for d in discovered}
         summary = {
             "new": [], "reconnected": [], "disconnected": [],
-            "ip_changed": [], "online_count": 0,
+            "ip_changed": [], "online_count": 0, "failed": 0,
             "scanned_subnets": [s.as_dict() for s in subnets] + (
                 self.routed_presence.status.get("routes", [])
                 if self.routed_presence is not None else []
             ),
             "timestamp": now.isoformat(),
         }
-
-        for d in discovered:
-            res = self.devices.upsert_seen(
-                mac=d.mac, ip=d.ip, hostname=d.hostname, vendor=d.vendor,
-                device_type=d.device_type, is_random_mac=d.is_random_mac, seen_at=now,
-            )
-            label = d.hostname or d.vendor or d.mac
-            if res.is_new:
-                self.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
-                # Los moviles modernos rotan su MAC por privacidad: cada rotacion
-                # parece un equipo nuevo. Se registra igual (es informacion real),
-                # pero sin gritar: severidad informativa y sin notificacion push,
-                # para que las alertas de verdad no queden sepultadas. [ruido]
-                if d.is_random_mac:
-                    self.alerts.add(
-                        "new_device",
-                        f"Nueva direccion MAC privada en la red: {label} ({d.ip} / {d.mac}). "
-                        "Suele ser un movil que rota su MAC, no necesariamente un equipo distinto.",
-                        device_id=res.device_id, severity="info", ts=now,
-                    )
-                else:
-                    self.alerts.add(
-                        "new_device",
-                        f"Dispositivo nuevo detectado: {label} ({d.ip} / {d.mac})",
-                        device_id=res.device_id, severity="warning", ts=now,
-                    )
-                    self._notify(
-                        "Dispositivo nuevo en la red",
-                        f"Se detecto un equipo nuevo: {label} ({d.ip} / {d.mac}).",
-                    )
-                summary["new"].append({"id": res.device_id, "mac": d.mac,
-                                       "ip": d.ip, "label": label,
-                                       "random_mac": bool(d.is_random_mac)})
-            else:
-                if d.mac not in self._online_macs:
-                    self.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
-                    summary["reconnected"].append({"id": res.device_id, "mac": d.mac,
-                                                   "ip": d.ip, "label": label})
-                if res.ip_changed:
-                    self.events.add(
-                        res.device_id,
-                        "ip_changed",
-                        detail=f"{res.previous_ip} -> {res.new_ip}",
-                        ts=now,
-                    )
-                    summary["ip_changed"].append({"id": res.device_id, "mac": d.mac,
-                                                  "from": res.previous_ip, "to": res.new_ip})
-
-        # Bajas confirmadas: una sola respuesta perdida no corta la sesion. Se
-        # conserva como online hasta superar el mismo TTL que usa la API/UI.
+        # Las notificaciones salen DESPUES del commit: un aviso de algo que luego
+        # se deshizo por un fallo de la base seria una mentira, y enviar por red
+        # dentro de la transaccion retendria el bloqueo de escritura.
+        notifications: list[tuple[str, str]] = []
         confirmed_online = set(current_macs)
-        gone = self._online_macs - current_macs
-        for mac in gone:
-            dev = previous_by_mac.get(mac) or self.devices.get_by_mac(mac)
-            if dev:
-                last_seen = parse_iso(dev.get("last_seen"))
-                age = (now - last_seen).total_seconds() if last_seen else float("inf")
-                if age <= self.online_ttl:
-                    confirmed_online.add(mac)
-                    continue
-                label = dev.get("custom_name") or dev.get("hostname") or mac
-                self.events.add(dev["id"], "disconnected", ts=now)
-                summary["disconnected"].append({"id": dev["id"], "mac": mac,
-                                                "label": label})
-                if dev.get("is_watched"):
-                    msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
-                    self.alerts.add("device_down", msg, device_id=dev["id"],
-                                    severity="warning", ts=now)
-                    self._notify("Equipo vigilado caido", msg)
 
+        with self._batch() as batch:
+            for d in discovered:
+                try:
+                    self._persist_seen(batch, d, now, summary, notifications)
+                except Exception:
+                    # Un equipo con datos inesperados no puede tumbar el ciclo
+                    # entero: su SAVEPOINT ya se deshizo y los demas siguen.
+                    # Su estado de presencia se queda como estaba.
+                    summary["failed"] += 1
+                    if d.mac not in self._online_macs:
+                        confirmed_online.discard(d.mac)
+                    log.exception("No se pudo registrar %s (%s)", d.mac, d.ip)
+
+            # Bajas confirmadas: una sola respuesta perdida no corta la sesion. Se
+            # conserva como online hasta superar el mismo TTL que usa la API/UI.
+            gone = self._online_macs - current_macs
+            for mac in gone:
+                try:
+                    dev = previous_by_mac.get(mac) or batch.devices.get_by_mac(mac)
+                    if dev:
+                        last_seen = parse_iso(dev.get("last_seen"))
+                        age = (now - last_seen).total_seconds() if last_seen else float("inf")
+                        if age <= self.online_ttl:
+                            confirmed_online.add(mac)
+                            continue
+                        self._persist_gone(batch, dev, mac, now, summary, notifications)
+                except Exception:
+                    # Si no se pudo registrar la baja, sigue en linea para
+                    # reintentarlo en el proximo ciclo en vez de perderla.
+                    summary["failed"] += 1
+                    confirmed_online.add(mac)
+                    log.exception("No se pudo registrar la baja de %s", mac)
+
+        # El estado en memoria solo avanza si la transaccion llego a confirmarse.
         self._online_macs = confirmed_online
+        self._last_scan_at = now
+        self._last_error = None
         summary["online_count"] = len(confirmed_online)
+        for title, message in notifications:
+            self._notify(title, message)
 
         log.info(
             "Escaneo: %d en linea (nuevos=%d, reconectados=%d, bajas=%d, ip_cambiada=%d)",
@@ -381,6 +420,67 @@ class ScannerService:
                 log.exception("Fallo al difundir el resultado del escaneo")
 
         return summary
+
+    def _persist_seen(self, batch: _Batch, d: DiscoveredDevice, now: datetime,
+                      summary: dict, notifications: list[tuple[str, str]]) -> None:
+        """Registra una observacion: alta, reconexion y cambio de IP."""
+        res = batch.devices.upsert_seen(
+            mac=d.mac, ip=d.ip, hostname=d.hostname, vendor=d.vendor,
+            device_type=d.device_type, is_random_mac=d.is_random_mac, seen_at=now,
+        )
+        label = d.hostname or d.vendor or d.mac
+        if res.is_new:
+            batch.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
+            # Los moviles modernos rotan su MAC por privacidad: cada rotacion
+            # parece un equipo nuevo. Se registra igual (es informacion real),
+            # pero sin gritar: severidad informativa y sin notificacion push,
+            # para que las alertas de verdad no queden sepultadas. [ruido]
+            if d.is_random_mac:
+                batch.alerts.add(
+                    "new_device",
+                    f"Nueva direccion MAC privada en la red: {label} ({d.ip} / {d.mac}). "
+                    "Suele ser un movil que rota su MAC, no necesariamente un equipo distinto.",
+                    device_id=res.device_id, severity="info", ts=now,
+                )
+            else:
+                batch.alerts.add(
+                    "new_device",
+                    f"Dispositivo nuevo detectado: {label} ({d.ip} / {d.mac})",
+                    device_id=res.device_id, severity="warning", ts=now,
+                )
+                notifications.append((
+                    "Dispositivo nuevo en la red",
+                    f"Se detecto un equipo nuevo: {label} ({d.ip} / {d.mac}).",
+                ))
+            summary["new"].append({"id": res.device_id, "mac": d.mac,
+                                   "ip": d.ip, "label": label,
+                                   "random_mac": bool(d.is_random_mac)})
+            return
+        if d.mac not in self._online_macs:
+            batch.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
+            summary["reconnected"].append({"id": res.device_id, "mac": d.mac,
+                                           "ip": d.ip, "label": label})
+        if res.ip_changed:
+            batch.events.add(
+                res.device_id,
+                "ip_changed",
+                detail=f"{res.previous_ip} -> {res.new_ip}",
+                ts=now,
+            )
+            summary["ip_changed"].append({"id": res.device_id, "mac": d.mac,
+                                          "from": res.previous_ip, "to": res.new_ip})
+
+    def _persist_gone(self, batch: _Batch, dev: dict, mac: str, now: datetime,
+                      summary: dict, notifications: list[tuple[str, str]]) -> None:
+        """Registra una baja confirmada y, si el equipo es vigilado, su alerta."""
+        label = dev.get("custom_name") or dev.get("hostname") or mac
+        batch.events.add(dev["id"], "disconnected", ts=now)
+        summary["disconnected"].append({"id": dev["id"], "mac": mac, "label": label})
+        if dev.get("is_watched"):
+            msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
+            batch.alerts.add("device_down", msg, device_id=dev["id"],
+                             severity="warning", ts=now)
+            notifications.append(("Equipo vigilado caido", msg))
 
     def _load_online_baseline(self, now: Optional[datetime] = None) -> None:
         """Reconstruye presencia al arrancar sin inventar reconexiones por reinicio."""
