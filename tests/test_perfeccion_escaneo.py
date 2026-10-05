@@ -581,3 +581,115 @@ def test_config_de_la_histeresis(tmp_path, monkeypatch):
     monkeypatch.setenv("LANMGR_DOWN_REARM", "999999")
     cfg = Config.load()
     assert (cfg.down_grace, cfg.down_rearm) == (0, 86400), "fuera de rango se acota"
+
+
+# --------------------------------------------------------------------------- #
+# Observacion ciega: no ver a nadie no prueba que todos se fueran
+# --------------------------------------------------------------------------- #
+_CASA = ActiveSubnet(iface="wifi", local_ip="192.168.100.106", cidr="192.168.100.0/24",
+                     gateway="192.168.100.1", host_count=254)
+_ROUTER = _equipo("28:DE:E5:D0:08:91", "192.168.100.1")
+_TV_CASA = _equipo("38:A5:C9:D0:4A:67", "192.168.100.80")
+
+
+def _vigilado_en_casa(db, monkeypatch, **kwargs):
+    """Movil vigilado y router en una LAN real (con su subred y su gateway)."""
+    _Reloj.actual = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(ss, "datetime", _Reloj)
+    notificador = _Notificador()
+    svc = ScannerService(db, notifier=notificador, online_ttl=90, interval_seconds=30,
+                         **kwargs)
+    _red(monkeypatch, [_ROUTER, _TV_CASA, _MOVIL], subnets=[_CASA])
+    svc.scan_once()
+    svc.devices.set_watched(svc.devices.get_by_mac(_MOVIL.mac)["id"], True)
+    notificador.enviadas.clear()
+    return svc, notificador
+
+
+def _ciclos_en(svc, monkeypatch, presentes, segundos, subnets=(_CASA,)):
+    _red(monkeypatch, presentes, subnets=subnets)
+    for _ in range(int(segundos // 30)):
+        _Reloj.avanzar(30)
+        svc.scan_once()
+
+
+def test_un_barrido_ciego_no_genera_caidas(db, monkeypatch):
+    """Npcap deja de entregar respuestas: nadie contesta, ni siquiera el router."""
+    svc, notificador = _vigilado_en_casa(db, monkeypatch, down_grace=0)
+    _ciclos_en(svc, monkeypatch, [], 300)
+
+    assert _caidas(svc) == [] and notificador.enviadas == []
+    ciegas = svc.status["blind_networks"]
+    assert ciegas == [{"cidr": "192.168.100.0/24",
+                       "reason": "ningun equipo contesto al barrido"}]
+    baja = _presencia(svc, _MOVIL.mac)[-1]
+    assert baja["event_type"] == "disconnected", "la sesion no queda abierta"
+    assert baja["detail"] == "Inferido: su red no se pudo observar"
+
+
+def test_un_barrido_parcial_sin_el_gateway_tampoco(db, monkeypatch):
+    svc, notificador = _vigilado_en_casa(db, monkeypatch, down_grace=0)
+    _ciclos_en(svc, monkeypatch, [_TV_CASA], 300)        # solo contesta la TV
+
+    assert _caidas(svc) == []
+    assert "gateway 192.168.100.1" in svc.status["blind_networks"][0]["reason"]
+
+
+def test_con_la_red_observada_la_caida_real_si_avisa(db, monkeypatch):
+    """Caso bueno: el router contesta, el movil no -> el movil se fue de verdad."""
+    svc, notificador = _vigilado_en_casa(db, monkeypatch, down_grace=0)
+    _ciclos_en(svc, monkeypatch, [_ROUTER, _TV_CASA], 150)
+
+    assert len(_caidas(svc)) == 1 and len(notificador.enviadas) == 1
+    assert svc.status["blind_networks"] == []
+
+
+def test_un_router_que_nunca_contesta_no_silencia_la_red_para_siempre(db, monkeypatch):
+    """Caso limite: si el gateway no contesta nunca, el canario deja de exigirse."""
+    svc, _ = _vigilado_en_casa(db, monkeypatch, down_grace=0)
+    _ciclos_en(svc, monkeypatch, [_TV_CASA, _MOVIL], 30 * (ss.CANARY_MISS_LIMIT + 1))
+    _ciclos_en(svc, monkeypatch, [_TV_CASA], 150)
+
+    assert len(_caidas(svc)) == 1
+
+
+def test_si_la_pc_se_va_de_la_red_no_avisa_de_los_que_deja_atras(db, monkeypatch):
+    """La PC se desconecta (o se mueve a otra red): la red de casa ya no existe."""
+    svc, notificador = _vigilado_en_casa(db, monkeypatch, down_grace=0)
+    _ciclos_en(svc, monkeypatch, [], 300, subnets=())
+
+    assert _caidas(svc) == [] and notificador.enviadas == []
+    assert svc.status["blind_networks"][0]["reason"] == "la red ya no esta activa en este equipo"
+
+
+def test_la_gracia_espera_si_la_red_queda_ciega(db, monkeypatch):
+    svc, _ = _vigilado_en_casa(db, monkeypatch, down_grace=180)
+    _ciclos_en(svc, monkeypatch, [_ROUTER], 150)          # baja confirmada, red vista
+    _ciclos_en(svc, monkeypatch, [], 300)                  # la red queda ciega
+    assert _caidas(svc) == [], "no se sabe si volvio: se espera"
+    _ciclos_en(svc, monkeypatch, [_ROUTER], 30)            # se vuelve a ver y sigue fuera
+    assert len(_caidas(svc)) == 1
+
+
+def test_un_fallo_de_la_sonda_enrutada_no_pierde_lo_local(db, monkeypatch):
+    class Enrutada:
+        status = {"routes": [{"cidr": "10.1.1.0/24", "gateway": "192.168.100.1",
+                              "installed": True}]}
+
+        def probe_known(self, rows):
+            raise OSError("Npcap no disponible")
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    svc = ScannerService(db, routed_presence=Enrutada())
+    _red(monkeypatch, [_ROUTER, _TV_CASA], subnets=[_CASA])
+    resumen = svc.scan_once()
+
+    assert "error" not in resumen
+    assert len(resumen["new"]) == 2
+    assert {"cidr": "10.1.1.0/24", "reason": "fallo la sonda de la red enrutada"} in (
+        resumen["blind_networks"])
