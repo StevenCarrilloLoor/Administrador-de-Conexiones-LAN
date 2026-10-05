@@ -4,7 +4,10 @@ Todo con mocks: no se envian paquetes, no se lee la red real ni se mandan avisos
 """
 from __future__ import annotations
 
+import sys
+
 import agent.arp_defense as ad
+import agent.speedtest as speedtest
 from agent.arp_cutter import ArpCutController, all_claimed_local_macs
 from agent.arp_defense import ArpDefense
 from agent.interfaces import ActiveSubnet
@@ -121,3 +124,80 @@ def test_ataque_ajeno_sostenido_se_sigue_detectando(db, monkeypatch):
     confirmado = defensa.check("192.168.0.1")                  # 2a lectura: confirmado
     assert confirmado["spoofed"] is True
     assert confirmado["current_is_local"] is False
+
+
+# --------------------------------------------------------------------------- #
+# Test de velocidad: la descarga a goteo no puede durar mas que el plazo.
+# --------------------------------------------------------------------------- #
+class _FakeDownload:
+    """Respuesta de descarga en streaming que entrega trozos indefinidamente."""
+
+    def __init__(self, chunk=b"0" * 65536, veces=1000):
+        self._chunk = chunk
+        self._veces = veces
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def iter_content(self, size):
+        for _ in range(self._veces):
+            yield self._chunk
+
+
+def _fake_requests(capturado, download):
+    class FakeRequests:
+        @staticmethod
+        def get(url, timeout=None, stream=False):
+            capturado.setdefault("get_timeouts", []).append(timeout)
+            if stream:
+                return download
+            return object()
+
+        @staticmethod
+        def post(url, data=None, timeout=None):
+            capturado["post_timeout"] = timeout
+            return object()
+
+    return FakeRequests
+
+
+def _reloj_que_avanza(monkeypatch, paso=1.0):
+    estado = {"t": 0.0}
+
+    def monotonic():
+        estado["t"] += paso
+        return estado["t"]
+
+    monkeypatch.setattr(speedtest.time, "monotonic", monotonic)
+    return estado
+
+
+def test_speedtest_trunca_la_descarga_que_excede_el_plazo(monkeypatch):
+    capturado: dict = {}
+    monkeypatch.setitem(sys.modules, "requests",
+                        _fake_requests(capturado, _FakeDownload(veces=10_000)))
+    _reloj_que_avanza(monkeypatch, paso=1.0)
+
+    res = speedtest.run_speedtest(upload_bytes=1000, timeout=30, max_seconds=3)
+
+    assert res["ok"] is True
+    assert res["truncated"] is True, "una descarga a goteo debe cortarse en el plazo"
+    assert res["downloaded_bytes"] > 0
+    # El timeout por socket nunca supera el presupuesto total (min(timeout, max_seconds)).
+    assert max(t for t in capturado["get_timeouts"] if t is not None) <= 3
+
+
+def test_speedtest_descarga_normal_no_se_marca_truncada(monkeypatch):
+    capturado: dict = {}
+    monkeypatch.setitem(sys.modules, "requests",
+                        _fake_requests(capturado, _FakeDownload(veces=2)))
+    _reloj_que_avanza(monkeypatch, paso=0.01)
+
+    res = speedtest.run_speedtest(upload_bytes=1000, timeout=30, max_seconds=30)
+
+    assert res["ok"] is True
+    assert res["truncated"] is False
+    assert res["downloaded_bytes"] == 2 * 65536
