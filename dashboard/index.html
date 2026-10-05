@@ -545,12 +545,17 @@
                     <dt>MAC de referencia</dt><dd class="mono" id="def-base">—</dd>
                     <dt>MAC actual</dt><dd class="mono" id="def-cur">—</dd>
                     <dt>Estado</dt><dd id="def-state">—</dd>
+                    <!-- Solo si el servidor informa de si la entrada está fijada. -->
+                    <dt id="def-pin-k" hidden>Entrada ARP</dt><dd id="def-pin-state" hidden>—</dd>
                   </dl>
                   <div class="btn-row">
                     <button type="button" class="btn btn-sm" id="def-refresh">Comprobar ahora</button>
                     <button type="button" class="btn btn-sm" id="def-baseline">Fijar referencia</button>
                     <button type="button" class="btn btn-sm" id="def-pin" title="Requiere administrador">Fijar entrada ARP estática</button>
+                    <button type="button" class="btn btn-sm" id="def-unpin" hidden>Quitar la entrada fija</button>
                   </div>
+                  <!-- Motivo por el que no se fijó o no se quitó la entrada (queda a la vista). -->
+                  <p id="def-msg" class="status-line" style="margin-top:10px" role="status" aria-live="polite" hidden></p>
                 </div>
               </section>
 

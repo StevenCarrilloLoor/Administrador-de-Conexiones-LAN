@@ -3162,9 +3162,37 @@ async function runSpeedtest() {
   } catch (e) { toast("No se pudo medir la velocidad: " + e.message, "bad"); }
   finally { b.classList.remove("is-busy"); b.disabled = false; b.querySelector("span").textContent = "Medir ahora"; }
 }
-async function loadDefense() {
+function defenseMessage(texto, cls) {
+  const el = $("#def-msg");
+  el.hidden = !texto;
+  el.textContent = texto || "";
+  el.className = "status-line" + (cls ? ` ${cls}` : "");
+}
+/* ¿Está fijada (estática) la entrada ARP del gateway? Lo dice el servidor con
+   `pinned` y `pinned_mac`. Antes no se sabía ni había forma de quitarla desde la
+   aplicación: la entrada sobrevivía al cierre y, al cambiar de router, dejaba
+   esta PC sin salida a internet sin pista de por qué. Si el servidor no informa,
+   la fila no se enseña: no se afirma "sin fijar" sin saberlo. */
+function renderDefensePin(r) {
+  const sabe = !!r && typeof r.pinned === "boolean";
+  const fijada = sabe && r.pinned;
+  $("#def-pin-k").hidden = !sabe;
+  const dd = $("#def-pin-state");
+  dd.hidden = !sabe;
+  if (sabe) {
+    paint(dd, fijada
+      ? `Fijada (estática)${r.pinned_mac ? ` en <span class="mono">${esc(r.pinned_mac)}</span>` : ""}` +
+        `<span class="sub">Windows no acepta otra MAC para el gateway mientras siga fijada. Quítala antes de cambiar de router.</span>`
+      : "Sin fijar (dinámica)");
+  }
+  $("#def-unpin").hidden = !fijada;
+  $("#def-pin").hidden = fijada;
+}
+async function loadDefense(keepMessage) {
+  if (keepMessage !== true) defenseMessage("");
   try {
     const r = await api("/api/defense");
+    renderDefensePin(r);
     $("#def-gw").textContent = r.gateway || "—";
     $("#def-base").textContent = r.baseline || "—";
     $("#def-cur").textContent = r.current || "—";
@@ -3184,8 +3212,44 @@ async function defenseBaseline() {
   catch (e) { toast("No se pudo fijar la referencia: " + e.message, "bad"); }
 }
 async function defensePin() {
-  try { const r = await api("/api/defense/pin", { method: "POST" }); toast("Entrada ARP fijada: " + (r.detail || "correcto"), "good"); }
-  catch (e) { toast("No se pudo fijar la ARP (requiere administrador): " + e.message, "bad"); }
+  const ok = await dialogo({
+    titulo: "¿Fijar la entrada ARP del gateway?",
+    texto: "Windows dejará de aceptar cambios en la MAC del gateway, que es lo que hace una suplantación ARP.\n\n" +
+      "Si cambias de router, quita antes la fijación: con la entrada apuntando al router antiguo esta PC se queda " +
+      "sin salida a internet. Requiere ejecutar la aplicación como administrador.",
+    confirmar: "Fijar entrada",
+  });
+  if (!ok) return;
+  try {
+    const r = await api("/api/defense/pin", { method: "POST" });
+    defenseMessage("");
+    toast("Entrada ARP fijada: " + (r.detail || "correcto"), "good");
+  } catch (e) {
+    // 4xx: el servidor se NEGÓ a fijarla y dice por qué (p. ej. la MAC actual no
+    // es la de referencia y fijarla grabaría la del posible atacante). Se enseña
+    // su mensaje tal cual; antes se achacaba todo a la falta de administrador.
+    const negada = e.status >= 400 && e.status < 500;
+    const texto = negada ? e.message : `No se pudo fijar la entrada ARP: ${e.message}`;
+    defenseMessage(texto, "bad");
+    toast(texto, "bad");
+  }
+  loadDefense(true);
+}
+async function defenseUnpin() {
+  const b = $("#def-unpin");
+  b.disabled = true;
+  try {
+    const r = await api("/api/defense/unpin", { method: "POST" });
+    defenseMessage("");
+    toast((r && r.message) || "Entrada ARP fija retirada", "good");
+  } catch (e) {
+    const texto = e.status === 404 || e.status === 405
+      ? "Este servidor todavía no permite quitar la entrada fija desde el panel."
+      : `No se pudo quitar la entrada fija: ${e.message}`;
+    defenseMessage(texto, "bad");
+    toast(texto, "bad");
+  } finally { b.disabled = false; }
+  loadDefense(true);
 }
 async function loadNotif() {
   try {
@@ -3876,6 +3940,7 @@ function bindUI() {
   $("#def-refresh").addEventListener("click", loadDefense);
   $("#def-baseline").addEventListener("click", defenseBaseline);
   $("#def-pin").addEventListener("click", defensePin);
+  $("#def-unpin").addEventListener("click", defenseUnpin);
   $("#notif-form").addEventListener("submit", saveNotif);
   $("#notif-test").addEventListener("click", testNotif);
   $("#n-smtp-tls").addEventListener("change", () => { notifTlsTouched = true; });

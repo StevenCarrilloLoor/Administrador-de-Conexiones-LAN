@@ -1052,3 +1052,107 @@ def test_vaciar_usuario_o_remitente_guardados_los_borra_y_el_puerto_se_valida(js
     assert r["peticiones"] == 0
     assert r["avisos"] == [["El puerto SMTP debe ser un número entre 1 y 65535.", "warn"]] * 2
     assert r["puertos"] == [True, True, True, False, False, False, False, False]
+
+
+# --------------------------------------------------------------------------- #
+# CI2: la fijacion ARP se ve y se puede retirar desde el panel
+# --------------------------------------------------------------------------- #
+DEFENSA = {"gateway": "192.168.0.1", "baseline": "30:DE:4B:D0:2B:03", "current": "30:DE:4B:D0:2B:03",
+           "spoofed": False, "first_run": False}
+
+
+def test_la_defensa_tiene_fila_de_fijacion_y_boton_para_quitarla():
+    seccion = re.search(r'<section class="panel" id="aj-defensa".*?</section>', INDEX, re.S).group(0)
+    assert re.search(r'<dt id="def-pin-k" hidden>Entrada ARP</dt><dd id="def-pin-state" hidden>', seccion)
+    assert re.search(r'<button type="button" class="btn btn-sm" id="def-unpin" hidden>', seccion)
+    assert 'id="def-msg"' in seccion
+    assert 'api("/api/defense/unpin", { method: "POST" })' in APP_JS
+    assert '$("#def-unpin").addEventListener("click", defenseUnpin)' in APP_JS
+
+
+@con_node
+def test_la_defensa_muestra_si_la_entrada_esta_fijada(js):
+    r = js(f"""
+        const ver = async (extra) => {{
+          __respuestas["GET /api/defense"] = {{ body: Object.assign({json.dumps(DEFENSA)}, extra) }};
+          await loadDefense();
+          return {{ fila: [__el("#def-pin-k").hidden, __el("#def-pin-state").hidden], texto: __el("#def-pin-state").innerHTML,
+                    quitar: __el("#def-unpin").hidden, fijar: __el("#def-pin").hidden }};
+        }};
+        return {{
+          fijada: await ver({{ pinned: true, pinned_mac: "30:DE:4B:D0:2B:03" }}),
+          libre: await ver({{ pinned: false, pinned_mac: null }}),
+          // Servidor que aun no informa: no se afirma nada y no se ofrece quitar.
+          sinDato: await ver({{}}),
+          sinGateway: await (async () => {{
+            __respuestas["GET /api/defense"] = {{ body: {{ gateway: null, spoofed: false, detail: "No se detecto gateway." }} }};
+            await loadDefense();
+            return [__el("#def-pin-k").hidden, __el("#def-unpin").hidden, __el("#def-state").textContent];
+          }})(),
+        }};
+    """)
+    assert r["fijada"]["fila"] == [False, False]
+    assert r["fijada"]["texto"].startswith('Fijada (estática) en <span class="mono">30:DE:4B:D0:2B:03</span>')
+    assert r["fijada"]["quitar"] is False and r["fijada"]["fijar"] is True
+    assert r["libre"]["texto"] == "Sin fijar (dinámica)"
+    assert r["libre"]["quitar"] is True and r["libre"]["fijar"] is False
+    assert r["sinDato"]["fila"] == [True, True]
+    assert r["sinDato"]["quitar"] is True and r["sinDato"]["fijar"] is False
+    assert r["sinGateway"] == [True, True, "Sin gateway detectado"]
+
+
+@con_node
+def test_quitar_la_fijacion_llama_a_unpin_y_degrada_si_el_servidor_no_lo_tiene(js):
+    r = js(f"""
+        __respuestas["GET /api/defense"] = {{ body: Object.assign({json.dumps(DEFENSA)}, {{ pinned: false, pinned_mac: null }}) }};
+        __respuestas["POST /api/defense/unpin"] = {{ body: {{ ok: true, gateway: "192.168.0.1", message: "Entrada ARP estatica retirada: 192.168.0.1" }} }};
+        await defenseUnpin();
+        const bien = {{ avisos: __avisos.splice(0), rutas: __peticiones.splice(0).map((p) => `${{p.metodo}} ${{p.ruta}}`),
+                       mensaje: __el("#def-msg").hidden, boton: __el("#def-unpin").disabled }};
+        delete __respuestas["POST /api/defense/unpin"];          // servidor sin la ruta: 404
+        await defenseUnpin();
+        return {{ bien, sinRuta: {{ avisos: __avisos.splice(0), mensaje: [__el("#def-msg").hidden, __el("#def-msg").textContent, __el("#def-msg").className] }} }};
+    """)
+    assert r["bien"]["avisos"] == [["Entrada ARP estatica retirada: 192.168.0.1", "good"]]
+    assert r["bien"]["rutas"] == ["POST /api/defense/unpin", "GET /api/defense"]
+    assert r["bien"]["mensaje"] is True and r["bien"]["boton"] is False
+    texto = "Este servidor todavía no permite quitar la entrada fija desde el panel."
+    assert r["sinRuta"]["avisos"] == [[texto, "bad"]]
+    assert r["sinRuta"]["mensaje"] == [False, texto, "status-line bad"]
+
+
+@con_node
+def test_fijar_la_entrada_pide_confirmacion_y_muestra_la_negativa_del_servidor(js):
+    negativa = ("No se fija la entrada: la MAC actual del gateway no coincide con la de referencia "
+                "(posible suplantacion).")
+    r = js(f"""
+        __respuestas["GET /api/defense"] = {{ body: {json.dumps(DEFENSA)} }};
+        // 1) Cancelar el dialogo: no se llama a nada.
+        __respuestaDialogo = null;
+        await defensePin();
+        const cancelado = __peticiones.length;
+        __respuestaDialogo = true;
+        // 2) 409: el servidor se niega y explica por que.
+        __respuestas["POST /api/defense/pin"] = {{ status: 409, body: {{ detail: {json.dumps(negativa)} }} }};
+        await defensePin();
+        const negada = {{ avisos: __avisos.splice(0), mensaje: [__el("#def-msg").hidden, __el("#def-msg").textContent] }};
+        // 3) 500: fallo al ejecutar (p. ej. sin administrador).
+        __respuestas["POST /api/defense/pin"] = {{ status: 500, body: {{ detail: "No se pudo fijar la ARP (¿admin?): acceso denegado" }} }};
+        await defensePin();
+        const fallo = __avisos.splice(0);
+        // 4) Correcto: se limpia el mensaje y se vuelve a leer el estado.
+        __respuestas["POST /api/defense/pin"] = {{ body: {{ gateway: "192.168.0.1", mac: "30:DE:4B:D0:2B:03", detail: "ARP fijada: 192.168.0.1 -> 30:DE:4B:D0:2B:03" }} }};
+        __peticiones.length = 0;
+        await defensePin();
+        return {{ cancelado, negada, fallo, bien: __avisos.splice(0), mensaje: __el("#def-msg").hidden,
+                 rutas: __peticiones.map((p) => `${{p.metodo}} ${{p.ruta}}`), dialogo: __dialogos[0].titulo }};
+    """)
+    assert r["cancelado"] == 0
+    assert r["dialogo"] == "¿Fijar la entrada ARP del gateway?"
+    # El mensaje del servidor tal cual, sin achacarlo a la falta de administrador.
+    assert r["negada"]["avisos"] == [[negativa, "bad"]]
+    assert r["negada"]["mensaje"] == [False, negativa]
+    assert r["fallo"] == [["No se pudo fijar la entrada ARP: No se pudo fijar la ARP (¿admin?): acceso denegado", "bad"]]
+    assert r["bien"] == [["Entrada ARP fijada: ARP fijada: 192.168.0.1 -> 30:DE:4B:D0:2B:03", "good"]]
+    assert r["mensaje"] is True
+    assert r["rutas"] == ["POST /api/defense/pin", "GET /api/defense"]
