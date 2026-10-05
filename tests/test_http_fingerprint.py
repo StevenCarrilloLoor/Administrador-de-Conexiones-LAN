@@ -55,8 +55,10 @@ def test_fingerprint_only_probes_confirmed_private_web_ports(monkeypatch):
 
     monkeypatch.setattr(web, "_probe_http", fake)
     result = web.fingerprint_web_services("192.168.1.50", [22, 80, 443, 8080])
-    assert calls == [("192.168.1.50", 80), ("192.168.1.50", 443)]
-    assert len(result["services"]) == 2
+    # Los dos extremos se sondean en paralelo: el orden de llegada no importa,
+    # el resultado se devuelve siempre en el orden de WEB_PORTS.
+    assert sorted(calls) == [("192.168.1.50", 80), ("192.168.1.50", 443)]
+    assert [item["port"] for item in result["services"]] == [80, 443]
     assert web.fingerprint_web_services("127.0.0.1", [80]) == {
         "observations": [], "services": [],
     }

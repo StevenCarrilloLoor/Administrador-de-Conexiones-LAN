@@ -10,14 +10,81 @@ import hashlib
 import html
 import http.client
 import ipaddress
+import logging
 import re
+import socket
 import ssl
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Optional
+
+log = logging.getLogger("lanmanager.http_fingerprint")
 
 WEB_PORTS = (80, 443, 8080, 8443, 5000, 5001, 8008)
 HTTPS_PORTS = {443, 8443, 5001}
 MAX_BODY = 32 * 1024
 MAX_ENDPOINTS = 2
+# Tiempo TOTAL maximo de un intercambio HTTP (conexion + cabeceras + cuerpo).
+# El `timeout` de http.client es por operacion: un equipo que gotea un byte
+# cada 0,8 s mantenia viva la lectura indefinidamente.
+TOTAL_TIMEOUT = 2.5
+
+
+class HardDeadline:
+    """Corta la conexion si el intercambio completo supera ``seconds``.
+
+    ``shutdown`` desbloquea al instante un ``recv`` en curso (tambien en
+    Windows), aunque http.client tenga abierto un ``makefile`` sobre el socket.
+    Se usa como context manager alrededor de request/getresponse/read.
+    """
+
+    def __init__(self, connection: object, seconds: float):
+        self._connection = connection
+        self.fired = False
+        self._timer = threading.Timer(max(0.05, float(seconds)), self._abort)
+        self._timer.daemon = True
+
+    def _abort(self) -> None:
+        self.fired = True
+        sock = getattr(self._connection, "sock", None)
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, AttributeError):
+            pass
+
+    def __enter__(self) -> "HardDeadline":
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        self._timer.cancel()
+        return False
+
+
+def read_bounded(response: object, limit: int, deadline: float) -> bytes:
+    """Lee como maximo ``limit + 1`` bytes y deja de leer al llegar a ``deadline``.
+
+    Devolver un byte de mas permite al llamador distinguir "cabia justo" de
+    "estaba truncado"; si se agota el tiempo devuelve lo leido hasta entonces
+    (el llamador lo detecta comparando con su propio plazo). Usa ``read1``
+    cuando existe: ``read(n)`` de un BufferedReader espera a juntar n bytes y
+    anulaba el limite de tiempo.
+    """
+    reader = getattr(response, "read1", None) or response.read
+    chunks: list[bytes] = []
+    size = 0
+    while size <= limit:
+        if time.monotonic() >= deadline:
+            break
+        chunk = reader(min(16 * 1024, limit + 1 - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
 
 _GENERIC_TITLES = {
     "", "login", "log in", "sign in", "web service", "webserver",
@@ -171,7 +238,8 @@ def classify_http_fingerprint(metadata: dict, body: bytes = b"",
     return observations
 
 
-def _probe_http(ip: str, port: int, timeout: float) -> dict:
+def _probe_http(ip: str, port: int, timeout: float,
+                total_timeout: float = TOTAL_TIMEOUT) -> dict:
     secure = port in HTTPS_PORTS
     context = None
     if secure:
@@ -187,23 +255,32 @@ def _probe_http(ip: str, port: int, timeout: float) -> dict:
         )
     else:
         conn = http.client.HTTPConnection(ip, port, timeout=timeout)
+    deadline = time.monotonic() + max(timeout, total_timeout)
     try:
-        conn.request("GET", "/", headers={
-            "Host": ip,
-            "User-Agent": "LANManager/2.0",
-            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-            "Accept-Encoding": "identity",
-            "Range": f"bytes=0-{MAX_BODY - 1}",
-            "Connection": "close",
-        })
-        response = conn.getresponse()
-        headers = {
-            str(key).lower(): str(value)
-            for key, value in response.getheaders()
-            if str(key).lower() not in {"set-cookie", "authorization", "proxy-authorization"}
-        }
-        body = response.read(MAX_BODY + 1)
-        truncated = len(body) > MAX_BODY
+        with HardDeadline(conn, max(timeout, total_timeout)) as guard:
+            # Sin cabecera Range: los NVR/camaras Dahua de la captura real
+            # contestaban "416 Range Not Satisfiable" y la huella quedaba vacia.
+            # El cuerpo ya se acota leyendo como maximo MAX_BODY bytes.
+            conn.request("GET", "/", headers={
+                "Host": ip,
+                "User-Agent": "LANManager/2.0",
+                "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                "Accept-Encoding": "identity",
+                "Connection": "close",
+            })
+            response = conn.getresponse()
+            headers = {
+                str(key).lower(): str(value)
+                for key, value in response.getheaders()
+                if str(key).lower() not in {
+                    "set-cookie", "authorization", "proxy-authorization",
+                }
+            }
+            body = read_bounded(response, MAX_BODY, deadline)
+        # Si el vigilante corto la conexion, lo leido es parcial: se conserva
+        # (el titulo suele ir al principio) pero marcado como truncado.
+        truncated = (len(body) > MAX_BODY or guard.fired
+                     or time.monotonic() >= deadline)
         body = body[:MAX_BODY]
         metadata = parse_http_metadata(body, headers, response.status)
         metadata["truncated"] = truncated
@@ -223,20 +300,39 @@ def _probe_http(ip: str, port: int, timeout: float) -> dict:
         conn.close()
 
 
+def _safe_probe(ip: str, port: int, timeout: float) -> Optional[dict]:
+    try:
+        return _probe_http(ip, port, timeout)
+    except (OSError, ssl.SSLError, http.client.HTTPException, ValueError):
+        return None
+    except Exception:
+        # Un fallo inesperado de un puerto no debe tumbar la identificacion del
+        # equipo (NetBIOS, puertos y SNMP ya medidos se perderian con el).
+        log.debug("Huella HTTP fallida en %s:%s", ip, port, exc_info=True)
+        return None
+
+
 def fingerprint_web_services(ip: str, open_ports: Iterable[int],
                              timeout: float = 0.9) -> dict:
-    """Sondea como maximo dos servicios web ya confirmados como abiertos."""
+    """Sondea como maximo dos servicios web ya confirmados como abiertos.
+
+    Los dos extremos se sondean en paralelo: antes iban en serie y un equipo
+    con dos paneles lentos sumaba ambos tiempos de espera.
+    """
     if not eligible_private_ip(ip):
         return {"observations": [], "services": []}
     available = {int(port) for port in open_ports}
     selected = [port for port in WEB_PORTS if port in available][:MAX_ENDPOINTS]
     observations: list[dict] = []
     services: list[dict] = []
-    for port in selected:
+    if len(selected) > 1:
+        with ThreadPoolExecutor(max_workers=len(selected)) as pool:
+            results = list(pool.map(lambda port: _safe_probe(ip, port, timeout), selected))
+    else:
+        results = [_safe_probe(ip, port, timeout) for port in selected]
+    for port, result in zip(selected, results):
         scheme = "https" if port in HTTPS_PORTS else "http"
-        try:
-            result = _probe_http(ip, port, timeout)
-        except (OSError, ssl.SSLError, http.client.HTTPException, ValueError):
+        if result is None:
             continue
         metadata = result["metadata"]
         source = f"{scheme.upper()} {port}"

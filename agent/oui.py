@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 import re
 import sys
+import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -53,6 +55,25 @@ def is_locally_administered(mac: str) -> bool:
     return bool(first_octet & 0b00000010)
 
 
+def contains_word(text: str, token: str) -> bool:
+    """True si ``token`` aparece en ``text`` como palabra, no dentro de otra.
+
+    Las marcas se buscaban como subcadena: "intel" casaba con "Intelligent"
+    (130 razones sociales del registro IEEE), "zte" con "Aztech", "asus" con
+    "Pegasus", "vivo" con "Vivotek" y "ring" con "Engineering". Ambos textos
+    deben llegar ya en minusculas.
+    """
+    start = text.find(token)
+    size = len(token)
+    while start >= 0:
+        end = start + size
+        if ((start == 0 or not text[start - 1].isalnum())
+                and (end == len(text) or not text[end].isalnum())):
+            return True
+        start = text.find(token, start + 1)
+    return False
+
+
 class OUILookup:
     """Carga perezosa del CSV a un diccionario prefijo->fabricante."""
 
@@ -60,20 +81,26 @@ class OUILookup:
         self.csv_path = csv_path
         self._table: dict[str, str] = {}
         self._loaded = False
+        self._load_lock = threading.Lock()
 
     def load(self) -> "OUILookup":
         if self._loaded:
             return self
-        table: dict[str, str] = {}
-        if self.csv_path.exists():
-            with open(self.csv_path, encoding="utf-8", newline="") as fh:
-                reader = csv.reader(fh)
-                header = next(reader, None)
-                for row in reader:
-                    if len(row) >= 2 and row[0]:
-                        table[row[0].strip().upper()] = row[1].strip()
-        self._table = table
-        self._loaded = True
+        # Dos hilos que piden el primer lookup a la vez (escaneo y API) leian
+        # el CSV de 35 000 filas dos veces.
+        with self._load_lock:
+            if self._loaded:
+                return self
+            table: dict[str, str] = {}
+            if self.csv_path.exists():
+                with open(self.csv_path, encoding="utf-8", newline="") as fh:
+                    reader = csv.reader(fh)
+                    next(reader, None)  # cabecera
+                    for row in reader:
+                        if len(row) >= 2 and row[0]:
+                            table[row[0].strip().upper()] = row[1].strip()
+            self._table = table
+            self._loaded = True
         return self
 
     @property
@@ -131,7 +158,10 @@ _MARCAS = (
     ("cudy", "Cudy"), ("wavlink", "Wavlink"), ("totolink", "TOTOLINK"),
     ("ruijie", "Ruijie"), ("h3c", "H3C"), ("gl.inet", "GL.iNet"),
     ("reyee", "Reyee"), ("ezviz", "EZVIZ"), ("imou", "Imou"),
-    ("sur-gard", "Sur-Gard"),
+    ("sur-gard", "Sur-Gard"), ("konka", "Konka"), ("gaoshengda", "Gaoshengda"),
+    ("phicomm", "Phicomm"), ("lite-on", "Liteon"), ("tenda", "Tenda"),
+    ("fiberhome", "FiberHome"), ("reolink", "Reolink"), ("vivotek", "Vivotek"),
+    ("uniview", "Uniview"), ("lenovoemc", "Lenovo"),
     ("nokia", "Nokia"), ("ericsson", "Ericsson"), ("juniper", "Juniper"),
     ("vmware", "VMware"), ("virtualbox", "VirtualBox"), ("oracle", "Oracle"),
 )
@@ -163,12 +193,31 @@ _RUIDO = {
 }
 
 
+@lru_cache(maxsize=4096)
+def brand_of(text: Optional[str]) -> Optional[str]:
+    """Marca conocida mencionada como palabra en ``text``; None si no hay.
+
+    A diferencia de short_vendor no recorta ni adivina: solo responde si el
+    texto nombra una marca de la lista ("Dahua" -> "Dahua", "Mi router" -> None).
+    """
+    bajo = str(text or "").lower()
+    for token, etiqueta in _MARCAS:
+        if token in bajo and contains_word(bajo, token):
+            return etiqueta
+    return None
+
+
+@lru_cache(maxsize=4096)
 def short_vendor(vendor: Optional[str], max_words: int = 2) -> Optional[str]:
     """Reduce la razon social del fabricante a la marca reconocible.
 
     "HUAWEI TECHNOLOGIES CO.,LTD"                 -> "Huawei"
     "Hangzhou Hikvision Digital Technology Co."   -> "Hikvision"
     "Shenzhen iComm Semiconductor CO.,LTD"        -> "iComm"
+
+    La marca se busca como PALABRA ("Intelligent" ya no es Intel, ni "Pegasus"
+    ASUS). Funcion pura con cache: la lista de dispositivos la llama dos veces
+    por equipo en cada refresco y los fabricantes se repiten mucho.
 
     Es SOLO para mostrar: el valor original se conserva en la base y en el detalle.
     """
@@ -180,9 +229,9 @@ def short_vendor(vendor: Optional[str], max_words: int = 2) -> Optional[str]:
     bajo = texto.lower()
     if bajo.startswith("mac aleatoria"):
         return "MAC aleatoria"
-    for token, etiqueta in _MARCAS:
-        if token in bajo:
-            return etiqueta
+    marca = brand_of(texto)
+    if marca:
+        return marca
     # Sin marca conocida: quitar el ruido corporativo y quedarse con lo distintivo.
     limpio = re.sub(r"[.,;]+", " ", texto)
     palabras = [p for p in limpio.split() if p.lower().strip(".,") not in _RUIDO]
@@ -202,10 +251,13 @@ def short_vendor(vendor: Optional[str], max_words: int = 2) -> Optional[str]:
 
 # Instancia compartida (singleton perezoso)
 _shared: Optional[OUILookup] = None
+_shared_lock = threading.Lock()
 
 
 def shared_lookup() -> OUILookup:
     global _shared
     if _shared is None:
-        _shared = OUILookup().load()
+        with _shared_lock:
+            if _shared is None:
+                _shared = OUILookup().load()
     return _shared
