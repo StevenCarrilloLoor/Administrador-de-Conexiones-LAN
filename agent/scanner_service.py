@@ -174,6 +174,8 @@ class ScannerService:
         self._canary_misses: dict[str, int] = {}
         self._blind: dict[str, dict] = {}
         self._notify_queue: Optional[queue.Queue] = None
+        self._identity_pending: set[int] = set()
+        self._stopping = False
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
@@ -187,6 +189,7 @@ class ScannerService:
     def start(self, *, scan_enabled: bool = True) -> None:
         if self._scheduler is not None:
             return
+        self._stopping = False
         self._start_notify_worker()
         self._load_online_baseline()
         if self.routed_presence is not None:
@@ -387,6 +390,7 @@ class ScannerService:
             return {"error": str(exc)}
 
     def stop(self) -> None:
+        self._stopping = True
         if self._scheduler is not None:
             self._scheduler.shutdown(wait=False)
             self._scheduler = None
@@ -435,6 +439,8 @@ class ScannerService:
     # -- escaneo -------------------------------------------------------------
     def scan_once(self) -> dict:
         with self._lock:
+            if self._stopping:
+                return {"skipped": True, "reason": "servicio detenido"}
             if self._scanning:
                 return {"skipped": True, "reason": "escaneo en curso"}
             self._scanning = True
@@ -444,20 +450,49 @@ class ScannerService:
             self.enforce_rules()
             changed = [item["id"] for key in ("new", "reconnected", "ip_changed")
                        for item in scan_result.get(key, []) if item.get("id") is not None]
-            if changed and self.identity_service is not None and self._scheduler is not None:
-                self._scheduler.add_job(
-                    self.identify_devices, "date",
-                    run_date=datetime.now(timezone.utc) + timedelta(seconds=1),
-                    args=[sorted(set(changed))], id="identity_after_scan",
-                    replace_existing=True, max_instances=1,
-                )
+            if changed and self.identity_service is not None:
+                self._schedule_identity(changed)
             return scan_result
-        except Exception as exc:  
+        except Exception as exc:
+            if self._stopping:
+                # Un ciclo que coincide con el cierre (p. ej. "cannot schedule new
+                # futures after interpreter shutdown") no es un fallo del escaneo.
+                log.info("Escaneo interrumpido por el cierre de la aplicacion: %s", exc)
+                return {"skipped": True, "reason": "servicio detenido"}
             self._last_error = str(exc)
             log.exception("Fallo en scan_once: %s", exc)
             return {"error": str(exc)}
         finally:
             self._scanning = False
+
+    def _schedule_identity(self, device_ids: list[int]) -> None:
+        """Identifica cuanto antes los equipos que acaban de aparecer o cambiar.
+
+        El trabajo se reprograma con el mismo id en cada ciclo; antes eso
+        REEMPLAZABA la lista de un trabajo aun pendiente y esos equipos se
+        quedaban sin identificar hasta la ronda de 15 minutos. Ahora los ids se
+        acumulan y el trabajo los consume todos.
+        """
+        with self._lock:
+            self._identity_pending.update(int(item) for item in device_ids)
+        scheduler = self._scheduler          # stop() puede anularlo en paralelo
+        if scheduler is None:
+            return
+        try:
+            scheduler.add_job(
+                self._identify_pending, "date",
+                run_date=datetime.now(timezone.utc) + timedelta(seconds=1),
+                id="identity_after_scan", replace_existing=True, max_instances=1,
+            )
+        except Exception:
+            log.debug("No se pudo programar la identificacion tras el escaneo",
+                      exc_info=True)
+
+    def _identify_pending(self) -> dict:
+        with self._lock:
+            pending = sorted(self._identity_pending)
+            self._identity_pending.clear()
+        return self.identify_devices(pending) if pending else {}
 
     def _do_scan(self) -> dict:
         subnets = list_active_subnets()

@@ -749,3 +749,60 @@ def test_una_cola_de_avisos_llena_descarta_sin_romper(db, caplog):
         svc._notify("Equipo vigilado caido", "x")
     assert "Cola de notificaciones llena" in caplog.text
     assert svc._notify_queue.qsize() == 1
+
+
+# --------------------------------------------------------------------------- #
+# Ciclo de vida: identificacion acumulada y cierre sin falsos errores
+# --------------------------------------------------------------------------- #
+class _Planificador:
+    """Captura add_job sin ejecutar nada (como APScheduler con el trabajo pendiente)."""
+
+    def __init__(self):
+        self.trabajos = {}
+
+    def add_job(self, func, trigger, **kwargs):
+        self.trabajos[kwargs["id"]] = func
+
+    def shutdown(self, wait=False):
+        pass
+
+
+def test_la_identificacion_tras_el_escaneo_no_pierde_equipos(db, monkeypatch):
+    """Antes, el segundo ciclo reemplazaba la lista del trabajo aun pendiente."""
+    class Identidad:
+        def __init__(self):
+            self.pedidos = []
+
+        def refresh(self, device_ids=None):
+            self.pedidos.append(device_ids)
+            return {}
+
+    identidad = Identidad()
+    svc = ScannerService(db, identity_service=identidad)
+    svc._scheduler = _Planificador()
+    _red(monkeypatch, [_equipo("AC:84:C6:00:02:01", "192.168.7.61")])
+    svc.scan_once()
+    _red(monkeypatch, [_equipo("AC:84:C6:00:02:01", "192.168.7.61"),
+                       _equipo("AC:84:C6:00:02:02", "192.168.7.62")])
+    svc.scan_once()
+
+    svc._scheduler.trabajos["identity_after_scan"]()     # corre una sola vez
+    assert identidad.pedidos == [[1, 2]]
+    svc._scheduler.trabajos["identity_after_scan"]()
+    assert identidad.pedidos == [[1, 2]], "lo consumido no se repite"
+
+
+def test_un_ciclo_que_coincide_con_el_cierre_no_es_un_error(db, monkeypatch):
+    svc = ScannerService(db)
+
+    def cierre(*args, **kwargs):
+        svc.stop()
+        raise RuntimeError("cannot schedule new futures after interpreter shutdown")
+
+    monkeypatch.setattr(ss, "list_active_subnets", lambda: [])
+    monkeypatch.setattr(ss, "discover", cierre)
+    resultado = svc.scan_once()
+
+    assert resultado == {"skipped": True, "reason": "servicio detenido"}
+    assert svc.status["last_error"] is None
+    assert svc.scan_once()["reason"] == "servicio detenido"
