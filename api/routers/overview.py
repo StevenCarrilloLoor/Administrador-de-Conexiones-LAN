@@ -16,6 +16,7 @@ from .devices import (
     current_networks,
     is_identified,
     local_mac_addresses,
+    metric_window_minutes,
     network_context,
     normalize_mac,
     visible_name,
@@ -226,7 +227,7 @@ def overview(request: Request,
     # Mediana de la ULTIMA medicion de cada equipo alcanzable, solo si es
     # reciente: un equipo que dejo de medirse hace horas no describe la red de
     # ahora. La ventana se adapta a health_interval (3 rondas, minimo 10 min).
-    ventana_min = max(10, -(-3 * int(getattr(cfg, "health_interval", 60)) // 60))
+    ventana_min = metric_window_minutes(getattr(cfg, "health_interval", 60))
     corte_latencia = ahora - timedelta(minutes=ventana_min)
     latencias = sorted(
         float(m["latency_ms"]) for m in st.metric_repo.latest_map().values()
