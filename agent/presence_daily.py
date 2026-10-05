@@ -160,14 +160,19 @@ def aggregate_health(rows: Iterable) -> dict[int, tuple]:
 # Tramos de escaneo: que parte de una ventana se observo de verdad
 # --------------------------------------------------------------------------- #
 def observed_spans(runs: Iterable[tuple], start: datetime, end: datetime, *,
-                   tolerance_seconds: float) -> list[tuple[datetime, datetime]]:
+                   live_seconds: float) -> list[tuple[datetime, datetime]]:
     """Tramos de [start, end] en que la aplicacion estaba escaneando.
 
-    ``runs``: (started_at, last_cycle_at) de scan_runs. Un hueco entre tramos
-    que no supera la tolerancia (la misma con la que el escaner da por bueno el
-    intervalo entre dos ciclos: TTL + 2 intervalos) no se trata como "sin
-    datos": un reinicio rapido no parte la barra. Por lo mismo, el tramo en
-    curso llega hasta ``end`` si su ultimo ciclo es reciente.
+    ``runs``: (started_at, last_cycle_at) de scan_runs. Los huecos entre tramos
+    se respetan tal cual, por cortos que sean: son justo los intervalos que el
+    escaner NO contabilizo (arranque, suspension, salto de reloj), y asi la
+    linea de tiempo cuadra con device_daily.
+
+    La unica excepcion es la cola: entre el ultimo ciclo confirmado y ``end``
+    aun no ha podido haber otro ciclo. Si ese ultimo ciclo es reciente
+    (``live_seconds`` = el tope que el escaner acepta entre dos ciclos), el
+    tramo sigue en curso y llega hasta ``end``; el ciclo siguiente lo
+    confirmara. Sin esto la barra acabaria siempre en unos segundos "sin datos".
     """
     spans: list[tuple[datetime, datetime]] = []
     for started_at, last_cycle_at in runs:
@@ -179,11 +184,11 @@ def observed_spans(runs: Iterable[tuple], start: datetime, end: datetime, *,
     spans.sort()
     merged: list[list[datetime]] = []
     for first, last in spans:
-        if merged and (first - merged[-1][1]).total_seconds() <= tolerance_seconds:
+        if merged and first <= merged[-1][1]:        # solapados (reloj hacia atras)
             merged[-1][1] = max(merged[-1][1], last)
         else:
             merged.append([first, last])
-    if merged and 0 <= (end - merged[-1][1]).total_seconds() <= tolerance_seconds:
+    if merged and 0 <= (end - merged[-1][1]).total_seconds() <= live_seconds:
         merged[-1][1] = end
     clipped = []
     for first, last in merged:
