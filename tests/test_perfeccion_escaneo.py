@@ -1,0 +1,170 @@
+"""Perfeccionamiento del bloque de escaneo y presencia.
+
+Cada seccion corresponde a una mejora con su caso bueno y su caso limite. Todo
+se prueba con la red simulada: ninguna prueba emite paquetes ni toca la tabla de
+rutas del sistema.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from agent.presence_history import analyze_presence
+
+
+def _ts(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+# --------------------------------------------------------------------------- #
+# Sesiones: una sesion no puede extenderse sobre un periodo sin observaciones
+# --------------------------------------------------------------------------- #
+# Eventos REALES del dispositivo 59 ("Sala de estar", un televisor) en la base
+# del usuario. Entre el 26/7 23:15 y el 1/8 02:42 la aplicacion estuvo cerrada:
+# no hubo ningun escaneo, y los ``connected`` del 1/8 son arranques de la app.
+_TV_EVENTOS = [
+    (2590, "connected", "2026-07-26T22:09:42.482796+00:00"),
+    (2595, "disconnected", "2026-07-26T22:11:12.643873+00:00"),
+    (2601, "connected", "2026-07-26T22:13:12.702484+00:00"),
+    (2620, "disconnected", "2026-07-26T22:21:12.618873+00:00"),
+    (2625, "connected", "2026-07-26T22:21:42.564242+00:00"),
+    (2637, "disconnected", "2026-07-26T22:25:42.568844+00:00"),
+    (2644, "connected", "2026-07-26T22:28:42.564318+00:00"),
+    (2682, "disconnected", "2026-07-26T22:41:12.556300+00:00"),
+    (2689, "connected", "2026-07-26T22:42:42.580843+00:00"),
+    (2713, "disconnected", "2026-07-26T22:50:12.664781+00:00"),
+    (2716, "connected", "2026-07-26T22:50:42.556378+00:00"),
+    (2720, "disconnected", "2026-07-26T22:52:12.614149+00:00"),
+    (2724, "connected", "2026-07-26T22:53:12.626865+00:00"),
+    (2729, "disconnected", "2026-07-26T22:54:42.652004+00:00"),
+    (2740, "connected", "2026-07-26T22:59:12.556128+00:00"),
+    (2764, "disconnected", "2026-07-26T23:09:08.672658+00:00"),
+    (2773, "connected", "2026-07-26T23:11:12.589240+00:00"),
+    (2776, "disconnected", "2026-07-26T23:12:42.664484+00:00"),
+    (2778, "connected", "2026-07-26T23:13:12.688295+00:00"),
+    (2784, "disconnected", "2026-07-26T23:15:12.455947+00:00"),
+    (2787, "connected", "2026-07-26T23:15:42.614652+00:00"),
+    (2937, "connected", "2026-08-01T02:42:10.460675+00:00"),
+    (2938, "ip_changed", "2026-08-01T02:42:10.460675+00:00"),
+    (2949, "connected", "2026-08-01T02:46:04.897386+00:00"),
+    (2976, "connected", "2026-08-01T03:12:25.815973+00:00"),
+    (2995, "connected", "2026-08-01T03:24:06.401789+00:00"),
+    (3008, "connected", "2026-08-01T21:38:18.372712+00:00"),
+]
+_TV = {
+    "first_seen": "2026-07-26T22:09:42.482796+00:00",
+    "last_seen": "2026-08-01T22:09:48.207453+00:00",
+}
+_TV_AHORA = _ts("2026-08-01T22:30:41+00:00")
+# Inicio y fin de cada tramo de muestras de salud reales del mismo equipo.
+_TV_MUESTRAS = [
+    "2026-07-26T22:10:36+00:00", "2026-07-26T22:24:36+00:00",
+    "2026-07-26T22:29:36+00:00", "2026-07-26T23:39:36+00:00",
+    "2026-08-01T02:46:57+00:00", "2026-08-01T03:07:57+00:00",
+    "2026-08-01T03:13:17+00:00", "2026-08-01T03:16:17+00:00",
+    "2026-08-01T03:24:57+00:00", "2026-08-01T03:39:28+00:00",
+    "2026-08-01T21:39:03+00:00", "2026-08-01T22:11:03+00:00",
+]
+
+
+def _tv_eventos():
+    return [
+        {"id": ident, "device_id": 59, "event_type": tipo, "detail": None, "timestamp": ts}
+        for ident, tipo, ts in _TV_EVENTOS
+    ]
+
+
+def _tv(**kwargs):
+    return analyze_presence(
+        _TV, _tv_eventos(), online=False, now=_TV_AHORA,
+        connection_accuracy_seconds=30, disconnection_delay_seconds=120, **kwargs,
+    )
+
+
+def test_el_televisor_no_aparece_seis_dias_conectado():
+    """Antes: last_session_seconds = 514 715 (casi 6 dias con la app cerrada)."""
+    resultado = _tv()
+
+    # La ultima sesion empieza en el ultimo arranque y termina en last_seen.
+    assert resultado["last_session_seconds"] == 1889
+    assert max(s["duration_seconds"] for s in resultado["sessions"]) < 2 * 3600
+    # Ninguna sesion cruza el periodo en que la aplicacion estuvo cerrada.
+    hueco_desde, hueco_hasta = _ts("2026-07-27T00:00:00+00:00"), _ts("2026-08-01T00:00:00+00:00")
+    for sesion in resultado["sessions"]:
+        inicio = _ts(sesion["connected_at"])
+        fin = _ts(sesion["disconnected_at"])
+        assert not (inicio < hueco_desde and fin > hueco_hasta), sesion
+
+
+def test_las_muestras_de_salud_fijan_el_fin_real_de_la_sesion():
+    """Sin muestras, la sesion se cierra en el ultimo evento; con ellas, en la ultima muestra."""
+    sin_muestras = _tv()
+    con_muestras = _tv(observations=_TV_MUESTRAS)
+
+    def fin_de(resultado, instante):
+        """Fin de la sesion que contiene ``instante`` (las fusiones mueven el inicio)."""
+        momento = _ts(instante)
+        return next(s["disconnected_at"] for s in resultado["sessions"]
+                    if _ts(s["connected_at"]) <= momento <= _ts(s["disconnected_at"]))
+
+    assert fin_de(sin_muestras, "2026-07-26T23:15:42.614652+00:00") == (
+        "2026-07-26T23:15:42.614652+00:00"
+    )
+    assert fin_de(con_muestras, "2026-07-26T23:15:42.614652+00:00") == "2026-07-26T23:39:36+00:00"
+    # Tras el arranque de las 02:46 la sesion se observo hasta las 03:07:57.
+    assert fin_de(con_muestras, "2026-08-01T02:46:04.897386+00:00") == "2026-08-01T03:07:57+00:00"
+    # Una muestra posterior al siguiente alta no puede alargar la sesion previa.
+    assert all(_ts(s["disconnected_at"]) <= _TV_AHORA for s in con_muestras["sessions"])
+
+
+def test_un_duplicado_dentro_de_una_sesion_observada_sigue_colapsando():
+    """Caso limite: reinicio rapido con el equipo observado hasta justo antes."""
+    inicio = _ts("2026-07-23T08:00:00+00:00")
+    reinicio = inicio + timedelta(hours=3)
+    eventos = [
+        {"id": 1, "event_type": "connected", "timestamp": inicio.isoformat()},
+        {"id": 2, "event_type": "connected", "timestamp": reinicio.isoformat()},
+    ]
+    muestras = [inicio + timedelta(minutes=m) for m in range(0, 180, 1)]
+    ahora = reinicio + timedelta(hours=1)
+    resultado = analyze_presence(
+        {"first_seen": inicio.isoformat(), "last_seen": ahora.isoformat()},
+        eventos, online=True, now=ahora, disconnection_delay_seconds=120,
+        observations=muestras,
+    )
+    assert resultado["connection_count"] == 1
+    assert resultado["connected_since"] == inicio.isoformat()
+    assert resultado["current_session_seconds"] == 4 * 3600
+    assert resultado["sessions"][0]["inferred"] is True
+
+
+def test_un_duplicado_tras_un_hueco_sin_observar_abre_otra_sesion():
+    inicio = _ts("2026-07-23T08:00:00+00:00")
+    reinicio = inicio + timedelta(hours=3)
+    ahora = reinicio + timedelta(minutes=10)
+    resultado = analyze_presence(
+        {"first_seen": inicio.isoformat(), "last_seen": ahora.isoformat()},
+        [
+            {"id": 1, "event_type": "connected", "timestamp": inicio.isoformat()},
+            {"id": 2, "event_type": "ip_changed", "timestamp": (inicio + timedelta(minutes=20)).isoformat()},
+            {"id": 3, "event_type": "connected", "timestamp": reinicio.isoformat()},
+        ],
+        online=True, now=ahora, disconnection_delay_seconds=120,
+    )
+    assert resultado["connection_count"] == 2
+    assert resultado["connected_since"] == reinicio.isoformat()
+    # El cambio de IP tambien es una observacion: la sesion previa llega hasta el.
+    assert resultado["last_disconnected"] == (inicio + timedelta(minutes=20)).isoformat()
+    assert resultado["last_session_seconds"] == 20 * 60
+
+
+def test_observaciones_ingenuas_o_invalidas_no_rompen_el_calculo():
+    inicio = datetime(2026, 7, 23, 8, 0)          # sin zona horaria: se asume UTC
+    resultado = analyze_presence(
+        {"first_seen": "2026-07-23T08:00:00+00:00"},
+        [{"id": 1, "event_type": "connected", "timestamp": "2026-07-23T08:00:00+00:00"},
+         {"id": 2, "event_type": "connected", "timestamp": "2026-07-23T09:00:00+00:00"}],
+        online=False, now=datetime(2026, 7, 23, 10, 0, tzinfo=timezone.utc),
+        observations=[inicio + timedelta(minutes=30), "no-es-fecha", None],
+    )
+    sesiones = sorted(resultado["sessions"], key=lambda s: s["connected_at"])
+    assert sesiones[0]["disconnected_at"] == "2026-07-23T08:30:00+00:00"
