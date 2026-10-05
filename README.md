@@ -499,8 +499,14 @@ Los secretos (token de Telegram, contraseña SMTP, clave de firma de sesiones) s
   estrena son una estimación del historial, y en redes enrutadas solo se cuentan los
   avistamientos. Un equipo que no se haya visto desde que se instaló esa versión no figura
   "ausente" hasta su primera detección (aún no se sabe en qué red física está), y una red sin
-  gateway identificable se distingue solo por su rango. Las bajas y los avisos de caída
-  siguen identificando la red por su rango.
+  gateway identificable se distingue solo por su rango.
+- La **red de un equipo** se identifica por la MAC de su gateway, no solo por el rango
+  (192.168.0.0/24 y 192.168.100.0/24 son rangos de fábrica que se repiten). Las bajas, los
+  avisos de "equipo caído" y el inventario inicial lo tienen en cuenta: conectarse a otra red
+  física con el mismo rango ya no marca como caídos a los equipos de casa. Un equipo aún sin
+  red anotada (o una red sin gateway identificable) se trata por su rango hasta su primera
+  detección. La etiqueta de "red actual" que muestra el panel junto a cada equipo sí sigue
+  siendo por rango.
 - El Huawei EG8145V5/NETLIFE2 administra por HTTP sin TLS: su contraseña viaja en
   Base64, que no es cifrado. La integración exige una acción explícita desde
   `localhost`, no reintenta un fallo y nunca guarda esa contraseña en disco.

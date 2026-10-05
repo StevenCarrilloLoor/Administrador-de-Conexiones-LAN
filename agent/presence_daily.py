@@ -258,7 +258,8 @@ def device_coverage(runs: Iterable[tuple], sessions: Iterable[tuple[datetime, da
     Todo lo demas -app cerrada, PC suspendida, la PC en otra red, un barrido
     ciego, un equipo enrutado que calla- es "sin datos". Es el mismo criterio
     con el que el escaner suma ``device_daily``, asi que la barra de 24 h y la
-    de 30/90 dias no pueden contradecirse.
+    de 30/90 dias casan salvo, como mucho, un ciclo por baja (un silencio breve
+    tras una baja se retiene y cuenta como presencia en ambas; ver _record_daily).
 
     La cola (entre el ultimo ciclo confirmado y ``end``) se da por en curso si
     ese ciclo es reciente; ver ``observed_spans``.

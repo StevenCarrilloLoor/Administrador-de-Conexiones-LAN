@@ -820,7 +820,7 @@ def device_timeline(device_id: int, request: Request,
     enrutada que no contesta. Antes esas horas se pintaban como ausencia. Es el
     mismo criterio con el que el escaner suma la presencia diaria (red local
     observada e identificada por la MAC de su gateway, o un avistamiento), asi
-    que esta barra y la de 30/90 dias no se contradicen. Lo OBSERVADO solo se
+    que esta barra y la de 30/90 dias casan salvo un ciclo por baja. Lo OBSERVADO solo se
     calcula desde el primer tramo de escaneo registrado. De lo anterior no se
     sabe si la app escaneaba: si ese inicio cae dentro de la ventana, el tiempo
     previo que no cubre ninguna sesion sale tambien en ``unobserved`` (es "sin
