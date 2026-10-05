@@ -24,6 +24,7 @@ from typing import Callable, Optional
 from db.database import Database
 from db.repositories import DeviceRepository, SettingsRepository
 
+from .http_fingerprint import read_bounded
 from .oui import normalize_mac
 
 log = logging.getLogger("lanmanager.router_identity")
@@ -113,16 +114,31 @@ def _split_js_arguments(text: str) -> list[str]:
     return values
 
 
+# Una fila de cliente ocupa menos de 4 KB (15 campos de hasta 200 caracteres).
+_CONSTRUCTOR_WINDOW = 16 * 1024
+_CONSTRUCTOR_RE = re.compile(
+    r"\bnew\s+([A-Za-z_$][\w$]*(?:User|Dev)[A-Za-z0-9_$]*)\s*\(",
+    re.I,
+)
+
+
 def _constructor_arguments(script: str) -> list[list[str]]:
+    """Argumentos de cada ``new XxxUser/Dev(...)`` sin ejecutar JavaScript.
+
+    Recorrido lineal: el texto ya examinado no se vuelve a recorrer. Antes cada
+    constructor sin cerrar releia hasta 128 KB, y una respuesta rota u hostil
+    de 0,9 MB costaba ~178 s de CPU con el bloqueo de sincronizacion tomado.
+    """
     results: list[list[str]] = []
-    pattern = re.compile(
-        r"\bnew\s+([A-Za-z_$][\w$]*(?:User|Dev)[A-Za-z0-9_$]*)\s*\(",
-        re.I,
-    )
-    for match in pattern.finditer(script):
+    resume = 0
+    for match in _CONSTRUCTOR_RE.finditer(script):
+        if match.start() < resume:
+            continue
         start = match.end()
+        window_end = min(len(script), start + _CONSTRUCTOR_WINDOW)
         depth, quote, escaped = 1, None, False
-        for index in range(start, min(len(script), start + 128 * 1024)):
+        resume = window_end  # si no cierra, se salta lo ya recorrido
+        for index in range(start, window_end):
             char = script[index]
             if quote:
                 if escaped:
@@ -140,6 +156,7 @@ def _constructor_arguments(script: str) -> list[list[str]]:
                 depth -= 1
                 if depth == 0:
                     results.append(_split_js_arguments(script[start:index]))
+                    resume = index + 1
                     break
     return results
 
@@ -244,15 +261,20 @@ class HuaweiEG8145V5Client:
                 **(headers or {}),
             },
         )
+        deadline = time.monotonic() + self.timeout * 4
         try:
             response = self.opener.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             # NoRedirect convierte 30x en HTTPError; necesitamos sus cookies/status.
             response = exc
         with response:
-            body = response.read(MAX_RESPONSE + 1)
+            # Tope de bytes Y de tiempo total: `timeout` es por operacion y un
+            # router que gotea bytes mantenia la sincronizacion bloqueada.
+            body = read_bounded(response, MAX_RESPONSE, deadline)
             if len(body) > MAX_RESPONSE:
                 raise RouterIntegrationError("El router devolvió una respuesta demasiado grande.")
+            if time.monotonic() >= deadline:
+                raise RouterIntegrationError("El router tardó demasiado en responder.")
             return int(response.status), body, response.headers
 
     def _token(self) -> str:
@@ -311,7 +333,9 @@ class HuaweiEG8145V5Client:
                 "Content-Type": "application/x-www-form-urlencoded",
             })
         except Exception:
-            pass
+            # Cerrar sesion es cortesia: si falla, el router la caduca solo.
+            # No se reintenta, pero queda constancia en el log.
+            log.debug("No se pudo cerrar la sesion del router", exc_info=True)
 
     def fetch_once(self) -> list[dict]:
         self.login()
