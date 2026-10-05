@@ -153,6 +153,11 @@ CANARY_MISS_LIMIT = 10
 CLOCK_JUMP_TOLERANCE = 5.0
 # Cada cuanto se resume la salud del dia (device_metrics -> device_daily).
 HEALTH_ROLLUP_MINUTES = 15
+# Cierre: cuanto espera stop() a que termine de GUARDARSE un ciclo que ya estaba
+# escribiendo (milisegundos en la practica). Al descubrimiento no se le espera:
+# puede tardar varios segundos y un cierre brusco de Windows no los concede.
+STOP_COMMIT_WAIT = 3.0
+_STOPPED = {"skipped": True, "reason": "servicio detenido"}
 
 
 def _windows_awake_clock() -> Optional[float]:
@@ -273,6 +278,13 @@ class ScannerService:
         self._seen_monotonic: dict[str, float] = {}
         self._stopping = False
         self._lock = threading.Lock()
+        # Cierre ordenado (ver stop). `_commit_lock` cubre la fase en que un
+        # ciclo escribe en la base y avanza el estado en memoria: stop() lo toma
+        # para saber que ya no hay ningun ciclo guardando. `_enforce_lock` cubre
+        # cada reconciliacion de reglas pedida por el escaner, para que la
+        # restauracion del cierre sea siempre la ultima palabra.
+        self._commit_lock = threading.RLock()
+        self._enforce_lock = threading.RLock()
         self._scheduler: Optional[BackgroundScheduler] = None
         self._last_scan_at: Optional[datetime] = None
         self._last_error: Optional[str] = None
@@ -351,6 +363,8 @@ class ScannerService:
         )
 
     def prune_now(self) -> dict:
+        if self._stopping:
+            return dict(_STOPPED)
         # La salud del dia se resume SIEMPRE antes de purgar: una muestra
         # borrada de device_metrics ya no se puede agregar. Si el resumen falla
         # queda registrado y la purga sigue (la base no puede crecer sin techo).
@@ -400,6 +414,8 @@ class ScannerService:
         reteniendo el bloqueo de escritura. Aqui la escritura es un unico
         `executemany` con las filas ya calculadas.
         """
+        if self._stopping:
+            return dict(_STOPPED)
         with self._health_rollup_lock:
             try:
                 now = datetime.now(timezone.utc)
@@ -492,7 +508,9 @@ class ScannerService:
             log.exception("Fallo al enviar notificacion")
 
     def _notify(self, title: str, message: str) -> None:
-        if self.notifier is None:
+        # Tras stop() ya no hay hilo de avisos: enviar aqui seria hacerlo en
+        # linea, 10-15 s por canal, justo mientras la aplicacion se cierra.
+        if self.notifier is None or self._stopping:
             return
         pending = self._notify_queue
         if pending is None:
@@ -543,7 +561,7 @@ class ScannerService:
                 pass        # hilo daemon: termina con el proceso
 
     def defense_check(self) -> dict:
-        if self.defense is None:
+        if self.defense is None or self._stopping:
             return {}
         try:
             gateways = list(dict.fromkeys(
@@ -557,6 +575,10 @@ class ScannerService:
             for gateway in gateways:
                 result = self.defense.check(gateway)
                 results.append(result)
+                if self._stopping:
+                    # La lectura coincidio con el cierre: no se escribe ni se
+                    # avisa con la aplicacion ya detenida.
+                    continue
                 if result.get("spoofed") and gateway not in self._spoofed_gateways:
                     msg = (
                         f"Posible ARP spoofing del gateway {gateway}: la MAC cambio "
@@ -579,33 +601,77 @@ class ScannerService:
             return {"error": str(exc)}
 
     def stop(self) -> None:
+        """Detiene el servicio y deja la red como estaba. Tras volver, ningun
+        ciclo de escaneo escribe en la base ni vuelve a aplicar reglas.
+
+        El planificador se apaga sin esperar (`wait=False`), asi que un ciclo
+        puede estar EN VUELO: en el registro real, un escaneo completo se
+        guardo 4 s despues de "Servidor detenido" y, de haber tenido reglas
+        activas, habria vuelto a cortar el ARP que este cierre acababa de
+        restaurar. Para que no pase:
+
+        * `_stopping` se levanta lo primero y lo consultan todos los trabajos.
+          Un ciclo que sale del descubrimiento con el servicio detenido se
+          descarta entero: ni persiste, ni reconcilia reglas, ni programa la
+          identificacion, ni notifica (ver _do_scan y scan_once).
+        * La restauracion (cortes ARP y rutas) va ANTES de cualquier espera: en
+          un cierre brusco Windows concede unos 5 s y lo que no puede quedar a
+          medias es eso. El control se detiene con `shutdown()` si el
+          reconciliador lo ofrece (deja de cortar para siempre en este
+          proceso) y, si no, con `stop_all()`.
+        * NO se espera al descubrimiento en vuelo: son segundos de red (barrido
+          ARP, DNS inverso, sondas enrutadas) y el lanzador solo da 4-12 s al
+          cierre antes de forzar la restauracion de emergencia. Solo se espera,
+          acotado a STOP_COMMIT_WAIT, a que termine de GUARDARSE un ciclo que
+          ya estaba escribiendo (milisegundos): asi, cuando el llamador cierra
+          la base, no queda ninguna escritura del escaneo en curso.
+
+        Los trabajos de salud e identificacion que ya estuvieran sondeando la
+        red no se interrumpen (sus servicios no tienen como): pueden guardar
+        sus resultados despues, sin efecto sobre la red.
+        """
         self._stopping = True
-        if self._scheduler is not None:
-            self._scheduler.shutdown(wait=False)
-            self._scheduler = None
+        scheduler, self._scheduler = self._scheduler, None
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
         self._stop_notify_worker()
         if self.rule_enforcer is not None:
-            self.rule_enforcer.stop_all()
+            # Con el candado, una reconciliacion ya empezada termina antes y
+            # ninguna otra del escaner empieza despues (ver enforce_rules).
+            with self._enforce_lock:
+                getattr(self.rule_enforcer, "shutdown", self.rule_enforcer.stop_all)()
         if self.routed_presence is not None:
             self.routed_presence.stop()
+        if self._commit_lock.acquire(timeout=STOP_COMMIT_WAIT):
+            self._commit_lock.release()
+        else:
+            log.warning(
+                "Un ciclo de escaneo seguia guardando tras %.0f s de espera; el "
+                "cierre continua sin el", STOP_COMMIT_WAIT,
+            )
         log.info("ScannerService detenido")
 
     def enforce_rules(self) -> dict:
         if self.rule_enforcer is None:
             return {}
-        try:
-            return self.rule_enforcer.reconcile()
-        except Exception as exc:
-            log.exception("Fallo al reconciliar reglas de control: %s", exc)
-            return {"status": "error", "message": str(exc)}
+        with self._enforce_lock:
+            if self._stopping:
+                # stop() ya restauro (o esta a punto): reconciliar ahora
+                # volveria a cortar con la aplicacion cerrandose.
+                return {}
+            try:
+                return self.rule_enforcer.reconcile()
+            except Exception as exc:
+                log.exception("Fallo al reconciliar reglas de control: %s", exc)
+                return {"status": "error", "message": str(exc)}
 
     def refresh_health(self) -> dict:
-        if self.health_service is None:
+        if self.health_service is None or self._stopping:
             return {}
         return self.health_service.refresh()
 
     def identify_devices(self, device_ids=None) -> dict:
-        if self.identity_service is None:
+        if self.identity_service is None or self._stopping:
             return {}
         return self.identity_service.refresh(device_ids)
 
@@ -636,6 +702,12 @@ class ScannerService:
             self._scanning = True
         try:
             scan_result = self._do_scan()
+            if scan_result is None:
+                return dict(_STOPPED)
+            if self._stopping:
+                # Guardado justo antes del cierre: ni se reconcilian reglas (el
+                # cierre ya restauro la red) ni se programa la identificacion.
+                return scan_result
             # Reaplica inmediatamente si el objetivo obtuvo una IP nueva.
             self.enforce_rules()
             changed = [item["id"] for key in ("new", "reconnected", "ip_changed")
@@ -684,7 +756,9 @@ class ScannerService:
             self._identity_pending.clear()
         return self.identify_devices(pending) if pending else {}
 
-    def _do_scan(self) -> dict:
+    def _do_scan(self) -> Optional[dict]:
+        """Un ciclo: descubrir, guardar y avisar. None si el servicio se detuvo
+        mientras se descubria (el ciclo se descarta sin guardar nada)."""
         subnets = list_active_subnets()
         known_rows = self.devices.all()
         discovered: list[DiscoveredDevice] = discover(
@@ -708,6 +782,35 @@ class ScannerService:
                 if item.mac not in local_macs:
                     discovered.append(item)
                     local_macs.add(item.mac)
+        # El descubrimiento tarda segundos y stop() no lo espera. La decision
+        # de guardar se toma con el candado que stop() comprueba al final: o el
+        # ciclo se guarda entero antes de que stop() vuelva, o no guarda nada.
+        with self._commit_lock:
+            if self._stopping:
+                log.info("Ciclo de escaneo descartado: el servicio se detuvo "
+                         "durante el descubrimiento")
+                return None
+            cycle = self._commit_cycle(subnets, known_rows, discovered, local_ips, routed_ok)
+        summary = cycle.summary
+        if self._stopping:
+            # Se guardo justo antes del cierre: ya no se avisa ni se difunde.
+            return summary
+        self._notify_grouped(cycle.notifications)
+        if self.broadcast:
+            try:
+                self.broadcast({"type": "scan", "data": summary})
+            except Exception:
+                log.exception("Fallo al difundir el resultado del escaneo")
+        return summary
+
+    def _commit_cycle(self, subnets, known_rows: list[dict],
+                      discovered: list[DiscoveredDevice], local_ips: set[str],
+                      routed_ok: bool) -> _Cycle:
+        """Persiste lo descubierto y avanza el estado en memoria.
+
+        Corre con `_commit_lock` tomado. Devuelve el ciclo con su resumen y los
+        avisos pendientes, que salen despues y fuera del candado.
+        """
         now = datetime.now(timezone.utc)
         mono_now = time.monotonic()
         awake_now = awake_clock()
@@ -833,21 +936,13 @@ class ScannerService:
         self._last_scan_at = now
         self._last_error = None
         summary["online_count"] = len(confirmed_online)
-        self._notify_grouped(notifications)
 
         log.info(
             "Escaneo: %d en linea (nuevos=%d, reconectados=%d, bajas=%d, ip_cambiada=%d)",
             len(confirmed_online), len(summary["new"]), len(summary["reconnected"]),
             len(summary["disconnected"]), len(summary["ip_changed"]),
         )
-
-        if self.broadcast:
-            try:
-                self.broadcast({"type": "scan", "data": summary})
-            except Exception:
-                log.exception("Fallo al difundir el resultado del escaneo")
-
-        return summary
+        return cycle
 
     @staticmethod
     def _inventory_networks(subnets, known_rows: list[dict], now: datetime) -> dict:
