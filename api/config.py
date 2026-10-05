@@ -68,6 +68,9 @@ class Config:
     retention_days: int = 30
     metrics_retention_days: int = 7
     health_interval: int = 60
+    # Histeresis del aviso "equipo vigilado caido" (ver ScannerService).
+    down_grace: int = 180
+    down_rearm: int = 600
     routed_subnets: str = ""
     routed_interface: str = "auto"
     auth_required: bool = True
@@ -110,6 +113,10 @@ class Config:
             health_interval=_as_int(_get(cfg, "scan", "health_interval", 60),
                                     key="scan.health_interval", default=60,
                                     minimum=15, maximum=86400),
+            down_grace=_as_int(_get(cfg, "scan", "down_grace", 180),
+                               key="scan.down_grace", default=180, minimum=0, maximum=3600),
+            down_rearm=_as_int(_get(cfg, "scan", "down_rearm", 600),
+                               key="scan.down_rearm", default=600, minimum=0, maximum=86400),
             routed_subnets=str(
                 _get(cfg, "scan", "routed_subnets", "")
             ).strip(),
