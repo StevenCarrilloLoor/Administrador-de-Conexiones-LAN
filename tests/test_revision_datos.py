@@ -6,6 +6,8 @@ un doble y los relojes (de pared y monotono) se mueven a mano.
 """
 from __future__ import annotations
 
+import csv
+import io
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -405,3 +407,130 @@ def test_la_ventana_de_la_salud_sigue_a_health_interval():
                                           health_interval=60)
     assert lenta["latency_ms"] == 4.0 and normal["latency_ms"] is None
     assert normal["metric_at"] == muestra["timestamp"]
+
+
+# --------------------------------------------------------------------------- #
+# DA4: el arrastre de la lista es un evento de presencia; la exportacion, totales
+# --------------------------------------------------------------------------- #
+def _antiguo(app, mac, ip, *, dias=80):
+    """Equipo conocido desde hace `dias` y visto ahora mismo (en linea)."""
+    ahora = datetime.now(timezone.utc)
+    dev = app.state.device_repo.upsert_seen(mac, ip, None, None, None, False,
+                                            seen_at=ahora - timedelta(days=dias)).device_id
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
+                  (iso(ahora - timedelta(seconds=5)), dev))
+    return dev, ahora
+
+
+async def _lista_y_detalle(client, dev):
+    lista = {d["id"]: d for d in (await client.get("/api/devices")).json()}[dev]
+    return lista, (await client.get(f"/api/devices/{dev}")).json()
+
+
+async def test_el_alta_con_cambio_de_ip_en_la_misma_marca_no_se_pierde(client, app):
+    """El escaner escribe 'connected' y, con la MISMA marca y un id mayor,
+    'ip_changed' (ids 3195 y 3196 de la base real). Con la sesion abierta mas de
+    8 dias el arrastre era ese cambio de IP y la lista decia 'desde hace 80 dias'."""
+    dev, ahora = _antiguo(app, "38:A5:C9:D0:4A:67", "192.168.100.77")
+    alta = ahora - timedelta(days=9, hours=1)
+    app.state.event_repo.add(dev, "connected", detail="IP 192.168.100.77", ts=alta)
+    app.state.event_repo.add(dev, "ip_changed",
+                             detail="192.168.100.50 -> 192.168.100.77", ts=alta)
+
+    lista, detalle = await _lista_y_detalle(client, dev)
+
+    assert detalle["connected_since"] == iso(alta) and detalle["session_source"] == "event"
+    assert lista["connected_since"] == iso(alta), "antes: first_seen, hace 80 dias"
+    assert lista["session_source"] == "event"
+    assert abs(lista["current_session_seconds"] - 9 * 86400 - 3600) < 60
+    assert lista["connection_count"] == detalle["connection_count"] == 1
+
+
+async def test_un_cambio_de_ip_a_mitad_de_una_sesion_larga_tampoco(client, app):
+    """Caso limite: el ultimo evento antes de la ventana es un cambio de IP
+    posterior al alta; y un equipo de control sin cambio de IP sale igual."""
+    dev, ahora = _antiguo(app, "38:A5:C9:D0:4A:67", "192.168.100.77")
+    control, _ = _antiguo(app, "38:A5:C9:95:5E:68", "192.168.100.78")
+    alta = ahora - timedelta(days=12)
+    for equipo in (dev, control):
+        app.state.event_repo.add(equipo, "connected", ts=alta)
+    app.state.event_repo.add(dev, "ip_changed", ts=ahora - timedelta(days=10))
+    app.state.event_repo.add(dev, "ip_changed", ts=ahora - timedelta(days=2))   # y otro dentro
+
+    for equipo in (dev, control):
+        lista, detalle = await _lista_y_detalle(client, equipo)
+        assert lista["connected_since"] == detalle["connected_since"] == iso(alta)
+        assert lista["long_connection"] is True
+
+
+def test_el_arrastre_es_el_ultimo_evento_de_presencia(db):
+    """El repositorio, sin la API: un 'ip_changed' nunca es el arrastre, y un
+    equipo que solo tiene cambios de IP antes de la ventana no arrastra nada."""
+    devices, events = DeviceRepository(db), ConnectionEventRepository(db)
+    ahora = datetime.now(timezone.utc)
+    uno, dos, tres = (devices.upsert_seen(f"AA:BB:CC:00:04:0{i}", f"192.168.1.{i}", None,
+                                          None, None, False).device_id for i in (1, 2, 3))
+    baja = events.add(uno, "disconnected", ts=ahora - timedelta(days=20))
+    events.add(uno, "ip_changed", ts=ahora - timedelta(days=15))
+    dentro = events.add(uno, "connected", ts=ahora - timedelta(days=1))
+    events.add(dos, "ip_changed", ts=ahora - timedelta(days=30))
+    alta = events.add(tres, "connected", ts=ahora - timedelta(days=9))
+    events.add(tres, "connected", ts=ahora - timedelta(days=40))       # mas antigua: no
+
+    ventana = events.map_by_device(window_days=8)
+
+    assert [e["id"] for e in ventana[uno]] == [baja, dentro]
+    assert dos not in ventana
+    assert [e["id"] for e in ventana[tres]] == [alta]
+    assert len(events.map_by_device()[uno]) == 3, "sin ventana sigue saliendo todo"
+
+
+async def test_la_exportacion_da_los_mismos_totales_que_el_detalle(client, app):
+    """Antes: connection_count 0 y last_disconnected vacio en 95 de 98 equipos
+    (toda sesion acabada hace mas de 8 dias quedaba fuera de la ventana)."""
+    ahora = datetime.now(timezone.utc)
+    dev = app.state.device_repo.upsert_seen(
+        "AA:BB:CC:00:04:10", "192.168.1.40", None, None, None, False,
+        seen_at=ahora - timedelta(days=60)).device_id
+    for dias, minutos in ((30, 50), (20, 15), (12, 450)):     # tres sesiones antiguas
+        inicio = ahora - timedelta(days=dias)
+        app.state.event_repo.add(dev, "connected", ts=inicio)
+        app.state.event_repo.add(dev, "disconnected", ts=inicio + timedelta(minutes=minutos))
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
+                  (iso(ahora - timedelta(days=12) + timedelta(minutes=450)), dev))
+
+    detalle = (await client.get(f"/api/devices/{dev}")).json()
+    en_json = (await client.get("/api/export/devices.json")).json()[0]
+    filas = list(csv.DictReader(io.StringIO(
+        (await client.get("/api/export/devices.csv")).text)))
+
+    assert detalle["connection_count"] == 3 and detalle["last_session_seconds"] == 450 * 60
+    for campo in ("connection_count", "last_disconnected", "last_session_seconds",
+                  "connections_24h", "connections_7d", "connected_since"):
+        assert en_json[campo] == detalle[campo], campo
+    assert filas[0]["connection_count"] == "3"
+    assert filas[0]["last_disconnected"] == detalle["last_disconnected"]
+    assert filas[0]["last_session_seconds"] == str(450 * 60)
+
+
+async def test_la_lista_sigue_leyendo_solo_la_ventana(client, app, monkeypatch):
+    """Caso limite: el historial completo es solo para la exportacion; el
+    refresco del panel no vuelve a materializar todos los eventos."""
+    pedidos = []
+    original = app.state.event_repo.map_by_device
+
+    def espia(window_days=None):
+        pedidos.append(window_days)
+        return original(window_days=window_days)
+
+    monkeypatch.setattr(app.state.event_repo, "map_by_device", espia)
+    await client.get("/api/devices")
+    devices_router.build_device_list(app.state)                       # WebSocket
+    await client.get("/api/export/devices.json")
+    await client.get("/api/export/devices.csv")
+    devices_router.build_device_list(app.state, full_history=True)    # a peticion
+
+    assert pedidos == [devices_router.PRESENCE_WINDOW_DAYS,
+                       devices_router.PRESENCE_WINDOW_DAYS, None, None, None]
