@@ -500,6 +500,8 @@ class RoutedPresenceService:
         interfaces_provider: InterfaceProvider = list_route_interfaces,
         interface_preference: str = "auto",
         platform: Optional[str] = None,
+        interfaces_ttl: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.specs = list(specs)
         self.runner = runner
@@ -518,8 +520,51 @@ class RoutedPresenceService:
         # `_bindings` apuntando a otra interfaz que la de la ruta real: el
         # DELETE posterior fallaba y la ruta sobrevivia al proceso.
         self._routes_lock = threading.RLock()
+        # Enumerar adaptadores lanza PowerShell (Get-NetIPAddress + Get-NetAdapter)
+        # y tarda 2,3-2,9 s medido en la PC real; GET /api/network/routed-interface
+        # lo hacia en CADA peticion. Se recuerda `interfaces_ttl` segundos y se
+        # invalida cuando el usuario cambia la preferencia (puede acabar de
+        # activar el adaptador que elige). Instalar o retirar las rutas propias no
+        # cambia la lista de adaptadores ni la recomendacion (solo cuentan los
+        # segmentos directos), y "selected" se calcula siempre en vivo.
+        self._interfaces_ttl = max(0.0, float(interfaces_ttl))
+        self._clock = clock
+        self._cache_lock = threading.Lock()
+        self._interfaces_cache: Optional[tuple[float, list[RouteInterface]]] = None
+        self._recommended_cache: Optional[tuple[float, Optional[RouteInterface]]] = None
         # Alta para la retirada de emergencia al salir (ver remove_all_routes).
         _LIVE_SERVICES.add(self)
+
+    def invalidate_interfaces(self) -> None:
+        """Olvida la enumeracion de adaptadores guardada."""
+        with self._cache_lock:
+            self._interfaces_cache = None
+            self._recommended_cache = None
+
+    def _interfaces(self) -> list[RouteInterface]:
+        with self._cache_lock:
+            cached = self._interfaces_cache
+            if cached is not None and cached[0] > self._clock():
+                return list(cached[1])
+        items = list(self.interfaces_provider())
+        if items:
+            # Una lista vacia suele ser un fallo pasajero de PowerShell: no se
+            # guarda, para no esconder los adaptadores durante todo el plazo.
+            with self._cache_lock:
+                self._interfaces_cache = (self._clock() + self._interfaces_ttl, items)
+        return list(items)
+
+    def _recommended(self) -> Optional[RouteInterface]:
+        if not self.specs:
+            return None
+        with self._cache_lock:
+            cached = self._recommended_cache
+            if cached is not None and cached[0] > self._clock():
+                return cached[1]
+        recommended = self.interface_resolver(self.specs[0])
+        with self._cache_lock:
+            self._recommended_cache = (self._clock() + self._interfaces_ttl, recommended)
+        return recommended
 
     @staticmethod
     def _normalise_preference(value: str | int | None) -> str:
@@ -528,9 +573,11 @@ class RoutedPresenceService:
 
     def _select_interface(self, spec: RoutedSubnet) -> Optional[RouteInterface]:
         if self.interface_preference == "auto":
+            if self.specs and spec == self.specs[0]:
+                return self._recommended()
             return self.interface_resolver(spec)
         wanted = self.interface_preference.casefold()
-        for item in self.interfaces_provider():
+        for item in self._interfaces():
             if (
                 str(item.index) == wanted
                 or item.name.casefold() == wanted
@@ -540,9 +587,7 @@ class RoutedPresenceService:
         return None
 
     def interface_options(self) -> list[dict]:
-        recommended = None
-        if self.specs:
-            recommended = self.interface_resolver(self.specs[0])
+        recommended = self._recommended()
         selected_binding = next(iter(self._bindings.values()), None)
         return [
             {
@@ -550,17 +595,20 @@ class RoutedPresenceService:
                 "recommended": bool(recommended and item.index == recommended.index),
                 "selected": bool(selected_binding and item.index == selected_binding.index),
             }
-            for item in self.interfaces_provider()
+            for item in self._interfaces()
         ]
 
     def set_interface_preference(self, value: str | int | None) -> dict:
         preference = self._normalise_preference(value)
+        # El usuario puede acabar de activar el adaptador que elige: se valida
+        # contra una enumeracion fresca, que luego aprovecha start().
+        self.invalidate_interfaces()
         if preference != "auto":
             try:
                 wanted_index = int(preference)
             except ValueError as exc:
                 raise ValueError("Selecciona 'auto' o el indice numerico de un adaptador.") from exc
-            if not any(item.index == wanted_index for item in self.interfaces_provider()):
+            if not any(item.index == wanted_index for item in self._interfaces()):
                 raise ValueError(f"La interfaz IF {wanted_index} no esta activa.")
             preference = str(wanted_index)
         with self._routes_lock:
