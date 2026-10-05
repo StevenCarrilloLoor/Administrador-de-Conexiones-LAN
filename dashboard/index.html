@@ -312,6 +312,8 @@
             <button type="button" class="chip-toggle" data-sev="info" aria-pressed="false">
               <i class="sev sev-info" aria-hidden="true"></i>Información · <span id="al-n-info">0</span></button>
           </div>
+          <!-- Solo aparece cuando hay más alertas sin leer que las que caben en la bandeja. -->
+          <div id="alert-trunc" class="banner banner-warn inline" role="status" hidden></div>
           <div class="split">
             <section class="panel split-main" aria-label="Asuntos agrupados">
               <ul class="alert-groups" id="alert-groups"></ul>

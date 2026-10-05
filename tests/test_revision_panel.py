@@ -380,3 +380,205 @@ def test_el_detalle_del_inventario_muestra_el_texto_completo(js):
     # Antes se cortaba en 80 caracteres ("...No se avisa uno por uno; los e").
     assert INVENTARIO in r["detalle"]
     assert "Avisos de este asunto" in r["detalle"]
+
+
+# --------------------------------------------------------------------------- #
+# contrato-CO8 / DA5: criticas, insignia y "Requiere atencion" segun el servidor
+# --------------------------------------------------------------------------- #
+# n alertas de aviso sin leer, de la mas antigua (id 1) a la mas reciente.
+GEN = """
+const gen = (n, extra) => Array.from({ length: n }, (_, i) => Object.assign({
+  id: i + 1, alert_type: "device_down", device_id: 1, message: "Equipo vigilado caido",
+  severity: "warning", acknowledged: false, is_random_mac: false,
+  timestamp: new Date(Date.UTC(2026, 9, 5, 0, 0, i)).toISOString(),
+}, extra || {}));
+"""
+# Lo que devuelve el servidor cuando la unica critica sin leer es mas antigua
+# que las 500 alertas cargadas (reproduccion de la revision: 621 sin leer).
+PORTADA_621 = {
+    "alerts_unread": {"total": 621, "critical": 1, "warning": 620, "info": 0},
+    "attention": [{"kind": "critical_alert", "device_id": None, "alert_id": 9001,
+                   "title": "Posible suplantacion del router",
+                   "detail": "Posible ARP spoofing del gateway 192.168.100.1",
+                   "at": "2026-07-23T21:50:00+00:00", "severity": "critical"}],
+    "self_device_ids": [],
+}
+
+
+def test_el_panel_pide_primero_las_alertas_sin_leer():
+    assert "/api/alerts?limit=${ALERT_PAGE}&state=unread" in APP_JS
+    # Ya no se calcula nada "critico" recorriendo solo lo cargado para la insignia.
+    assert 'state.alerts.some((a) => !a.acknowledged && a.severity === "critical")' not in APP_JS
+    assert 'id="alert-trunc"' in INDEX
+
+
+@con_node
+def test_una_critica_fuera_de_lo_cargado_sigue_contando_en_portada_e_insignia(js):
+    r = js(GEN + f"""
+        __equipos({json.dumps([equipo(1)])});
+        state.alerts = gen(500);
+        state.status = {{ counts: {{ alerts_unack: 621 }} }};
+        state.overview = {json.dumps(PORTADA_621)};
+        renderChrome();
+        renderOverview();
+        const insignia = __el("#nav-badge-alerts");
+        return {{
+          cuenta: unreadCounts(),
+          kpis: __el("#kpis").innerHTML,
+          atencion: __el("#attention").innerHTML,
+          insignia: [insignia.textContent, insignia.classList.contains("quiet"), insignia.title],
+        }};
+    """)
+    assert r["cuenta"]["total"] == 621 and r["cuenta"]["critical"] == 1
+    assert r["cuenta"]["loaded"] == 500 and r["cuenta"]["truncated"] is True
+    assert "1 crítica" in r["kpis"] and "Ninguna crítica" not in r["kpis"]
+    assert r["insignia"] == ["621", False, "Hay alertas críticas sin leer"]
+    # La critica no esta entre las cargadas, pero el servidor la enumera: se ensena.
+    assert "Posible suplantacion del router" in r["atencion"]
+    assert "Posible ARP spoofing del gateway 192.168.100.1" in r["atencion"]
+    assert 'data-go="view:alertas"' in r["atencion"]
+
+
+@con_node
+def test_sin_portada_del_servidor_se_cuenta_lo_cargado_y_no_se_duplica_lo_ya_cargado(js):
+    r = js(GEN + f"""
+        __equipos({json.dumps([equipo(1)])});
+        state.alerts = gen(3).concat(gen(2, {{ severity: "critical", alert_type: "arp_spoof_detected",
+          device_id: null, message: "Posible ARP spoofing del gateway 192.168.0.1: de AA:AA:AA:AA:AA:AA a BB:BB:BB:BB:BB:BB" }})
+          .map((a) => Object.assign(a, {{ id: a.id + 100 }})));
+        state.status = null;
+        state.overview = null;
+        const sinPortada = unreadCounts();
+        // Con portada: las dos criticas YA estan cargadas (ids 101 y 102), asi que
+        // "Requiere atencion" las pinta una vez (agrupadas), no otra vez sueltas.
+        state.overview = {{ alerts_unread: {{ total: 5, critical: 2, warning: 3, info: 0 }}, self_device_ids: [],
+          attention: [101, 102].map((id) => ({{ kind: "critical_alert", alert_id: id, title: "TITULO DEL SERVIDOR", detail: "d", at: null }})) }};
+        renderOverview();
+        return {{ sinPortada, faltan: missingCriticalAttention().length, atencion: __el("#attention").innerHTML }};
+    """)
+    assert r["sinPortada"]["total"] == 5 and r["sinPortada"]["critical"] == 2
+    assert r["sinPortada"]["warning"] == 3 and r["sinPortada"]["truncated"] is False
+    assert r["faltan"] == 0
+    assert "TITULO DEL SERVIDOR" not in r["atencion"]
+    assert r["atencion"].count("Cambió la MAC del gateway 192.168.0.1") == 1
+
+
+@con_node
+def test_la_bandeja_avisa_cuando_hay_mas_sin_leer_que_las_cargadas(js):
+    r = js(GEN + f"""
+        __equipos({json.dumps([equipo(1)])});
+        state.view = "alertas";
+        state.alerts = gen(500);
+        state.status = {{ counts: {{ alerts_unack: 621 }} }};
+        state.overview = {json.dumps(PORTADA_621)};
+        renderView();
+        const recortada = {{ oculto: __el("#alert-trunc").hidden, texto: __el("#alert-trunc").textContent,
+          sinLeer: __el("#al-n-unread").textContent, criticas: __el("#al-n-critical").textContent,
+          sub: __el("#page-sub").textContent }};
+        // Caso normal: todo lo sin leer cabe y esta cargado.
+        state.alerts = gen(4);
+        state.status = {{ counts: {{ alerts_unack: 4 }} }};
+        state.overview = {{ alerts_unread: {{ total: 4, critical: 0, warning: 4, info: 0 }}, attention: [] }};
+        renderView();
+        return {{ recortada, normal: {{ oculto: __el("#alert-trunc").hidden, sinLeer: __el("#al-n-unread").textContent,
+          sub: __el("#page-sub").textContent }} }};
+    """)
+    rec = r["recortada"]
+    assert rec["oculto"] is False
+    assert "621 alertas sin leer" in rec["texto"] and "se muestran 500" in rec["texto"]
+    # Falta por cargar la critica: se dice, no se calla.
+    assert "Faltan por cargar 1 crítica" in rec["texto"]
+    assert rec["sinLeer"] == 621 and rec["criticas"] == 1
+    assert rec["sub"].startswith("621 sin leer · se muestran 500")
+    assert r["normal"] == {"oculto": True, "sinLeer": 4, "sub": "4 sin leer, agrupadas en 1 asunto"}
+
+
+@con_node
+def test_la_carga_de_alertas_pide_sin_leer_y_completa_con_leidas_o_criticas(js):
+    r = js(GEN + """
+        // 1) Pocas sin leer: el resto de la pagina se completa con leidas.
+        __respuestas["GET /api/alerts?limit=500&state=unread"] = { body: gen(3) };
+        __respuestas["GET /api/alerts?limit=497&state=read"] = { body: [{ id: 50, acknowledged: true, severity: "info",
+          alert_type: "new_device", device_id: 1, message: "leida", timestamp: "2026-10-01T00:00:00.000Z" }] };
+        const pocas = await fetchAlerts();
+        const rutasPocas = __peticiones.map((p) => p.ruta);
+        __peticiones.length = 0;
+        // 2) Pagina llena: se piden aparte las criticas sin leer, que pueden ser mas antiguas.
+        __respuestas["GET /api/alerts?limit=500&state=unread"] = { body: gen(500) };
+        __respuestas["GET /api/alerts?limit=500&state=unread&severity=critical"] = { body: [
+          { id: 9001, acknowledged: false, severity: "critical", alert_type: "arp_spoof_detected", device_id: null,
+            message: "vieja", timestamp: "2026-07-23T21:50:00.000Z" },
+          gen(1)[0],                      // repetida: no debe duplicarse
+        ] };
+        const llena = await fetchAlerts();
+        const rutasLlena = __peticiones.map((p) => p.ruta);
+        __peticiones.length = 0;
+        // 3) Servidor antiguo sin el filtro por estado: se cae a la peticion de siempre.
+        __respuestas["GET /api/alerts?limit=500&state=unread"] = { status: 422, body: { detail: "state invalido" } };
+        __respuestas["GET /api/alerts?limit=500"] = { body: gen(2) };
+        const antiguo = await fetchAlerts();
+        return { pocas: pocas.map((a) => a.id), rutasPocas, llena: [llena.length, llena[llena.length - 1].id, llena[0].id],
+                 rutasLlena, antiguo: antiguo.length, rutasAntiguo: __peticiones.map((p) => p.ruta) };
+    """)
+    assert r["rutasPocas"] == ["/api/alerts?limit=500&state=unread", "/api/alerts?limit=497&state=read"]
+    assert r["pocas"] == [3, 2, 1, 50]                     # de la mas reciente a la mas antigua
+    assert r["rutasLlena"] == ["/api/alerts?limit=500&state=unread",
+                               "/api/alerts?limit=500&state=unread&severity=critical"]
+    assert r["llena"] == [501, 9001, 500]                 # 500 + la critica antigua, sin duplicados
+    assert r["antiguo"] == 2
+    assert r["rutasAntiguo"] == ["/api/alerts?limit=500&state=unread", "/api/alerts?limit=500"]
+
+
+@con_node
+def test_marcar_un_asunto_baja_los_contadores_y_recarga_si_habia_recorte(js):
+    r = js(GEN + """
+        __equipos([]);
+        state.view = "alertas";
+        state.alerts = gen(500).concat([{ id: 9001, acknowledged: false, severity: "critical", device_id: null,
+          alert_type: "arp_spoof_detected", message: "Posible ARP spoofing del gateway 192.168.100.1",
+          timestamp: "2026-07-23T21:50:00.000Z" }]);
+        state.status = { counts: { alerts_unack: 621 } };
+        state.overview = { alerts_unread: { total: 621, critical: 1, warning: 620, info: 0 },
+          attention: [{ kind: "critical_alert", alert_id: 9001, title: "t", detail: "d", at: null }] };
+        __respuestas["POST /api/alerts/ack"] = { body: { acknowledged: 1 } };
+        await ackGroup("arp|192.168.100.1");
+        return { cuenta: unreadCounts(), atencion: state.overview.attention.length,
+                 cuerpo: __peticiones[0].cuerpo, rutas: __peticiones.map((p) => `${p.metodo} ${p.ruta}`),
+                 insigniaCritica: !__el("#nav-badge-alerts").classList.contains("quiet") };
+    """)
+    assert r["cuerpo"] == {"alert_ids": [9001]}
+    assert r["cuenta"]["total"] == 620 and r["cuenta"]["critical"] == 0
+    assert r["atencion"] == 0 and r["insigniaCritica"] is False
+    # Estado y portada se confirman con el servidor; con recorte, tambien la bandeja.
+    assert "GET /api/status" in r["rutas"] and "GET /api/overview" in r["rutas"]
+    assert "GET /api/alerts?limit=500&state=unread" in r["rutas"]
+
+
+@con_node
+def test_si_cambia_el_contador_de_sin_leer_se_ponen_al_dia_bandeja_y_portada(js):
+    r = js("""
+        const estado = (n) => ({ body: { counts: { alerts_unack: n }, capabilities: {}, config: {} } });
+        const rutas = () => __peticiones.map((p) => p.ruta.split("?")[0]);
+        const disparar = () => { const t = __temporizadores.filter((x) => x.ms === 800); __temporizadores.length = 0; t.forEach((x) => x.fn()); return t.length; };
+        state.status = { counts: { alerts_unack: 3 } };
+        // 1) Mismo numero: no se programa nada.
+        __respuestas["GET /api/status"] = estado(3);
+        await loadStatus();
+        const igual = disparar();
+        // 2) Cambio (p. ej. alerta de la defensa ARP entre dos escaneos) con datos viejos.
+        __respuestas["GET /api/status"] = estado(5);
+        __peticiones.length = 0;
+        await loadStatus();
+        const programados = disparar();
+        const trasCambio = rutas();
+        // 3) Cambio, pero bandeja y portada se acaban de pedir: no se repiten.
+        __respuestas["GET /api/status"] = estado(6);
+        loadAlerts(); loadOverview();
+        __peticiones.length = 0;
+        await loadStatus();
+        disparar();
+        return { igual, programados, trasCambio, recientes: rutas() };
+    """)
+    assert r["igual"] == 0 and r["programados"] == 1
+    assert r["trasCambio"] == ["/api/status", "/api/alerts", "/api/overview"]
+    assert r["recientes"] == ["/api/status"]
