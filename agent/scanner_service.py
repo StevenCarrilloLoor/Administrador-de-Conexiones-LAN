@@ -225,13 +225,17 @@ class ScannerService:
                 id="rule_enforcement", max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc),
             )
-        if self.health_service is not None:
+        # Salud e identificacion SONDEAN la red (ping, TCP, mDNS, SSDP, HTTP...).
+        # Con el escaneo automatico desactivado nadie espera trafico periodico de
+        # la app; ademas, sin escaneo la lista de presentes no se actualiza y se
+        # sondearia una foto vieja. Siguen disponibles a demanda desde el panel.
+        if self.health_service is not None and scan_enabled:
             self._scheduler.add_job(
                 self.refresh_health, "interval", seconds=self.health_interval,
                 id="device_health", max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=4),
             )
-        if self.identity_service is not None:
+        if self.identity_service is not None and scan_enabled:
             self._scheduler.add_job(
                 self.identify_devices, "interval", minutes=15,
                 id="device_identity", max_instances=1, coalesce=True,
