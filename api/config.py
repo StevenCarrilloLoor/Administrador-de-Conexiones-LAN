@@ -262,6 +262,23 @@ def _as_path(value) -> str:
     return os.path.normpath(apppaths.app_dir() / text)
 
 
+def _default_path(factory, *, key: str) -> str:
+    """Ruta por defecto que da apppaths, que crea su carpeta junto a la app.
+
+    Si esa carpeta no admite escritura (la app copiada a una ubicacion
+    protegida o de solo lectura) el OSError no es ValueError: en `python main.py`
+    salia como traza, antes de que existiera ningun registro donde mirarlo.
+    """
+    try:
+        return str(factory())
+    except OSError as exc:
+        raise ValueError(
+            f"No se pudo crear la carpeta por defecto de '{key}' junto a la "
+            f"aplicacion ({exc}). Mueve el programa a una carpeta en la que "
+            f"puedas escribir, o indica '{key}' en config.ini."
+        ) from exc
+
+
 def _ensure_db_folder(db_path: str) -> None:
     """Crea la carpeta de la base si falta: SQLite no lo hace y respondia
     "unable to open database file" sin decir que faltaba el directorio."""
@@ -336,10 +353,12 @@ class Config:
         # Vacio = ruta por defecto. Solo entonces se pide a apppaths, que crea
         # su carpeta: con una ruta propia no se deja un `data` vacio de recuerdo.
         raw_db = str(_get(cfg, "server", "db_path", "")).strip()
-        db_path = _as_path(raw_db) if raw_db else str(apppaths.db_path())
+        db_path = (_as_path(raw_db) if raw_db
+                   else _default_path(apppaths.db_path, key="server.db_path"))
         _ensure_db_folder(db_path)
         raw_logs = str(_get(cfg, "server", "log_dir", "")).strip()
-        log_dir = _as_path(raw_logs) if raw_logs else str(apppaths.log_dir())
+        log_dir = (_as_path(raw_logs) if raw_logs
+                   else _default_path(apppaths.log_dir, key="server.log_dir"))
 
         routed_subnets = str(_get(cfg, "scan", "routed_subnets", "")).strip()
         _check_routed_subnets(routed_subnets)
