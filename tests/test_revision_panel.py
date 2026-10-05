@@ -1055,6 +1055,24 @@ def test_vaciar_usuario_o_remitente_guardados_los_borra_y_el_puerto_se_valida(js
 
 
 # --------------------------------------------------------------------------- #
+# contrato-CO3: el boton de la API no apunta a una pagina que sale en blanco
+# --------------------------------------------------------------------------- #
+def test_el_boton_de_la_api_apunta_a_openapi_json():
+    enlace = re.search(r'<a class="btn btn-sm" href="([^"]+)"[^>]*>.*?API \(OpenAPI\)</a>', INDEX, re.S)
+    assert enlace and enlace.group(1) == "/openapi.json"
+    # Ni el HTML ni el JS enlazan ya las paginas que la CSP deja en blanco.
+    for fichero in (INDEX, APP_JS):
+        assert 'href="/docs"' not in fichero and 'href="/redoc"' not in fichero
+        assert '"/docs"' not in fichero and '"/redoc"' not in fichero
+
+
+async def test_openapi_json_existe_y_es_la_descripcion_de_la_api(client):
+    r = await client.get("/openapi.json")
+    assert r.status_code == 200
+    assert "/api/devices" in r.json()["paths"]
+
+
+# --------------------------------------------------------------------------- #
 # CI2: la fijacion ARP se ve y se puede retirar desde el panel
 # --------------------------------------------------------------------------- #
 DEFENSA = {"gateway": "192.168.0.1", "baseline": "30:DE:4B:D0:2B:03", "current": "30:DE:4B:D0:2B:03",
