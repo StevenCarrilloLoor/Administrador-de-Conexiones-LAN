@@ -11,6 +11,7 @@ import logging
 import queue
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -175,6 +176,8 @@ class ScannerService:
         self._blind: dict[str, dict] = {}
         self._notify_queue: Optional[queue.Queue] = None
         self._identity_pending: set[int] = set()
+        # Ultima observacion de cada equipo en linea segun el reloj monotono.
+        self._seen_monotonic: dict[str, float] = {}
         self._stopping = False
         self._lock = threading.Lock()
         self._scheduler: Optional[BackgroundScheduler] = None
@@ -519,6 +522,7 @@ class ScannerService:
                     discovered.append(item)
                     local_macs.add(item.mac)
         now = datetime.now(timezone.utc)
+        mono_now = time.monotonic()
         self._load_online_baseline(now)
         previous_by_mac = {str(row["mac"]): row for row in known_rows}
         observed, blind = self._observability(subnets, local_ips, routed_ok)
@@ -568,8 +572,7 @@ class ScannerService:
                 try:
                     dev = previous_by_mac.get(mac) or batch.devices.get_by_mac(mac)
                     if dev:
-                        last_seen = parse_iso(dev.get("last_seen"))
-                        age = (now - last_seen).total_seconds() if last_seen else float("inf")
+                        age = self._absence_seconds(dev, mac, now, mono_now)
                         if age <= self.online_ttl:
                             confirmed_online.add(mac)
                             continue
@@ -591,6 +594,10 @@ class ScannerService:
                 cycle.pending_down, cycle.down_alerted = pending_before, alerted_before
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
+        for mac in current_macs:
+            self._seen_monotonic[mac] = mono_now
+        for mac in set(self._seen_monotonic) - confirmed_online:
+            del self._seen_monotonic[mac]
         self._pending_down = cycle.pending_down
         self._down_alerted = cycle.down_alerted
         self._suppressed_flaps += cycle.suppressed_flaps
@@ -815,6 +822,24 @@ class ScannerService:
             # Se aplica a memoria tras el commit (ver _do_scan).
             cycle.inventory_state[cidr] = (alert_id, total, private)
             log.info("Inventario inicial de %s: %d equipo(s)", cidr, total)
+
+    def _absence_seconds(self, dev: dict, mac: str, now: datetime, mono_now: float) -> float:
+        """Segundos sin ver al equipo, a prueba de un reloj que retrocede.
+
+        La edad sale de ``last_seen`` (hora de pared, la misma que usa la API).
+        Si esa marca queda en el FUTURO, el reloj del sistema retrocedio (ajuste
+        manual, pila de la BIOS, sincronizacion brusca): con la cuenta ingenua la
+        edad salia negativa y el equipo seguia "en linea" -sin baja ni aviso de
+        caida- durante todo el salto. En ese caso se usa el reloj monotono del
+        proceso, que no retrocede, si este proceso llego a verlo.
+        """
+        last_seen = parse_iso(dev.get("last_seen"))
+        if last_seen is None:
+            return float("inf")
+        age = (now - last_seen).total_seconds()
+        if age < 0 and mac in self._seen_monotonic:
+            return mono_now - self._seen_monotonic[mac]
+        return age
 
     @staticmethod
     def _isolated(batch: _Batch, what: str, func, *args) -> bool:
