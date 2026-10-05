@@ -429,6 +429,30 @@ def test_con_rutas_propias_no_se_crean_las_carpetas_por_defecto(ini, carpeta_app
     assert not (carpeta_app / "logs").exists()
 
 
+def _sin_permiso():
+    raise PermissionError(13, "Acceso denegado")
+
+
+def test_carpeta_de_la_app_sin_escritura_es_un_error_de_configuracion(ini, monkeypatch):
+    """apppaths crea data\\ y logs\\ junto a la app; si no puede, el OSError
+    salia de Config.load como traza (no es ValueError)."""
+    monkeypatch.setattr(apppaths, "db_path", _sin_permiso)
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "server.db_path" in str(exc.value)
+    assert "Acceso denegado" in str(exc.value)
+
+
+def test_con_rutas_propias_no_hace_falta_poder_escribir_junto_a_la_app(ini, tmp_path, monkeypatch):
+    monkeypatch.setattr(apppaths, "db_path", _sin_permiso)
+    monkeypatch.setattr(apppaths, "log_dir", _sin_permiso)
+    _escribe(ini, f"[server]\ndb_path = {(tmp_path / 'mia' / 'lan.db').as_posix()}\n"
+                  f"log_dir = {(tmp_path / 'registros').as_posix()}\n")
+    cfg = Config.load()
+    assert Path(cfg.db_path) == tmp_path / "mia" / "lan.db"
+    assert Path(cfg.log_dir) == tmp_path / "registros"
+
+
 def test_db_path_que_es_una_carpeta_se_rechaza(ini, tmp_path):
     carpeta = tmp_path / "soy_una_carpeta"
     carpeta.mkdir()
