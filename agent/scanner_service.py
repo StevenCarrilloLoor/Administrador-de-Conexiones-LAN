@@ -107,6 +107,9 @@ class _Cycle:
     inventory: dict = field(default_factory=dict)
     inventory_new: dict = field(default_factory=dict)
     inventory_state: dict = field(default_factory=dict)
+    # Subredes cuyo inventario EMPIEZA en este ciclo (no continuan el anterior):
+    # {cidr: ids de las filas que ya se conocian, pero de otra red}.
+    inventory_fresh: dict = field(default_factory=dict)
     # Copias de trabajo del estado de caidas de vigilados (se aplican tras el commit).
     pending_down: dict = field(default_factory=dict)
     down_alerted: dict = field(default_factory=dict)
@@ -136,6 +139,10 @@ class _Cycle:
     # ScannerService._unattributed) y redes anotadas a los equipos vistos.
     unattributed: dict = field(default_factory=dict)
     gateway_changes: dict = field(default_factory=dict)
+    # {equipo: MAC del gateway de la red donde se le vio} al empezar el ciclo, y
+    # {cidr: MAC que contesta AHORA en la IP del gateway de esa subred}.
+    gateways: dict = field(default_factory=dict)
+    gateway_macs: dict = field(default_factory=dict)
 
 
 # Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
@@ -270,6 +277,10 @@ class ScannerService:
         self._reconciliation: dict = {}
         # Alerta resumen del inventario inicial de cada subred: {cidr: (id, total, privadas)}.
         self._inventory_alerts: dict[str, tuple[int, int, int]] = {}
+        # Inventario en curso de cada subred: {cidr: (cuando empezo, MAC del
+        # gateway o None, ids de las filas que ya se conocian de OTRA red)}.
+        # Ver _inventory_networks.
+        self._inventory_started: dict[str, tuple[datetime, Optional[str], frozenset]] = {}
         # Bajas de vigilados confirmadas que aun estan dentro del periodo de gracia.
         self._pending_down: dict[str, dict] = {}
         # Vigilados con alerta ya emitida: mac -> desde cuando se le vuelve a ver
@@ -841,16 +852,20 @@ class ScannerService:
         # se deshizo por un fallo de la base seria una mentira, y enviar por red
         # dentro de la transaccion retendria el bloqueo de escritura.
         cycle = _Cycle(now=now, summary=summary,
-                       inventory=self._inventory_networks(subnets, known_rows, now),
                        pending_down=dict(self._pending_down),
                        down_alerted=dict(self._down_alerted),
                        observed=observed, blind=blind, observed_local=observed_local,
                        seen_ips={d.mac: d.ip for d in discovered}, mono=mono_now,
                        elapsed_ms=self._daily_elapsed_ms(now, mono_now, awake_now))
         gateway_macs = self._gateway_macs(subnets, discovered)
+        cycle.gateway_macs = gateway_macs
         cycle.observed_ids = [(network, gateway_macs.get(str(network)))
                               for network in observed_local]
         cycle.networks = network_spec(cycle.observed_ids)
+        # La red se identifica por la MAC de su gateway, no solo por su rango:
+        # hace falta ANTES de decidir bajas, avisos e inventario.
+        cycle.gateways = self._known_gateways()
+        cycle.inventory = self._inventory_networks(subnets, known_rows, now, cycle)
         # Primer ciclo del proceso, o el anterior queda demasiado lejos (o al
         # otro lado de una suspension o de un salto de reloj): hubo un hueco.
         cycle.after_gap = self._interval_ms(
@@ -894,7 +909,7 @@ class ScannerService:
                         closed_at = None
                         if cycle.after_gap or age > self.online_ttl + 2 * self.interval:
                             closed_at = self._last_observation(batch, dev, now)
-                        if self._observable(cycle, dev.get("ip")):
+                        if self._device_observable(cycle, dev):
                             self._persist_gone(batch, dev, mac, cycle, closed_at)
                             if cycle.elapsed_ms <= 0:
                                 # Baja decidida en el primer barrido tras un
@@ -951,9 +966,14 @@ class ScannerService:
         self._suppressed_flaps += cycle.suppressed_flaps
         self._inventory_alerts = {
             cidr: state
-            for cidr, state in {**self._inventory_alerts, **cycle.inventory_state}.items()
+            for cidr, state in {
+                **{cidr: state for cidr, state in self._inventory_alerts.items()
+                   if cidr not in cycle.inventory_fresh},
+                **cycle.inventory_state,
+            }.items()
             if cidr in cycle.inventory
         }
+        self._remember_inventory(cycle)
         self._online_macs = confirmed_online
         self._last_scan_at = now
         self._last_error = None
@@ -966,8 +986,28 @@ class ScannerService:
         )
         return cycle
 
+    def _known_gateways(self) -> dict[int, str]:
+        """{equipo: MAC del gateway de la red fisica donde se le vio por ultima vez}.
+
+        Se lee una vez por proceso y despues se mantiene en memoria con lo que
+        anota cada ciclo (ver _record_daily). Un fallo al leerla no puede tumbar
+        el ciclo: sin ella todo sigue con el criterio del rango.
+        """
+        if self._device_gateways is None:
+            try:
+                self._device_gateways = self.daily.gateways()
+            except Exception:
+                log.exception("No se pudo leer la red anotada de cada equipo")
+                return {}
+        return self._device_gateways
+
     @staticmethod
-    def _inventory_networks(subnets, known_rows: list[dict], now: datetime) -> dict:
+    def _same_network(noted: Optional[str], current: Optional[str]) -> bool:
+        """Si dos MAC de gateway pueden ser la misma red fisica (None = no se sabe)."""
+        return not noted or not current or str(noted).upper() == str(current).upper()
+
+    def _inventory_networks(self, subnets, known_rows: list[dict], now: datetime,
+                            cycle: Optional[_Cycle] = None) -> dict:
         """Subredes locales en fase de inventario inicial.
 
         Al arrancar por primera vez, o cuando la PC se une a una red nueva, TODOS
@@ -977,6 +1017,21 @@ class ScannerService:
         por equipo ahi no avisa de nada: es el inventario. Una subred esta en
         esta fase si no tiene equipos conocidos o si todos se vieron por primera
         vez hace menos de INVENTORY_WINDOW.
+
+        Dos precisiones (con `cycle`, que trae la identidad de red):
+
+        * "Equipos conocidos" son los de ESA red fisica: una fila anotada con
+          otro gateway pertenece a otra red que usa el mismo rango (el de
+          fabrica de medio mundo) y no cuenta. Asi una pareja (rango, gateway)
+          nueva entra como inventario en vez de avisar equipo por equipo. Una
+          fila sin red anotada (anterior a esta version) cuenta por su rango.
+        * Mientras dura un inventario ya empezado no cuentan las filas que
+          entonces ya se conocian de OTRA red (se recuerdan en memoria). Sin
+          esto la fase se cortaba en el segundo barrido: la propia PC, conocida
+          desde hace meses, entra en la red nueva con el primero, su fila pasa
+          a tener una IP de ese rango y la red dejaba de parecer nueva. El
+          plazo sigue saliendo de `first_seen`: los equipos descubiertos en el
+          primer barrido lo fijan.
         """
         networks = {}
         for subnet in subnets or ():
@@ -986,19 +1041,56 @@ class ScannerService:
                 continue
         if not networks:
             return {}
-        oldest: dict[str, datetime] = {}
+        gateways = cycle.gateways if cycle is not None else {}
+        current = {cidr: (cycle.gateway_macs.get(str(network)) if cycle is not None else None)
+                   for cidr, network in networks.items()}
+        # Filas de cada subred (de ESA red fisica): (id, primera vez vista).
+        members: dict[str, list[tuple]] = {cidr: [] for cidr in networks}
         for row in known_rows:
             try:
                 address = ipaddress.ip_address(str(row.get("ip")))
             except ValueError:
                 continue
             first_seen = parse_iso(row.get("first_seen")) or now - INVENTORY_WINDOW
+            noted = gateways.get(row.get("id"))
             for cidr, network in networks.items():
-                if address in network and (cidr not in oldest or first_seen < oldest[cidr]):
-                    oldest[cidr] = first_seen
-        return {
-            cidr: network for cidr, network in networks.items()
-            if cidr not in oldest or now - oldest[cidr] < INVENTORY_WINDOW
+                if address in network and self._same_network(noted, current[cidr]):
+                    members[cidr].append((row.get("id"), first_seen))
+
+        def recent(rows, skip=frozenset()) -> bool:
+            return all(now - first_seen < INVENTORY_WINDOW
+                       for device_id, first_seen in rows if device_id not in skip)
+
+        inventory = {}
+        for cidr, network in networks.items():
+            started = self._inventory_started.get(cidr)
+            if (started is not None and self._same_network(started[1], current[cidr])
+                    and timedelta(0) <= now - started[0] < INVENTORY_WINDOW):
+                # Sigue el inventario ya empezado.
+                if recent(members[cidr], started[2]):
+                    inventory[cidr] = network
+            elif recent(members[cidr]):
+                inventory[cidr] = network
+                if cycle is not None:
+                    own = {device_id for device_id, _ in members[cidr]}
+                    cycle.inventory_fresh[cidr] = frozenset(
+                        row.get("id") for row in known_rows if row.get("id") not in own)
+        return inventory
+
+    def _remember_inventory(self, cycle: _Cycle) -> None:
+        """Anota (tras el commit) cuando empezo el inventario de cada subred."""
+        now = cycle.now
+        started = dict(self._inventory_started)
+        for cidr, network in cycle.inventory.items():
+            current = cycle.gateway_macs.get(str(network))
+            if cidr in cycle.inventory_fresh:
+                started[cidr] = (now, current, cycle.inventory_fresh[cidr])
+            elif cidr in started and started[cidr][1] is None and current:
+                # El gateway no contesto al primer barrido: se anota al conocerlo.
+                started[cidr] = (started[cidr][0], current, started[cidr][2])
+        self._inventory_started = {
+            cidr: item for cidr, item in started.items()
+            if timedelta(0) <= now - item[0] < INVENTORY_WINDOW
         }
 
     def _observability(self, subnets, local_ips: set[str],
@@ -1111,6 +1203,32 @@ class ScannerService:
             address in network for cidr, network in self._known_networks.items()
             if cidr in cycle.blind
         )
+
+    def _device_observable(self, cycle: _Cycle, dev: dict) -> bool:
+        """Si la ausencia de ESTE equipo se puede confirmar ahora.
+
+        Ademas de `_observable` (el barrido de su rango funciono) exige que la
+        red que contesta sea la misma red fisica en la que se le vio: en otra
+        red con el mismo rango y la misma IP de gateway (192.168.0.0/24,
+        192.168.100.0/24...) el barrido funciona y los equipos de casa, claro,
+        no contestan. Sin esto recibian una baja real y, los vigilados, el aviso
+        "Equipo vigilado caido". Se compara la MAC del gateway anotada al
+        equipo con la que contesta ahora; si alguna de las dos no se conoce
+        (fila anterior a esta version, red sin gateway identificable) vale el
+        criterio del rango.
+        """
+        ip = dev.get("ip")
+        if not self._observable(cycle, ip):
+            return False
+        noted = cycle.gateways.get(dev.get("id"))
+        if not noted:
+            return True
+        try:
+            address = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return True
+        return all(self._same_network(noted, gateway)
+                   for network, gateway in cycle.observed_ids if address in network)
 
     @staticmethod
     def _absence_provable(cycle: _Cycle, ip: Optional[str],
@@ -1252,6 +1370,7 @@ class ScannerService:
 
         gateways = self._device_gateways
         if gateways is None:
+            # Solo si la lectura del principio del ciclo fallo (ver _known_gateways).
             gateways = batch.daily.gateways()
             cycle.gateway_changes = dict(gateways)       # primera carga: pasa a memoria
 
@@ -1417,8 +1536,9 @@ class ScannerService:
         crear otra: una red nueva = una alerta.
         """
         for cidr, items in cycle.inventory_new.items():
-            previous_id, previous_total, previous_private = self._inventory_alerts.get(
-                cidr, (None, 0, 0))
+            previous_id, previous_total, previous_private = (
+                (None, 0, 0) if cidr in cycle.inventory_fresh
+                else self._inventory_alerts.get(cidr, (None, 0, 0)))
             total = previous_total + len(items)
             private = previous_private + sum(1 for item in items if item["random_mac"])
             message = (
@@ -1634,9 +1754,10 @@ class ScannerService:
             if (now - pending["confirmed_at"]).total_seconds() < self.down_grace:
                 continue
             row = previous_by_mac.get(mac)
-            if row is not None and not self._observable(cycle, row.get("ip")):
-                # Si su red quedo ciega durante la gracia no se sabe si volvio:
-                # el aviso espera a que se pueda volver a mirar.
+            if row is not None and not self._device_observable(cycle, row):
+                # Si su red quedo ciega durante la gracia (o la PC esta ahora en
+                # otra red fisica con el mismo rango) no se sabe si volvio: el
+                # aviso espera a que se pueda volver a mirar.
                 continue
             del cycle.pending_down[mac]
             if row is None or not row.get("is_watched"):

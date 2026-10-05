@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import threading
 import time
 import types
@@ -1163,3 +1164,242 @@ def test_el_aviso_de_un_vigilado_espera_su_gracia_desde_que_se_confirma(db, monk
 
     assert len(avisos.enviadas) == 1 and avisos.enviadas[0][0] == "Equipo vigilado caido"
     assert "sin respuesta desde hace 63 min" in avisos.enviadas[0][1]
+
+
+# --------------------------------------------------------------------------- #
+# DA3: la red es su gateway, no solo su rango (bajas, avisos e inventario)
+# --------------------------------------------------------------------------- #
+# OTRA red fisica con el MISMO rango y la misma IP de gateway que la de casa.
+OTRO_ROUTER = _equipo("F4:F2:6D:11:22:33", "192.168.100.1")
+VECINO = _equipo("9C:9C:1F:00:00:44", "192.168.100.50")
+OTRO_VECINO = _equipo("9C:9C:1F:00:00:45", "192.168.100.51")
+
+
+def _alertas(db, tipo):
+    with db.connect() as c:
+        return [dict(row) for row in c.execute(
+            "SELECT * FROM alerts WHERE alert_type = ? ORDER BY id", (tipo,))]
+
+
+def _casa_conocida(db, monkeypatch, **kwargs):
+    """Casa inventariada hace semanas, con la TV vigilada, y 5 ciclos en marcha."""
+    tiempo = _Tiempo(monkeypatch)
+    repo = DeviceRepository(db)
+    for equipo in (ROUTER, TV):
+        repo.upsert_seen(equipo.mac, equipo.ip, None, None, None, False,
+                         seen_at=MARCA - timedelta(days=20))
+    repo.set_watched(repo.get_by_mac(TV.mac)["id"], True)
+    avisos = _Avisos()
+    kwargs.setdefault("down_grace", 180)
+    kwargs.setdefault("down_rearm", 600)
+    svc = _servicio(db, notifier=avisos, **kwargs)
+    _red(monkeypatch, [ROUTER, TV])
+    svc.scan_once()
+    _ciclos(svc, tiempo, 4)
+    assert svc.daily.gateways() == {1: ROUTER.mac, 2: ROUTER.mac}
+    return svc, tiempo, avisos
+
+
+def test_en_otra_red_con_el_mismo_rango_no_se_avisa_de_caidas_falsas(db, monkeypatch):
+    """La reproduccion del hallazgo: cambio de Wi-Fi a una red 192.168.100.0/24
+    con otro router. Antes: baja real de la TV de casa, alerta device_down, aviso
+    'Equipo vigilado caido' y una alerta warning por cada equipo ajeno."""
+    svc, tiempo, avisos = _casa_conocida(db, monkeypatch)
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])
+    resumen = {}
+    for _ in range(14):                                  # 7 min: TTL, gracia y de sobra
+        tiempo.avanzar(30)
+        resumen = svc.scan_once() or resumen
+
+    assert resumen["blind_networks"] == [], "el barrido funciona: contesta 'el gateway'"
+    assert _eventos(db, TV.mac)[-1][0::2] == ("disconnected", INFERIDO_CIEGA)
+    assert _eventos(db, ROUTER.mac)[-1][0::2] == ("disconnected", INFERIDO_CIEGA)
+    assert _alertas(db, "device_down") == []
+    assert svc.status["down_alerts"]["pending"] == []
+    nuevos = _alertas(db, "new_device")
+    assert len(nuevos) == 1, "los equipos ajenos entran como inventario, no uno por uno"
+    assert nuevos[0]["severity"] == "info" and nuevos[0]["device_id"] is None
+    assert "Inventario inicial de 192.168.100.0/24: 2 equipo(s)" in nuevos[0]["message"]
+    assert avisos.enviadas == []
+
+    # De vuelta en casa la TV ya no esta: ahora si es su red, y se avisa.
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 12)
+    assert len(_alertas(db, "device_down")) == 0, "sigue de baja: nada nuevo que confirmar"
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo, 2)
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 12)
+    caidas = _alertas(db, "device_down")
+    assert len(caidas) == 1 and [a[0] for a in avisos.enviadas] == ["Equipo vigilado caido"]
+    assert _eventos(db, TV.mac)[-1][2] is None, "baja real: observada en su red"
+    assert len(_alertas(db, "new_device")) == 1, "volver a casa no es una red nueva"
+
+
+def test_al_abrir_el_portatil_en_la_otra_red_tampoco(db, monkeypatch):
+    """El caso tipico: suspendido durante el traslado. La baja se fecha en lo
+    ultimo que se observo en casa y no hay aviso de caida."""
+    svc, tiempo, avisos = _casa_conocida(db, monkeypatch)
+    en_casa = tiempo.ahora
+    tiempo.avanzar(2 * 3600)
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])
+    svc.scan_once()
+    _ciclos(svc, tiempo, 8)
+
+    assert _eventos(db, TV.mac)[-1] == ("disconnected", en_casa, INFERIDO_CIEGA)
+    assert _alertas(db, "device_down") == [] and avisos.enviadas == []
+    assert len(_alertas(db, "new_device")) == 1
+
+
+def test_un_aviso_pendiente_espera_mientras_la_pc_esta_en_otra_red(db, monkeypatch):
+    """Caso limite: la baja se confirmo en casa y, durante la gracia, la PC se
+    va a la otra red. Alli no se sabe si el equipo volvio."""
+    svc, tiempo, avisos = _casa_conocida(db, monkeypatch)
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 4)                              # baja real, aviso pendiente
+    assert [p["mac"] for p in svc.status["down_alerts"]["pending"]] == [TV.mac]
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])
+    _ciclos(svc, tiempo, 10)                             # la gracia vence fuera de casa
+    assert _alertas(db, "device_down") == [] and avisos.enviadas == []
+    assert [p["mac"] for p in svc.status["down_alerts"]["pending"]] == [TV.mac]
+
+    _red(monkeypatch, [ROUTER])                          # en casa otra vez, y sigue fuera
+    _ciclos(svc, tiempo)
+    assert len(_alertas(db, "device_down")) == 1
+
+
+def test_sin_identidad_de_red_sigue_valiendo_el_rango(db, monkeypatch):
+    """Casos limite: una fila anterior a esta version (sin red anotada) y una
+    subred sin gateway identificable se siguen juzgando por su rango."""
+    svc, tiempo, avisos = _casa_conocida(db, monkeypatch, down_grace=0, down_rearm=0)
+    antigua = DeviceRepository(db).upsert_seen(
+        MOVIL.mac, MOVIL.ip, None, None, None, False, seen_at=tiempo.ahora).device_id
+    DeviceRepository(db).set_watched(antigua, True)
+    svc._online_macs.add(MOVIL.mac)                      # en linea, pero nunca anotada
+    ciclo = ss._Cycle(now=tiempo.ahora, summary={},
+                      observed=[ipaddress.ip_network(CASA.cidr)],
+                      observed_ids=[(ipaddress.ip_network(CASA.cidr), OTRO_ROUTER.mac)],
+                      gateways={1: ROUTER.mac})
+    assert svc._device_observable(ciclo, {"id": 1, "ip": ROUTER.ip}) is False
+    assert svc._device_observable(ciclo, {"id": antigua, "ip": MOVIL.ip}) is True
+    assert svc._device_observable(ciclo, {"id": 1, "ip": "10.0.0.9"}) is True
+    assert svc._device_observable(ciclo, {"id": 1, "ip": None}) is True
+    ciclo.observed_ids = [(ipaddress.ip_network(CASA.cidr), None)]
+    assert svc._device_observable(ciclo, {"id": 1, "ip": ROUTER.ip}) is True
+
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])
+    _ciclos(svc, tiempo, 5)
+    assert _eventos(db, MOVIL.mac)[-1][2] is None, "sin red anotada: baja por rango"
+    assert [a["device_id"] for a in _alertas(db, "device_down")] == [antigua]
+
+    # Subred sin gateway: no hay con que distinguirla, asi que tambien el rango.
+    sin_gateway = ActiveSubnet(iface="wifi", local_ip="192.168.100.106",
+                               cidr="192.168.100.0/24", gateway=None, host_count=254)
+    _red(monkeypatch, [VECINO, TV], subnets=(sin_gateway,))
+    _ciclos(svc, tiempo, 2)
+    _red(monkeypatch, [VECINO], subnets=(sin_gateway,))
+    _ciclos(svc, tiempo, 5)
+    assert _eventos(db, TV.mac)[-1][2] is None
+    assert len(_alertas(db, "device_down")) == 2
+
+
+def test_dos_redes_con_el_mismo_rango_tienen_cada_una_su_inventario(db, monkeypatch):
+    """Caso limite: base nueva, primer barrido en casa y el siguiente ya en la
+    otra red. El resumen de casa no se amplia con los equipos ajenos."""
+    tiempo = _Tiempo(monkeypatch)
+    avisos = _Avisos()
+    svc = _servicio(db, notifier=avisos)
+    _red(monkeypatch, [ROUTER, TV])
+    svc.scan_once()
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])
+    _ciclos(svc, tiempo)
+    _red(monkeypatch, [OTRO_ROUTER, VECINO, OTRO_VECINO])
+    _ciclos(svc, tiempo)
+
+    mensajes = [a["message"] for a in _alertas(db, "new_device")]
+    assert len(mensajes) == 2 and avisos.enviadas == []
+    assert "192.168.100.0/24: 2 equipo(s)" in mensajes[0]
+    assert "192.168.100.0/24: 3 equipo(s)" in mensajes[1]
+
+
+# --------------------------------------------------------------------------- #
+# DA7: la ventana de inventario no se corta cuando la propia PC entra en la red
+# --------------------------------------------------------------------------- #
+NUEVA = ActiveSubnet(iface="wifi", local_ip="10.10.10.103", cidr="10.10.10.0/24",
+                     gateway="10.10.10.1", host_count=254)
+ROUTER_N = _equipo("AC:15:A2:D0:6F:E2", "10.10.10.1")
+PC = _equipo("B8:F7:75:D0:6C:DB", "10.10.10.103")
+AP = _equipo("30:DE:4B:D0:2B:03", "10.10.10.114")
+IMPRESORA = _equipo("30:DE:4B:53:06:04", "10.10.10.115")
+TARDIO = _equipo("30:DE:4B:53:06:05", "10.10.10.116")
+
+
+def _pc_inventariada(db, monkeypatch):
+    """La PC se conoce desde julio con la IP de su red anterior (fila real 39)."""
+    tiempo = _Tiempo(monkeypatch)
+    DeviceRepository(db).upsert_seen(PC.mac, "192.168.0.104", "MARINA_LEGION", None, None,
+                                     False, seen_at=MARCA - timedelta(days=65))
+    avisos = _Avisos()
+    return _servicio(db, notifier=avisos), tiempo, avisos
+
+
+def test_la_ventana_de_inventario_aguanta_que_la_pc_entre_en_la_red(db, monkeypatch):
+    """La reproduccion del hallazgo: la PC contesta en su propio barrido, su
+    fila (antigua) pasa a tener una IP del rango nuevo y, desde el segundo
+    barrido, la red dejaba de estar en inventario: alerta y aviso por equipo."""
+    svc, tiempo, avisos = _pc_inventariada(db, monkeypatch)
+    _red(monkeypatch, [ROUTER_N, PC], subnets=(NUEVA,))
+    svc.scan_once()
+    _red(monkeypatch, [ROUTER_N, PC, AP], subnets=(NUEVA,))
+    _ciclos(svc, tiempo)                                 # el AP contesta al segundo
+    _red(monkeypatch, [ROUTER_N, PC, AP, IMPRESORA], subnets=(NUEVA,))
+    _ciclos(svc, tiempo)                                 # y la impresora al tercero
+
+    alertas = _alertas(db, "new_device")
+    assert len(alertas) == 1, "antes: el resumen y una alerta warning por cada tardio"
+    assert alertas[0]["severity"] == "info"
+    assert "Inventario inicial de 10.10.10.0/24: 3 equipo(s)" in alertas[0]["message"]
+    assert avisos.enviadas == []
+
+    # Pasados los 5 minutos desde el primer barrido, un equipo nuevo ya avisa.
+    _ciclos(svc, tiempo, 8)                              # 4 min 30 s: aun dentro
+    assert len(_alertas(db, "new_device")) == 1
+    _ciclos(svc, tiempo)                                 # 5 min justos
+    _red(monkeypatch, [ROUTER_N, PC, AP, IMPRESORA, TARDIO], subnets=(NUEVA,))
+    _ciclos(svc, tiempo)
+    alertas = _alertas(db, "new_device")
+    assert [a["severity"] for a in alertas] == ["info", "warning"]
+    assert TARDIO.mac in alertas[1]["message"]
+    assert [a[0] for a in avisos.enviadas] == ["Dispositivo nuevo en la red"]
+
+
+def test_el_inventario_sigue_aunque_el_gateway_conteste_tarde(db, monkeypatch):
+    """Caso limite: en el primer barrido aun no contesta el router. Cuando lo
+    hace, la red pasa a tener identidad y es el MISMO inventario, no otro."""
+    svc, tiempo, avisos = _pc_inventariada(db, monkeypatch)
+    _red(monkeypatch, [PC, AP], subnets=(NUEVA,))
+    svc.scan_once()
+    assert svc._inventory_started["10.10.10.0/24"][1] is None
+    _red(monkeypatch, [ROUTER_N, PC, AP, IMPRESORA], subnets=(NUEVA,))
+    _ciclos(svc, tiempo)
+
+    alertas = _alertas(db, "new_device")
+    assert len(alertas) == 1 and "10.10.10.0/24: 3 equipo(s)" in alertas[0]["message"]
+    assert svc._inventory_started["10.10.10.0/24"][1] == ROUTER_N.mac
+    assert avisos.enviadas == []
+
+
+def test_una_red_conocida_no_vuelve_a_inventario_por_tener_otro_proceso(db, monkeypatch):
+    """Caso limite: lo recordado es solo memoria. Un proceso nuevo, pasada la
+    ventana, juzga por lo guardado: la red ya no es nueva."""
+    svc, tiempo, avisos = _pc_inventariada(db, monkeypatch)
+    _red(monkeypatch, [ROUTER_N, PC], subnets=(NUEVA,))
+    svc.scan_once()
+    _ciclos(svc, tiempo, 11)                             # 5 min 30 s
+    reinicio = _servicio(db, notifier=avisos)
+    _red(monkeypatch, [ROUTER_N, PC, AP], subnets=(NUEVA,))
+    tiempo.avanzar(30)
+    reinicio.scan_once()
+
+    assert [a["severity"] for a in _alertas(db, "new_device")] == ["info", "warning"]
+    assert len(avisos.enviadas) == 1
