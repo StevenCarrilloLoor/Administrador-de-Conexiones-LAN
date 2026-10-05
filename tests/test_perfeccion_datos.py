@@ -1,7 +1,9 @@
-"""Inventario: la propia PC.
+"""Inventario: la propia PC y nombres con modelo.
 
-Caso REAL: la PC del usuario aparecia como dos equipos ajenos (cable
-18:3D:2D:D0:4B:BC y Wi-Fi B8:F7:75:D0:6C:DB).
+Los casos son REALES. La PC del usuario aparecia como dos equipos ajenos (cable
+18:3D:2D:D0:4B:BC y Wi-Fi B8:F7:75:D0:6C:DB). Las camaras Dahua anuncian por
+ONVIF como nombre "Dahua" a secas, o el modelo con el numero de serie pegado,
+mientras publican el modelo exacto en otro campo.
 """
 import csv
 import io
@@ -9,7 +11,9 @@ import io
 import pytest
 
 import api.routers.devices as devices_mod
-from api.routers.devices import normalize_mac
+from api.routers.devices import display_name, model_name, normalize_mac, visible_name
+
+DAHUA = "Zhejiang Dahua Technology Co., Ltd."
 
 
 # --------------------------------------------------------------------------- #
@@ -83,3 +87,102 @@ async def test_la_exportacion_marca_la_pc(client, app, seed, macs_locales):
     cabecera, fila = list(csv.reader(io.StringIO(texto)))[:2]
     assert cabecera[-2:] == ["display_name", "is_self"], "columnas nuevas AL FINAL"
     assert fila[-2:] == ["pc", "True"]
+
+
+# --------------------------------------------------------------------------- #
+# Nombre visible con modelo
+# --------------------------------------------------------------------------- #
+def _fila(**extra):
+    base = {"id": 50, "mac": "E4:24:6C:D0:31:08", "ip": "10.1.1.172", "hostname": None,
+            "vendor": DAHUA, "device_type": "Camara IP", "custom_name": None}
+    base.update(extra)
+    return base
+
+
+def _perfil(nombre, modelo, confianza=96, fabricante="Zhejiang Dahua Technology Co., Ltd"):
+    return {"detected_name": nombre, "manufacturer": fabricante, "model": modelo,
+            "detected_type": "Camara IP / ONVIF",
+            "evidence": [{"kind": "name", "confidence": confianza, "value": nombre}]}
+
+
+def test_nombre_que_es_solo_la_marca_usa_el_modelo():
+    """Dispositivo 50 de la red real: 'Dahua' + DHI-NVR2108HS-I2."""
+    assert visible_name(_fila(hostname="NVR.lan"), _perfil("Dahua", "DHI-NVR2108HS-I2")) == \
+        "Dahua NVR2108HS-I2"
+
+
+@pytest.mark.parametrize("nombre,modelo,esperado", [
+    # Modelo con numero de serie pegado (camaras 49 y 54).
+    ("DH-SD22A204TN-GNI-W-1A00BC1DEF2GH3J", "DH-SD22A204TN-GNI-W", "Dahua SD22A204TN-GNI-W"),
+    # Marca en mayusculas.
+    ("DAHUA", "DH-IPC-HDW1239T1-LED-S5", "Dahua IPC-HDW1239T1-LED-S5"),
+    # El nombre es el propio modelo (nodo mesh Cudy 74).
+    ("M1300", "M1300", "Cudy M1300"),
+    # MAC en hexadecimal + modelo (nodo mesh Cudy 48).
+    ("80afcad00384@m1300", "M1300", "Cudy M1300"),
+])
+def test_nombres_poco_informativos_se_sustituyen(nombre, modelo, esperado):
+    fabricante = "Shenzhen Cudy Technology Co., Ltd" if "1300" in modelo else DAHUA
+    fila = _fila(vendor=fabricante)
+    assert visible_name(fila, _perfil(nombre, modelo, fabricante=fabricante)) == esperado
+
+
+@pytest.mark.parametrize("nombre", [
+    "Sala de estar",                    # nombre puesto por el usuario en el equipo
+    "EC220-G5 AC1300 MU-MIMO Wi-Fi Router",
+    "M1300 Salon",                      # modelo + palabra: no es un numero de serie
+    "Camara Patio",
+])
+def test_nombres_informativos_se_respetan(nombre):
+    assert visible_name(_fila(), _perfil(nombre, "M1300")) == nombre
+
+
+def test_sin_modelo_el_nombre_de_marca_se_queda_como_estaba():
+    assert visible_name(_fila(), _perfil("Dahua", None)) == "Dahua"
+
+
+def test_el_nombre_manual_manda_siempre():
+    fila = _fila(custom_name="NVR del garaje", hostname="NVR.lan")
+    assert visible_name(fila, _perfil("Dahua", "DHI-NVR2108HS-I2")) == "NVR del garaje"
+
+
+def test_con_evidencia_debil_gana_el_dns_como_antes():
+    fila = _fila(hostname="NVR.lan")
+    assert visible_name(fila, _perfil("Dahua", "DHI-NVR2108HS-I2", confianza=40)) == "NVR.lan"
+
+
+def test_marca_ya_incluida_en_el_modelo_no_se_repite():
+    assert model_name({"vendor": "TP-LINK TECHNOLOGIES CO.,LTD"},
+                      {"model": "TP-Link EC220-G5"}) == "TP-Link EC220-G5"
+    assert model_name({"vendor": None}, {"model": "X100"}) == "X100"
+    assert model_name({"vendor": DAHUA}, {"model": None}) is None
+
+
+def test_mac_aleatoria_no_se_trata_como_marca():
+    fila = {"vendor": "MAC aleatoria / localmente administrada"}
+    assert model_name(fila, {"model": "Pixel 8"}) == "Pixel 8"
+
+
+def test_titulo_deducido_con_modelo_conserva_el_octeto():
+    """Sin nombre detectado ni DNS: el modelo sustituye a 'marca · tipo' pero el
+    octeto sigue distinguiendo varias camaras iguales."""
+    perfil = {"model": "DH-IPC-HFW1239S1-LED-S5", "manufacturer": DAHUA}
+    assert display_name(_fila(ip="10.1.1.57"), perfil) == "Dahua IPC-HFW1239S1-LED-S5 · .57"
+    # Y sin perfil, exactamente igual que antes.
+    assert display_name(_fila(ip="10.1.1.57")) == "Dahua · Camara IP · .57"
+
+
+async def test_la_api_publica_el_nombre_con_modelo(client, app, seed):
+    res = seed(app, mac="E4:24:6C:D0:31:08", ip="10.1.1.172", hostname="NVR.lan",
+               vendor=DAHUA, dtype="Camara IP")
+    app.state.profile_repo.upsert(
+        res.device_id, detected_name="Dahua", manufacturer="Zhejiang Dahua Technology Co., Ltd",
+        model="DHI-NVR2108HS-I2", detected_type="Camara IP / ONVIF", confidence=96,
+        evidence=[{"kind": "name", "confidence": 96, "value": "Dahua"}],
+    )
+    equipo = (await client.get("/api/devices")).json()[0]
+    assert equipo["display_name"] == "Dahua NVR2108HS-I2"
+    assert equipo["detected_name"] == "Dahua", "el dato detectado original no se toca"
+    assert equipo["detected_model"] == "DHI-NVR2108HS-I2"
+    detalle = (await client.get(f"/api/devices/{res.device_id}")).json()
+    assert detalle["display_name"] == "Dahua NVR2108HS-I2"
