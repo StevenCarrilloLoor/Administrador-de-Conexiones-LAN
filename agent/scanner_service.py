@@ -1061,9 +1061,12 @@ class ScannerService:
           ventana de confirmacion (TTL + intervalo) no hubo hueco real y no se
           toca nada. Es idempotente: tras repararlas ya no quedan duplicadas.
         """
-        tolerance = self.online_ttl + self.interval
+        # La cadencia real de las muestras de salud cuenta: con health_interval
+        # largo (p. ej. 300 s) dos muestras de un equipo PRESENTE quedan mas
+        # separadas que TTL + intervalo, y eso no es una ausencia.
+        tolerance = self.online_ttl + self.interval + self.health_interval
         by_id = {int(row["id"]): row for row in rows}
-        repaired = closed = 0
+        repaired = closed = skipped = 0
         with self._batch() as batch:
             duplicates = batch.connection.execute(
                 """
@@ -1094,6 +1097,20 @@ class ScannerService:
                     continue
                 if (reopened - last).total_seconds() <= tolerance:
                     continue
+                opened = parse_iso(opened_at)
+                if opened is not None and last <= opened:
+                    # Sin ninguna observacion del equipo tras el alta: solo es una
+                    # ausencia si la app estaba midiendo entonces. Si no hay ni una
+                    # muestra de NINGUN equipo poco despues del alta (la retencion
+                    # las borro o la salud estaba parada), no se sabe nada, y una
+                    # baja en ese instante inventaria una sesion de duracion cero.
+                    covered = batch.connection.execute(
+                        "SELECT 1 FROM device_metrics WHERE timestamp >= ? AND timestamp < ? LIMIT 1",
+                        (opened_at, (opened + timedelta(seconds=tolerance)).isoformat()),
+                    ).fetchone() is not None
+                    if not covered:
+                        skipped += 1
+                        continue
                 batch.events.add(
                     int(device_id), "disconnected", ts=last,
                     detail="Inferido: sin observaciones hasta el siguiente arranque",
@@ -1130,7 +1147,8 @@ class ScannerService:
                 "Historial de presencia reconciliado: %d sesiones abiertas cerradas en su "
                 "ultima observacion y %d huecos sin observar reparados", closed, repaired,
             )
-        return {"closed_open_sessions": closed, "repaired_gaps": repaired}
+        return {"closed_open_sessions": closed, "repaired_gaps": repaired,
+                "skipped_unobserved": skipped}
 
     def online_macs(self) -> set[str]:
         return set(self._online_macs)
