@@ -86,7 +86,11 @@ def verify_installer_signature(installer_path: str | Path, timeout: float = 30.0
     try:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, text=True, errors="replace", timeout=timeout,
+            # [EM2] Sin esto el .exe windowed abre una consola visible al verificar
+            # la firma del instalador de Npcap. (El Popen del instalador grafico, mas
+            # abajo, SI debe mostrar su ventana.)
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         lines = [ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()]
         status = lines[0] if lines else "Unknown"

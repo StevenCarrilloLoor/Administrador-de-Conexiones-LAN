@@ -9,7 +9,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ..logging_setup import audit
 
@@ -123,6 +123,22 @@ class NotifConfig(BaseModel):
     smtp_to: Optional[str] = None
     smtp_tls: Optional[bool] = None
 
+    @field_validator("smtp_port")
+    @classmethod
+    def _validar_smtp_port(cls, value):
+        # Un puerto no numerico o fuera de 1..65535 se rechaza con 422 en vez de
+        # guardarse crudo y dejar /api/notifications respondiendo 500 para
+        # siempre. [control-CO4 / contrato-CO6]
+        if value is None or value == "":
+            return value
+        try:
+            numero = int(str(value).strip())
+        except (TypeError, ValueError):
+            raise ValueError("smtp_port debe ser un numero entre 1 y 65535.")
+        if not (1 <= numero <= 65535):
+            raise ValueError("smtp_port debe estar entre 1 y 65535.")
+        return str(numero)
+
 
 @router.get("/api/notifications")
 def get_notifications(request: Request):
@@ -171,10 +187,18 @@ def _primary_gateway() -> Optional[str]:
 
 @router.get("/api/defense")
 def defense_status(request: Request):
+    from agent.arp_defense import pinned_mac
     gw = _primary_gateway()
     if not gw:
-        return {"gateway": None, "spoofed": False, "detail": "No se detecto gateway."}
-    return request.app.state.defense.check(gw)
+        return {"gateway": None, "spoofed": False, "detail": "No se detecto gateway.",
+                "pinned": False, "pinned_mac": None}
+    # observe=False: una consulta del panel no debe avanzar el contador de
+    # confirmacion de la defensa (solo lo hacen las rondas del escaner). [contrato-CO7]
+    result = request.app.state.defense.check(gw, observe=False)
+    pinned = pinned_mac(gw)
+    result["pinned"] = pinned is not None
+    result["pinned_mac"] = pinned
+    return result
 
 
 @router.post("/api/defense/baseline")
@@ -193,11 +217,46 @@ def defense_pin(request: Request):
     if not gw:
         raise HTTPException(status_code=400, detail="No se detecto gateway.")
     from agent.arp_defense import gateway_mac, pin_gateway
-    mac = gateway_mac(gw)
+    defense = request.app.state.defense
+    # [control-CO2] Nunca fijar la MAC que hay AHORA en la tabla: bajo un ataque
+    # de suplantacion seria la del atacante, y 'fijar' cementaria el man-in-the-
+    # middle justo cuando el usuario intenta defenderse. Si se sospecha
+    # suplantacion, negarse; si no, fijar la MAC de REFERENCIA (arp_baseline_<ip>).
+    status = defense.check(gw, observe=False)
+    if status.get("spoofed"):
+        raise HTTPException(
+            status_code=409,
+            detail=("Se sospecha una suplantacion ARP del gateway: no se fija la MAC "
+                    "actual (seria la del atacante). Verifica la red y restablece la "
+                    "referencia desde una conexion de confianza antes de fijar."),
+        )
+    mac = status.get("baseline") or gateway_mac(gw)
     if not mac:
-        raise HTTPException(status_code=400, detail="No se pudo leer la MAC del gateway.")
+        raise HTTPException(status_code=400,
+                            detail="No se pudo determinar la MAC de referencia del gateway.")
     ok, detail = pin_gateway(gw, mac)
     audit("defense_pin", gateway=gw, mac=mac, ok=ok)
     if not ok:
         raise HTTPException(status_code=500, detail=f"No se pudo fijar la ARP (¿admin?): {detail}")
     return {"gateway": gw, "mac": mac, "detail": detail}
+
+
+@router.post("/api/defense/unpin")
+def defense_unpin(request: Request):
+    # [CI2] Retira la entrada ARP estatica fijada antes (arp -d), el unico camino
+    # de reversion desde la app. Una entrada estatica que apunta a una MAC vieja
+    # deja a este equipo sin salida si el gateway cambia de MAC.
+    gw = _primary_gateway()
+    if not gw:
+        raise HTTPException(status_code=400, detail="No se detecto gateway.")
+    from agent.arp_defense import pinned_mac, unpin_gateway
+    if pinned_mac(gw) is None:
+        audit("defense_unpin", gateway=gw, ok=True, note="no_fijada")
+        return {"ok": True, "gateway": gw,
+                "message": "La entrada ARP del gateway no estaba fijada."}
+    ok, detail = unpin_gateway(gw)
+    audit("defense_unpin", gateway=gw, ok=ok)
+    if not ok:
+        raise HTTPException(status_code=500,
+                            detail=f"No se pudo desfijar la ARP (¿admin?): {detail}")
+    return {"ok": True, "gateway": gw, "message": detail}

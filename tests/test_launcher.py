@@ -70,6 +70,10 @@ def test_existing_instance_requires_administratorlan_payload(monkeypatch):
 
 
 def test_loopback_port_conflict_is_detected(monkeypatch):
+    # loopback_port_in_use ahora recibe cfg (no solo el puerto) para sondear la
+    # misma direccion que Uvicorn enlazara. [EM5]
+    cfg = type("Cfg", (), {"host": "127.0.0.1", "port": 8080})()
+
     class Connection:
         def __enter__(self):
             return self
@@ -78,10 +82,10 @@ def test_loopback_port_conflict_is_detected(monkeypatch):
             return False
 
     monkeypatch.setattr(launcher.socket, "create_connection", lambda *a, **k: Connection())
-    assert launcher.loopback_port_in_use(8080) is True
+    assert launcher.loopback_port_in_use(cfg) is True
 
     def refused(*args, **kwargs):
         raise ConnectionRefusedError
 
     monkeypatch.setattr(launcher.socket, "create_connection", refused)
-    assert launcher.loopback_port_in_use(8080) is False
+    assert launcher.loopback_port_in_use(cfg) is False

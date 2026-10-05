@@ -20,8 +20,25 @@ _AUDIT_LOGGER = "lanmanager.audit"
 _OWNED = "_lanmgr_owned"
 
 
+def _is_frozen() -> bool:
+    try:
+        import apppaths
+        return bool(apppaths.is_frozen())
+    except Exception:
+        return False
+
+
 def _console_handler(fmt: logging.Formatter):
-    """StreamHandler solo si hay un stream real (en el .exe windowed stderr puede ser None). [M5]"""
+    """StreamHandler para la salida por consola.
+
+    Devuelve None (sin handler) cuando no hay stream real (en el .exe windowed
+    stderr puede ser None) [M5] y tambien cuando la app esta CONGELADA: ahi stdout
+    y stderr apuntan a logs\\console.log, y sumar un handler de consola duplicaria
+    cada linea de app.log y audit.log en ese archivo, que ademas no rota. app.log y
+    audit.log ya conservan todo; console.log queda para Uvicorn y los tracebacks. [EM6]
+    """
+    if _is_frozen():
+        return None
     stream = sys.stderr if sys.stderr is not None else sys.stdout
     if stream is None:
         return None
