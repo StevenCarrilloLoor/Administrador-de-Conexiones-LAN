@@ -996,3 +996,147 @@ def test_si_falla_la_recarga_se_sigue_con_la_tabla_anterior(monkeypatch, caplog)
         subredes = intf.list_active_subnets()
     assert [s.cidr for s in subredes] == ["192.168.100.0/24"]
     assert "No se pudo recargar resync" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Redes enrutadas: rutas que no sobreviven y presencia bien atribuida
+# --------------------------------------------------------------------------- #
+from agent.routed_presence import (  # noqa: E402
+    RouteInterface,
+    RoutedPresenceService,
+    RoutedSubnet,
+    remove_all_routes,
+)
+import agent.routed_presence as routed_module  # noqa: E402
+
+_ETH = RouteInterface(29, "192.168.0.109", "Ethernet")
+_VPN = RouteInterface(19, "192.168.0.202", "Fortinet", "VPN", 32, True)
+
+
+class _RutaFalsa:
+    """route.exe simulado: mantiene su propia tabla y nunca toca el sistema."""
+
+    def __init__(self, borrar_falla=0, retardo=0.0):
+        import threading
+        self.tabla: set[tuple[str, str]] = set()      # (red, interfaz)
+        self.comandos: list[list[str]] = []
+        self.borrar_falla = borrar_falla
+        self.retardo = retardo
+        self._cerrojo = threading.Lock()
+
+    def __call__(self, command, **kwargs):
+        import subprocess
+        import time
+        time.sleep(self.retardo)
+        with self._cerrojo:
+            self.comandos.append(list(command))
+            verbo = command[1].upper()
+            if verbo == "ADD":
+                self.tabla.add((command[2], command[-1]))
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if verbo == "DELETE":
+                if self.borrar_falla:
+                    self.borrar_falla -= 1
+                    return subprocess.CompletedProcess(command, 1, "", "Error de acceso")
+                self.tabla.discard((command[2], command[-1]))
+                return subprocess.CompletedProcess(command, 0, "", "")
+            ips = {"29": "192.168.0.109", "19": "192.168.0.202"}
+            salida = "\n".join(
+                f"  {red}  255.255.255.0  192.168.0.100  {ips[interfaz]}  5"
+                for red, interfaz in sorted(self.tabla)
+            )
+            return subprocess.CompletedProcess(command, 0, salida, "")
+
+
+def _servicio_enrutado(runner, **kwargs):
+    return RoutedPresenceService(
+        [RoutedSubnet("10.1.1.0/24", "192.168.0.100")],
+        runner=runner, platform="win32",
+        interface_resolver=lambda spec: _ETH,
+        interfaces_provider=lambda: [_ETH, _VPN],
+        **kwargs,
+    )
+
+
+def test_cambios_de_interfaz_simultaneos_no_dejan_rutas_huerfanas(monkeypatch):
+    """Doble clic en el selector: dos cambios a la vez desde la API."""
+    import threading
+
+    ruta = _RutaFalsa(retardo=0.01)
+    servicio = _servicio_enrutado(ruta)
+    servicio.start()
+    hilos = [threading.Thread(target=servicio.set_interface_preference, args=(valor,))
+             for valor in ("19", "auto", "19", "auto")]
+    for hilo in hilos:
+        hilo.start()
+    for hilo in hilos:
+        hilo.join()
+    servicio.stop()
+
+    assert ruta.tabla == set(), "toda ruta instalada por la app se retira"
+    assert servicio.active_route_count() == 0
+
+
+def test_una_ruta_que_no_se_pudo_borrar_se_reintenta_al_salir(monkeypatch):
+    """Antes se olvidaba aunque siguiera puesta y la retirada de emergencia no la veia."""
+    ruta = _RutaFalsa(borrar_falla=1)
+    servicio = _servicio_enrutado(ruta)
+    servicio.start()
+    servicio.stop()
+    assert ruta.tabla == {("10.1.1.0", "29")}
+    assert servicio.active_route_count() == 1, "sigue puesta: sigue siendo nuestra"
+
+    assert remove_all_routes() >= 1
+    assert ruta.tabla == set()
+    assert servicio.active_route_count() == 0
+
+
+def test_un_borrado_fallido_de_una_ruta_que_ya_no_existe_se_olvida(monkeypatch):
+    """Caso limite: alguien la quito a mano; no hay nada que reintentar."""
+    ruta = _RutaFalsa(borrar_falla=1)
+    servicio = _servicio_enrutado(ruta)
+    servicio.start()
+    ruta.tabla.clear()
+    servicio.stop()
+    assert servicio.active_route_count() == 0
+
+
+def test_una_ip_compartida_solo_refresca_la_fila_mas_reciente():
+    servicio = _servicio_enrutado(_RutaFalsa(), probe=lambda ip: {"reachable": True})
+    servicio.start()
+    try:
+        vistos = servicio.probe_known([
+            {"mac": "7E:00:00:00:00:01", "ip": "10.1.1.146",
+             "last_seen": "2026-07-30T10:00:00+00:00"},
+            {"mac": "7E:00:00:00:00:02", "ip": "10.1.1.146",
+             "last_seen": "2026-07-31T10:00:00+00:00"},
+            {"mac": "7E:00:00:00:00:03", "ip": "10.1.1.150", "last_seen": None},
+        ])
+    finally:
+        servicio.stop()
+    assert sorted(d.mac for d in vistos) == ["7E:00:00:00:00:02", "7E:00:00:00:00:03"]
+
+
+def test_un_rechazo_tcp_no_prueba_presencia_por_winsock(monkeypatch):
+    """El router puede fabricar el RST; el camino Npcap ya lo descartaba."""
+    class SocketFalso:
+        codigo = 10061                                  # WSAECONNREFUSED
+
+        def __init__(self, *args):
+            pass
+
+        def settimeout(self, value):
+            pass
+
+        def connect_ex(self, address):
+            return SocketFalso.codigo
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(routed_module.sys, "platform", "linux")
+    monkeypatch.setattr(routed_module.socket, "socket", SocketFalso)
+    assert routed_module.tcp_presence_probe("10.1.1.146")["reachable"] is False
+    SocketFalso.codigo = 0
+    resultado = routed_module.tcp_presence_probe("10.1.1.146")
+    assert resultado["reachable"] is True and resultado["result"] == "open"
