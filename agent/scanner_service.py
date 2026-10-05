@@ -34,9 +34,11 @@ from .interfaces import list_active_subnets
 from .presence_daily import (
     aggregate_health,
     day_bounds,
+    estimate_days,
     local_day,
     shift_day,
 )
+from .presence_history import analyze_presence
 
 log = logging.getLogger("lanmanager.scanner")
 
@@ -1016,6 +1018,51 @@ class ScannerService:
                 rows.append((day, elapsed, elapsed, 0, 1, int(item["id"])))
         batch.daily.add_cycle(rows)
 
+    def _backfill_daily(self, rows: list[dict], now: datetime) -> None:
+        """Reconstruye UNA vez la presencia de los dias anteriores al registro diario.
+
+        Corre en el primer arranque con el esquema v5, tras reconciliar las
+        sesiones y antes del primer escaneo. Reparte por dia local las sesiones
+        de cada equipo (las mismas de la pestaña Actividad) y las guarda como
+        `estimated = 1` con `observed_ms = 0`: se sabe cuanto se le vio, no
+        cuanto se miro. Solo dias ANTERIORES al de estreno, que queda anotado en
+        `settings` (`presence_daily_since`): la suma de cada ciclo empieza ese
+        dia y nunca toca los reconstruidos.
+
+        Se pide `online=False` a proposito: asi una sesion aun abierta se
+        cierra en la ultima observacion real (`last_seen`) y `analyze_presence`
+        no fabrica una sesion estimada desde `first_seen` para un equipo que
+        esta en linea sin alta registrada. Sin sesiones no hay fila.
+        """
+        state = self.daily.state()
+        if state["since"]:
+            self._apply_daily_state(state)
+            return
+        since = local_day(now, self.local_tz)
+        events = self.events.map_by_device()
+        payload: list[tuple] = []
+        days: set[str] = set()
+        for row in rows:
+            history = events.get(int(row["id"]))
+            if not history:
+                continue
+            presence = analyze_presence(
+                row, history, online=False, now=now,
+                connection_accuracy_seconds=self.interval,
+                disconnection_delay_seconds=self.online_ttl + self.interval,
+            )
+            estimate = estimate_days(presence["sessions"], now=now, before_day=since,
+                                     tz=self.local_tz)
+            for day, online_ms in estimate.items():
+                payload.append((day, online_ms, int(row["id"])))
+                days.add(day)
+        self.daily.backfill(payload, since_day=since, days=len(days))
+        self._daily_since, self._daily_backfilled = since, len(days)
+        log.info(
+            "Presencia diaria estrenada el %s: %d dia(s) anteriores reconstruidos "
+            "del historial (%d filas estimadas)", since, len(days), len(payload),
+        )
+
     def _apply_daily_state(self, state: dict) -> None:
         self._daily_since = state.get("since")
         self._daily_backfilled = int(state.get("backfilled_days") or 0)
@@ -1307,6 +1354,12 @@ class ScannerService:
         except Exception:
             # Reparar el historial es una mejora, no un requisito para escanear.
             log.exception("No se pudo reconciliar el historial de presencia al arrancar")
+        try:
+            # Despues de reconciliar (las sesiones ya no cruzan el tiempo con la
+            # app cerrada) y antes del primer escaneo (que ya suma al dia de hoy).
+            self._backfill_daily(rows, current)
+        except Exception:
+            log.exception("No se pudo reconstruir la presencia diaria del historial previo")
         for row in rows:
             last_seen = parse_iso(row.get("last_seen"))
             if last_seen and (current - last_seen).total_seconds() <= self.online_ttl:
