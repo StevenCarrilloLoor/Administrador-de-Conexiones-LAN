@@ -2673,23 +2673,69 @@ function enforcementFor(rule) {
   const sch = enf && Array.isArray(enf.schedules) ? enf.schedules.find((s) => s.rule_id === rule.id) : null;
   return sch;
 }
+/* Motivos por los que una regla NO se está aplicando, tal como los informa el
+   servidor en rule_enforcement.pending: {device_id, rule_ids, reason} por equipo,
+   o {rule_id, reason} cuando la regla no tiene equipos. */
+function pendingReasons(rule, enforcement) {
+  const enf = enforcement || (state.status && state.status.rule_enforcement);
+  const pend = enf && Array.isArray(enf.pending) ? enf.pending : [];
+  const out = [];
+  pend.forEach((p) => {
+    if (!p || !p.reason) return;
+    const ids = Array.isArray(p.rule_ids) ? p.rule_ids : (p.rule_id != null ? [p.rule_id] : []);
+    if (ids.includes(rule.id) && !out.includes(String(p.reason))) out.push(String(p.reason));
+  });
+  return out;
+}
+function pendingReasonText(rule, enforcement) {
+  const motivos = pendingReasons(rule, enforcement);
+  if (!motivos.length) return "";
+  return motivos.length === 1 ? motivos[0] : `${motivos[0]} (y ${plural(motivos.length - 1, "motivo más", "motivos más")})`;
+}
+/* Una regla sin aplicar con algún equipo EN LÍNEA es un fallo a la vista (ese
+   equipo sigue con internet): se destaca. Si todos están sin conexión todavía
+   no hay nada que cortar y basta con decirlo. */
+function stalledClass(targets) {
+  return targets.some((d) => d.online) ? "pend" : "idle";
+}
+/* Estado en vivo de una regla. "Bloqueando" significa que el corte está
+   APLICADO a algún equipo, no que la regla esté dentro de su franja: un horario
+   en franja cuyo corte falló (sin administrador, IP en conflicto, gateway sin
+   resolver) decía "Bloqueando · se libera 07:00" con el equipo navegando.
+   Devuelve {cls, text, note?, blocking, stalled?}. */
 function ruleState(r) {
   const targets = ruleTargets(r);
   const active = targets.filter((d) => d.is_blocked).length;
   if (r.rule_type === "block") {
-    if (!targets.length) return { cls: "idle", text: "Sin equipos" };
-    if (active === targets.length) return { cls: "on", text: "Bloqueando ahora" };
-    if (active) return { cls: "on", text: `Bloqueando ${active} de ${targets.length}` };
-    return { cls: "idle", text: "Pendiente de aplicar" };
+    if (!targets.length) return { cls: "idle", text: "Sin equipos", blocking: false };
+    if (active === targets.length) return { cls: "on", text: "Bloqueando ahora", blocking: true };
+    const note = pendingReasonText(r);
+    if (active) return { cls: "on", text: `Bloqueando ${active} de ${targets.length}`, note, blocking: true };
+    return { cls: stalledClass(targets), text: "Pendiente de aplicar", note, blocking: false, stalled: true };
   }
   const sch = enforcementFor(r);
   if (sch) {
     const next = sch.next_change_at ? toDate(sch.next_change_at) : null;
     const when = next ? `${esHoy(next) ? "" : DOW[(next.getDay() + 6) % 7].toLowerCase() + " "}${FMT_HORA.format(next)}` : "";
-    if (sch.currently_blocking) return { cls: "on", text: next ? `Bloqueando · se libera ${when}` : "Bloqueando ahora" };
-    return { cls: "idle", text: next ? `Próximo bloqueo ${when}` : "En espera" };
+    if (!sch.currently_blocking) return { cls: "idle", text: next ? `Próximo bloqueo ${when}` : "En espera", blocking: false };
+    // En franja: cuenta a cuántos equipos se les corta DE VERDAD. Lo dice el
+    // servidor (applied_device_ids); si aún no lo envía, is_blocked de los objetivos.
+    const aplicados = Array.isArray(sch.applied_device_ids) ? sch.applied_device_ids.length : active;
+    const total = Math.max(targets.length, aplicados);
+    if (aplicados && aplicados >= total) {
+      return { cls: "on", text: next ? `Bloqueando · se libera ${when}` : "Bloqueando ahora", blocking: true };
+    }
+    const note = pendingReasonText(r);
+    if (aplicados) {
+      return { cls: "on", text: `Bloqueando ${aplicados} de ${total}${next ? ` · se libera ${when}` : ""}`, note, blocking: true };
+    }
+    return {
+      cls: stalledClass(targets), text: `En horario, sin bloquear${next ? ` · termina ${when}` : ""}`,
+      note: note || (targets.length ? "" : "La regla no tiene equipos."), blocking: false, stalled: true,
+    };
   }
-  return active ? { cls: "on", text: `Bloqueando ${active} ahora` } : { cls: "idle", text: "Fuera de horario" };
+  return active ? { cls: "on", text: `Bloqueando ${active} ahora`, blocking: true }
+    : { cls: "idle", text: "Fuera de horario", blocking: false };
 }
 function ruleRow(r) {
   const st = ruleState(r);
@@ -2699,7 +2745,8 @@ function ruleRow(r) {
   return `<div class="rule">
     <span class="rule-ico${st.cls === "on" ? " on" : ""}">${icon(r.rule_type === "schedule" ? "clock" : "ban")}</span>
     <div class="rule-main"><b>${esc(ruleTargetLabel(r))}</b><span>${esc(detalle)}</span>
-      <span class="rule-state ${st.cls}">${esc(st.text)}</span></div>
+      <span class="rule-state ${st.cls}">${esc(st.text)}</span>${st.note ? `
+      <span class="rule-note">${esc(st.note)}</span>` : ""}</div>
     <button type="button" class="btn btn-sm" data-del-rule="${r.id}">Borrar</button>
   </div>`;
 }
@@ -2718,13 +2765,19 @@ function renderCalendar() {
   const bands = Array.from({ length: 7 }, () => []);
   state.rules.filter((r) => r.rule_type === "schedule").forEach((r) => {
     const days = parseDays(r.days_of_week);
-    const sch = enforcementFor(r);
+    // Mismo criterio que la lista: "activa" solo si el corte está aplicado; en
+    // franja y sin aplicar se pinta aparte y el motivo va en el title.
+    const st = ruleState(r);
+    const cls = st.blocking ? "active" : st.stalled ? "pend" : "";
+    const estado = st.blocking ? " — bloqueando ahora"
+      : st.stalled ? ` — en horario, sin bloquear${st.note ? `: ${st.note}` : ""}` : "";
     for (let day = 0; day < 7; day++) {
       if (days.length && !days.includes(day)) continue;
       timeBands(r.schedule_start, r.schedule_end).forEach(([a, b, spill]) => {
         // La parte de madrugada de una franja nocturna cae en el día SIGUIENTE.
         const col = spill ? (day + 1) % 7 : day;
-        bands[col].push({ a, b, label: `${ruleTargetLabel(r)}${spill ? ` · hasta ${r.schedule_end}` : ` · ${r.schedule_start}`}`, cls: sch && sch.currently_blocking ? "active" : "" });
+        const label = `${ruleTargetLabel(r)}${spill ? ` · hasta ${r.schedule_end}` : ` · ${r.schedule_start}`}`;
+        bands[col].push({ a, b, label, tip: label + estado, cls });
       });
     }
   });
@@ -2744,9 +2797,41 @@ function renderCalendar() {
   paint($("#calendar"), `<span></span>${DOW.map((d, i) => `<span class="wk-h${i === today ? " today" : ""}">${d}</span>`).join("")}
     <div class="wk-axis">${axis}</div>
     ${bands.map((list, i) => `<div class="wk-col">${list.map((b) => `<div class="wk-band ${b.cls}" style="top:${(b.a / 1440) * 100}%;height:${Math.max(((b.b - b.a) / 1440) * 100, 1.2)}%"
-      title="${esc(b.label)}">${(b.b - b.a) >= 90 ? esc(b.label) : ""}</div>`).join("")}${i === today ? `<div class="wk-now" style="top:${nowTop.toFixed(2)}%"></div>` : ""}</div>`).join("")}`);
+      title="${esc(b.tip || b.label)}">${(b.b - b.a) >= 90 ? esc(b.label) : ""}</div>`).join("")}${i === today ? `<div class="wk-now" style="top:${nowTop.toFixed(2)}%"></div>` : ""}</div>`).join("")}`);
   const schedules = state.rules.filter((r) => r.rule_type === "schedule").length;
   $("#calendar").setAttribute("aria-label", schedules ? `Semana con ${plural(schedules, "horario", "horarios")} de bloqueo` : "Semana sin horarios de bloqueo");
+}
+/* Aviso tras crear una regla: qué pasó con ESA regla. Antes se mostraba el
+   resumen global del servidor, y al crear un horario fuera de su franja salía
+   "No hay reglas de bloqueo activas." justo después de crearla. */
+function ruleCreatedNotice(created, enforcement) {
+  const rule = created || {};
+  const enf = enforcement || {};
+  const esHorario = rule.rule_type === "schedule";
+  if (rule.id == null || !enf.status) return { text: esHorario ? "Horario creado." : "Regla creada.", kind: "good" };
+  const motivo = pendingReasonText(rule, enf);
+  const targets = ruleTargets(rule);
+  const activos = Array.isArray(enf.active_device_ids) ? enf.active_device_ids : [];
+  let aplicados = targets.filter((d) => activos.includes(d.id)).length;
+  if (esHorario) {
+    const sch = Array.isArray(enf.schedules) ? enf.schedules.find((s) => s.rule_id === rule.id) : null;
+    if (!sch) return { text: "Horario creado.", kind: "good" };
+    if (!sch.currently_blocking) {
+      const next = sch.next_change_at && sch.next_change_blocks !== false ? toDate(sch.next_change_at) : null;
+      return { text: next ? `Horario creado. Empieza ${esHoy(next) ? "hoy" : `el ${DOW_LARGO[(next.getDay() + 6) % 7]}`} a las ${FMT_HORA.format(next)}.`
+        : "Horario creado.", kind: "good" };
+    }
+    if (Array.isArray(sch.applied_device_ids)) aplicados = sch.applied_device_ids.length;
+    const total = Math.max(targets.length, aplicados);
+    if (aplicados && aplicados >= total) return { text: "Horario creado: ya está bloqueando.", kind: "good" };
+    if (aplicados) return { text: `Horario creado: bloqueando ${aplicados} de ${total}.${motivo ? ` ${motivo}` : ""}`, kind: "warn" };
+    return { text: `Horario creado, pero ahora no se está bloqueando${motivo ? `: ${motivo}` : "."}`, kind: "warn" };
+  }
+  if (aplicados && aplicados >= targets.length) {
+    return { text: aplicados > 1 ? `Internet bloqueado para ${aplicados} equipos.` : "Internet bloqueado.", kind: "good" };
+  }
+  if (aplicados) return { text: `Bloqueando ${aplicados} de ${targets.length}.${motivo ? ` ${motivo}` : ""}`, kind: "warn" };
+  return { text: `La regla quedó guardada, pero no se aplicó${motivo ? `: ${motivo}` : "."}`, kind: "warn" };
 }
 async function createRule(ev) {
   ev.preventDefault();
@@ -2769,8 +2854,8 @@ async function createRule(ev) {
   btn.disabled = true;
   try {
     const created = await api("/api/rules", { method: "POST", body: JSON.stringify(body) });
-    const enforcement = (created && created.enforcement) || {};
-    toast(enforcement.message || "Regla creada", ["applied", "inactive"].includes(enforcement.status) ? "good" : "warn");
+    const aviso = ruleCreatedNotice(created, created && created.enforcement);
+    toast(aviso.text, aviso.kind);
     await Promise.all([loadDevices(), loadRules(), loadStatus()]);
   } catch (e) { toast("No se pudo crear la regla: " + e.message, "bad"); }
   finally { btn.disabled = false; }

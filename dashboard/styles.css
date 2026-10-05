@@ -633,6 +633,9 @@ td.c-num{font-variant-numeric:tabular-nums}
   border:1.5px solid var(--accent);background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--text)}
 .wk-band.draft{border-style:dashed;background:var(--accent-soft);color:var(--accent)}
 .wk-band.active{border-color:var(--crit);background:var(--crit-soft)}
+/* En su franja pero sin corte aplicado: no es "activa" (rojo). Rayada para que
+   no dependa solo del color; el motivo va en el title y en la lista de reglas. */
+.wk-band.pend{border-color:var(--warn);background:repeating-linear-gradient(135deg,var(--warn-soft) 0 6px,transparent 6px 12px)}
 .wk-now{position:absolute;left:-3px;right:-3px;height:2px;background:var(--crit);z-index:2}
 .wk-now::before{content:"";position:absolute;left:-2px;top:-3px;width:8px;height:8px;border-radius:50%;background:var(--crit)}
 .lg-draft,.lg-rule{display:inline-block;width:14px;height:10px;border-radius:2px}
@@ -650,6 +653,9 @@ td.c-num{font-variant-numeric:tabular-nums}
 .rule-state{font-size:var(--fs-xs);font-weight:var(--fw-semi)}
 .rule-state.on{color:var(--crit)}
 .rule-state.idle{color:var(--muted-2)}
+/* Regla que debería estar cortando y no lo hace, con el motivo debajo. */
+.rule-state.pend{color:var(--warn)}
+.rule-main .rule-note{font-size:var(--fs-xs);color:var(--muted-2);overflow-wrap:anywhere}
 .howto{border-top:1px solid var(--line);padding:12px 18px;font-size:var(--fs-sm);color:var(--muted)}
 .howto summary{cursor:pointer;color:var(--text)}
 .howto p{margin-top:10px;max-width:780px}
