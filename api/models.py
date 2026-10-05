@@ -286,7 +286,9 @@ class RuleOut(BaseModel):
 class RuleIn(BaseModel):
     rule_type: str = Field(description="'block' | 'bandwidth_limit' | 'schedule'")
     device_id: Optional[DbId] = None
-    device_group: Optional[str] = None
+    # Mismo tope que el grupo de un equipo (DeviceUpdateIn): uno mas largo no
+    # puede coincidir con ninguno.
+    device_group: Optional[str] = Field(default=None, max_length=60)
     limit_kbps: Optional[int] = None
     schedule_start: Optional[str] = None
     schedule_end: Optional[str] = None
