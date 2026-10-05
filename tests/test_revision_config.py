@@ -612,6 +612,175 @@ def test_el_aviso_sobrevive_a_una_consola_que_no_admite_el_caracter(monkeypatch)
 
 
 # --------------------------------------------------------------------------- #
+# EM8 - la documentacion se cruza con el codigo
+# --------------------------------------------------------------------------- #
+def _lee(nombre: str) -> str:
+    return (RAIZ / nombre).read_text(encoding="utf-8")
+
+
+def _seccion(texto: str, titulo: str) -> str:
+    """Cuerpo de la seccion `## <titulo>` de un Markdown, hasta la siguiente."""
+    assert f"\n## {titulo}" in texto, f"el README ya no tiene la seccion {titulo!r}"
+    return texto.split(f"\n## {titulo}", 1)[1].split("\n## ", 1)[0]
+
+
+def _sin_parametros(ruta: str) -> str:
+    """`/api/devices/{device_id}` y `/api/devices/{id}` son la misma ruta."""
+    return re.sub(r"\{[^}]+\}", "{}", ruta.split("?", 1)[0])
+
+
+_FILA_API = re.compile(r"^\|\s*([A-Z]+(?:\s*/\s*[A-Z]+)*)\s*\|\s*`([^`]+)`\s*\|")
+
+
+def _rutas_documentadas() -> list[tuple[str, str]]:
+    """(metodo, ruta) de cada fila de la tabla de API del README."""
+    rutas = []
+    for linea in _seccion(_lee("README.md"), "8. API").splitlines():
+        fila = _FILA_API.match(linea)
+        if not fila:
+            continue
+        for metodo in (m.strip() for m in fila.group(1).split("/")):
+            rutas.append((metodo, _sin_parametros(fila.group(2))))
+    return rutas
+
+
+def _rutas_reales(app) -> set[tuple[str, str]]:
+    reales = set()
+    for ruta, operaciones in app.openapi()["paths"].items():
+        for metodo in operaciones:
+            reales.add((metodo.upper(), _sin_parametros(ruta)))
+    for ruta in app.routes:
+        if "WebSocket" in type(ruta).__name__:
+            reales.add(("WS", _sin_parametros(ruta.path)))
+    if app.openapi_url:
+        reales.add(("GET", app.openapi_url))
+    return reales
+
+
+# Rutas acordadas con otro frente de esta revision (contrato 1) que se documentan
+# ya, aunque en este arbol todavia pueden no existir. Cuando esten fusionadas,
+# este conjunto debe quedar vacio.
+RUTAS_PENDIENTES_DE_FUSION = {("POST", "/api/defense/unpin")}
+
+
+def test_la_tabla_de_api_del_readme_coincide_con_las_rutas_reales(app):
+    """Faltaban 15 rutas reales y `DELETE /api/rules` no existia (es
+    /api/rules/{id}). Con esta prueba, añadir, quitar o renombrar una ruta sin
+    tocar el README hace fallar la suite."""
+    documentadas = _rutas_documentadas()
+    reales = _rutas_reales(app)
+    assert len(reales) >= 50, "no se estan leyendo las rutas de la aplicacion"
+    assert ("WS", "/ws/live") in reales
+
+    repetidas = sorted({r for r in documentadas if documentadas.count(r) > 1})
+    assert not repetidas, f"filas repetidas en la tabla de API: {repetidas}"
+
+    sin_documentar = sorted(reales - set(documentadas))
+    assert not sin_documentar, (
+        "rutas reales que faltan en la tabla de API del README (seccion 8): "
+        f"{sin_documentar}")
+
+    inexistentes = sorted(set(documentadas) - reales - RUTAS_PENDIENTES_DE_FUSION)
+    assert not inexistentes, (
+        "el README documenta rutas que la aplicacion no tiene: "
+        f"{inexistentes}")
+
+
+def test_el_cruce_de_rutas_detecta_lo_que_debe():
+    """La prueba anterior no vale nada si el analizador de la tabla se traga
+    filas: aqui se le da una tabla conocida."""
+    assert _FILA_API.match("| GET / PUT / DELETE | `/api/x/{id}?days=N` | ✅ algo |").groups() == (
+        "GET / PUT / DELETE", "/api/x/{id}?days=N")
+    assert _FILA_API.match("| Método | Ruta | Estado |") is None
+    assert _FILA_API.match("|---|---|---|") is None
+    assert _sin_parametros("/api/devices/{device_id}/presence?days=N") == "/api/devices/{}/presence"
+    documentadas = set(_rutas_documentadas())
+    assert ("DELETE", "/api/rules/{}") in documentadas
+    assert ("DELETE", "/api/rules") not in documentadas, "esa ruta nunca existio"
+    assert ("POST", "/api/defense/unpin") in documentadas, "contrato 1: debe estar documentada"
+
+
+def _claves_que_lee_la_configuracion(monkeypatch) -> list[tuple[str, str]]:
+    vistas: list[tuple[str, str]] = []
+    original = cfgmod._get
+
+    def espia(cfg, section, key, fallback):
+        vistas.append((section, key))
+        return original(cfg, section, key, fallback)
+
+    monkeypatch.setattr(cfgmod, "_get", espia)
+    Config.load()
+    return vistas
+
+
+def test_el_readme_y_la_plantilla_documentan_todas_las_claves(ini, monkeypatch):
+    """La tabla no listaba db_path ni log_dir, y en ningun sitio se decia que la
+    variable se forma solo con la clave (LANMGR_INTERVAL, no LANMGR_SCAN_INTERVAL)."""
+    claves = _claves_que_lee_la_configuracion(monkeypatch)
+    assert len(claves) == len(set(claves)) >= 17
+    configuracion = _seccion(_lee("README.md"), "6. Configuración")
+    plantilla = _lee("config.example.ini")
+
+    for seccion, clave in claves:
+        assert re.search(rf"^\|\s*{seccion}\s*\|\s*`{clave}`\s*\|", configuracion, re.M), (
+            f"falta [{seccion}] {clave} en la tabla de configuracion del README")
+        assert re.search(rf"^;?\s*{clave}\s*=", plantilla, re.M), (
+            f"falta {clave} en config.example.ini")
+
+    esperadas = {f"LANMGR_{clave.upper()}" for _, clave in claves}
+    citadas = set(re.findall(r"`(LANMGR_[A-Z_]+)`", configuracion))
+    assert "LANMGR_SCAN_INTERVAL" in citadas, "se cita como ejemplo de nombre que NO vale"
+    assert citadas - {"LANMGR_SCAN_INTERVAL"} == esperadas
+
+
+def test_una_variable_con_el_nombre_de_la_seccion_se_ignora(ini, monkeypatch):
+    """Lo que el README advierte: LANMGR_SCAN_INTERVAL no es LANMGR_INTERVAL."""
+    monkeypatch.setenv("LANMGR_SCAN_INTERVAL", "999")
+    assert Config.load().scan_interval == 30
+    monkeypatch.setenv("LANMGR_INTERVAL", "45")
+    assert Config.load().scan_interval == 45
+
+
+def test_la_documentacion_no_conserva_lo_que_ya_no_existe():
+    readme = _lee("README.md")
+    guia = _lee("README_EJECUTABLE.md")
+    panel = _lee("dashboard/index.html")
+
+    # /docs se desactiva (contrato 6): queda /openapi.json.
+    assert "18765/docs" not in readme
+    assert "/openapi.json" in readme
+    # El .exe es una app de bandeja: no hay servicio de Windows ni autoarranque.
+    assert "empaquetado como servicio" not in readme
+    assert "Programador de tareas" in _seccion(readme, "12. Autoarranque")
+    # La carpeta se movio; el README ya no cita ninguna ruta de este equipo.
+    assert "TRABAJOS GENERATIVOS" not in readme
+    # El boton del reloj desaparecio con el rediseño del panel.
+    assert "◷" not in guia and "◷" not in panel
+    # La guia del .exe ya no manda copiar un archivo que no se entrega con el.
+    assert "copia `config.example.ini`" not in guia
+    assert "[server]" in guia and "host = 0.0.0.0" in guia
+
+
+@pytest.mark.parametrize("control", ["Actividad", "Recién conectados", "En línea",
+                                      "Nuevos", "Vigilados"])
+def test_los_controles_que_cita_la_guia_del_exe_existen_en_el_panel(control):
+    """La guia hablaba de un boton que ya no existia: lo que nombre debe estar."""
+    assert control in _lee("README_EJECUTABLE.md")
+    assert control in _lee("dashboard/index.html")
+
+
+def test_el_minimo_config_ini_de_la_guia_del_exe_es_valido(ini):
+    """El bloque que la guia manda pegar tiene que cargar tal cual."""
+    guia = _lee("README_EJECUTABLE.md")
+    bloque = re.search(r"```ini\n(.*?)```", guia, re.S)
+    assert bloque, "la guia ya no trae el config.ini de ejemplo"
+    _escribe(ini, "\n".join(linea.strip() for linea in bloque.group(1).splitlines()))
+    cfg = Config.load()
+    assert cfg.host == "0.0.0.0"
+    assert cfg.auth_required is True
+
+
+# --------------------------------------------------------------------------- #
 # build.bat: el autotest del ejecutable recien compilado
 # --------------------------------------------------------------------------- #
 _LANZA_EL_EXE = 'start "" /wait "%ST_DIR%\\AdministradorLAN-test.exe" --selftest'
