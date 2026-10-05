@@ -380,3 +380,27 @@ def test_router_monitor_recuerda_poco_un_fallo(monkeypatch):
     monitor._cached_at = time.monotonic() - insights.RouterMonitor.FAILURE_TTL - 1
     assert monitor.status()["status"] == "detected"
     assert len(llamadas) == 2  # un exito se conserva su TTL largo
+
+
+# --------------------------------------------------------------------------- #
+# Escritura por lotes
+# --------------------------------------------------------------------------- #
+def test_store_profiles_equivale_al_upsert_del_repositorio(db):
+    repo = DeviceRepository(db)
+    a = repo.upsert_seen("AA:BB:CC:00:01:01", "192.168.0.1", None, None, None, False)
+    b = repo.upsert_seen("AA:BB:CC:00:01:02", "192.168.0.2", None, None, None, False)
+    when = datetime(2026, 8, 1, 22, 23, tzinfo=timezone.utc)
+    perfil = {
+        "detected_name": "Cámara Patio", "manufacturer": "Dahua",
+        "model": "DH-IPC-HFW1239S1-LED-S5", "detected_type": "Camara IP",
+        "confidence": 140, "evidence": [{"kind": "model", "value": "x"}],
+        "services": [{"name": "HTTP", "port": 80}], "open_ports": [80, 554],
+    }
+    profiles = DeviceProfileRepository(db)
+    profiles.upsert(a.device_id, **perfil, identified_at=when)
+    assert identity.store_profiles(db, [(b.device_id, perfil)], when) == 1
+    esperado, obtenido = profiles.get(a.device_id), profiles.get(b.device_id)
+    esperado.pop("device_id"), obtenido.pop("device_id")
+    assert obtenido == esperado
+    assert obtenido["confidence"] == 100
+    assert identity.store_profiles(db, [], when) == 0
