@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import csv
 import io
+import threading
+import time
 import types
 from datetime import datetime, timedelta, timezone
 
@@ -18,6 +20,7 @@ import api.routers.devices as devices_router
 import db.repositories as repositories
 from agent.discovery import DiscoveredDevice
 from agent.interfaces import ActiveSubnet
+from agent.rule_enforcer import RuleEnforcer
 from agent.scanner_service import ScannerService
 from db.repositories import (
     AlertRepository,
@@ -728,3 +731,246 @@ async def test_si_el_registro_no_empieza_dentro_de_la_ventana_nada_cambia(client
     st.event_repo.add(nuevo, "connected", ts=_hace(1))
     reciente = (await client.get(f"/api/devices/{nuevo}/timeline?hours=24")).json()
     assert reciente["unobserved"] == [] and reciente["known_from"] == _hace(1).isoformat()
+
+
+# --------------------------------------------------------------------------- #
+# CI1: tras stop(), un ciclo en vuelo no guarda, no reconcilia y no avisa
+# --------------------------------------------------------------------------- #
+class _Control:
+    """Reconciliador simulado que anota lo que se le pide.
+
+    Con `shutdown` es el del contrato 8; sin el, el de antes (solo stop_all).
+    """
+
+    def __init__(self, con_shutdown=True):
+        self.llamadas = []
+        if con_shutdown:
+            self.shutdown = self._shutdown
+
+    def reconcile(self):
+        self.llamadas.append("reconcile")
+        return {"status": "inactive"}
+
+    def stop_all(self):
+        self.llamadas.append("stop_all")
+        return []
+
+    def _shutdown(self):
+        self.llamadas.append("shutdown")
+        return []
+
+
+class _Avisos:
+    def __init__(self):
+        self.enviadas = []
+
+    def notify(self, title, message):
+        self.enviadas.append((title, message))
+
+
+class _Sondeo:
+    """Doble de los servicios de salud e identificacion."""
+
+    def __init__(self):
+        self.pedidos = []
+
+    def refresh(self, device_ids=None):
+        self.pedidos.append(device_ids)
+        return {"ok": True}
+
+
+def _ciclo_en_vuelo(monkeypatch, svc, presentes):
+    """Lanza scan_once en otro hilo y lo deja parado DENTRO del descubrimiento."""
+    dentro, soltar, salida = threading.Event(), threading.Event(), {}
+
+    def descubrir(subnets=None, timeout=3.0):
+        dentro.set()
+        assert soltar.wait(10), "la prueba no solto el ciclo"
+        return list(presentes)
+
+    monkeypatch.setattr(ss, "list_active_subnets", lambda: [CASA])
+    monkeypatch.setattr(ss, "discover", descubrir)
+    hilo = threading.Thread(target=lambda: salida.update(r=svc.scan_once()), daemon=True)
+    hilo.start()
+    assert dentro.wait(5), "el ciclo no llego al descubrimiento"
+    return hilo, soltar, salida
+
+
+def _filas_de(db, tabla) -> int:
+    with db.connect() as c:
+        return int(c.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0])
+
+
+@pytest.mark.parametrize("con_shutdown", [True, False])
+def test_un_ciclo_en_vuelo_se_descarta_entero_tras_el_cierre(db, monkeypatch, con_shutdown):
+    """El registro real: 'ScannerService detenido' a las 13:21:49 y 'Escaneo: 3
+    en linea' a las 13:21:53, con el ciclo guardado y las reglas reconciliadas
+    despues del cierre."""
+    control, avisos, identidad = _Control(con_shutdown), _Avisos(), _Sondeo()
+    difundidos = []
+    svc = ScannerService(db, rule_enforcer=control, notifier=avisos,
+                         identity_service=identidad, broadcast=difundidos.append,
+                         online_ttl=90, interval_seconds=30)
+    conocido = svc.devices.upsert_seen(TV.mac, "192.168.100.81", None, None, None, False,
+                                       seen_at=MARCA).device_id
+    hilo, soltar, salida = _ciclo_en_vuelo(monkeypatch, svc, [ROUTER, TV, MOVIL])
+
+    svc.stop()                      # no espera al descubrimiento: vuelve enseguida
+    parada = ["shutdown"] if con_shutdown else ["stop_all"]
+    assert control.llamadas == parada, "contrato 8: shutdown() si existe, si no stop_all()"
+    assert hilo.is_alive()
+    soltar.set()
+    hilo.join(5)
+
+    assert salida["r"] == {"skipped": True, "reason": "servicio detenido"}
+    assert control.llamadas == parada, "no se reconcilia despues del cierre"
+    fila = svc.devices.get(conocido)
+    assert svc.devices.count() == 1, "los dos equipos nuevos no se guardaron"
+    assert (fila["ip"], fila["last_seen"]) == ("192.168.100.81", iso(MARCA))
+    for tabla in ("connection_events", "alerts", "scan_runs", "device_daily"):
+        assert _filas_de(db, tabla) == 0, tabla
+    assert avisos.enviadas == [] and difundidos == []
+    assert identidad.pedidos == [] and svc._identity_pending == set()
+    assert svc.status["last_scan_at"] is None and svc.status["scanning"] is False
+
+
+def test_el_ciclo_en_vuelo_no_vuelve_a_cortar_lo_que_el_cierre_restauro(db, monkeypatch):
+    """Con el reconciliador REAL y una regla activa (la reproduccion del
+    hallazgo): al acabar el ciclo, 'cortados' volvia a tener al equipo."""
+    devices, rules = DeviceRepository(db), RuleRepository(db)
+    dev = devices.upsert_seen(TV.mac, TV.ip, None, None, None, False).device_id
+    rules.add("block", device_id=dev)
+    cortador = _Cortador()
+    control = RuleEnforcer(db, cutter=cortador, control_allowed=True, online_ttl=90)
+    svc = ScannerService(db, rule_enforcer=control, online_ttl=90, interval_seconds=30)
+    assert svc.enforce_rules()["status"] == "applied"        # caso bueno: en marcha
+    assert list(cortador.active) == [TV.mac] and devices.get(dev)["is_blocked"] == 1
+
+    hilo, soltar, salida = _ciclo_en_vuelo(monkeypatch, svc, [ROUTER, TV])
+    svc.stop()
+    assert cortador.active == {} and devices.get(dev)["is_blocked"] == 0
+    soltar.set()
+    hilo.join(5)
+
+    assert cortador.active == {}, "antes: ['38:A5:C9:D0:4A:67'] tras stop()"
+    assert devices.get(dev)["is_blocked"] == 0
+    # El trabajo periodico de reglas (cada 5 s) tampoco, si ya estaba encolado.
+    assert svc.enforce_rules() == {} and cortador.active == {}
+
+
+def test_el_cierre_espera_al_ciclo_que_ya_estaba_guardando(db, monkeypatch):
+    """Caso limite: el ciclo paso la guarda y esta escribiendo. Se restaura
+    primero, se espera a que termine de guardar y despues ya no hace nada mas."""
+    control, avisos, difundidos = _Control(), _Avisos(), []
+    svc = ScannerService(db, rule_enforcer=control, notifier=avisos,
+                         broadcast=difundidos.append, online_ttl=90, interval_seconds=30)
+    svc.devices.upsert_seen(TV.mac, TV.ip, None, None, None, False,
+                            seen_at=datetime.now(timezone.utc) - timedelta(days=1))
+    original = ScannerService._commit_cycle
+    guardando, seguir, salida = threading.Event(), threading.Event(), {}
+
+    def lento(self, *args):
+        guardando.set()
+        assert seguir.wait(10)
+        return original(self, *args)
+
+    monkeypatch.setattr(ScannerService, "_commit_cycle", lento)
+    _red(monkeypatch, [ROUTER, TV, MOVIL])      # el movil es nuevo: generaria aviso
+    ciclo = threading.Thread(target=lambda: salida.update(r=svc.scan_once()), daemon=True)
+    ciclo.start()
+    assert guardando.wait(5)
+    cierre = threading.Thread(target=svc.stop, daemon=True)
+    cierre.start()
+    cierre.join(0.4)
+
+    assert cierre.is_alive(), "stop() no vuelve mientras el ciclo esta guardando"
+    assert control.llamadas == ["shutdown"], "la restauracion va ANTES de la espera"
+    seguir.set()
+    cierre.join(5)
+    ciclo.join(5)
+    assert not cierre.is_alive() and not ciclo.is_alive()
+    assert salida["r"]["online_count"] == 3 and svc.devices.count() == 3, "se guardo entero"
+    assert _filas_de(db, "alerts") >= 1, "la alerta del ciclo quedo en la base"
+    assert control.llamadas == ["shutdown"] and avisos.enviadas == [] and difundidos == []
+
+
+def test_la_espera_del_cierre_esta_acotada(db, monkeypatch, caplog):
+    """Caso limite: si el ciclo se queda colgado guardando, el cierre sigue."""
+    monkeypatch.setattr(ss, "STOP_COMMIT_WAIT", 0.2)
+    svc = ScannerService(db)
+    guardando, seguir = threading.Event(), threading.Event()
+
+    def colgado(self, *args):
+        guardando.set()
+        seguir.wait(10)
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(ScannerService, "_commit_cycle", colgado)
+    _red(monkeypatch, [ROUTER])
+    ciclo = threading.Thread(target=svc.scan_once, daemon=True)
+    ciclo.start()
+    assert guardando.wait(5)
+    inicio = time.perf_counter()
+    with caplog.at_level("WARNING", logger="lanmanager.scanner"):
+        svc.stop()
+    assert time.perf_counter() - inicio < 2
+    assert "seguia guardando" in caplog.text
+    seguir.set()
+    ciclo.join(5)
+    assert svc.status["last_error"] is None, "un fallo durante el cierre no es un error"
+
+
+def test_tras_el_cierre_ningun_trabajo_toca_la_red_ni_la_base(db, monkeypatch):
+    """Los trabajos ya encolados en el planificador pueden arrancar despues
+    de stop(): escaneo, reglas, salud, identificacion, defensa, resumen y purga."""
+    class Defensa:
+        def __init__(self):
+            self.lecturas = 0
+
+        def check(self, gateway):
+            self.lecturas += 1
+            return {"gateway": gateway, "spoofed": True, "baseline": "A", "current": "B"}
+
+    control, avisos, salud, identidad, defensa = (
+        _Control(), _Avisos(), _Sondeo(), _Sondeo(), Defensa())
+    svc = ScannerService(db, rule_enforcer=control, notifier=avisos, defense=defensa,
+                         identity_service=identidad, health_service=salud)
+    monkeypatch.setattr(ss, "list_active_subnets", lambda: [CASA])
+    # Caso bueno: en marcha, cada trabajo llega a su servicio.
+    assert svc.enforce_rules() == {"status": "inactive"}
+    assert svc.refresh_health() == {"ok": True} and svc.identify_devices([7]) == {"ok": True}
+    assert svc.defense_check()["spoofed"] is True and len(avisos.enviadas) == 1
+    assert "days" in svc.rollup_health()
+    antes = (list(control.llamadas), list(salud.pedidos), list(identidad.pedidos),
+             defensa.lecturas, list(avisos.enviadas), _filas_de(db, "alerts"))
+
+    svc.stop()
+    detenido = {"skipped": True, "reason": "servicio detenido"}
+    svc._identity_pending.add(9)
+    assert svc.scan_once() == detenido
+    assert svc.enforce_rules() == {} and svc.refresh_health() == {}
+    assert svc.identify_devices([7]) == {} and svc._identify_pending() == {}
+    assert svc.defense_check() == {}
+    assert svc.rollup_health() == detenido and svc.prune_now() == detenido
+    svc._notify("Equipo vigilado caido", "no debe salir")
+
+    assert (control.llamadas[:-1], list(salud.pedidos), list(identidad.pedidos),
+            defensa.lecturas, list(avisos.enviadas), _filas_de(db, "alerts")) == antes
+    assert control.llamadas[-1] == "shutdown"
+
+
+def test_una_lectura_de_la_defensa_que_coincide_con_el_cierre_no_alerta(db, monkeypatch):
+    """Caso limite: la lectura de la tabla ARP ya estaba en curso al cerrar."""
+    avisos = _Avisos()
+
+    class Defensa:
+        def check(self, gateway):
+            svc.stop()
+            return {"gateway": gateway, "spoofed": True, "baseline": "A", "current": "B"}
+
+    svc = ScannerService(db, notifier=avisos, defense=Defensa())
+    monkeypatch.setattr(ss, "list_active_subnets", lambda: [CASA])
+
+    svc.defense_check()
+
+    assert _filas_de(db, "alerts") == 0 and avisos.enviadas == []
