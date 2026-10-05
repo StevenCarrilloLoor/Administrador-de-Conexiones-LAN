@@ -907,6 +907,22 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
 _BULK_ACTIONS = {"block", "unblock", "watch", "unwatch", "group"}
 
 
+def _pending_reasons(report: dict | None) -> dict[int, str]:
+    """{device_id: motivo} de los equipos cuyo bloqueo quedo sin aplicar.
+
+    El reconciliador explica en ``pending`` por que no pudo cortar a CADA
+    equipo ("No se puede bloquear el router/gateway.", "El dispositivo no esta
+    en linea; ..."). Su ``message`` general solo dice que algo quedo pendiente:
+    como motivo de un equipo concreto no informa de nada.
+    """
+    reasons: dict[int, str] = {}
+    for item in (report or {}).get("pending") or []:
+        device_id, reason = item.get("device_id"), item.get("reason")
+        if device_id is not None and reason:
+            reasons.setdefault(int(device_id), str(reason))
+    return reasons
+
+
 @router.post("/bulk", response_model=BulkResultOut)
 def bulk_action(body: BulkActionIn, request: Request):
     """Aplica una accion a varios dispositivos con una sola reconciliacion.
@@ -956,6 +972,7 @@ def bulk_action(body: BulkActionIn, request: Request):
             fallidos.append({"device_id": device_id, "reason": str(exc)})
 
     enforcement = None
+    guardadas = 0
     if body.action in {"block", "unblock"}:
         enforcement = st.rule_enforcer.reconcile()
         activos = set(enforcement.get("active_device_ids", []))
@@ -963,11 +980,17 @@ def bulk_action(body: BulkActionIn, request: Request):
         # fuera de la LAN...). Solo se cuenta como exito lo que de verdad se aplico.
         if body.action == "block":
             aplicados = [device_id for device_id in ok if device_id in activos]
+            # El motivo es el de ESE equipo; el mensaje general del
+            # reconciliador ("Algunas reglas se aplicaron y otras quedaron
+            # pendientes.") solo queda como respaldo.
+            motivos = _pending_reasons(enforcement)
             for device_id in ok:
                 if device_id not in activos:
+                    guardadas += 1
                     fallidos.append({
                         "device_id": device_id,
-                        "reason": enforcement.get("message", "No se pudo aplicar el bloqueo."),
+                        "reason": motivos.get(device_id) or enforcement.get(
+                            "message", "No se pudo aplicar el bloqueo."),
                     })
             ok = aplicados
         else:
@@ -983,16 +1006,25 @@ def bulk_action(body: BulkActionIn, request: Request):
     # ese nombre como clave adicional choca con el propio argumento.
     audit("bulk_action", kind=body.action, requested=len(solicitados),
           succeeded=len(ok), failed=len(fallidos))
+    mensaje = (
+        f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
+        if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
+    )
+    if guardadas:
+        # Sin esto el aviso era "0 de N procesado(s)" y nadie sabia que quedaban
+        # N reglas guardadas que se aplicaran solas (al abrir como administrador,
+        # cuando el equipo vuelva...).
+        mensaje += (
+            f" {guardadas} regla(s) de bloqueo quedaron guardadas sin aplicar: "
+            "se aplicarán solas cuando sea posible, o puedes borrarlas en Reglas."
+        )
     return {
         "action": body.action,
         "requested": len(solicitados),
         "succeeded": ok,
         "failed": fallidos,
         "enforcement": enforcement,
-        "message": (
-            f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
-            if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
-        ),
+        "message": mensaje,
     }
 
 
@@ -1013,8 +1045,14 @@ def block_device(device_id: int, request: Request):
     audit("block_requested", device_id=device_id, ip=row["ip"], rule_id=rule_id,
           result=report.get("status"))
     if device_id not in report.get("active_device_ids", []):
+        # El panel muestra detail.message: tiene que llevar el motivo de ESTE
+        # equipo, que antes se quedaba en enforcement.pending sin verse.
+        motivo = _pending_reasons(report).get(device_id) or report.get("message")
         raise HTTPException(status_code=503, detail={
-            "message": "La regla se guardo, pero no se pudo aplicar el bloqueo.",
+            "message": (
+                "La regla quedó guardada, pero el bloqueo no se aplicó"
+                + (f": {motivo}" if motivo else ".")
+            ),
             "enforcement": report,
         })
     return {"status": "active", "message": f"Internet bloqueado para {row['ip']}.",

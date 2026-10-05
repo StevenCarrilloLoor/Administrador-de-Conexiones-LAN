@@ -172,3 +172,147 @@ async def test_los_horarios_y_grupos_validos_se_siguen_aceptando(client, app, se
     sin_grupo = await client.post("/api/rules", json={"rule_type": "block", "device_id": dev,
                                                      "device_group": ""})
     assert sin_grupo.status_code == 201
+
+
+# --------------------------------------------------------------------------- #
+# contrato-CO2 (servidor): el motivo de CADA equipo llega al aviso del bloqueo
+# --------------------------------------------------------------------------- #
+class _Cortador:
+    """Cortador ARP simulado: rechaza las IP indicadas, cada una con su motivo."""
+
+    def __init__(self, rechazos=None):
+        self.rechazos = dict(rechazos or {})
+        self.active = {}
+
+    def start(self, ip, mac):
+        if ip in self.rechazos:
+            return {"status": "error", "message": self.rechazos[ip]}
+        status = "already_active" if mac in self.active else "active"
+        self.active[mac] = {"target_ip": ip, "target_mac": mac}
+        return {"status": status, "message": "ok"}
+
+    def stop(self, *, target_mac=None, target_ip=None):
+        self.active.pop(target_mac, None)
+        return {"status": "restored", "message": "ok"}
+
+    def stop_all(self):
+        return [self.stop(target_mac=mac) for mac in list(self.active)]
+
+    def active_targets(self):
+        return dict(self.active)
+
+
+MOTIVO_ROUTER = "No se puede bloquear el router/gateway."
+MOTIVO_AUSENTE = "El dispositivo no esta en linea"
+MOTIVO_ADMIN = "requiere ejecutar la aplicacion como administrador"
+
+
+def _con_control(app, rechazos=None):
+    app.state.rule_enforcer.cutter = _Cortador(rechazos)
+    app.state.rule_enforcer.control_allowed = True
+    return app.state.rule_enforcer.cutter
+
+
+def _fuera_de_linea(app, device_id):
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = '2026-01-01T00:00:00+00:00' WHERE id = ?",
+                  (device_id,))
+
+
+async def test_el_bloqueo_que_no_se_aplica_dice_el_motivo_del_equipo(client, app, seed):
+    """Antes: 'La regla se guardo, pero no se pudo aplicar el bloqueo.' y el
+    motivo ('No se puede bloquear el router/gateway.') se quedaba sin verse."""
+    router = seed(app, mac="AA:BB:CC:00:00:FE", ip="192.168.1.1").device_id
+    _con_control(app, {"192.168.1.1": MOTIVO_ROUTER})
+
+    respuesta = await client.post(f"/api/devices/{router}/block")
+
+    assert respuesta.status_code == 503
+    detalle = respuesta.json()["detail"]
+    assert MOTIVO_ROUTER in detalle["message"]
+    assert "guardada" in detalle["message"], "sigue diciendo que la regla quedo guardada"
+    assert detalle["enforcement"]["pending"][0]["reason"] == MOTIVO_ROUTER
+    assert app.state.rule_repo.find_active("block", device_id=router)
+    # Un segundo clic repite el aviso con el mismo motivo y no duplica la regla.
+    de_nuevo = await client.post(f"/api/devices/{router}/block")
+    assert de_nuevo.status_code == 503 and MOTIVO_ROUTER in de_nuevo.json()["detail"]["message"]
+    assert len(app.state.rule_repo.all()) == 1
+
+
+async def test_cada_causa_de_no_aplicar_llega_con_su_texto(client, app, seed):
+    """Casos limite: equipo sin conexion y aplicacion sin privilegios."""
+    ausente = seed(app, mac="AA:BB:CC:00:00:10", ip="192.168.1.30").device_id
+    presente = seed(app, mac="AA:BB:CC:00:00:11", ip="192.168.1.31").device_id
+    _fuera_de_linea(app, ausente)
+    _con_control(app)
+
+    sin_conexion = await client.post(f"/api/devices/{ausente}/block")
+    assert sin_conexion.status_code == 503
+    assert MOTIVO_AUSENTE in sin_conexion.json()["detail"]["message"]
+
+    app.state.rule_enforcer.control_allowed = False
+    sin_admin = await client.post(f"/api/devices/{presente}/block")
+    assert sin_admin.status_code == 503
+    assert MOTIVO_ADMIN in sin_admin.json()["detail"]["message"]
+
+    # Caso bueno: con privilegios y el equipo en linea, 200 como siempre.
+    app.state.rule_enforcer.control_allowed = True
+    aplicado = await client.post(f"/api/devices/{presente}/block")
+    assert aplicado.status_code == 200 and aplicado.json()["status"] == "active"
+
+
+async def test_el_lote_da_el_motivo_de_cada_equipo_y_cuenta_las_reglas_guardadas(
+        client, app, seed):
+    """Antes el motivo de todos era el mensaje general ('Algunas reglas se
+    aplicaron y otras quedaron pendientes.') y no se decia que quedaban reglas."""
+    router = seed(app, mac="AA:BB:CC:00:00:FE", ip="192.168.1.1").device_id
+    tv = seed(app, mac="AA:BB:CC:00:00:10", ip="192.168.1.30").device_id
+    movil = seed(app, mac="AA:BB:CC:00:00:11", ip="192.168.1.31").device_id
+    sin_ip = seed(app, mac="AA:BB:CC:00:00:12", ip=None).device_id
+    _fuera_de_linea(app, movil)
+    _con_control(app, {"192.168.1.1": MOTIVO_ROUTER})
+
+    cuerpo = (await client.post("/api/devices/bulk", json={
+        "action": "block", "device_ids": [router, tv, movil, sin_ip, 999999]})).json()
+
+    assert cuerpo["succeeded"] == [tv]
+    motivos = {item["device_id"]: item["reason"] for item in cuerpo["failed"]}
+    assert motivos[router] == MOTIVO_ROUTER
+    assert motivos[movil].startswith(MOTIVO_AUSENTE)
+    assert "IP" in motivos[sin_ip] and "no existe" in motivos[999999]
+    assert cuerpo["enforcement"]["message"] not in motivos.values()
+    # Dos reglas guardadas sin aplicar (router y movil); sin IP y el inexistente
+    # no llegaron a tener regla.
+    assert "1 de 5 dispositivo(s) procesado(s)." in cuerpo["message"]
+    assert "2 regla(s) de bloqueo quedaron guardadas" in cuerpo["message"]
+    assert {r["device_id"] for r in app.state.rule_repo.all()} == {router, tv, movil}
+
+
+async def test_el_lote_sin_privilegios_avisa_de_las_reglas_que_quedan(client, app, seed):
+    """Caso limite: no se aplica ninguna y antes solo se leia '0 de 2 procesado(s)'."""
+    a = seed(app, mac="AA:BB:CC:00:00:10", ip="192.168.1.30").device_id
+    b = seed(app, mac="AA:BB:CC:00:00:11", ip="192.168.1.31").device_id
+    _con_control(app)
+    app.state.rule_enforcer.control_allowed = False
+
+    cuerpo = (await client.post("/api/devices/bulk",
+                                json={"action": "block", "device_ids": [a, b]})).json()
+
+    assert cuerpo["succeeded"] == []
+    assert all(MOTIVO_ADMIN in item["reason"] for item in cuerpo["failed"])
+    assert cuerpo["message"].startswith("0 de 2 dispositivo(s) procesado(s).")
+    assert "2 regla(s) de bloqueo quedaron guardadas" in cuerpo["message"]
+
+
+async def test_el_lote_que_se_aplica_entero_no_habla_de_reglas_pendientes(client, app, seed):
+    a = seed(app, mac="AA:BB:CC:00:00:10", ip="192.168.1.30").device_id
+    b = seed(app, mac="AA:BB:CC:00:00:11", ip="192.168.1.31").device_id
+    _con_control(app)
+
+    bloqueo = (await client.post("/api/devices/bulk",
+                                 json={"action": "block", "device_ids": [a, b]})).json()
+    assert bloqueo["message"] == "2 dispositivo(s) procesado(s)." and bloqueo["failed"] == []
+    # Las demas acciones conservan su mensaje de siempre.
+    vigilar = (await client.post("/api/devices/bulk",
+                                 json={"action": "watch", "device_ids": [a, 999999]})).json()
+    assert vigilar["message"] == "1 de 2 dispositivo(s) procesado(s)."
