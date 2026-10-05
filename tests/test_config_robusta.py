@@ -19,15 +19,23 @@ def config_temporal(monkeypatch):
 # --------------------------------------------------------------------------- #
 # El simbolo % no puede reventar el arranque
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("valor", [
-    "C:/temp/100%datos/lan.db",
-    "%APPDATA%/AdministradorLAN/lan.db",
-    "C:/carpeta 50%/db.sqlite",
+@pytest.mark.parametrize("relativa", [
+    "100%datos/lan.db",
+    "%ACL_VARIABLE_QUE_NO_EXISTE%/AdministradorLAN/lan.db",
+    "carpeta 50%/db.sqlite",
 ])
-def test_un_porcentaje_en_una_ruta_no_rompe_el_arranque(config_temporal, valor):
+def test_un_porcentaje_en_una_ruta_no_rompe_el_arranque(config_temporal, tmp_path,
+                                                         monkeypatch, relativa):
     """configparser trata '%' como sintaxis de interpolacion y lanzaba
     InterpolationSyntaxError: un traceback crudo, justo lo contrario del error
-    claro que promete el modulo. Una ruta con %APPDATA% es de lo mas normal."""
+    claro que promete el modulo. Una ruta con %APPDATA% es de lo mas normal.
+
+    Las rutas cuelgan de `tmp_path` porque Config.load crea ahora la carpeta de
+    la base (antes eran C:/temp/... y C:/carpeta 50%/..., que se habrian creado
+    de verdad en el disco). Un `%NOMBRE%` que SI es una variable de entorno se
+    sustituye por su valor: eso se prueba en test_revision_config.py."""
+    monkeypatch.delenv("ACL_VARIABLE_QUE_NO_EXISTE", raising=False)
+    valor = f"{tmp_path.as_posix()}/{relativa}"
     config_temporal.write_text(
         f"[server]\nport = 18765\ndb_path = {valor}\n", encoding="utf-8")
     cfg = Config.load()
