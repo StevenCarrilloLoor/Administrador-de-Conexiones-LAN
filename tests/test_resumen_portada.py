@@ -82,6 +82,32 @@ async def test_resumen_completo(client, app, seed, entorno):
     assert {"id", "event_type", "detail", "at", "online"} <= set(actividad[0])
 
 
+async def test_alias_de_actividad_para_el_panel_nuevo(client, app, seed, entorno):
+    did = seed(app, mac="AA:BB:CC:00:00:01", ip="10.1.1.5", hostname="tele").device_id
+    app.state.event_repo.add(did, "connected", detail="IP 10.1.1.5")
+    cuerpo = (await client.get("/api/overview")).json()
+    assert cuerpo["activity"] == cuerpo["recent_activity"]
+    item = cuerpo["activity"][0]
+    assert item["timestamp"] == item["at"]
+    assert item["display_name"] == item["name"] == item["device_name"] == "tele"
+    assert item["ip"] == "10.1.1.5"
+
+
+async def test_latencia_mediana_de_mediciones_recientes(client, app, seed, entorno):
+    ahora = datetime.now(timezone.utc)
+    metricas = app.state.metric_repo
+    ids = [seed(app, mac=f"AA:BB:CC:00:01:{i:02X}", ip=f"10.1.1.{i + 2}").device_id
+           for i in range(4)]
+    metricas.add(ids[0], reachable=True, latency_ms=10.0, packet_loss_pct=0, ts=ahora)
+    metricas.add(ids[1], reachable=True, latency_ms=30.0, packet_loss_pct=0, ts=ahora)
+    # Vieja (fuera de la ventana) e inalcanzable: no cuentan.
+    metricas.add(ids[2], reachable=True, latency_ms=900.0, packet_loss_pct=0,
+                 ts=ahora - timedelta(hours=1))
+    metricas.add(ids[3], reachable=False, latency_ms=None, packet_loss_pct=100, ts=ahora)
+    latencia = (await client.get("/api/overview")).json()["latency"]
+    assert latencia == {"median_ms": 20.0, "samples": 2, "window_minutes": 10}
+
+
 async def test_resumen_de_una_red_vacia(client, monkeypatch):
     monkeypatch.setattr(devices_mod, "_read_local_macs", lambda: frozenset())
     monkeypatch.setattr(devices_mod, "list_active_subnets", lambda: [])
@@ -89,6 +115,8 @@ async def test_resumen_de_una_red_vacia(client, monkeypatch):
     assert cuerpo["counts"] == {k: 0 for k in cuerpo["counts"]}
     assert cuerpo["network"] is None and cuerpo["networks"] == []
     assert cuerpo["attention"] == [] and cuerpo["recent_activity"] == []
+    assert cuerpo["activity"] == []
+    assert cuerpo["latency"]["median_ms"] is None and cuerpo["latency"]["samples"] == 0
     assert cuerpo["self_device_ids"] == []
     assert cuerpo["alerts_unread"]["total"] == 0
 

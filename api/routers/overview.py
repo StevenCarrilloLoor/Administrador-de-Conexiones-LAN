@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import statistics
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Query, Request
@@ -81,8 +82,14 @@ def overview(request: Request,
           Orden: criticas, vigilados caidos, nuevos; cada bloque del mas reciente
           al mas antiguo. Como mucho `attention_limit` elementos.
       recent_activity: ultimos `activity_limit` eventos de conexion:
-          [{id, device_id, event_type, detail, at, device_name, online, is_self}]
+          [{id, device_id, event_type, detail, at, device_name, online, is_self,
+            timestamp, display_name, name, ip}]
+          (timestamp = at; display_name = name = device_name: alias del panel)
           event_type: 'connected' | 'disconnected' | 'ip_changed'
+      activity: la MISMA lista que recent_activity (nombre que usa el panel).
+      latency: {median_ms, samples, window_minutes}: mediana de la ultima
+          latencia de cada equipo alcanzable medida en la ventana (3 rondas de
+          health_interval, minimo 10 min); median_ms null si no hay muestras.
       self_device_ids: ids cuya MAC es de un adaptador de esta PC.
     """
     st = request.app.state
@@ -202,14 +209,32 @@ def overview(request: Request,
         fila = por_id.get(device_id)
         if fila is None:
             continue
+        nombre = visible_name(fila, profiles.get(device_id))
         actividad.append({
             "id": int(evento["id"]), "device_id": device_id,
             "event_type": evento["event_type"], "detail": evento.get("detail"),
             "at": evento["timestamp"],
-            "device_name": visible_name(fila, profiles.get(device_id)),
+            "device_name": nombre,
             "online": device_id in online_ids,
             "is_self": device_id in self_ids,
+            # Alias que consume el panel nuevo.
+            "timestamp": evento["timestamp"], "display_name": nombre, "name": nombre,
+            "ip": fila.get("ip"),
         })
+
+    # --- latencia de la red ----------------------------------------------------
+    # Mediana de la ULTIMA medicion de cada equipo alcanzable, solo si es
+    # reciente: un equipo que dejo de medirse hace horas no describe la red de
+    # ahora. La ventana se adapta a health_interval (3 rondas, minimo 10 min).
+    ventana_min = max(10, -(-3 * int(getattr(cfg, "health_interval", 60)) // 60))
+    corte_latencia = ahora - timedelta(minutes=ventana_min)
+    latencias = sorted(
+        float(m["latency_ms"]) for m in st.metric_repo.latest_map().values()
+        if m.get("reachable") and m.get("latency_ms") is not None
+        and (parse_iso(m.get("timestamp")) or corte_latencia) > corte_latencia
+    )
+    latencia = {"median_ms": round(statistics.median(latencias), 2) if latencias else None,
+                "samples": len(latencias), "window_minutes": ventana_min}
 
     # --- red y escaner --------------------------------------------------------
     redes = [describe_network(subnet) for subnet in current_networks(request)]
@@ -236,5 +261,7 @@ def overview(request: Request,
         "alerts_unread": {"total": sum(alertas.values()), **alertas},
         "attention": attention,
         "recent_activity": actividad,
+        "activity": actividad,
+        "latency": latencia,
         "self_device_ids": self_ids,
     }

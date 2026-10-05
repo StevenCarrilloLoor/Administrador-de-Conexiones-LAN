@@ -86,6 +86,8 @@ class RelatedDevicesOut(BaseModel):
     """Grupos de 'probablemente el mismo equipo' (ver GET /api/devices/related)."""
     available: bool = False
     groups: list[RelatedGroupOut] = Field(default_factory=list)
+    # Los mismos grupos con el nombre que consume el panel nuevo.
+    clusters: list[RelatedGroupOut] = Field(default_factory=list)
     detail: Optional[str] = None
 
 
@@ -231,6 +233,18 @@ class ActivityItemOut(BaseModel):
     device_name: str
     online: bool = False
     is_self: bool = False
+    # Alias con los nombres que usa el panel nuevo (mismo valor que at/device_name).
+    timestamp: Optional[str] = None
+    display_name: Optional[str] = None
+    name: Optional[str] = None
+    ip: Optional[str] = None
+
+
+class OverviewLatencyOut(BaseModel):
+    """Mediana de la ultima latencia medida de cada equipo alcanzable."""
+    median_ms: Optional[float] = None
+    samples: int = 0
+    window_minutes: int = 10
 
 
 class OverviewOut(BaseModel):
@@ -242,6 +256,9 @@ class OverviewOut(BaseModel):
     alerts_unread: SeverityCountsOut
     attention: list[AttentionItemOut] = Field(default_factory=list)
     recent_activity: list[ActivityItemOut] = Field(default_factory=list)
+    # La misma lista con el nombre que consume el panel nuevo.
+    activity: list[ActivityItemOut] = Field(default_factory=list)
+    latency: OverviewLatencyOut = Field(default_factory=OverviewLatencyOut)
     self_device_ids: list[int] = Field(default_factory=list)
 
 

@@ -562,6 +562,7 @@ def related_devices(request: Request):
              "devices": [{"id", "display_name", "mac", "ip", "online",
                           "is_random_mac", "is_self", "last_seen"}]}
           ],                     # de mayor a menor confianza
+          "clusters": [...],     # los MISMOS grupos (nombre que usa el panel)
           "detail": str | null   # motivo cuando no hay deteccion o fallo
         }
     `find_related` recibe las filas de `devices` (dicts) y el mapa
@@ -571,7 +572,7 @@ def related_devices(request: Request):
         modulo = importlib.import_module("agent.identity_links")
         find_related = getattr(modulo, "find_related")
     except (ImportError, AttributeError):
-        return {"available": False, "groups": [],
+        return {"available": False, "groups": [], "clusters": [],
                 "detail": "La deteccion de equipos relacionados no esta disponible."}
 
     st = request.app.state
@@ -581,7 +582,7 @@ def related_devices(request: Request):
         crudos = find_related(rows, profiles) or []
     except Exception as exc:
         log.exception("Fallo find_related: %s", exc)
-        return {"available": True, "groups": [],
+        return {"available": True, "groups": [], "clusters": [],
                 "detail": "No se pudo calcular los equipos relacionados."}
 
     por_id = {int(row["id"]): row for row in rows}
@@ -617,7 +618,7 @@ def related_devices(request: Request):
             } for device_id in ids],
         })
     grupos.sort(key=lambda grupo: (-grupo["confidence"], grupo["key"]))
-    return {"available": True, "groups": grupos, "detail": None}
+    return {"available": True, "groups": grupos, "clusters": grupos, "detail": None}
 
 
 @router.get("/{device_id}", response_model=DeviceDetailOut)
