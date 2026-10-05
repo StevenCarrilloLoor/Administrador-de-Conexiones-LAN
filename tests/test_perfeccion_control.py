@@ -265,3 +265,56 @@ def test_reconcile_publica_el_proximo_cambio(db):
     assert horario["next_change_at"] == datetime(2026, 7, 26, 7, 0).isoformat()
     assert horario["next_change_blocks"] is False
     assert resultado["next_change"]["rule_id"] == horario["rule_id"]
+
+
+# --------------------------------------------------------------------------- #
+# Restauracion ARP robusta: un envio fallido no aborta la rafaga.
+# --------------------------------------------------------------------------- #
+def _subred_eth():
+    return [ActiveSubnet(iface="Ethernet", local_ip="192.168.1.10",
+                         cidr="192.168.1.0/24", gateway="192.168.1.1", host_count=254)]
+
+
+class _RestoreBackend(FakeBackend):
+    """Backend que falla en envios concretos (por numero de llamada)."""
+
+    def __init__(self, fail_calls=()):
+        super().__init__()
+        self.fail_calls = set(fail_calls)
+
+    def send_reply(self, **kwargs):
+        self.send_calls += 1
+        if self.send_calls in self.fail_calls:
+            raise OSError("envio denegado")
+        self.sent.append(kwargs)
+
+
+def test_la_rafaga_de_restauracion_continua_tras_un_envio_fallido():
+    # Llamadas 1-2: envenenamiento inicial (exito). 3-8: restauracion (3 reps x 2
+    # lados). Falla solo la 4; el resto de la rafaga debe seguir.
+    backend = _RestoreBackend(fail_calls={4})
+    ctl = ArpCutController(backend=backend, subnet_provider=_subred_eth,
+                           interval_seconds=60, restore_repetitions=3,
+                           sleeper=lambda _s: None)
+    assert ctl.start("192.168.1.50", "BB:BB:BB:BB:BB:50")["status"] == "active"
+    stopped = ctl.stop(target_mac="BB:BB:BB:BB:BB:50")
+
+    assert stopped["status"] == "restored", "con envios correctos, la red quedo restaurada"
+    assert backend.send_calls == 8, "la rafaga no se aborta: se intentan los 6 envios"
+    # Ambos lados correctos se reanunciaron al menos una vez.
+    restauraciones = backend.sent[2:]
+    assert any(k["claimed_mac"] == "AA:AA:AA:AA:AA:01" for k in restauraciones)  # gateway real
+    assert any(k["claimed_mac"] == "BB:BB:BB:BB:BB:50" for k in restauraciones)  # objetivo real
+
+
+def test_restauracion_que_falla_por_completo_se_reporta_como_error():
+    # Falla TODA la restauracion (llamadas 3 y 4): es el unico caso en que se debe
+    # informar error, porque ningun anuncio correctivo salio.
+    backend = _RestoreBackend(fail_calls={3, 4})
+    ctl = ArpCutController(backend=backend, subnet_provider=_subred_eth,
+                           interval_seconds=60, restore_repetitions=1,
+                           sleeper=lambda _s: None)
+    assert ctl.start("192.168.1.50", "BB:BB:BB:BB:BB:50")["status"] == "active"
+    stopped = ctl.stop(target_mac="BB:BB:BB:BB:BB:50")
+    assert stopped["status"] == "error"
+    assert "envio denegado" in stopped["message"]
