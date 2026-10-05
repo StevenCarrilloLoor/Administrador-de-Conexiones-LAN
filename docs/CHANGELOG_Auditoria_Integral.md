@@ -6,12 +6,12 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **603 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **662 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
-El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater y
-§6.quinquies son las entregas posteriores (capacidades, rediseño de interfaz, redes enrutadas e
-interfaz rehecha con perfeccionamiento función por función).
+El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
+§6.quinquies y §6.sexies son las entregas posteriores (capacidades, rediseño de interfaz, redes
+enrutadas, interfaz rehecha con perfeccionamiento función por función y presencia por día).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -556,8 +556,8 @@ esta entrega).
   marcado de alertas por asunto.
 
 ### Lo que queda fuera, dicho claramente
-- La barra de disponibilidad de 30/90 días sigue pendiente: requiere una tabla de agregados
-  diarios (las métricas se conservan 7 días).
+- La barra de disponibilidad de 30/90 días quedó pendiente aquí (requería una tabla de
+  agregados diarios, porque las métricas se conservan 7 días). **Hecha en §6.sexies.**
 - El consumo de ancho de banda por equipo depende de que el router publique contadores.
 - Que el descubrimiento multicast por interfaz recupere la evidencia WS-Discovery de las cámaras
   de 192.168.0.x solo puede confirmarse en la red real.
@@ -565,9 +565,115 @@ esta entrega).
 
 ---
 
+## 6.sexies Sexta entrega: presencia por día (30/90 días)
+
+**Fecha:** 2026-10-05. Rama `auditoria-integral`. Suite: **662 pruebas en verde** (603 al empezar
+esta entrega).
+
+Era lo único que la quinta entrega dejó pendiente a propósito: las mediciones se conservan 7
+días, así que una barra de 30 o 90 días necesitaba su propio registro agregado.
+
+### Cómo se trabajó
+- **Diseño criticado antes de escribir código.** Tres críticos independientes revisaron el
+  diseño y sus objeciones se incorporaron: se llama *presencia* y no *disponibilidad* (la app
+  no puede saber lo que pasa mientras está cerrada), el intervalo que no se puede atribuir se
+  **descarta entero** en vez de recortarse, y la ausencia exige una prueba estricta.
+- **Backend y panel en paralelo** contra un contrato de API fijado de antemano; el backend, en
+  una copia aislada del repositorio. El diff se leyó completo antes de fusionarlo.
+- **Prueba contra los endpoints reales** sobre una copia de la base del usuario con cinco días
+  de escaneo simulado (el barrido sustituido por un doble y el reloj inyectado: no se emitió
+  ni un paquete). La base real no se abrió para escribir: mismo hash antes y después.
+- **Revisión adversarial**: cuatro revisores (tiempo, datos, API, panel) y cuatro escépticos
+  obligados a reproducir cada hallazgo. **13 hallazgos: 12 confirmados** (2 medios, 10 bajos)
+  **y 1 refutado.** Todos los confirmados están corregidos y tienen prueba de regresión.
+
+### Qué se guarda y cómo
+- **`device_daily`**: una fila por equipo y **día local de la PC** con milisegundos en línea,
+  observados y bloqueados, conexiones y el resumen de salud del día. Se escribe en cada ciclo
+  de escaneo confirmado, dentro de la misma transacción del ciclo.
+- **`scan_runs`**: tramos en que la app estuvo escaneando de verdad y **qué redes observó**.
+- **`device_networks`**: en qué red física se vio a cada equipo, identificada por la MAC de su
+  gateway.
+- **Tres estados que no se mezclan.** *En la red*; *ausente* (solo si la app miraba la red de
+  ese equipo y no estaba); *sin datos* (app cerrada, PC suspendida, PC en otra red, barrido
+  ciego o equipo enrutado que calla). El porcentaje es en línea ÷ observado.
+- **Intervalos que no se cuentan**: el primero tras arrancar, los que superan `online_ttl + 2 ×
+  interval`, los que tienen un salto de reloj y aquellos en que la PC estuvo suspendida.
+- **Historial anterior**: se reconstruye una sola vez a partir de las sesiones ya guardadas y
+  se marca como *estimado* (se sabe cuánto se vio al equipo, no cuánto se miró).
+- **Salud diaria**: resumen idempotente de las muestras por día local, siempre antes de purgar.
+- **Retención propia**: `scan.daily_retention_days`, 400 días por defecto.
+
+### Lo que encontró la revisión
+| Hallazgo | Gravedad | Corrección |
+|---|---|---|
+| La barra de 24 h daba por *observado* todo el tiempo que la app escaneaba, aunque no mirase la red de ese equipo: con la PC 1 h en casa y 4 h en otra red decía 20,7 % para la TV mientras la vista diaria decía 100 %, y daba 0,0 % a 57 de los 96 equipos de la copia (los de redes que la PC no estaba mirando) | Media | Cada tramo guarda las redes que observó y la barra calcula lo observado **por equipo** con el mismo criterio que el registro diario |
+| Con el ratón se seleccionaba el día de al lado: 69 de 90 columnas fallaban en la vista de 90 días | Media | El día sale de la columna real bajo el puntero: 0 de 90 |
+| Otra red física con el mismo rango (192.168.100.0/24 viene de fábrica en muchos routers) hacía figurar *ausentes* a todos los equipos de casa, y esa cifra quedaba guardada | Baja | La red se identifica por la MAC de su gateway, no solo por el rango |
+| En Windows el reloj monótono **sigue contando con la PC dormida**, así que compararlo con la hora no delataba ninguna suspensión | Baja | Se compara además con el tiempo despierto del sistema |
+| Las "conexiones" del día contaban reconexiones que provocaba la propia PC (volver de una red que dejó de verse, primer barrido tras reanudar): un móvil que nunca se fue sumaba 3 tras tres suspensiones | Baja | Esas reapariciones no se cuentan |
+| Con la PC suspendida varios días y la app abierta, las últimas muestras de salud antes de la suspensión no se resumían nunca | Baja | El resumen parte del día del último resumen correcto |
+| Un equipo visto las 2 h que se le conoce mostraba "sin datos 14 h de 16 h" | Baja | Lo conocido del primer día empieza en la primera detección |
+| La tarjeta "Red actual" se quedaba con la red anterior tras cambiar de red sin recargar | Baja | Las subredes se vuelven a pedir con cada actualización |
+| El ranking decía "ningún equipo vigilado tiene registro" mientras cargaba o si fallaba | Baja | Distingue cargando, fallo y vacío, y ya no espera al sondeo del router |
+| Concordancia de los textos cuando la cifra sale en minutos; "1 equipos más" | Baja | Redactados sin depender de la unidad |
+| Cambiar entre 30 y 90 días cerraba "Ver como tabla" | Baja | Se conserva abierta |
+| *(Refutado)* Con una ventana mayor que `retention_days`, la barra marca *sin datos* lo anterior a la retención | — | Es lo correcto: sus tramos y eventos ya se purgaron. Queda documentado |
+
+Además, al probar con la copia de la base aparecieron tres defectos propios, corregidos antes
+de la revisión: una sesión que cruza una suspensión se pintaba encima de *sin datos* y el
+rótulo llegaba a decir "9 h 14 min de 9 h"; los días anteriores a la primera detección de un
+equipo se sumaban como *sin datos*; y en la tira, "en la red" y "ausente" solo se
+distinguían por el tono (1,02:1 de contraste en tema claro).
+
+### Medidas
+| Qué | Resultado |
+|---|---|
+| Paso de presencia en cada ciclo, 96 equipos | 0,5–0,7 ms (con el equipo ocupado) |
+| Paso de presencia en cada ciclo, 1000 equipos | 5,8–6,3 ms (ídem) |
+| Tamaño a 400 días, 96 equipos | 38 400 filas, 2,83 MB |
+| Detalle de un equipo (30 / 90 / 366 días) | 0,11 / 0,30 / 1,3 ms |
+| Ranking de 96 equipos (30 / 90 / 366 días) | 1,8 / 5 / 21 ms |
+| Resumen de salud de un día, peor caso sintético (138 240 muestras) | 131 ms, sin retener el bloqueo de escritura |
+| Migración a v5 y reconstrucción sobre la copia real | 6 ms y 14 ms (187 filas estimadas de 95 equipos en 8 días) |
+| Contraste entre "en la red", "ausente" y "sin datos" | ≥ 3,1:1 en ambos temas (oscuro 10,05 / 3,14 / 3,20; claro 9,77 / 3,13 / 3,13) |
+
+Las cifras de tamaño, lecturas, salud y migración se midieron antes de las correcciones de la
+revisión; esas rutas no cambiaron después. El paso por ciclo sí cambió (anota la red de cada
+equipo) y se volvió a medir.
+
+### Verificación de esta entrega
+- **Suite completa en verde** tras cada etapa: 603 → 651 (backend) → **662** (correcciones de
+  la revisión).
+- **Navegador**, sobre la copia con cinco días simulados y contra los endpoints reales: tira de
+  30 y 90 días, teclado, tabla, ranking y barra de 24 h; a 375 px sin desbordamiento
+  horizontal; selección con el ratón correcta en las 90 columnas.
+- **Ejecutables reconstruidos** con `build.bat` (36,3 MB cada uno). En ambos, el panel es
+  byte a byte el del repositorio y `agent.presence_daily` va dentro (1857 módulos).
+- **Autotest del `.exe`** sobre una copia de la base real: migra de v4 a v5, crea las tres
+  tablas y reconstruye **187 filas estimadas de 95 equipos en 8 días** (22 de julio a 1 de
+  agosto); `RESULTADO SELFTEST: OK`. La base real conserva el mismo hash y no quedó ninguna
+  ruta añadida.
+
+### Lo que queda fuera, dicho claramente
+- **Los días "con datos" de las pruebas son simulados.** El registro real empieza cuando se
+  abra la versión nueva; hasta entonces la tira mostrará la estimación del historial.
+- **No se suspendió la máquina para probarlo de extremo a extremo.** Se leyó el reloj real de
+  Windows y la contabilidad se verificó con los relojes inyectados.
+- Un equipo que no se haya visto desde que se instaló esta versión no figura *ausente* hasta
+  su primera detección, y una red sin gateway identificable se distingue solo por su rango.
+- Las **bajas y los avisos de caída** siguen identificando la red por su rango: el caso de
+  "otra red con el mismo rango" está corregido para la presencia, no para ellos.
+- El tiempo de gracia del TTL cuenta como en línea, y el intervalo de un ciclo se apunta
+  entero al día en que termina (como mucho desplaza un ciclo a medianoche).
+- Siguen pendientes los tres puntos de la quinta entrega: ancho de banda por equipo, evidencia
+  multicast en la red real y actualización de `data/oui.csv`.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 603 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 662 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
