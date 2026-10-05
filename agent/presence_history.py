@@ -36,35 +36,37 @@ def analyze_presence(
     reiniciar la aplicacion) se colapsan dentro de la misma sesion. Tambien se
     fusionan cortes menores o iguales al TTL de desconexion: corresponden a una
     ausencia que el escaner actual ya considera demasiado breve para confirmar.
+
+    Rendimiento: se ejecuta una vez por equipo en CADA refresco de la lista, asi
+    que las sesiones se construyen y fusionan sobre ``datetime`` y solo se pasan
+    a texto ISO al final. Antes cada marca se convertia a texto y se volvia a
+    analizar hasta tres veces (fusion, recuento 24 h / 7 d y ultima baja).
+    [rendimiento]
     """
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    parsed_events: list[tuple[datetime, dict]] = []
+    parsed_events: list[tuple[datetime, int, str]] = []
     for event in events:
         timestamp = _as_utc(event.get("timestamp"))
         if timestamp is not None:
-            parsed_events.append((timestamp, event))
-    parsed_events.sort(key=lambda item: (item[0], int(item[1].get("id") or 0)))
+            parsed_events.append((
+                timestamp, int(event.get("id") or 0),
+                str(event.get("event_type") or "").lower(),
+            ))
+    parsed_events.sort(key=lambda item: (item[0], item[1]))
 
-    sessions: list[dict] = []
+    # Sesion interna: [inicio, fin (None si sigue activa), activa, inferida].
+    sessions: list[list] = []
     open_start: Optional[datetime] = None
     last_disconnected: Optional[datetime] = None
 
-    for timestamp, event in parsed_events:
-        event_type = str(event.get("event_type") or "").lower()
+    for timestamp, _, event_type in parsed_events:
         if event_type == "connected":
             if open_start is None:
                 open_start = timestamp
         elif event_type == "disconnected":
             last_disconnected = timestamp
             if open_start is not None:
-                end = max(timestamp, open_start)
-                sessions.append({
-                    "connected_at": open_start.isoformat(),
-                    "disconnected_at": end.isoformat(),
-                    "duration_seconds": _seconds(open_start, end),
-                    "active": False,
-                    "inferred": False,
-                })
+                sessions.append([open_start, max(timestamp, open_start), False, False])
                 open_start = None
 
     session_source = "event"
@@ -84,84 +86,65 @@ def analyze_presence(
                 if last_disconnected and last_seen and last_seen > last_disconnected
                 else "estimated_first_seen"
             )
-        sessions.append({
-            "connected_at": open_start.isoformat(),
-            "disconnected_at": None,
-            "duration_seconds": _seconds(open_start, current),
-            "active": True,
-            "inferred": session_source != "event",
-        })
+        sessions.append([open_start, None, True, session_source != "event"])
     elif open_start is not None:
         # Compatibilidad con historiales incompletos: si la API ya confirma que
         # esta fuera de linea pero falta el evento de baja, cerrar en last_seen.
         end = _as_utc(device.get("last_seen")) or current
         end = max(open_start, min(end, current))
-        sessions.append({
-            "connected_at": open_start.isoformat(),
-            "disconnected_at": end.isoformat(),
-            "duration_seconds": _seconds(open_start, end),
-            "active": False,
-            "inferred": True,
-        })
+        sessions.append([open_start, end, False, True])
 
     # Versiones anteriores cerraban una sesion despues de una sola respuesta
     # perdida. Reinterpretar esos microcortes con la misma regla de confirmacion
     # usada por el escaner actual evita mostrar decenas de falsos reingresos.
-    merged_sessions: list[dict] = []
+    merged: list[list] = []
     merge_window = max(1, int(disconnection_delay_seconds))
     for session in sessions:
-        if merged_sessions:
-            previous = merged_sessions[-1]
-            previous_end = _as_utc(previous.get("disconnected_at"))
-            next_start = _as_utc(session.get("connected_at"))
+        if merged:
+            previous = merged[-1]
+            previous_end = previous[1]
             gap = (
-                _seconds(previous_end, next_start)
-                if previous_end is not None and next_start is not None
-                else merge_window + 1
+                _seconds(previous_end, session[0])
+                if previous_end is not None else merge_window + 1
             )
             if gap <= merge_window:
-                previous["disconnected_at"] = session["disconnected_at"]
-                previous["active"] = session["active"]
-                previous["inferred"] = True
-                start = _as_utc(previous["connected_at"]) or current
-                end = (
-                    current if session["active"]
-                    else _as_utc(session.get("disconnected_at")) or start
-                )
-                previous["duration_seconds"] = _seconds(start, end)
+                previous[1] = session[1]
+                previous[2] = session[2]
+                previous[3] = True
                 continue
-        merged_sessions.append(dict(session))
-    sessions = merged_sessions
+        merged.append(list(session))
 
-    sessions.sort(key=lambda item: item["connected_at"], reverse=True)
-    active = next((item for item in sessions if item["active"]), None)
-    closed = [item for item in sessions if not item["active"]]
-    last_disconnected = (
-        max(
-            (_as_utc(item.get("disconnected_at")) for item in closed),
-            default=None,
-        )
-        if closed else None
-    )
+    # Orden estable de mas reciente a mas antigua (el mismo que daba ordenar el
+    # texto ISO, que en UTC coincide con el orden cronologico).
+    merged.sort(key=lambda item: item[0], reverse=True)
+    output = [
+        {
+            "connected_at": start.isoformat(),
+            "disconnected_at": end.isoformat() if end is not None else None,
+            "duration_seconds": _seconds(start, current if active else end),
+            "active": active,
+            "inferred": inferred,
+        }
+        for start, end, active, inferred in merged
+    ]
+
+    active = next((item for item in output if item["active"]), None)
+    closed = [item for item in output if not item["active"]]
+    closed_ends = [item[1] for item in merged if not item[2]]
+    last_disconnected = max(closed_ends) if closed_ends else None
     first_seen = _as_utc(device.get("first_seen"))
     day_ago = current - timedelta(hours=24)
     week_ago = current - timedelta(days=7)
-
-    def starts_since(cutoff: datetime) -> int:
-        return sum(
-            1 for item in sessions
-            if (_as_utc(item["connected_at"]) or datetime.min.replace(tzinfo=timezone.utc))
-            >= cutoff
-        )
+    starts = [item[0] for item in merged]
 
     return {
         "connected_since": active["connected_at"] if active else None,
         "last_disconnected": last_disconnected.isoformat() if last_disconnected else None,
         "current_session_seconds": active["duration_seconds"] if active else None,
         "last_session_seconds": closed[0]["duration_seconds"] if closed else None,
-        "connection_count": len(sessions),
-        "connections_24h": starts_since(day_ago),
-        "connections_7d": starts_since(week_ago),
+        "connection_count": len(output),
+        "connections_24h": sum(1 for start in starts if start >= day_ago),
+        "connections_7d": sum(1 for start in starts if start >= week_ago),
         "recently_connected": bool(
             active and active["duration_seconds"] <= 15 * 60
         ),
@@ -172,5 +155,5 @@ def analyze_presence(
         "session_source": session_source if active else None,
         "presence_accuracy_seconds": max(1, int(connection_accuracy_seconds)),
         "disconnection_delay_seconds": max(1, int(disconnection_delay_seconds)),
-        "sessions": sessions,
+        "sessions": output,
     }
