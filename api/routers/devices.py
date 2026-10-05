@@ -17,10 +17,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
+    device_coverage,
     gaps_between,
     last_days,
     local_day,
-    observed_spans,
     overlap_seconds,
     presence_report,
     ranking_report,
@@ -733,7 +733,9 @@ def device_presence(device_id: int, request: Request,
 
     Los tres porcentajes del dia (en linea, ausente, sin datos) suman 100. En
     ``summaries`` los tiempos salen de los dias medidos y lo reconstruido va
-    aparte en ``estimated_online_seconds``.
+    aparte en ``estimated_online_seconds``. ``known_seconds`` es la parte de la
+    ventana desde el dia en que se conocio el equipo, y ``nodata_seconds`` se
+    mide sobre ella: los dias anteriores no son "sin datos".
     """
     st = request.app.state
     row = st.device_repo.get(device_id)
@@ -759,13 +761,23 @@ def device_timeline(device_id: int, request: Request,
     se tiene informacion (la aplicacion no estaba corriendo o el equipo no existia
     todavia). Distinguir "ausente" de "sin datos" evita afirmar lo que no se sabe.
 
-    ``unobserved`` son los tramos, posteriores a ``known_from``, en que la
-    aplicacion NO estaba escaneando (el complemento de ``scan_runs``): app
-    cerrada o PC suspendida. Antes esas horas se pintaban como ausencia. Solo se
-    calcula desde el primer tramo de escaneo registrado: de lo anterior no se
-    sabe si la app escaneaba, y mientras no haya ninguno la lista queda vacia.
-    ``presence_pct`` es el tiempo en linea DENTRO de lo observado sobre lo
-    observado (null con menos de 10 minutos observados).
+    ``unobserved`` son los tramos, posteriores a ``known_from``, en que NO se
+    pudo saber si ESTE equipo estaba: la app cerrada o la PC suspendida, pero
+    tambien la app escaneando otra red, un barrido ciego o un equipo de una red
+    enrutada que no contesta. Antes esas horas se pintaban como ausencia. Es el
+    mismo criterio con el que el escaner suma la presencia diaria (red local
+    observada e identificada por la MAC de su gateway, o un avistamiento), asi
+    que esta barra y la de 30/90 dias no se contradicen. Solo se calcula desde
+    el primer tramo de escaneo registrado: de lo anterior no se sabe si la app
+    escaneaba, y mientras no haya ninguno la lista queda vacia. Con una ventana
+    mayor que ``scan.retention_days``, lo anterior a la retencion sale tambien
+    como ``unobserved`` porque sus tramos y eventos ya se purgaron: para
+    periodos largos esta ``/presence``.
+
+    ``observed_seconds`` es lo observado de este equipo,
+    ``online_observed_seconds`` el tiempo en linea DENTRO de ello (null mientras
+    no haya tramos registrados) y ``presence_pct`` su proporcion (null con menos
+    de 10 minutos observados).
     """
     st = request.app.state
     row = st.device_repo.get(device_id)
@@ -806,19 +818,22 @@ def device_timeline(device_id: int, request: Request,
     en_linea = sum(item["seconds"] for item in segments)
     ventana = max(1, int((now - conocido_desde).total_seconds()))
 
-    # Que parte de la ventana se observo de verdad: el complemento de los tramos
-    # de escaneo es "sin datos". El tramo en curso llega hasta ahora mientras su
-    # ultimo ciclo sea reciente (el tope que el escaner acepta entre dos ciclos,
-    # TTL + 2 intervalos): si no, la barra acabaria siempre en unos segundos sin
-    # datos que el ciclo siguiente va a confirmar.
+    # Que parte de la ventana se observo de verdad PARA ESTE EQUIPO: los tramos
+    # en que la app miraba su red y el tiempo en que se le vio. El resto es "sin
+    # datos". El tramo en curso llega hasta ahora mientras su ultimo ciclo sea
+    # reciente (el tope que el escaner acepta entre dos ciclos, TTL + 2
+    # intervalos): si no, la barra acabaria siempre en unos segundos sin datos
+    # que el ciclo siguiente va a confirmar.
     sin_observar: list[dict] = []
     observado = 0.0
     presencia_pct = None
+    en_linea_observado = None
     escaneo_desde = parse_iso(st.daily_repo.state()["runs_since"])
     desde_runs = max(conocido_desde, escaneo_desde) if escaneo_desde else None
     if desde_runs is not None and desde_runs < now:
-        cubierto = observed_spans(
-            st.daily_repo.runs_between(desde_runs, now), desde_runs, now,
+        cubierto = device_coverage(
+            st.daily_repo.runs_between(desde_runs, now), tramos, desde_runs, now,
+            ip=row.get("ip"), gateway_mac=st.daily_repo.gateway_of(device_id),
             live_seconds=st.config.online_ttl + 2 * st.config.scan_interval,
         )
         observado = sum((fin - inicio).total_seconds() for inicio, fin in cubierto)
@@ -827,9 +842,12 @@ def device_timeline(device_id: int, request: Request,
              "seconds": int((fin - inicio).total_seconds())}
             for inicio, fin in gaps_between(cubierto, desde_runs, now)
         ]
+        # Solo cuenta el tiempo en linea que cae dentro de lo observado: una
+        # sesion que cruza una suspension de la PC sigue abierta, pero de esas
+        # horas no se sabe nada.
+        visto = min(observado, overlap_seconds(tramos, cubierto))
+        en_linea_observado = int(visto)
         if observado >= 600:
-            # Solo cuenta el tiempo en linea que cae dentro de lo observado.
-            visto = min(observado, overlap_seconds(tramos, cubierto))
             presencia_pct = round(100.0 * visto / observado, 1)
     return {
         "device_id": device_id,
@@ -842,6 +860,7 @@ def device_timeline(device_id: int, request: Request,
         "uptime_pct": round(100.0 * min(en_linea, ventana) / ventana, 1),
         "unobserved": sin_observar,
         "observed_seconds": int(observado),
+        "online_observed_seconds": en_linea_observado,
         "presence_pct": presencia_pct,
     }
 

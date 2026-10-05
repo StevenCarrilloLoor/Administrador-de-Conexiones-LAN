@@ -179,8 +179,22 @@ CREATE TABLE IF NOT EXISTS device_daily (
 
 -- Tramos en que la aplicacion estuvo escaneando de verdad. Su complemento son
 -- las horas "sin datos" (app cerrada, PC suspendida), que no son ausencias.
+-- `networks` son las redes LOCALES observadas con fiabilidad durante el tramo
+-- ("cidr@MAC-del-gateway", separadas por comas; sin "@" si la red no tiene un
+-- gateway identificable). Un tramo solo prueba la ausencia de los equipos de
+-- esas redes: cuando el conjunto cambia se abre un tramo nuevo.
 CREATE TABLE IF NOT EXISTS scan_runs (
     id             INTEGER PRIMARY KEY,
     started_at     DATETIME NOT NULL,
-    last_cycle_at  DATETIME NOT NULL
+    last_cycle_at  DATETIME NOT NULL,
+    networks       TEXT NOT NULL DEFAULT ''
+);
+
+-- Red fisica en la que se vio por ultima vez a cada equipo por ARP, identificada
+-- por la MAC de su gateway. Dos redes distintas pueden usar el mismo rango
+-- (192.168.0.0/24 es el de fabrica de medio mundo): sin esto, al conectar la PC
+-- a otra red con el mismo rango todos los equipos de casa figurarian ausentes.
+CREATE TABLE IF NOT EXISTS device_networks (
+    device_id    INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    gateway_mac  TEXT NOT NULL
 );

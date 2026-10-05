@@ -15,6 +15,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _sin_reloj_despierto(monkeypatch):
+    """Las pruebas mueven el reloj monotono a mano; el "tiempo despierto" real de
+    Windows no avanza con el y cada intervalo simulado pareceria una suspension.
+    Las pruebas que cubren la suspension inyectan su propio reloj."""
+    import agent.scanner_service as scanner_service
+    monkeypatch.setattr(scanner_service, "awake_clock", lambda: None)
+
+
 @pytest.fixture
 def db(tmp_path):
     from db.database import Database

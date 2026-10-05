@@ -90,6 +90,11 @@ def _equipo(mac, ip):
 ROUTER = _equipo("28:DE:E5:D0:08:91", "192.168.100.1")
 TV = _equipo("38:A5:C9:D0:4A:67", "192.168.100.80")
 MOVIL = _equipo("4E:D1:20:00:00:22", "192.168.100.139")
+# La red de casa tal como la guarda scan_runs: rango @ MAC del gateway.
+RED_CASA = "192.168.100.0/24@28:DE:E5:D0:08:91"
+# OTRA red fisica con el MISMO rango (el de fabrica de los routers Huawei).
+OTRO_ROUTER = _equipo("F4:F2:6D:11:22:33", "192.168.100.1")
+VECINO = _equipo("9C:9C:1F:00:00:44", "192.168.100.50")
 
 
 def _red(monkeypatch, presentes, subnets=(CASA,)):
@@ -105,10 +110,27 @@ def _servicio(db, **kwargs):
     return ScannerService(db, **kwargs)
 
 
-def _conocido(db, mac, ip, visto: datetime) -> int:
-    """Equipo ya inventariado y visto por ultima vez en `visto`."""
-    return DeviceRepository(db).upsert_seen(mac, ip, None, None, None, False,
-                                            seen_at=visto).device_id
+def _conocido(db, mac, ip, visto: datetime, gateway=ROUTER.mac) -> int:
+    """Equipo ya inventariado y visto por ultima vez en `visto`, en la red de casa.
+
+    `gateway=None` es una fila anterior a esta version: aun sin red anotada.
+    """
+    dev = DeviceRepository(db).upsert_seen(mac, ip, None, None, None, False,
+                                           seen_at=visto).device_id
+    if gateway:
+        DailyPresenceRepository(db).set_gateways([(gateway, dev)])
+    return dev
+
+
+def _tramo(repo, run_id, momento: datetime, *, extend: bool, redes=RED_CASA):
+    """Tramo de escaneo en el que se observo la red de casa."""
+    return repo.touch_run(run_id, momento, extend=extend, networks=redes)
+
+
+def _redes(db):
+    with db.connect() as c:
+        return [tuple(row) for row in c.execute(
+            "SELECT started_at, last_cycle_at, networks FROM scan_runs ORDER BY id").fetchall()]
 
 
 def _fila(db, mac, dia=HOY):
@@ -169,7 +191,11 @@ def test_una_base_nueva_nace_en_v5_con_las_tablas_diarias(db):
     with db.connect() as c:
         ddl = c.execute("SELECT sql FROM sqlite_master WHERE name = 'device_daily'").fetchone()[0]
     assert "WITHOUT ROWID" in ddl.upper()
-    assert list(_columnas(db, "scan_runs")) == ["id", "started_at", "last_cycle_at"]
+    tramos = _columnas(db, "scan_runs")
+    assert list(tramos) == ["id", "started_at", "last_cycle_at", "networks"]
+    assert tramos["networks"]["notnull"] == 1 and tramos["networks"]["dflt_value"] == "''"
+    redes = _columnas(db, "device_networks")
+    assert list(redes) == ["device_id", "gateway_mac"] and redes["device_id"]["pk"] == 1
 
 
 def test_una_base_v4_existente_se_migra_sin_perder_datos(tmp_path):
@@ -182,6 +208,7 @@ def test_una_base_v4_existente_se_migra_sin_perder_datos(tmp_path):
     with antigua.connect() as c:
         c.execute("DROP TABLE device_daily")
         c.execute("DROP TABLE scan_runs")
+        c.execute("DROP TABLE device_networks")
         c.execute("PRAGMA user_version = 4")
     assert antigua.schema_version() == 4
 
@@ -191,7 +218,8 @@ def test_una_base_v4_existente_se_migra_sin_perder_datos(tmp_path):
 
     assert migrada.schema_version() == 5
     assert "online_ms" in _columnas(migrada, "device_daily")
-    assert "last_cycle_at" in _columnas(migrada, "scan_runs")
+    assert "networks" in _columnas(migrada, "scan_runs")
+    assert "gateway_mac" in _columnas(migrada, "device_networks")
     assert DeviceRepository(migrada).count() == 1
     assert len(ConnectionEventRepository(migrada).list_for_device(dev)) == 1
     # Y la tabla nueva ya admite la suma de un ciclo sobre ese equipo.
@@ -405,11 +433,15 @@ def test_una_ip_nula_o_de_una_red_que_no_se_mira_no_cuenta_como_ausente(db, monk
     # Por eso hay un predicado estricto aparte: el de las bajas dice "si" cuando
     # no sabe, que es lo prudente para no retener una baja pero no para esto.
     local = ipaddress.ip_network("192.168.100.0/24")
-    ciclo = ss._Cycle(now=MARCA, summary={}, observed=[local], observed_local=[local])
+    ciclo = ss._Cycle(now=MARCA, summary={}, observed=[local], observed_local=[local],
+                      observed_ids=[(local, ROUTER.mac)])
     for ip in (None, "192.168.0.50", "no-es-una-ip"):
         assert svc._observable(ciclo, ip) is True
-        assert svc._absence_provable(ciclo, ip) is False
-    assert svc._absence_provable(ciclo, "192.168.100.139") is True
+        assert svc._absence_provable(ciclo, ip, ROUTER.mac) is False
+    assert svc._absence_provable(ciclo, "192.168.100.139", ROUTER.mac) is True
+    # Y ademas tiene que ser la misma red fisica: el rango solo no basta.
+    assert svc._absence_provable(ciclo, "192.168.100.139", OTRO_ROUTER.mac) is False
+    assert svc._absence_provable(ciclo, "192.168.100.139", None) is False
 
 
 # --------------------------------------------------------------------------- #
@@ -1016,7 +1048,7 @@ CLAVES_DIA = {
     "latency_max_ms",
 }
 CLAVES_RESUMEN = {
-    "window_days", "window_seconds", "observed_seconds", "online_seconds",
+    "window_days", "window_seconds", "known_seconds", "observed_seconds", "online_seconds",
     "absent_seconds", "blocked_seconds", "estimated_online_seconds", "nodata_seconds",
     "presence_pct", "days_with_data", "days_present", "last_present_day",
 }
@@ -1109,11 +1141,17 @@ async def test_la_presencia_de_un_equipo_tiene_la_forma_del_contrato(client, api
     resumen = datos["summaries"]["7"]
     assert set(resumen) == CLAVES_RESUMEN
     ventana = 6 * 86400 + hoy["day_seconds"]
+    # Los dias anteriores a la primera deteccion no cuentan como "sin datos".
+    antes_de_conocerse = sum(d["day_seconds"] for d in datos["series"]
+                             if d["state"] == "antes_de_conocerse")
+    assert antes_de_conocerse > 0, "la semana sembrada incluye dias previos al equipo"
+    # ...ni las 10 h del 27/7 anteriores a su primera deteccion (10:00 en Quito).
+    conocido = ventana - antes_de_conocerse - 10 * 3600
     assert resumen == {
-        "window_days": 7, "window_seconds": ventana,
+        "window_days": 7, "window_seconds": ventana, "known_seconds": conocido,
         "observed_seconds": 86760, "online_seconds": 43530, "absent_seconds": 43230,
         "blocked_seconds": 3600, "estimated_online_seconds": 7200,
-        "nodata_seconds": ventana - 86760 - 7200, "presence_pct": 50.2,
+        "nodata_seconds": conocido - 86760 - 7200, "presence_pct": 50.2,
         "days_with_data": 2, "days_present": 4, "last_present_day": HOY,
     }
 
@@ -1221,9 +1259,10 @@ async def test_la_linea_de_tiempo_sin_tramos_de_escaneo_no_afirma_nada(client, a
 
     datos = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
 
-    assert set(datos) == CLAVES_LINEA | {"unobserved", "observed_seconds", "presence_pct"}
+    assert set(datos) == CLAVES_LINEA | {"unobserved", "observed_seconds",
+                                         "online_observed_seconds", "presence_pct"}
     assert datos["unobserved"] == [] and datos["observed_seconds"] == 0
-    assert datos["presence_pct"] is None
+    assert datos["online_observed_seconds"] is None and datos["presence_pct"] is None
 
 
 async def test_la_linea_de_tiempo_marca_las_horas_con_la_app_cerrada(client, api_fija):
@@ -1231,6 +1270,7 @@ async def test_la_linea_de_tiempo_marca_las_horas_con_la_app_cerrada(client, api
     st = api_fija.state
     dev = st.device_repo.upsert_seen(TV.mac, TV.ip, None, None, None, False,
                                      seen_at=MARCA - timedelta(days=3)).device_id
+    st.daily_repo.set_gateways([(ROUTER.mac, dev)])
     with st.db.connect() as c:
         c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
                   (iso(MARCA - timedelta(seconds=5)), dev))
@@ -1239,10 +1279,10 @@ async def test_la_linea_de_tiempo_marca_las_horas_con_la_app_cerrada(client, api
         return MARCA - timedelta(hours=horas, seconds=segundos)
 
     # La app escaneo de -20 h a -12 h, estuvo cerrada 6 h y lleva abierta desde -6 h.
-    primero = st.daily_repo.touch_run(None, hace(20), extend=False)
-    st.daily_repo.touch_run(primero, hace(12), extend=True)
-    segundo = st.daily_repo.touch_run(None, hace(6), extend=False)
-    st.daily_repo.touch_run(segundo, hace(0, 10), extend=True)
+    primero = _tramo(st.daily_repo, None, hace(20), extend=False)
+    _tramo(st.daily_repo, primero, hace(12), extend=True)
+    segundo = _tramo(st.daily_repo, None, hace(6), extend=False)
+    _tramo(st.daily_repo, segundo, hace(0, 10), extend=True)
     st.event_repo.add(dev, "connected", ts=hace(19))
     st.event_repo.add(dev, "disconnected", ts=hace(15))
     st.event_repo.add(dev, "connected", ts=hace(5))
@@ -1254,15 +1294,48 @@ async def test_la_linea_de_tiempo_marca_las_horas_con_la_app_cerrada(client, api
     assert datos["unobserved"] == [
         {"from": hace(12).isoformat(), "to": hace(6).isoformat(), "seconds": 6 * 3600}]
     assert datos["observed_seconds"] == 14 * 3600, "de -24 h a -20 h aun no habia registro"
+    assert datos["online_observed_seconds"] == 9 * 3600
     assert datos["presence_pct"] == 64.3           # 9 h en linea de 14 h observadas
     assert all(tramo["from"] >= datos["known_from"] for tramo in datos["unobserved"])
 
     # Caso limite: el ultimo ciclo es de hace 10 min (escaneo parado) -> cola sin datos.
-    st.daily_repo.touch_run(segundo, hace(0, 600), extend=True)
+    _tramo(st.daily_repo, segundo, hace(0, 600), extend=True)
     cola = (await client.get(f"/api/devices/{dev}/timeline?hours=4")).json()
     assert cola["unobserved"] == [
         {"from": hace(0, 600).isoformat(), "to": MARCA.isoformat(), "seconds": 600}]
     assert cola["observed_seconds"] == 4 * 3600 - 600
+
+
+async def test_una_sesion_que_cruza_un_hueco_no_cuenta_las_horas_sin_datos(client, api_fija):
+    """La PC se suspende con el equipo en linea y al volver lo ve otra vez: no
+    hay baja, la sesion sigue abierta, pero de esas horas no se sabe nada."""
+    st = api_fija.state
+    dev = st.device_repo.upsert_seen(TV.mac, TV.ip, None, None, None, False,
+                                     seen_at=MARCA - timedelta(days=3)).device_id
+    st.daily_repo.set_gateways([(ROUTER.mac, dev)])
+    with st.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
+                  (iso(MARCA - timedelta(seconds=5)), dev))
+
+    def hace(horas, segundos=0):
+        return MARCA - timedelta(hours=horas, seconds=segundos)
+
+    # Escaneo de -10 h a -8 h, seis horas suspendida, y de -2 h hasta ahora.
+    primero = _tramo(st.daily_repo, None, hace(10), extend=False)
+    _tramo(st.daily_repo, primero, hace(8), extend=True)
+    segundo = _tramo(st.daily_repo, None, hace(2), extend=False)
+    _tramo(st.daily_repo, segundo, hace(0, 10), extend=True)
+    st.event_repo.add(dev, "connected", ts=hace(9))      # nunca hubo baja
+
+    datos = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
+
+    assert datos["online_seconds"] == 9 * 3600, "la sesion entera, como siempre"
+    assert datos["unobserved"] == [
+        {"from": hace(8).isoformat(), "to": hace(2).isoformat(), "seconds": 6 * 3600}]
+    assert datos["observed_seconds"] == 4 * 3600
+    # 1 h antes del hueco + 2 h despues: las 6 h suspendidas no son presencia.
+    assert datos["online_observed_seconds"] == 3 * 3600
+    assert datos["presence_pct"] == 75.0
 
 
 async def test_un_reinicio_corto_tambien_es_un_hueco_sin_datos(client, api_fija):
@@ -1270,10 +1343,11 @@ async def test_un_reinicio_corto_tambien_es_un_hueco_sin_datos(client, api_fija)
     st = api_fija.state
     dev = st.device_repo.upsert_seen(TV.mac, TV.ip, None, None, None, False,
                                      seen_at=MARCA - timedelta(days=3)).device_id
-    antes = st.daily_repo.touch_run(None, MARCA - timedelta(hours=2), extend=False)
-    st.daily_repo.touch_run(antes, MARCA - timedelta(hours=1), extend=True)
-    despues = st.daily_repo.touch_run(None, MARCA - timedelta(seconds=3555), extend=False)
-    st.daily_repo.touch_run(despues, MARCA - timedelta(seconds=5), extend=True)
+    st.daily_repo.set_gateways([(ROUTER.mac, dev)])
+    antes = _tramo(st.daily_repo, None, MARCA - timedelta(hours=2), extend=False)
+    _tramo(st.daily_repo, antes, MARCA - timedelta(hours=1), extend=True)
+    despues = _tramo(st.daily_repo, None, MARCA - timedelta(seconds=3555), extend=False)
+    _tramo(st.daily_repo, despues, MARCA - timedelta(seconds=5), extend=True)
 
     datos = (await client.get(f"/api/devices/{dev}/timeline?hours=2")).json()
 
@@ -1288,11 +1362,13 @@ async def test_la_linea_de_tiempo_con_poco_o_nada_observado(client, api_fija):
     st = api_fija.state
     nuevo = st.device_repo.upsert_seen(TV.mac, TV.ip, None, None, None, False,
                                        seen_at=MARCA - timedelta(minutes=5)).device_id
+    st.daily_repo.set_gateways([(ROUTER.mac, nuevo)])
     viejo = st.device_repo.upsert_seen(MOVIL.mac, MOVIL.ip, None, None, None, False,
                                        seen_at=MARCA - timedelta(days=20)).device_id
+    st.daily_repo.set_gateways([(ROUTER.mac, viejo)])
     # Hubo registro hace diez dias, pero nada en las ultimas 24 h.
-    tramo = st.daily_repo.touch_run(None, MARCA - timedelta(days=10), extend=False)
-    st.daily_repo.touch_run(tramo, MARCA - timedelta(days=9), extend=True)
+    tramo = _tramo(st.daily_repo, None, MARCA - timedelta(days=10), extend=False)
+    _tramo(st.daily_repo, tramo, MARCA - timedelta(days=9), extend=True)
 
     sin_nada = (await client.get(f"/api/devices/{viejo}/timeline?hours=24")).json()
     assert sin_nada["unobserved"] == [{
@@ -1301,8 +1377,8 @@ async def test_la_linea_de_tiempo_con_poco_o_nada_observado(client, api_fija):
     assert sin_nada["observed_seconds"] == 0 and sin_nada["presence_pct"] is None
 
     # Un equipo conocido hace 5 minutos: lo observado no llega a 10 min -> sin porcentaje.
-    en_curso = st.daily_repo.touch_run(None, MARCA - timedelta(hours=1), extend=False)
-    st.daily_repo.touch_run(en_curso, MARCA - timedelta(seconds=20), extend=True)
+    en_curso = _tramo(st.daily_repo, None, MARCA - timedelta(hours=1), extend=False)
+    _tramo(st.daily_repo, en_curso, MARCA - timedelta(seconds=20), extend=True)
     reciente = (await client.get(f"/api/devices/{nuevo}/timeline?hours=24")).json()
     assert reciente["unobserved"] == [] and reciente["observed_seconds"] == 300
     assert reciente["presence_pct"] is None
@@ -1322,3 +1398,280 @@ async def test_el_estado_publica_la_presencia_diaria(client, app, monkeypatch):
     estado = (await client.get("/api/status")).json()["scanner"]["presence_daily"]
     assert estado["tracking_since"] == HOY and estado["backfilled_days"] == 0
     assert datetime.fromisoformat(estado["last_health_rollup"]).tzinfo is not None
+
+
+# --------------------------------------------------------------------------- #
+# 14) Revision adversarial: identidad de red, conexiones, suspension y salud
+# --------------------------------------------------------------------------- #
+def test_la_identidad_de_red_distingue_dos_redes_con_el_mismo_rango():
+    casa = ipaddress.ip_network("192.168.100.0/24")
+    spec = pd.network_spec([(casa, "28:de:e5:d0:08:91"),
+                            (ipaddress.ip_network("10.0.0.0/24"), None)])
+    assert spec == "10.0.0.0/24,192.168.100.0/24@28:DE:E5:D0:08:91", "estable y ordenado"
+    redes = pd.parse_networks(spec)
+
+    assert pd.absence_provable(redes, TV.ip, ROUTER.mac) is True
+    assert pd.absence_provable(redes, TV.ip, ROUTER.mac.lower()) is True
+    assert pd.absence_provable(redes, TV.ip, OTRO_ROUTER.mac) is False, "otra red fisica"
+    assert pd.absence_provable(redes, TV.ip, None) is False, "aun sin red anotada"
+    # Una red sin gateway identificable se queda con el criterio del rango.
+    assert pd.absence_provable(redes, "10.0.0.7", None) is True
+    for ip in (None, "", "no-es-una-ip", "172.16.0.1"):
+        assert pd.absence_provable(redes, ip, ROUTER.mac) is False
+    # Caso limite: texto vacio o corrupto no rompe ni afirma nada.
+    assert pd.parse_networks("") == () and pd.parse_networks("basura,,@x") == ()
+    assert pd.network_spec([]) == ""
+
+
+def test_la_cobertura_de_un_equipo_solo_cuenta_su_red_y_sus_avistamientos():
+    base = _utc("2026-08-01T00:00:00")
+
+    def h(horas, segundos=0):
+        return base + timedelta(hours=horas, seconds=segundos)
+
+    oficina = "10.10.10.0/24@00:11:22:33:44:55"
+    runs = [(iso(h(0)), iso(h(2)), RED_CASA),          # en casa
+            (iso(h(2)), iso(h(6)), oficina),           # la PC se va a la oficina
+            (iso(h(8)), iso(h(9)), "")]                # barrido ciego
+
+    def cobertura(sesiones, ip, gateway, tramos=runs):
+        return pd.device_coverage(tramos, sesiones, h(0), h(10), ip=ip, gateway_mac=gateway,
+                                  live_seconds=150)
+
+    # Equipo de casa visto hasta el TTL tras irse la PC: lo demas es "sin datos".
+    assert cobertura([(h(0), h(2, 120))], TV.ip, ROUTER.mac) == [(h(0), h(2, 120))]
+    # Equipo de casa que se fue a la hora: la hora siguiente SI es ausencia sabida.
+    assert cobertura([(h(0), h(1))], TV.ip, ROUTER.mac) == [(h(0), h(2))]
+    # Equipo enrutado: solo sus avistamientos, y solo mientras la app escaneaba.
+    assert cobertura([(h(1), h(3)), (h(6, 1800), h(8, 1800))], "10.1.1.150", None) == [
+        (h(1), h(3)), (h(8), h(8, 1800))]
+    # Equipo de otra red, o de casa pero sin red anotada: nunca se pudo saber.
+    assert cobertura([], "192.168.0.50", None) == []
+    assert cobertura([], TV.ip, None) == []
+    assert cobertura([], TV.ip, OTRO_ROUTER.mac) == []
+    # Caso limite: la cola en curso solo alarga el ultimo tramo de TODOS.
+    vivo = [(iso(h(0)), iso(h(9, 3500)), RED_CASA)]
+    assert cobertura([], TV.ip, ROUTER.mac, vivo) == [(h(0), h(10))]
+    relevo = [(iso(h(0)), iso(h(9, 3400)), RED_CASA), (iso(h(9, 3400)), iso(h(9, 3500)), oficina)]
+    assert cobertura([], TV.ip, ROUTER.mac, relevo) == [(h(0), h(9, 3400))]
+
+
+def test_el_tramo_de_escaneo_se_parte_cuando_cambian_las_redes_observadas(db, monkeypatch):
+    tiempo = _Tiempo(monkeypatch)
+    _red(monkeypatch, [ROUTER, TV])
+    svc = _servicio(db)
+    t0 = tiempo.ahora
+    svc.scan_once()
+    _ciclos(svc, tiempo, 2)
+    _red(monkeypatch, [])                       # barrido ciego: no se observa ninguna red
+    _ciclos(svc, tiempo, 2)
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo)
+
+    def t(segundos):
+        return iso(t0 + timedelta(seconds=segundos))
+
+    # Cada tramo nuevo empieza en el ciclo confirmado anterior: sin hueco entre
+    # tramos, porque ese intervalo SI se contabilizo (con las redes del ciclo).
+    assert _redes(db) == [(t(0), t(60), RED_CASA), (t(60), t(120), ""),
+                          (t(120), t(150), RED_CASA)]
+    # Caso limite: tras un hueco no hay intervalo contado, el tramo nace en el ciclo.
+    tiempo.avanzar(1000)
+    svc.scan_once()
+    assert _redes(db)[-1] == (iso(tiempo.ahora), iso(tiempo.ahora), RED_CASA)
+
+
+def test_otra_red_fisica_con_el_mismo_rango_no_prueba_ausencias(db, monkeypatch):
+    """La PC se conecta a otra red 192.168.100.0/24 con otro router: los equipos
+    de casa no estan "ausentes", simplemente no se les esta mirando."""
+    tiempo = _Tiempo(monkeypatch)
+    antiguo = _conocido(db, "AA:BB:CC:00:00:09", "192.168.100.77",
+                        MARCA - timedelta(hours=2), gateway=None)
+    _red(monkeypatch, [ROUTER, TV, MOVIL])
+    svc = _servicio(db)
+    svc.scan_once()
+    _ciclos(svc, tiempo, 2)
+    de_casa = (ROUTER.mac, TV.mac, MOVIL.mac)
+    ids = {mac: svc.devices.get_by_mac(mac)["id"] for mac in de_casa}
+    assert svc.daily.gateways() == {ids[mac]: ROUTER.mac for mac in de_casa}, (
+        "cada equipo visto queda anotado en su red fisica")
+    en_casa = {mac: _tiempos(db, mac) for mac in de_casa}
+    assert set(en_casa.values()) == {(60000, 60000)}
+
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])    # mismo rango, otro router
+    _ciclos(svc, tiempo, 3)                     # 90 s: siguen dentro del TTL
+    _ciclos(svc, tiempo, 10)                    # y 5 min mas, ya dados de baja
+    for mac in de_casa:
+        assert _tiempos(db, mac) == (150000, 150000), "ni un segundo de ausencia inventada"
+    assert _tiempos(db, VECINO.mac) == (390000, 390000)
+    assert {redes for _, _, redes in _redes(db)} == {
+        RED_CASA, "192.168.100.0/24@F4:F2:6D:11:22:33"}
+
+    _red(monkeypatch, [ROUTER, TV])             # de vuelta en casa, sin el movil
+    _ciclos(svc, tiempo, 6)
+    assert _tiempos(db, MOVIL.mac) == (150000, 330000), "aqui si: su red, y no esta"
+    # El de la otra red agota su TTL (90 s) y despues queda sin datos, no ausente.
+    assert _tiempos(db, VECINO.mac) == (480000, 480000)
+    # Caso limite: una fila anterior a esta version, sin red anotada, no figura
+    # ausente hasta que se la vea una vez.
+    assert _tiempos(db, "AA:BB:CC:00:00:09") is None and antiguo not in svc.daily.gateways()
+
+
+def test_la_vuelta_de_una_red_ciega_no_cuenta_como_conexion_del_equipo(db, monkeypatch):
+    tiempo = _Tiempo(monkeypatch)
+    _red(monkeypatch, [ROUTER, TV])
+    svc = _servicio(db)
+    svc.scan_once()
+    _ciclos(svc, tiempo, 2)
+
+    _red(monkeypatch, [])                       # la red deja de verse mas que el TTL
+    _ciclos(svc, tiempo, 5)
+    _red(monkeypatch, [ROUTER, TV])
+    tiempo.avanzar(30)
+    resumen = svc.scan_once()
+    assert {item["mac"] for item in resumen["reconnected"]} == {ROUTER.mac, TV.mac}
+    assert _fila(db, TV.mac)["connections"] == 0, "quien dejo de mirar fue la PC"
+    assert _fila(db, ROUTER.mac)["connections"] == 0
+
+    # Caso limite: despues, una reconexion DEL EQUIPO vuelve a contar.
+    _red(monkeypatch, [ROUTER])
+    _ciclos(svc, tiempo, 5)                     # la TV se va con su red bien observada
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo)
+    assert _fila(db, TV.mac)["connections"] == 1
+
+
+def test_fallar_el_primer_barrido_tras_reanudar_no_inventa_una_conexion(db, monkeypatch):
+    tiempo = _Tiempo(monkeypatch)
+    _red(monkeypatch, [ROUTER, TV])
+    svc = _servicio(db)                         # tope del intervalo: 150 s
+    svc.scan_once()
+    _ciclos(svc, tiempo, 2)
+
+    tiempo.avanzar(3600)                        # la PC estuvo suspendida una hora
+    _red(monkeypatch, [ROUTER])                 # al reanudar, la TV aun no contesta
+    svc.scan_once()
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo)
+    assert _fila(db, TV.mac)["connections"] == 0, "no se fue: aun no habia vuelto al Wi-Fi"
+
+    # Caso limite: si tarda mas que el tope en reaparecer, ya es una conexion suya.
+    tiempo.avanzar(3600)
+    _red(monkeypatch, [ROUTER])
+    svc.scan_once()
+    _ciclos(svc, tiempo, 6)
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo)
+    assert _fila(db, TV.mac)["connections"] == 1
+
+
+def test_una_suspension_que_cabe_en_el_tope_se_detecta_con_el_tiempo_despierto(
+        db, monkeypatch, caplog):
+    """En Windows el reloj monotono sigue contando con la PC dormida: sin el
+    tiempo despierto, una siesta de 70 s se sumaria como observada."""
+    tiempo = _Tiempo(monkeypatch)
+    despierto = {"t": 500.0}
+    monkeypatch.setattr(ss, "awake_clock", lambda: despierto["t"])
+    _red(monkeypatch, [ROUTER, TV])
+    svc = _servicio(db)                         # tope del intervalo: 150 s
+    svc.scan_once()
+    tiempo.avanzar(30)
+    despierto["t"] += 30
+    svc.scan_once()
+    assert _tiempos(db, TV.mac) == (30000, 30000)
+
+    with caplog.at_level("INFO", logger="lanmanager.scanner"):
+        tiempo.avanzar(100)                     # 100 s entre ciclos: cabe en el tope...
+        despierto["t"] += 30                    # ...pero la PC durmio 70 de ellos
+        svc.scan_once()
+    assert "suspendida" in caplog.text
+    assert _tiempos(db, TV.mac) == (30000, 30000), "de lo que paso dormida no se sabe nada"
+    assert len(_tramos(db)) == 2, "y el tramo de escaneo se parte ahi"
+
+    # Caso limite: 4 s de diferencia entran en la tolerancia de 5 s.
+    tiempo.avanzar(30)
+    despierto["t"] += 26
+    svc.scan_once()
+    assert _tiempos(db, TV.mac) == (60000, 60000)
+
+
+def test_tras_varios_dias_sin_resumir_se_relee_el_dia_del_ultimo_resumen(db, monkeypatch):
+    """La PC se suspende el viernes con la app abierta y vuelve el lunes: las
+    muestras que entraron entre el ultimo resumen y la suspension no se pierden."""
+    tiempo = _Tiempo(monkeypatch, _utc("2026-08-07T22:00:00"))      # viernes, 17:00 en Quito
+    svc = _servicio(db)
+    dev = _conocido(db, TV.mac, TV.ip, MARCA)
+    _muestras(db, dev, _utc("2026-08-07T21:00:00"), 6, latencias=[2.0] * 6)
+    svc.rollup_health()
+    assert _salud(db, TV.mac, "2026-08-07")[0] == 6
+
+    _muestras(db, dev, _utc("2026-08-07T22:05:00"), 4, latencias=[2.0, 2.0, 2.0, 250.0])
+    tiempo.avanzar(3 * 86400)                                       # lunes, mismo proceso
+    _muestras(db, dev, _utc("2026-08-10T21:30:00"), 2, latencias=[2.0] * 2)
+    svc.rollup_health()
+
+    viernes = _salud(db, TV.mac, "2026-08-07")
+    assert viernes[0] == 10 and viernes[6] == 250.0, "con su pico de latencia incluido"
+    assert _salud(db, TV.mac, "2026-08-10")[0] == 2
+    # Caso limite: en regimen sigue repasando solo hoy y ayer (no relee el viernes).
+    _muestras(db, dev, _utc("2026-08-07T22:30:00"), 3, latencias=[2.0] * 3)
+    svc.rollup_health()
+    assert _salud(db, TV.mac, "2026-08-07")[0] == 10
+
+
+async def test_lo_conocido_del_primer_dia_empieza_en_la_primera_deteccion(client, api_fija):
+    st = api_fija.state
+    dev = st.device_repo.upsert_seen(TV.mac, TV.ip, None, None, None, False,
+                                     seen_at=MARCA - timedelta(hours=2)).device_id
+    st.daily_repo.add_cycle([(HOY, 7_200_000, 7_200_000, 0, 1, dev)])
+
+    datos = (await client.get(f"/api/devices/{dev}/presence?days=30")).json()
+    resumen = datos["summaries"]["30"]
+
+    # Visto las 2 h que se le conoce: nada de "sin datos 15 h de 17 h".
+    assert resumen["known_seconds"] == 7200 and resumen["nodata_seconds"] == 0
+    assert resumen["presence_pct"] == 100.0
+    assert resumen["window_seconds"] > 29 * 86400, "la ventana sigue siendo la pedida"
+    # Caso limite: el dia en si no cambia; de sus horas anteriores no hay datos.
+    hoy = datos["series"][-1]
+    assert hoy["state"] == "datos" and hoy["nodata_pct_of_day"] > 80
+
+
+async def test_la_barra_de_24_h_y_la_diaria_no_se_contradicen_al_cambiar_de_red(
+        client, api_fija, monkeypatch):
+    """La PC pasa 1 h en casa y 2 h en la oficina con la app abierta. Antes la
+    barra de 24 h daba 33 % a la TV de casa y 0 % a los equipos de otras redes,
+    mientras la vista diaria decia 100 % y "sin datos"."""
+    st = api_fija.state
+    tiempo = _Tiempo(monkeypatch, MARCA - timedelta(hours=3))
+    lejano = _conocido(st.db, "AA:BB:CC:00:00:07", "192.168.0.50",
+                       MARCA - timedelta(days=2), gateway=None)
+    _red(monkeypatch, [ROUTER, TV])
+    svc = _servicio(st.db)
+    svc.scan_once()
+    _ciclos(svc, tiempo, 120)                   # 1 h en casa
+    oficina = ActiveSubnet(iface="wifi", local_ip="10.10.10.103", cidr="10.10.10.0/24",
+                           gateway="10.10.10.1", host_count=254)
+    _red(monkeypatch, [_equipo("00:11:22:33:44:55", "10.10.10.1")], subnets=(oficina,))
+    _ciclos(svc, tiempo, 240)                   # 2 h en la oficina
+    assert tiempo.ahora == MARCA
+    tv = svc.devices.get_by_mac(TV.mac)["id"]
+
+    linea = (await client.get(f"/api/devices/{tv}/timeline?hours=24")).json()
+    diario = (await client.get(f"/api/devices/{tv}/presence?days=1")).json()["series"][-1]
+
+    assert (diario["online_seconds"], diario["absent_seconds"]) == (3690, 0)
+    assert linea["presence_pct"] == 100.0 == diario["presence_pct"]
+    assert abs(linea["observed_seconds"] - diario["observed_seconds"]) <= 60
+    assert len(linea["unobserved"]) == 1, "las 2 h de oficina son sin datos, no ausencia"
+    hueco = linea["unobserved"][0]
+    assert hueco["to"] == linea["window_end"] and 7000 <= hueco["seconds"] <= 7200
+
+    # Caso limite: un equipo de una red que la PC no mira en toda la ventana.
+    otra = (await client.get(f"/api/devices/{lejano}/timeline?hours=24")).json()
+    assert otra["observed_seconds"] == 0 and otra["online_observed_seconds"] == 0
+    assert otra["presence_pct"] is None, "antes: 0,0 % con 3 h 'observadas'"
+    assert [u["seconds"] for u in otra["unobserved"]] == [3 * 3600]
+    su_dia = (await client.get(f"/api/devices/{lejano}/presence?days=1")).json()["series"][-1]
+    assert su_dia["state"] == "sin_datos" and su_dia["presence_pct"] is None
+

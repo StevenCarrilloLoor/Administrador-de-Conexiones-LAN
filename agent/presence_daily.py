@@ -16,7 +16,9 @@ Tres ideas que no hay que mezclar:
 """
 from __future__ import annotations
 
+import ipaddress
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from functools import lru_cache
 from typing import Iterable, Iterator, Optional
 
 from db.repositories import parse_iso
@@ -157,8 +159,135 @@ def aggregate_health(rows: Iterable) -> dict[int, tuple]:
 
 
 # --------------------------------------------------------------------------- #
+# Identidad de red: en que red se puede afirmar la ausencia de un equipo
+# --------------------------------------------------------------------------- #
+def network_spec(observed: Iterable[tuple]) -> str:
+    """Texto estable de las redes locales observadas en un ciclo.
+
+    ``observed``: (red, MAC del gateway o None). Sale "cidr@MAC" (o solo "cidr"
+    si la red no tiene un gateway identificable), ordenado y unido por comas: es
+    lo que se guarda en ``scan_runs.networks`` y lo que decide si un tramo se
+    alarga o se parte.
+    """
+    items = sorted(
+        f"{network}@{str(gateway).upper()}" if gateway else str(network)
+        for network, gateway in observed
+    )
+    return ",".join(items)
+
+
+@lru_cache(maxsize=512)
+def parse_networks(spec: str) -> tuple:
+    """Inverso de ``network_spec``: ((red, MAC del gateway o None), ...)."""
+    pairs = []
+    for item in str(spec or "").split(","):
+        cidr, _, gateway = item.strip().partition("@")
+        if not cidr:
+            continue
+        try:
+            pairs.append((ipaddress.ip_network(cidr, strict=False), gateway.upper() or None))
+        except ValueError:
+            continue
+    return tuple(pairs)
+
+
+def absence_provable(observed: Iterable[tuple], ip: Optional[str],
+                     gateway_mac: Optional[str]) -> bool:
+    """Si NO ver a un equipo, con estas redes observadas, prueba que no esta.
+
+    Hace falta una IP valida dentro de una red LOCAL observada y que esa red sea
+    la MISMA red fisica en la que se vio al equipo por ultima vez: el rango no
+    basta (192.168.0.0/24 se repite en medio mundo), asi que se compara la MAC
+    del gateway. Si la red observada tiene gateway identificado y el del equipo
+    no coincide o no se conoce todavia, no se afirma nada: es "sin datos". Una
+    red sin gateway identificable se queda con el criterio del rango.
+    """
+    try:
+        address = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return False
+    known = str(gateway_mac).upper() if gateway_mac else None
+    for network, gateway in observed:
+        if address in network and (gateway is None or gateway == known):
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------- #
 # Tramos de escaneo: que parte de una ventana se observo de verdad
 # --------------------------------------------------------------------------- #
+def _merge(spans: Iterable[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Une tramos solapados o contiguos, ordenados por inicio."""
+    merged: list[list[datetime]] = []
+    for first, last in sorted(spans):
+        if last <= first:
+            continue
+        if merged and first <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], last)
+        else:
+            merged.append([first, last])
+    return [(first, last) for first, last in merged]
+
+
+def intersect_spans(a: list[tuple[datetime, datetime]],
+                    b: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Tramos comunes a dos listas (cada una sin solapes internos)."""
+    common = []
+    for a_first, a_last in a:
+        for b_first, b_last in b:
+            first, last = max(a_first, b_first), min(a_last, b_last)
+            if last > first:
+                common.append((first, last))
+    return _merge(common)
+
+
+def device_coverage(runs: Iterable[tuple], sessions: Iterable[tuple[datetime, datetime]],
+                    start: datetime, end: datetime, *, ip: Optional[str],
+                    gateway_mac: Optional[str],
+                    live_seconds: float) -> list[tuple[datetime, datetime]]:
+    """Tramos de [start, end] en que se pudo saber si ESTE equipo estaba o no.
+
+    ``runs``: (started_at, last_cycle_at, networks) de scan_runs. Que la app
+    escaneara no basta: tiene que haber mirado la red del equipo. Cuentan
+
+    * los tramos cuyas redes observadas prueban su ausencia (ver
+      ``absence_provable``): alli, no verlo es saber que no estaba;
+    * y el tiempo en que se le vio (``sessions``) mientras la app escaneaba: un
+      avistamiento vale en cualquier red, tambien en una enrutada.
+
+    Todo lo demas -app cerrada, PC suspendida, la PC en otra red, un barrido
+    ciego, un equipo enrutado que calla- es "sin datos". Es el mismo criterio
+    con el que el escaner suma ``device_daily``, asi que la barra de 24 h y la
+    de 30/90 dias no pueden contradecirse.
+
+    La cola (entre el ultimo ciclo confirmado y ``end``) se da por en curso si
+    ese ciclo es reciente; ver ``observed_spans``.
+    """
+    parsed = []
+    for run in runs:
+        first = run[0] if isinstance(run[0], datetime) else parse_iso(run[0])
+        last = run[1] if isinstance(run[1], datetime) else parse_iso(run[1])
+        if first is None or last is None or last < first:
+            continue
+        parsed.append([first, last, run[2] if len(run) > 2 else ""])
+    if parsed:
+        newest = max(parsed, key=lambda item: item[1])
+        if 0 <= (end - newest[1]).total_seconds() <= live_seconds:
+            newest[1] = end
+
+    def clip(spans):
+        return [(max(first, start), min(last, end)) for first, last in spans
+                if min(last, end) > max(first, start)]
+
+    scanning = clip(_merge((first, last) for first, last, _ in parsed))
+    provable = clip(_merge(
+        (first, last) for first, last, networks in parsed
+        if absence_provable(parse_networks(networks), ip, gateway_mac)
+    ))
+    seen = intersect_spans(_merge(sessions), scanning)
+    return _merge(provable + seen)
+
+
 def observed_spans(runs: Iterable[tuple], start: datetime, end: datetime, *,
                    live_seconds: float) -> list[tuple[datetime, datetime]]:
     """Tramos de [start, end] en que la aplicacion estaba escaneando.
@@ -175,7 +304,8 @@ def observed_spans(runs: Iterable[tuple], start: datetime, end: datetime, *,
     confirmara. Sin esto la barra acabaria siempre en unos segundos "sin datos".
     """
     spans: list[tuple[datetime, datetime]] = []
-    for started_at, last_cycle_at in runs:
+    for run in runs:
+        started_at, last_cycle_at = run[0], run[1]      # el tercero, si viene, son sus redes
         first = started_at if isinstance(started_at, datetime) else parse_iso(started_at)
         last = last_cycle_at if isinstance(last_cycle_at, datetime) else parse_iso(last_cycle_at)
         if first is None or last is None or last < first:
@@ -247,17 +377,21 @@ def _summary(series: list[dict], raw: list[dict]) -> dict:
     absent = sum(item["absent_ms"] for item in raw)
     estimated = sum(item["estimated_ms"] for item in raw)
     window = sum(item["day_seconds"] for item in series)
+    # Lo anterior a la primera deteccion no es "sin datos": el equipo no existia
+    # para la aplicacion. Lo desconocido se mide sobre lo conocido, al segundo.
+    known = sum(item["known_seconds"] for item in raw)
     present = [item["day"] for item, extra in zip(series, raw)
                if extra["online_ms"] + extra["estimated_ms"] > 0]
     return {
         "window_days": len(series),
         "window_seconds": window,
+        "known_seconds": known,
         "observed_seconds": observed // 1000,
         "online_seconds": online // 1000,
         "absent_seconds": absent // 1000,
         "blocked_seconds": sum(item["blocked_ms"] for item in raw) // 1000,
         "estimated_online_seconds": estimated // 1000,
-        "nodata_seconds": max(0, window - observed // 1000 - estimated // 1000),
+        "nodata_seconds": max(0, known - observed // 1000 - estimated // 1000),
         "presence_pct": (
             _pct(online, observed)
             if observed // 1000 >= MIN_OBSERVED_WINDOW_SECONDS else None
@@ -303,6 +437,18 @@ def presence_report(device: dict, rows: dict[str, dict], *, days: int, now: date
         else:
             state = "sin_datos"
         absent_ms = max(0, observed_ms - online_ms)
+        # Tiempo del dia desde que se conoce el equipo: el dia de la primera
+        # deteccion solo cuenta desde ese instante, no desde la medianoche.
+        if state == "antes_de_conocerse":
+            known_seconds = 0
+        elif first_seen is not None and day == first_seen_day:
+            known_seconds = max(0, min(day_seconds, int(
+                ((now if is_today else last) - max(first, first_seen)).total_seconds())))
+        else:
+            known_seconds = day_seconds
+        # Nunca menos que lo que consta: un reloj corregido no puede dejar mas
+        # tiempo registrado que tiempo conocido.
+        known_seconds = max(known_seconds, min(day_seconds, (observed_ms + estimated_ms) // 1000))
         shown_online_ms = online_ms + estimated_ms
         online_tenths = _tenths(shown_online_ms, day_seconds)
         absent_tenths = min(_tenths(absent_ms, day_seconds), 1000 - online_tenths)
@@ -335,7 +481,7 @@ def presence_report(device: dict, rows: dict[str, dict], *, days: int, now: date
         })
         raw.append({"online_ms": online_ms, "observed_ms": observed_ms,
                     "absent_ms": absent_ms, "blocked_ms": blocked_ms,
-                    "estimated_ms": estimated_ms})
+                    "estimated_ms": estimated_ms, "known_seconds": known_seconds})
     windows = sorted({window for window in SUMMARY_WINDOWS if window <= days} | {days})
     return {
         "device_id": int(device["id"]),
