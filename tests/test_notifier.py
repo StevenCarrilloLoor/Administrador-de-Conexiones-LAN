@@ -60,20 +60,96 @@ def test_notify_aggregates_backend_results(db, monkeypatch):
     nm = NotificationManager(s)
     monkeypatch.setattr(NtfyNotifier, "send", lambda self, t, m: (True, "HTTP 200"))
     res = nm.notify("titulo", "cuerpo")
-    assert res == [{"backend": "ntfy", "ok": True, "detail": "HTTP 200"}]
+    assert len(res) == 1
+    assert res[0]["backend"] == "ntfy" and res[0]["ok"] is True
+    assert res[0]["detail"] == "HTTP 200" and res[0]["attempts"] == 1
 
 
 def test_notify_survives_backend_exception(db, monkeypatch):
     s = SettingsRepository(db)
     s.set("notif_ntfy_enabled", "true")
     s.set("notif_ntfy_topic", "t")
-    nm = NotificationManager(s)
+    nm = NotificationManager(s, sleeper=lambda _s: None)  # sin esperas reales
 
     def boom(self, t, m):
         raise RuntimeError("sin red")
     monkeypatch.setattr(NtfyNotifier, "send", boom)
     res = nm.notify("t", "m")
     assert res[0]["ok"] is False  # no propaga la excepcion
+
+
+def test_reintento_con_backoff_acotado(db, monkeypatch):
+    """Un backend que falla se reintenta un numero ACOTADO de veces, con esperas
+    que crecen pero tienen techo (nunca reintentos ni esperas infinitas)."""
+    s = SettingsRepository(db)
+    s.set("notif_ntfy_enabled", "true")
+    s.set("notif_ntfy_topic", "t")
+    esperas: list[float] = []
+    nm = NotificationManager(s, retries=3, backoff_base=0.5, backoff_max=1.0,
+                             sleeper=esperas.append)
+    intentos = {"n": 0}
+
+    def siempre_falla(self, t, m):
+        intentos["n"] += 1
+        return (False, "HTTP 500")
+    monkeypatch.setattr(NtfyNotifier, "send", siempre_falla)
+    res = nm.notify("t", "m")
+    assert intentos["n"] == 4                 # 1 inicial + 3 reintentos
+    assert res[0]["ok"] is False and res[0]["attempts"] == 4
+    assert esperas == [0.5, 1.0, 1.0]         # backoff con techo en 1.0
+
+
+def test_reintento_se_detiene_al_primer_exito(db, monkeypatch):
+    s = SettingsRepository(db)
+    s.set("notif_ntfy_enabled", "true")
+    s.set("notif_ntfy_topic", "t")
+    nm = NotificationManager(s, retries=5, sleeper=lambda _s: None)
+    intentos = {"n": 0}
+
+    def falla_una_vez(self, t, m):
+        intentos["n"] += 1
+        return (intentos["n"] >= 2, "ok" if intentos["n"] >= 2 else "temporal")
+    monkeypatch.setattr(NtfyNotifier, "send", falla_una_vez)
+    res = nm.notify("t", "m")
+    assert res[0]["ok"] is True and res[0]["attempts"] == 2
+
+
+def test_deduplicacion_suprime_el_mismo_aviso(db, monkeypatch):
+    reloj = {"t": 1000.0}
+    s = SettingsRepository(db)
+    s.set("notif_ntfy_enabled", "true")
+    s.set("notif_ntfy_topic", "t")
+    enviados = {"n": 0}
+    nm = NotificationManager(s, dedup_seconds=120, now=lambda: reloj["t"],
+                             sleeper=lambda _s: None)
+
+    def cuenta(self, t, m):
+        enviados["n"] += 1
+        return (True, "HTTP 200")
+    monkeypatch.setattr(NtfyNotifier, "send", cuenta)
+
+    assert nm.notify("ALERTA", "spoof") != []       # primero: se envia
+    assert nm.notify("ALERTA", "spoof") == []        # repetido dentro de 120s: suprimido
+    assert enviados["n"] == 1
+    # force ignora la deduplicacion (boton de prueba).
+    assert nm.notify("ALERTA", "spoof", force=True) != []
+    assert enviados["n"] == 2
+    # Pasada la ventana, vuelve a enviarse.
+    reloj["t"] += 121
+    assert nm.notify("ALERTA", "spoof") != []
+    assert enviados["n"] == 3
+    # Un mensaje distinto nunca se deduplica contra otro.
+    assert nm.notify("ALERTA", "otro") != []
+    assert enviados["n"] == 4
+
+
+def test_retries_y_dedup_configurables_por_settings(db):
+    s = SettingsRepository(db)
+    s.set("notif_retries", "4")
+    s.set("notif_dedup_seconds", "300")
+    nm = NotificationManager(s)
+    assert nm.retries == 4
+    assert nm.dedup_seconds == 300.0
 
 
 def test_telegram_send_builds_request(monkeypatch):
