@@ -295,6 +295,10 @@ class ScanResult(BaseModel):
     ip_changed: list = Field(default_factory=list)
     scanned_subnets: list = Field(default_factory=list)
     timestamp: Optional[str] = None
+    # Equipos cuyo registro fallo en el ciclo y redes que no se pudieron
+    # observar (sus bajas no generan avisos de caida mientras dure).
+    failed: int = 0
+    blind_networks: list = Field(default_factory=list)
     # Estados alternativos que puede devolver scan_once (M9)
     skipped: bool = False
     reason: Optional[str] = None

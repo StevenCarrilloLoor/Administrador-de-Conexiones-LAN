@@ -1161,3 +1161,30 @@ def test_un_rechazo_tcp_no_prueba_presencia_por_winsock(monkeypatch):
     SocketFalso.codigo = 0
     resultado = routed_module.tcp_presence_probe("10.1.1.146")
     assert resultado["reachable"] is True and resultado["result"] == "open"
+
+
+# --------------------------------------------------------------------------- #
+# API: la forma JSON solo crece
+# --------------------------------------------------------------------------- #
+async def test_la_api_expone_el_estado_nuevo_sin_romper_el_anterior(client, app):
+    escaner = app.state.scanner
+    assert escaner.down_grace == app.state.config.down_grace
+    assert escaner.down_rearm == app.state.config.down_rearm
+
+    estado = (await client.get("/api/status")).json()["scanner"]
+    for clave in ("interval_seconds", "last_scan_at", "online_count", "last_error",
+                  "scanning"):
+        assert clave in estado, "los campos de siempre siguen ahi"
+    assert set(estado["down_alerts"]) >= {"grace_seconds", "rearm_seconds",
+                                          "suppressed_flaps", "pending"}
+    assert estado["blind_networks"] == []
+    assert "startup_reconciliation" in estado
+
+    escaner.scan_once = lambda: {
+        "online_count": 1, "new": [], "reconnected": [], "disconnected": [],
+        "ip_changed": [], "scanned_subnets": [], "timestamp": "2026-01-01T00:00:00+00:00",
+        "failed": 1, "blind_networks": [{"cidr": "192.168.0.0/24", "reason": "x"}],
+    }
+    escaneo = (await client.post("/api/network/scan")).json()
+    assert escaneo["failed"] == 1
+    assert escaneo["blind_networks"][0]["cidr"] == "192.168.0.0/24"
