@@ -1,13 +1,20 @@
 """Conexion y ciclo de vida de la base de datos SQLite.
 
-Diseño: conexiones de vida corta por operacion. SQLite en modo WAL soporta bien
-multiples lectores concurrentes (la API) con un escritor (el servicio de escaneo),
-que es exactamente el patron de esta aplicacion.
+Diseño: cada bloque `with db.connect()` es su propia transaccion, con una conexion
+en uso EXCLUSIVO mientras dura. SQLite en modo WAL soporta bien multiples lectores
+concurrentes (la API) con un escritor (el servicio de escaneo), que es exactamente
+el patron de esta aplicacion.
+
+Las conexiones se reutilizan mediante un pool pequeño y acotado. Abrir una
+conexion, aplicar sus PRAGMAs y cerrarla costaba ~2,1 ms en Windows (el cierre de
+la ultima conexion de un WAL hace checkpoint y borra el -wal), frente a ~0,006 ms
+de reutilizarla; `/api/status` abria seis por peticion y `/api/devices` cuatro.
 """
 from __future__ import annotations
 
 import sqlite3
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -79,13 +86,25 @@ def default_db_path() -> Path:
 class Database:
     """Envoltorio delgado sobre sqlite3 con inicializacion de esquema."""
 
-    def __init__(self, path: str | Path | None = None):
+    # Conexiones ociosas que se conservan abiertas. Cada una puede llegar a
+    # ocupar su cache de paginas (16 MB como maximo), asi que el techo de memoria
+    # del pool queda acotado a pool_size x 16 MB aunque haya rafagas de hilos: las
+    # conexiones que sobran en una rafaga se cierran al devolverse.
+    DEFAULT_POOL_SIZE = 4
+
+    def __init__(self, path: str | Path | None = None, *,
+                 pool_size: int = DEFAULT_POOL_SIZE):
         self.path = str(path or default_db_path())
         self._journal_ready = False
+        self._pool_size = max(0, int(pool_size))
+        self._idle: list[sqlite3.Connection] = []
+        self._pool_lock = threading.Lock()
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.path, timeout=30.0)
+    def _open(self) -> sqlite3.Connection:
+        # check_same_thread=False: una conexion del pool puede servir a hilos
+        # distintos a lo largo de su vida, pero NUNCA a dos a la vez (se presta
+        # en exclusiva durante el bloque `with`).
+        conn = sqlite3.connect(self.path, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         # PRAGMAs por conexion. `journal_mode` NO va aqui: es persistente en el
         # archivo y reaplicarlo en cada operacion pide un bloqueo exclusivo breve
@@ -98,14 +117,63 @@ class Database:
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA cache_size = -16000")   # ~16 MB de cache de paginas
         conn.execute("PRAGMA temp_store = MEMORY")
+        return conn
+
+    def _acquire(self) -> sqlite3.Connection:
+        with self._pool_lock:
+            if self._idle:
+                return self._idle.pop()
+        return self._open()
+
+    def _release(self, conn: sqlite3.Connection, reusable: bool) -> None:
+        # Solo vuelve al pool una conexion sana y sin transaccion abierta: un
+        # bloque que la dejara a medias contaminaria al siguiente usuario.
+        if reusable and not conn.in_transaction:
+            with self._pool_lock:
+                if len(self._idle) < self._pool_size:
+                    self._idle.append(conn)
+                    return
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """Conexion en exclusiva para un bloque; commit al salir, rollback si falla.
+
+        Cada bloque es una transaccion independiente, igual que cuando se abria
+        una conexion nueva por bloque: un `with` anidado recibe OTRA conexion.
+        """
+        conn = self._acquire()
+        reusable = True
         try:
             yield conn
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except BaseException:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                # Conexion cerrada o rota dentro del bloque: no se recicla.
+                reusable = False
             raise
         finally:
-            conn.close()
+            self._release(conn, reusable)
+
+    def close(self) -> None:
+        """Cierra las conexiones ociosas (al apagar). Las nuevas se reabren solas."""
+        with self._pool_lock:
+            idle, self._idle = self._idle, []
+        for conn in idle:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    @property
+    def idle_connections(self) -> int:
+        with self._pool_lock:
+            return len(self._idle)
 
     def _ensure_journal(self, conn: sqlite3.Connection) -> None:
         if self._journal_ready:

@@ -84,6 +84,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         finally:
             # shutdown
             app.state.scanner.stop()
+            # Las conexiones del pool se cierran al final: el escaner ya paro y
+            # no quedan escrituras en curso. [pool]
+            db.close()
 
     app = FastAPI(
         title="Administrador de Conexiones LAN",
