@@ -589,7 +589,10 @@ def test_main_no_muestra_una_traza_si_la_base_no_se_puede_abrir(ini, arranque, t
 
 
 @pytest.mark.parametrize("error,cabecera", [
-    (ValueError("valor imposible"), "ERROR de configuracion"),
+    # Solo ConfigError se explica como configuracion: un ValueError cualquiera
+    # sale ahora con su traza (ver tests/test_afinado.py).
+    (__import__("api.config", fromlist=["ConfigError"]).ConfigError("valor imposible"),
+     "ERROR de configuracion"),
     (sqlite3.OperationalError("unable to open database file"), "ERROR al iniciar"),
     (PermissionError(13, "Permiso denegado"), "ERROR al iniciar"),
 ])

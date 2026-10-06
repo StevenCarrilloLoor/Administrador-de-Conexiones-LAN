@@ -98,7 +98,7 @@ def main() -> int:
     import uvicorn
 
     from agent.platform_checks import check_capabilities
-    from api.config import Config
+    from api.config import Config, ConfigError
 
     try:
         cfg = Config.load()
@@ -131,9 +131,11 @@ def main() -> int:
     from api.app import create_app
     try:
         app = create_app(cfg)
-    except ValueError as exc:
+    except ConfigError as exc:
         # Lo que create_app rechace de la configuracion se explica igual que lo
-        # que rechaza Config.load: antes salia como traceback crudo.
+        # que rechaza Config.load. Solo ConfigError: un ValueError ajeno (un
+        # archivo de datos danado, un defecto del programa) sigue saliendo con su
+        # traza completa en vez de presentarse como "revisa config.ini".
         return _config_error(exc)
     except (sqlite3.Error, OSError) as exc:
         # La base o la carpeta de registros no se pueden abrir (ruta sin
