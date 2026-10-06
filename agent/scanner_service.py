@@ -261,6 +261,10 @@ class ScannerService:
         # presencia diaria: dicen si el ciclo siguiente llega tras un hueco.
         self._cycle_mono: Optional[float] = None
         self._cycle_wall: Optional[datetime] = None
+        # {rango: MAC del gateway que contesto} de las redes locales observadas
+        # en el ultimo ciclo guardado. La API lo usa para no dar por "de la red
+        # actual" a un equipo de otra red fisica con el mismo rango.
+        self._current_gateways: dict[str, str] = {}
         self._cycle_awake: Optional[float] = None
         # {equipo: MAC del gateway de la red donde se le vio}; None = sin cargar.
         self._device_gateways: Optional[dict[int, str]] = None
@@ -630,6 +634,16 @@ class ScannerService:
             log.exception("Fallo en defense_check: %s", exc)
             return {"error": str(exc)}
 
+    @property
+    def current_gateways(self) -> dict[str, str]:
+        """{rango: MAC del gateway} de las redes locales vistas en el ultimo ciclo.
+
+        Vacio hasta el primer ciclo guardado o si ninguna red local tiene un
+        gateway identificado; quien lo use debe caer entonces al criterio del
+        rango.
+        """
+        return dict(self._current_gateways)
+
     def stop(self) -> None:
         """Detiene el servicio y deja la red como estaba. Tras volver, ningun
         ciclo de escaneo escribe en la base ni vuelve a aplicar reglas.
@@ -972,6 +986,8 @@ class ScannerService:
 
         # El estado en memoria solo avanza si la transaccion llego a confirmarse.
         self._cycle_mono, self._cycle_wall, self._cycle_awake = mono_now, now, awake_now
+        self._current_gateways = {str(network): str(gateway).upper()
+                                  for network, gateway in cycle.observed_ids if gateway}
         if daily_ok:
             # La marca avanza solo cuando el intervalo quedo escrito: si la
             # presencia fallo, el ciclo siguiente mide desde la marca anterior y
