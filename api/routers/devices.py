@@ -740,10 +740,13 @@ def get_device(device_id: int, request: Request):
     if not row:
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     events = st.event_repo.list_for_device(device_id, limit=2000)
+    # Un solo reloj por respuesta: las sesiones y "conexiones en 24 h" se miden
+    # con la misma hora que el resto de la ruta.
     presence = analyze_presence(
         row, events, online=compute_online(row.get("last_seen"), st.config.online_ttl),
         connection_accuracy_seconds=st.config.scan_interval,
         disconnection_delay_seconds=st.config.online_ttl + st.config.scan_interval,
+        now=datetime.now(timezone.utc),
     )
     out = to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
@@ -847,6 +850,7 @@ def device_timeline(device_id: int, request: Request,
         row, events, online=compute_online(row.get("last_seen"), st.config.online_ttl),
         connection_accuracy_seconds=st.config.scan_interval,
         disconnection_delay_seconds=st.config.online_ttl + st.config.scan_interval,
+        now=now,
     )
 
     segments = []
