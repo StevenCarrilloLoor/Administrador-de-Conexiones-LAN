@@ -367,6 +367,8 @@ class Config:
     routed_subnets: str = ""
     routed_interface: str = "auto"
     auth_required: bool = True
+    # Copias diarias de la base que se conservan en backups\ (0 = sin copias).
+    backup_keep: int = 7
     db_path: str = field(default_factory=lambda: str(apppaths.db_path()))
     log_dir: str = field(default_factory=lambda: str(apppaths.log_dir()))
     dashboard_dir: str = field(default_factory=lambda: str(apppaths.dashboard_dir()))
@@ -414,6 +416,9 @@ class Config:
             daily_retention_days=_as_int(
                 _get(cfg, "scan", "daily_retention_days", 400),
                 key="scan.daily_retention_days", default=400, minimum=30, maximum=3650),
+            backup_keep=_as_int(
+                _get(cfg, "server", "backup_keep", 7),
+                key="server.backup_keep", default=7, minimum=0, maximum=365),
             health_interval=_as_int(_get(cfg, "scan", "health_interval", 60),
                                     key="scan.health_interval", default=60,
                                     minimum=15, maximum=86400),

@@ -615,6 +615,14 @@
                     <input type="file" id="import-file" accept=".csv,.txt,text/csv" hidden>
                     <div id="import-preview" aria-live="polite" hidden></div>
                   </div>
+                  <div class="import-box">
+                    <h3>Copias de seguridad</h3>
+                    <p>Una al día en la carpeta <b>backups</b> junto a la base, y otra antes de cada actualización que
+                      cambie su estructura. Para restaurar una: cierra la aplicación, pon la copia en lugar de
+                      <b>lanmanager.db</b> (borrando sus archivos <b>-wal</b> y <b>-shm</b>) y vuelve a abrirla.</p>
+                    <p id="backup-text" class="status-line" role="status">Comprobando…</p>
+                    <button type="button" class="btn" id="backup-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-storage"/></svg><span>Hacer copia ahora</span></button>
+                  </div>
                 </div>
               </section>
 

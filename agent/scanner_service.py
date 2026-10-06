@@ -230,6 +230,7 @@ class ScannerService:
         down_rearm: int = 0,
         daily_retention_days: int = 400,
         local_tz=None,
+        backup_service=None,
     ):
         self.db = db
         self.interval = max(5, int(interval_seconds))
@@ -248,6 +249,8 @@ class ScannerService:
         self.rule_enforcer = rule_enforcer
         self.identity_service = identity_service
         self.health_service = health_service
+        # Copia diaria de la base (db/backup.py); None = sin copias.
+        self.backup_service = backup_service
         self.online_ttl = max(0, int(online_ttl))
         # Histeresis de "equipo vigilado caido" (ver _process_down_alerts). Con 0
         # se avisa en cuanto se confirma la baja, como antes; la aplicacion usa
@@ -394,6 +397,15 @@ class ScannerService:
                 id="daily_health_rollup", max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=20),
             )
+        # La copia de seguridad no toca la red: corre aunque no se escanee. Se
+        # mira cada 30 min si falta la de hoy (la PC pudo estar apagada a la
+        # hora en que tocaba), y la primera vez poco despues de arrancar.
+        if self.backup_service is not None and self.backup_service.enabled:
+            self._scheduler.add_job(
+                self.backup_if_due, "interval", minutes=30,
+                id="daily_backup", max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2),
+            )
         if self.identity_service is not None and scan_enabled:
             self._scheduler.add_job(
                 self.identify_devices, "interval", minutes=15,
@@ -405,6 +417,16 @@ class ScannerService:
             "ScannerService iniciado (escaneo_automatico=%s, intervalo=%ss, retencion=%sd)",
             scan_enabled, self.interval, self.retention_days,
         )
+
+    def backup_if_due(self) -> Optional[dict]:
+        """Copia de seguridad diaria (ver db/backup.py). Nunca rompe el planificador."""
+        if self._stopping or self.backup_service is None:
+            return None
+        try:
+            return self.backup_service.run_if_due()
+        except Exception:
+            log.exception("Fallo la copia de seguridad diaria de la base")
+            return None
 
     def prune_now(self) -> dict:
         if self._stopping:

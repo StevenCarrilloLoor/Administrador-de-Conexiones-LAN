@@ -25,6 +25,7 @@ from agent.identity_service import IdentityService
 from agent.network_insights import DeviceHealthService, RouterMonitor
 from agent.router_integration import RouterIdentityService
 from agent.routed_presence import RoutedPresenceService, parse_routed_subnets
+from db.backup import BackupService
 from db.database import Database
 from db.repositories import (
     AlertRepository,
@@ -189,6 +190,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     )
     st.ws = ConnectionManager()
     st.device_delta = DeviceDeltaTracker()
+    st.backup = BackupService(db, keep=cfg.backup_keep)
 
     def _broadcast_from_scanner(message: dict) -> None:
         """Difunde el resumen del escaneo y, detras, los equipos que cambiaron.
@@ -223,6 +225,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         down_grace=cfg.down_grace,
         down_rearm=cfg.down_rearm,
         daily_retention_days=cfg.daily_retention_days,
+        backup_service=st.backup,
     )
 
     for msg in st.capabilities.messages:
