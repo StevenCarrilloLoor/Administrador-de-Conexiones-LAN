@@ -481,6 +481,11 @@ td.c-num{font-variant-numeric:tabular-nums}
 .dw-body{flex:1;overflow-y:auto;overscroll-behavior:contain}
 .dw-body [role="tabpanel"]{padding:18px 20px 32px;display:flex;flex-direction:column;gap:22px;outline:none}
 .dw-sec{display:flex;flex-direction:column;gap:8px}
+/* Notas del usuario: respetan sus saltos de línea y no desbordan con textos largos. */
+.dw-notes{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--fs-sm);line-height:1.45;
+  padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line)}
+#edit-notes{resize:vertical;min-height:64px;font:inherit}
+.field .hint{font-size:var(--fs-xs);color:var(--muted-2);min-height:1em}
 .dw-sec-head{display:flex;align-items:baseline;gap:8px}
 .dw-sec-head h3{font-size:var(--fs-sm)}
 .dw-sec-head .aside{margin-left:auto;font-size:var(--fs-xs);color:var(--muted-2)}

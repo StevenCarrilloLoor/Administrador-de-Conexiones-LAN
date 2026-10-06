@@ -17,7 +17,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator, Union
 
 # apppaths es un modulo de nivel raiz; garantizar que la raiz este en sys.path.
 _ROOT = Path(__file__).resolve().parents[1]
@@ -31,8 +31,23 @@ SCHEMA_PATH = apppaths.resource_path("db", "schema.sql")
 # Versionado de esquema (M1). La version base (schema.sql) es la 1. Las futuras
 # migraciones incrementales van en MIGRATIONS: {version: "SQL"} y se aplican en orden
 # a las BD existentes. Se usa PRAGMA user_version para registrar el estado.
-BASE_SCHEMA_VERSION = 5
-MIGRATIONS: dict[int, str] = {
+BASE_SCHEMA_VERSION = 6
+def _add_column_if_missing(table: str, column: str, ddl: str) -> Callable:
+    """Migracion que anade una columna solo si aun no existe.
+
+    `ALTER TABLE ... ADD COLUMN` no es idempotente: si el proceso se cortara
+    entre anadir la columna y anotar la version, el siguiente arranque fallaria
+    con "duplicate column name" y la aplicacion no abriria.
+    """
+    def step(conn: sqlite3.Connection) -> None:
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    return step
+
+
+# Cada migracion es SQL (executescript) o una funcion que recibe la conexion.
+MIGRATIONS: dict[int, Union[str, Callable]] = {
     # v2: marca de "vigilado" para alertar si un equipo importante se cae (Fase 3)
     2: "ALTER TABLE devices ADD COLUMN is_watched INTEGER NOT NULL DEFAULT 0;",
     # v3: identificacion avanzada, salud historica y telemetria del router.
@@ -108,6 +123,9 @@ MIGRATIONS: dict[int, str] = {
             gateway_mac TEXT NOT NULL
         );
     """,
+    # v6: notas libres del usuario por equipo (donde esta, de quien es, numero
+    # de serie...). Solo se anade la columna vacia: no se toca ningun dato.
+    6: _add_column_if_missing("devices", "notes", "TEXT NOT NULL DEFAULT ''"),
 }
 
 
@@ -231,7 +249,11 @@ class Database:
                 current = BASE_SCHEMA_VERSION
             for version in sorted(MIGRATIONS):
                 if version > current:
-                    conn.executescript(MIGRATIONS[version])
+                    step = MIGRATIONS[version]
+                    if callable(step):
+                        step(conn)
+                    else:
+                        conn.executescript(step)
                     conn.execute(f"PRAGMA user_version = {version}")
                     current = version
 

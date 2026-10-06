@@ -408,7 +408,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
 | POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación |
 | GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
-| PATCH | `/api/devices/{id}` | ✅ renombrar / agrupar |
+| PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan) |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
 | GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" (`unobserved`: horas en que no se pudo saber de ese equipo) y da el porcentaje sobre lo observado |
 | GET | `/api/devices/{id}/presence?days=N` | ✅ presencia día a día (1–366): siempre N días, cada uno con su estado (`datos`, `sin_datos`, `estimado`, `antes_de_conocerse`), segundos en la red / ausente / registrados, salud del día y resúmenes de 30, 90 y N días |
@@ -469,7 +469,8 @@ modelo especificado, con extensiones documentadas en `devices`
 (`device_type` para el tipo inferido, `is_random_mac` para MAC aleatoria) e índices
 para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 
-El esquema está **versionado** (`PRAGMA user_version`, actualmente 5) y se migra solo al
+El esquema está **versionado** (`PRAGMA user_version`, actualmente 6: la v6 añade las notas
+libres de cada equipo) y se migra solo al
 iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
 Los secretos (token de Telegram, contraseña SMTP, clave de firma de sesiones) se guardan
 **cifrados en reposo** con la protección de datos de Windows (DPAPI).

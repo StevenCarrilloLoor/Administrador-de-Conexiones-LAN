@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS devices (
     last_seen             DATETIME,                      -- ultima vez visto (UTC ISO-8601)
     is_blocked            INTEGER NOT NULL DEFAULT 0,    -- estado de bloqueo (enforce: Fase 2)
     bandwidth_limit_kbps  INTEGER,                       -- limite de ancho de banda (Fase 2)
-    is_watched            INTEGER NOT NULL DEFAULT 0     -- alerta si deja de responder
+    is_watched            INTEGER NOT NULL DEFAULT 0,    -- alerta si deja de responder
+    notes                 TEXT NOT NULL DEFAULT ''       -- notas libres del usuario (v6)
 );
 
 CREATE INDEX IF NOT EXISTS idx_devices_ip        ON devices(ip);

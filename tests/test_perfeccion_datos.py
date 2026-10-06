@@ -87,8 +87,8 @@ async def test_la_exportacion_marca_la_pc(client, app, seed, macs_locales):
     assert (await client.get("/api/export/devices.json")).json()[0]["is_self"] is True
     texto = (await client.get("/api/export/devices.csv")).text
     cabecera, fila = list(csv.reader(io.StringIO(texto)))[:2]
-    assert cabecera[-2:] == ["display_name", "is_self"], "columnas nuevas AL FINAL"
-    assert fila[-2:] == ["pc", "True"]
+    assert cabecera[-3:] == ["display_name", "is_self", "notes"], "columnas nuevas AL FINAL"
+    assert fila[-3:] == ["pc", "True", ""]
 
 
 # --------------------------------------------------------------------------- #

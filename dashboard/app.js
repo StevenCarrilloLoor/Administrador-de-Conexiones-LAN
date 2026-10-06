@@ -417,7 +417,7 @@ function prepareDevices(list) {
   for (const d of list) {
     d._kind = classify(d);
     d._seen = d.online ? 8.64e15 : (toDate(d.last_seen) || new Date(0)).getTime();
-    d._hay = [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.vendor_short, d.device_group,
+    d._hay = [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.vendor_short, d.device_group, d.notes,
       d.network_label, d.network_cidr, d.device_type, d.display_name, d.detected_name, d.detected_model,
       d.detected_type, d.detected_manufacturer, visualOf(d).label, makerOf(d),
       ...(d.services || []).map((s) => s.name)]
@@ -1817,6 +1817,10 @@ function renderDrawerResumen() {
   // mover el día elegido no repinta el resto del resumen (ni la gráfica).
   const repintado = paint($("#dwp-resumen"), `
     <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
+    ${d.notes ? `<section class="dw-sec"><div class="dw-sec-head"><h3>Notas</h3>
+        <button type="button" class="inline-link aside" data-act="edit">Editar</button></div>
+        <p class="dw-notes">${esc(d.notes)}</p></section>`
+      : '<p class="dw-note"><button type="button" class="inline-link" data-act="edit">Añadir una nota</button> (ubicación, de quién es, número de serie…)</p>'}
     ${relatedBox(d)}
     <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia · últimas 24 h</h3></div>${presence}</section>
     <section class="dw-sec" id="dw-presencia"></section>
@@ -2369,8 +2373,15 @@ function openEdit(id) {
   $("#edit-name").value = d.custom_name || "";
   $("#edit-name").placeholder = d.display_name;
   $("#edit-group").value = d.device_group || "";
+  $("#edit-notes").value = d.notes || "";
+  notesCount();
   $("#edit-watched").checked = !!d.is_watched;
   openModal("#edit-modal", "#edit-name");
+}
+/* Contador discreto de las notas: solo aparece cerca del límite. */
+function notesCount() {
+  const n = $("#edit-notes").value.length;
+  $("#edit-notes-count").textContent = n > 1800 ? `${n} de 2000 caracteres` : "";
 }
 function closeEdit() { closeModal("#edit-modal"); editingId = null; }
 async function saveEdit(ev) {
@@ -2378,7 +2389,8 @@ async function saveEdit(ev) {
   if (editingId == null) return;
   const id = editingId;
   const d = state.byId.get(id);
-  const body = { custom_name: $("#edit-name").value.trim(), device_group: $("#edit-group").value.trim() };
+  const body = { custom_name: $("#edit-name").value.trim(), device_group: $("#edit-group").value.trim(),
+    notes: $("#edit-notes").value.trim() };
   const wantWatch = $("#edit-watched").checked;
   try {
     await api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -3920,6 +3932,7 @@ function bindUI() {
 
   // Edición y diálogo
   $("#edit-form").addEventListener("submit", saveEdit);
+  $("#edit-notes").addEventListener("input", notesCount);
   $("#edit-cancel").addEventListener("click", closeEdit);
   $("#edit-close-x").addEventListener("click", closeEdit);
   $("#dlg-form").addEventListener("submit", (e) => {

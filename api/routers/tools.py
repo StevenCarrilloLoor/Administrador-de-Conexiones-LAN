@@ -65,7 +65,7 @@ def export_devices_csv(request: Request):
               "connections_7d", "recently_connected", "long_connection",
               "is_new_device",
               # Al final para no mover las columnas que ya usaba quien importe el CSV.
-              "display_name", "is_self"]
+              "display_name", "is_self", "notes"]
     return _attachment(_csv(rows, fields), "dispositivos.csv", "text/csv")
 
 
