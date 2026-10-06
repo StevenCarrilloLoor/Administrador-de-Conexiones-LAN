@@ -981,6 +981,24 @@ class DailyPresenceRepository:
             ).fetchall()
         return {str(row["day"]): dict(row) for row in rows}
 
+    def for_window(self, first_day: str, last_day: str) -> dict[int, dict[str, dict]]:
+        """{equipo: {dia: fila}} de TODOS los equipos en [first_day, last_day].
+
+        Una sola consulta para la exportacion: pedirlo equipo a equipo con
+        for_device serian cientos de consultas con un inventario grande.
+        """
+        with self.db.connect() as c:
+            rows = c.execute(
+                f"SELECT device_id, {', '.join(self._COLUMNS)} FROM device_daily"
+                " WHERE day >= ? AND day <= ? ORDER BY device_id, day",
+                (first_day, last_day),
+            ).fetchall()
+        out: dict[int, dict[str, dict]] = {}
+        for row in rows:
+            data = dict(row)
+            out.setdefault(int(data.pop("device_id")), {})[str(data["day"])] = data
+        return out
+
     def summaries(self, first_day: str, last_day: str) -> list[dict]:
         """Resumen por equipo de la ventana [first_day, last_day], en UNA consulta.
 
