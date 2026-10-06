@@ -476,3 +476,80 @@ async def test_en_otra_red_con_el_mismo_rango_los_de_casa_no_salen_como_actuales
     assert equipos[VECINO.mac]["network_active"] is True, "el de la red de ahora si es actual"
     detalle = (await client.get(f"/api/devices/{equipos[TV.mac]['id']}")).json()
     assert detalle["network_active"] is False, "el detalle dice lo mismo que la lista"
+
+
+# --------------------------------------------------------------------------- #
+# Router sustituido en la misma red: no es "otra red fisica"
+# --------------------------------------------------------------------------- #
+def _casa_con_camaras(db, monkeypatch, fijos=3):
+    """Casa conocida desde hace 20 dias: router, TV vigilada y camaras con MAC fija."""
+    from datetime import timedelta
+    from db.repositories import DeviceRepository
+    from test_revision_datos import (MARCA, ROUTER, TV, _Avisos, _Tiempo, _ciclos, _equipo,
+                                     _red, _servicio)
+    camaras = [_equipo(f"3C:EF:8C:00:00:0{n}", f"192.168.100.{60 + n}") for n in range(1, fijos + 1)]
+    tiempo = _Tiempo(monkeypatch)
+    repo = DeviceRepository(db)
+    for equipo in (ROUTER, TV, *camaras):
+        repo.upsert_seen(equipo.mac, equipo.ip, None, None, None, False,
+                         seen_at=MARCA - timedelta(days=20))
+    repo.set_watched(repo.get_by_mac(TV.mac)["id"], True)
+    avisos = _Avisos()
+    svc = _servicio(db, notifier=avisos, down_grace=180, down_rearm=600)
+    _red(monkeypatch, [ROUTER, TV, *camaras])
+    svc.scan_once()
+    _ciclos(svc, tiempo, 4)
+    return svc, tiempo, avisos, camaras
+
+
+ROUTER_NUEVO_MAC = "E8:48:B8:AA:BB:CC"
+
+
+def test_un_router_sustituido_sigue_siendo_la_misma_red(db, monkeypatch):
+    """El router se cambia (misma IP, otra MAC) y la TV vigilada esta apagada.
+    Antes se trataba como otra red: 5 min de inventario, la baja de la TV como
+    'red no observada' y ningun aviso. Con tres equipos fijos de casa contestando
+    bajo el router nuevo es la misma red: baja real y aviso de vigilado caido."""
+    from test_revision_datos import (INFERIDO_CIEGA, TV, _alertas, _eventos, _equipo, _red)
+    svc, tiempo, avisos, camaras = _casa_con_camaras(db, monkeypatch)
+    router_nuevo = _equipo(ROUTER_NUEVO_MAC, "192.168.100.1")
+    _red(monkeypatch, [router_nuevo, *camaras])           # la TV no contesta
+    for _ in range(14):                                   # TTL, gracia y de sobra
+        tiempo.avanzar(30)
+        svc.scan_once()
+
+    tipo, _, detalle = _eventos(db, TV.mac)[-1]
+    assert tipo == "disconnected" and detalle != INFERIDO_CIEGA, "baja real, en su red"
+    assert len(_alertas(db, "device_down")) == 1
+    assert [titulo for titulo, _ in avisos.enviadas].count("Equipo vigilado caido") == 1
+    resumenes = [a for a in _alertas(db, "new_device") if a["device_id"] is None]
+    assert resumenes == [], "no es una red nueva: no hay inventario"
+    anotadas = set(svc.daily.gateways().values())
+    assert anotadas == {ROUTER_NUEVO_MAC}, "todos pasan al router nuevo, tambien la TV apagada"
+
+
+@pytest.mark.parametrize("fijos,aleatorios", [(2, 0), (0, 4)])
+def test_sin_evidencia_suficiente_se_sigue_tratando_como_otra_red(db, monkeypatch,
+                                                                  fijos, aleatorios):
+    """Casos limite: solo dos equipos fijos de casa, o solo moviles con MAC privada
+    (los que viajan con el usuario), no prueban que sea la misma red."""
+    from datetime import timedelta
+    from db.repositories import DeviceRepository
+    from test_revision_datos import (INFERIDO_CIEGA, MARCA, TV, _alertas, _eventos, _equipo, _red)
+    svc, tiempo, avisos, camaras = _casa_con_camaras(db, monkeypatch, fijos=fijos)
+    moviles = [_equipo(f"DA:00:00:00:00:0{n}", f"192.168.100.{120 + n}", random_mac=True)
+               for n in range(1, aleatorios + 1)]
+    if moviles:
+        # Los moviles tambien estaban anotados en casa.
+        from test_revision_datos import ROUTER, _ciclos
+        _red(monkeypatch, [ROUTER, TV, *camaras, *moviles])
+        _ciclos(svc, tiempo, 2)
+    router_nuevo = _equipo(ROUTER_NUEVO_MAC, "192.168.100.1")
+    _red(monkeypatch, [router_nuevo, *camaras, *moviles])
+    for _ in range(14):
+        tiempo.avanzar(30)
+        svc.scan_once()
+
+    assert _eventos(db, TV.mac)[-1][2] == INFERIDO_CIEGA, "sin evidencia: otra red"
+    assert _alertas(db, "device_down") == []
+    assert avisos.enviadas == [] or all(t != "Equipo vigilado caido" for t, _ in avisos.enviadas)
