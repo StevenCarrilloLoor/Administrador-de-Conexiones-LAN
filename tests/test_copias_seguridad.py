@@ -14,7 +14,7 @@ from db.repositories import DeviceRepository
 MEDIODIA = datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
 
 
-def _base(tmp_path, nombre="lan.db", equipos=3):
+def _base(tmp_path, nombre="lanmanager.db", equipos=3):
     db = Database(str(tmp_path / nombre))
     db.init()
     repo = DeviceRepository(db)
@@ -123,8 +123,8 @@ def test_con_keep_cero_no_hay_copias(tmp_path):
 # Antes de migrar el esquema
 # --------------------------------------------------------------------------- #
 def test_antes_de_migrar_se_guarda_la_base_tal_cual_estaba(tmp_path):
-    ruta = tmp_path / "v5.db"
-    vieja = _base(tmp_path, "v5.db", equipos=2)
+    ruta = tmp_path / "lanmanager.db"
+    vieja = _base(tmp_path, "lanmanager.db", equipos=2)
     with vieja.connect() as c:                 # una instalacion de la version anterior
         c.execute("ALTER TABLE devices DROP COLUMN notes")
         c.execute("PRAGMA user_version = 5")

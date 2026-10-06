@@ -739,6 +739,7 @@ details[open]>summary .chev{transform:rotate(180deg)}
 .import-box h3{margin:0 0 4px;font-size:var(--fs-sm);font-weight:var(--fw-semi)}
 .import-box>p{margin:0 0 10px;font-size:var(--fs-sm);color:var(--muted);max-width:70ch}
 #import-preview{margin-top:12px}
+#import-preview:empty{margin:0}
 .imp-sum{margin:0 0 2px}
 .imp-table{margin-top:10px}
 .imp-table th:first-child,.imp-table td:first-child{padding-left:8px}

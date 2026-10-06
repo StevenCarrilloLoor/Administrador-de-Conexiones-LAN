@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
+import hashlib
 import io
 import json as _json
+import re
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -226,6 +228,9 @@ _IMPORT_LABELS = {"custom_name": "nombre", "device_group": "grupo", "notes": "no
 class LabelsImportIn(BaseModel):
     content_b64: str = Field(min_length=1, max_length=(_IMPORT_MAX_BYTES * 4) // 3 + 8)
     apply: bool = False
+    # `preview_id` de la vista previa que vio el usuario. Si se da, solo se
+    # aplica cuando los cambios siguen siendo exactamente esos.
+    expected: Optional[str] = Field(default=None, max_length=64)
 
 
 def _decode_import(raw: bytes) -> tuple[str, str]:
@@ -264,6 +269,29 @@ def _delimiter(texto: str) -> str:
     return mejor if cuentas[mejor] else ","
 
 
+# Lo que hace Excel en espanol (comprobado con el de esta PC, es-EC) al abrir un
+# CSV con doble clic y volver a guardarlo: 0991234567 -> 991234567 (un celular
+# pierde el 0), 123456789012 -> 1,23457E+11, 1e5 -> 1,00E+05, 12/05 y 12-5 ->
+# 12-may, 12/05/2026 -> 12/5/2026, 2026-10-06 -> 6/10/2026. En cambio 1.5, 3,14,
+# 10:30, 50% y cualquier texto con letras se conservan. Ese cambio no lo hizo el
+# usuario: se senala en la vista previa y no se aplica.
+_NUMERICO = re.compile(r"^[+-]?\d[\d.,]*(?:e[+-]?\d+)?$", re.IGNORECASE)
+_CIENTIFICO = re.compile(r"^[+-]?\d+(?:,\d+)?E[+-]\d+$")
+_FECHA_TEXTO = re.compile(r"^\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?$")
+_FECHA_EXCEL = re.compile(r"^(?:\d{1,2}-[^\W\d_]{3,4}\.?(?:-\d{2,4})?|\d{1,2}/\d{1,2}/\d{2,4})$")
+
+
+def _excel_lo_altero(antes: str, despues: str) -> bool:
+    """Si `despues` es lo que Excel hace con `antes` al guardar un CSV."""
+    if not antes or antes == despues:
+        return False
+    if antes.isdigit() and antes.startswith("0") and despues == (antes.lstrip("0") or "0"):
+        return True
+    if _NUMERICO.match(antes) and _CIENTIFICO.match(despues):
+        return True
+    return bool(_FECHA_TEXTO.match(antes) and _FECHA_EXCEL.match(despues))
+
+
 def _import_value(texto: str) -> str:
     valor = texto.replace("\r\n", "\n").replace("\r", "\n").strip()
     # Deshace la proteccion de la exportacion ('=algo -> =algo).
@@ -274,14 +302,25 @@ def _import_value(texto: str) -> str:
 
 def _labels_import(st, raw: bytes) -> dict:
     """Cruza el CSV con el inventario y calcula los cambios (sin guardarlos)."""
-    from .devices import normalize_mac, visible_name
-
     if len(raw) > _IMPORT_MAX_BYTES:
         raise HTTPException(status_code=413, detail=(
             f"El archivo supera {_IMPORT_MAX_BYTES // 1_000_000} MB."))
     texto, codificacion = _decode_import(raw)
     separador = _delimiter(texto)
     lector = csv.reader(io.StringIO(texto, newline=""), delimiter=separador)
+    try:
+        return _labels_from_rows(st, lector, separador, codificacion)
+    except csv.Error as exc:
+        # Una comilla sin cerrar se traga el resto del archivo como una sola
+        # celda hasta pasar el limite del modulo csv (131072 caracteres).
+        raise HTTPException(status_code=422, detail=(
+            f"No se puede leer el archivo cerca de la línea {lector.line_num}: "
+            "una celda es demasiado larga o tiene una comilla sin cerrar.")) from exc
+
+
+def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
+    from .devices import normalize_mac, visible_name
+
     cabecera = next(lector, None)
     if not cabecera:
         raise HTTPException(status_code=422, detail="El archivo está vacío.")
@@ -308,7 +347,7 @@ def _labels_import(st, raw: bytes) -> dict:
     por_id = {int(row["id"]): row for row in equipos}
     perfiles = st.profile_repo.map_all()
 
-    cambios, sin_cambio, no_encontrados, errores = [], 0, [], []
+    cambios, sin_cambio, no_encontrados, errores, alterados = [], 0, [], [], []
     vistos: dict[int, int] = {}
     filas = 0
     for numero, celdas in enumerate(lector, start=2):      # fila 1 = cabecera
@@ -319,12 +358,13 @@ def _labels_import(st, raw: bytes) -> dict:
             raise HTTPException(status_code=413, detail=(
                 f"El archivo tiene más de {_IMPORT_MAX_ROWS} filas."))
 
-        def celda(campo: str) -> str:
+        def celda(campo: str) -> Optional[str]:
+            """None si la fila no llega a esa columna (no es lo mismo que vacia)."""
             posicion = columnas.get(campo)
-            return celdas[posicion] if posicion is not None and posicion < len(celdas) else ""
+            return celdas[posicion] if posicion is not None and posicion < len(celdas) else None
 
         # La MAC manda: el id de otra instalacion no es el mismo equipo.
-        mac_texto = celda("mac").strip()
+        mac_texto = (celda("mac") or "").strip()
         row, clave = None, ""
         if mac_texto:
             mac = normalize_mac(mac_texto)
@@ -332,7 +372,7 @@ def _labels_import(st, raw: bytes) -> dict:
                 errores.append({"row": numero, "reason": f"MAC no válida: {mac_texto[:40]}"})
                 continue
             clave, row = mac, por_mac.get(mac)
-        elif celda("id").strip():
+        elif (celda("id") or "").strip():
             clave = celda("id").strip()
             try:
                 row = por_id.get(int(clave))
@@ -350,21 +390,31 @@ def _labels_import(st, raw: bytes) -> dict:
             errores.append({"row": numero, "reason": (
                 f"El equipo ya aparece en la fila {vistos[device_id]}; se usa esa.")})
             continue
-        vistos[device_id] = numero
 
-        nuevos, demasiado_largo = {}, None
+        nuevos, de_excel, demasiado_largo = {}, [], None
         for campo in editables:
-            valor = _import_value(celda(campo))
+            crudo = celda(campo)
+            if crudo is None:            # fila mas corta que la cabecera: no se toca
+                continue
+            valor = _import_value(crudo)
             if len(valor) > _IMPORT_LIMITS[campo]:
                 demasiado_largo = (f"El campo {_IMPORT_LABELS[campo]} supera "
                                    f"{_IMPORT_LIMITS[campo]} caracteres.")
                 break
             antes = str(row.get(campo) or "")
-            if valor != antes:
-                nuevos[campo] = {"before": antes, "after": valor}
+            if valor == antes:
+                continue
+            if _excel_lo_altero(antes, valor):
+                de_excel.append({"row": numero, "device_id": device_id,
+                                 "field": campo, "before": antes, "after": valor})
+                continue
+            nuevos[campo] = {"before": antes, "after": valor}
         if demasiado_largo:
+            # Una fila rechazada no "usa" el equipo: otra fila suya puede valer.
             errores.append({"row": numero, "reason": demasiado_largo})
             continue
+        vistos[device_id] = numero
+        alterados.extend(de_excel)
         if not nuevos:
             sin_cambio += 1
             continue
@@ -379,7 +429,17 @@ def _labels_import(st, raw: bytes) -> dict:
         "delimiter": separador, "encoding": codificacion,
         "changes": cambios, "unchanged": sin_cambio,
         "not_found": no_encontrados, "errors": errores,
+        "excel_altered": alterados,
+        "preview_id": _huella(cambios),
     }
+
+
+def _huella(cambios: list[dict]) -> str:
+    """Identifica un conjunto de cambios: equipo, campo, antes y despues."""
+    clave = sorted((c["device_id"], campo, v["before"], v["after"])
+                   for c in cambios for campo, v in c["fields"].items())
+    return hashlib.blake2b(_json.dumps(clave, ensure_ascii=False).encode("utf-8"),
+                           digest_size=16).hexdigest()
 
 
 @router.post("/api/import/labels")
@@ -389,7 +449,11 @@ def import_labels(body: LabelsImportIn, request: Request):
     Con `apply=false` solo describe los cambios; con `apply=true` los guarda
     todos en una transaccion. Las filas se cruzan por MAC (o por id si el archivo
     no trae MAC) y solo se tocan las columnas que trae el archivo: una celda
-    vacia en una de esas columnas quita el valor.
+    vacia en una de esas columnas quita el valor (una fila mas corta que la
+    cabecera no toca las columnas a las que no llega). Lo que Excel altera al
+    guardar (ceros a la izquierda, numeros largos, fechas) no se aplica: va en
+    `excel_altered`. Con `expected` (el `preview_id` de la vista previa) solo se
+    aplica si los cambios siguen siendo esos; si no, 409 con la vista nueva.
     """
     try:
         raw = base64.b64decode(body.content_b64, validate=True)
@@ -397,6 +461,15 @@ def import_labels(body: LabelsImportIn, request: Request):
         raise HTTPException(status_code=422, detail="El contenido no es base64 válido.")
     st = request.app.state
     informe = _labels_import(st, raw)
+    if body.apply and body.expected and body.expected != informe["preview_id"]:
+        # Entre la vista previa y "Aplicar" cambio el inventario (otra pestana,
+        # una edicion, otra importacion): aplicar ahora guardaria cambios que el
+        # usuario no vio. Se devuelve la vista previa nueva para revisarla.
+        raise HTTPException(status_code=409, detail={
+            "message": ("El inventario cambió desde la vista previa: revisa los "
+                        "cambios de nuevo antes de aplicarlos."),
+            "report": {**informe, "applied": False, "updated": 0},
+        })
     aplicados = 0
     if body.apply and informe["changes"]:
         aplicados = st.device_repo.update_meta_many([

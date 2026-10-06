@@ -610,10 +610,12 @@
                     <h3>Importar nombres, grupos y notas</h3>
                     <p>Descarga «Dispositivos · Excel», cambia las columnas <b>custom_name</b>, <b>device_group</b>
                       o <b>notes</b> y vuelve a cargar el archivo guardado como CSV. Cada fila se cruza por MAC, solo se
-                      tocan esas columnas y verás todos los cambios antes de aplicarlos.</p>
+                      tocan esas columnas y verás todos los cambios antes de aplicarlos. Si Excel cambió al guardar
+                      un teléfono (le quita el 0), un número largo o algo con forma de fecha, se reconoce y se deja
+                      como estaba.</p>
                     <button type="button" class="btn" id="import-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-upload"/></svg><span>Elegir archivo CSV…</span></button>
                     <input type="file" id="import-file" accept=".csv,.txt,text/csv" hidden>
-                    <div id="import-preview" aria-live="polite" hidden></div>
+                    <div id="import-preview" aria-live="polite"></div>
                   </div>
                   <div class="import-box">
                     <h3>Copias de seguridad</h3>
