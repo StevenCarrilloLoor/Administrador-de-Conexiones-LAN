@@ -147,6 +147,9 @@ class _Cycle:
     # {cidr: MAC que contesta AHORA en la IP del gateway de esa subred}.
     gateways: dict = field(default_factory=dict)
     gateway_macs: dict = field(default_factory=dict)
+    # {cidr: {MAC del gateway anterior: MAC del actual}} cuando el barrido prueba
+    # que es la MISMA red con otro router (ver _gateway_aliases).
+    gateway_aliases: dict = field(default_factory=dict)
 
 
 # Una subred entra en "inventario inicial" la primera vez que se escanea y sigue
@@ -154,6 +157,13 @@ class _Cycle:
 # hace menos de este plazo. Cubre los barridos iniciales incompletos: el primer
 # ARP de una red recien unida rara vez contesta todo el mundo a la primera.
 INVENTORY_WINDOW = timedelta(minutes=5)
+
+# Equipos ya conocidos de una red (MAC fija, sin contar la propia PC) que deben
+# contestar bajo un gateway NUEVO en el mismo barrido para dar por hecho que es
+# la misma red con otro router y no otra red fisica con el mismo rango. A otra
+# red solo viajan los equipos que lleva el usuario encima, casi siempre moviles
+# con MAC privada (que no cuentan); tres equipos fijos de casa no viajan juntos.
+ROUTER_CHANGE_EVIDENCE = 3
 
 # Ciclos seguidos en que una red contesta pero su gateway no. El gateway es el
 # "canario" de que el barrido funciono (un router que da salida a Internet
@@ -899,6 +909,7 @@ class ScannerService:
         # La red se identifica por la MAC de su gateway, no solo por su rango:
         # hace falta ANTES de decidir bajas, avisos e inventario.
         cycle.gateways = self._known_gateways()
+        cycle.gateway_aliases = self._gateway_aliases(cycle, discovered, previous_by_mac)
         cycle.inventory = self._inventory_networks(subnets, known_rows, now, cycle)
         cycle.held = {mac: {**hold, "days": dict(hold["days"])}
                       for mac, hold in self._held.items()}
@@ -1065,6 +1076,56 @@ class ScannerService:
         """Si dos MAC de gateway pueden ser la misma red fisica (None = no se sabe)."""
         return not noted or not current or str(noted).upper() == str(current).upper()
 
+    def _misma_red(self, cycle: Optional[_Cycle], cidr, noted: Optional[str],
+                   current: Optional[str]) -> bool:
+        """Como _same_network, contando ademas un cambio de router probado en
+        este ciclo: un gateway anterior de ESA red sigue siendo la misma red."""
+        if self._same_network(noted, current):
+            return True
+        aliases = (cycle.gateway_aliases if cycle is not None else {}).get(str(cidr), {})
+        return str(noted).upper() in aliases
+
+    def _gateway_aliases(self, cycle: _Cycle, discovered, previous_by_mac: dict) -> dict:
+        """Gateways anteriores que este barrido prueba que son la MISMA red.
+
+        Si cambia la MAC que contesta en la IP del gateway de una red, puede ser
+        otra red fisica con el mismo rango (la PC se fue a otro sitio) o la misma
+        red con el router sustituido. Lo distingue el propio barrido: si al menos
+        ROUTER_CHANGE_EVIDENCE equipos anotados con el gateway anterior (con MAC
+        fija y que no sean esta PC) contestan ahora bajo el nuevo, es la misma
+        red. Sin esa evidencia se sigue tratando como otra red (lo prudente: no
+        se afirman ausencias ni se avisa de caidas).
+        """
+        aliases: dict[str, dict[str, str]] = {}
+        for network, actual in cycle.observed_ids:
+            if not actual:
+                continue
+            actual = str(actual).upper()
+            cuenta: dict[str, int] = {}
+            for item in discovered:
+                if getattr(item, "is_random_mac", False) or getattr(item, "is_self", False):
+                    continue
+                row = previous_by_mac.get(item.mac)
+                if not row:
+                    continue
+                try:
+                    if ipaddress.ip_address(str(item.ip)) not in network:
+                        continue
+                except ValueError:
+                    continue
+                noted = cycle.gateways.get(row.get("id"))
+                if noted and str(noted).upper() != actual:
+                    cuenta[str(noted).upper()] = cuenta.get(str(noted).upper(), 0) + 1
+            for anterior, veces in cuenta.items():
+                if veces >= ROUTER_CHANGE_EVIDENCE:
+                    aliases.setdefault(str(network), {})[anterior] = actual
+                    log.info(
+                        "La red %s cambio de router (%s -> %s): %d equipos conocidos "
+                        "contestan con el nuevo; se trata como la misma red",
+                        network, anterior, actual, veces,
+                    )
+        return aliases
+
     def _inventory_networks(self, subnets, known_rows: list[dict], now: datetime,
                             cycle: Optional[_Cycle] = None) -> dict:
         """Subredes locales en fase de inventario inicial.
@@ -1113,7 +1174,7 @@ class ScannerService:
             first_seen = parse_iso(row.get("first_seen")) or now - INVENTORY_WINDOW
             noted = gateways.get(row.get("id"))
             for cidr, network in networks.items():
-                if address in network and self._same_network(noted, current[cidr]):
+                if address in network and self._misma_red(cycle, network, noted, current[cidr]):
                     members[cidr].append((row.get("id"), first_seen))
 
         def recent(rows, skip=frozenset()) -> bool:
@@ -1286,7 +1347,7 @@ class ScannerService:
             address = ipaddress.ip_address(str(ip))
         except ValueError:
             return True
-        return all(self._same_network(noted, gateway)
+        return all(self._misma_red(cycle, network, noted, gateway)
                    for network, gateway in cycle.observed_ids if address in network)
 
     @staticmethod
@@ -1482,6 +1543,22 @@ class ScannerService:
         for item in cycle.summary["new"]:
             if identified and item["mac"] not in known:
                 note_network(int(item["id"]), item["mac"])
+        # Router sustituido (ver _gateway_aliases): TODOS los anotados con el
+        # anterior en esa red pasan al nuevo, tambien los que hoy no contestan;
+        # si no, en el ciclo siguiente volverian a parecer de otra red.
+        for cidr, mapa in cycle.gateway_aliases.items():
+            red = ipaddress.ip_network(cidr, strict=False)
+            for row in known_rows:
+                device_id = int(row["id"])
+                anterior = str(gateways.get(device_id) or "").upper()
+                if device_id in changes or anterior not in mapa:
+                    continue
+                try:
+                    dentro = ipaddress.ip_address(str(row.get("ip"))) in red
+                except ValueError:
+                    dentro = False
+                if dentro:
+                    changes[device_id] = mapa[anterior]
         batch.daily.set_gateways([(gateway, device_id)
                                   for device_id, gateway in changes.items()])
         cycle.gateway_changes.update(changes)
@@ -1542,7 +1619,7 @@ class ScannerService:
                                  1 if counts else 0, device_id))
             elif mac not in current_macs:
                 provable = elapsed > 0 and self._absence_provable(
-                    cycle, row.get("ip"), gateways.get(device_id))
+                    cycle, row.get("ip"), changes.get(device_id) or gateways.get(device_id))
                 if hold is not None:
                     if brief(hold):
                         if provable:
