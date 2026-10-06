@@ -681,7 +681,7 @@ function switchView(name) {
   document.title = `${$(`#view-${name}`).dataset.title} · Administrador LAN`;
   if (name === "reglas") loadRules();
   if (name === "analisis") loadInsights(false);
-  if (name === "ajustes") { loadDefense(); loadNotif(); loadRoutedInterface(); }
+  if (name === "ajustes") { loadDefense(); loadNotif(); loadRoutedInterface(); loadBackup(); }
   if (name === "resumen" && state.overviewSupported !== false) loadOverview();
   renderView();
   syncUrl();
@@ -3267,6 +3267,38 @@ async function importAplicar(btn) {
   }
 }
 
+/* ------------------------- copias de seguridad ------------------------- */
+function pintarBackup(r) {
+  const t = $("#backup-text");
+  $("#backup-btn").hidden = !r.enabled;
+  if (!r.enabled) {
+    t.textContent = "Desactivadas: backup_keep = 0 en config.ini.";
+    t.className = "status-line";
+    return;
+  }
+  const ultima = r.last
+    ? `Última: ${cuando(r.last.at)} (${FMT_NUM1.format(r.last.size / 1048576)} MB)`
+    : "Todavía no hay ninguna: la primera se hace a los pocos minutos de abrir la aplicación";
+  t.textContent = `${ultima} · ${r.count} de ${plural(r.keep, "diaria", "diarias")} · en ${r.directory}${
+    r.last_error ? ` · Último fallo: ${r.last_error}` : ""}`;
+  t.className = "status-line" + (r.last_error ? " bad" : "");
+}
+async function loadBackup() {
+  try { pintarBackup(await api("/api/backup")); }
+  catch (e) { $("#backup-text").textContent = "No se pudo leer el estado de las copias."; }
+}
+async function backupAhora() {
+  const b = $("#backup-btn");
+  b.classList.add("is-busy"); b.disabled = true;
+  try {
+    pintarBackup(await api("/api/backup", { method: "POST" }));
+    toast("Copia de seguridad hecha", "good");
+  } catch (e) {
+    toast("No se pudo hacer la copia: " + e.message, "bad");
+    loadBackup();
+  } finally { b.classList.remove("is-busy"); b.disabled = false; }
+}
+
 async function runSpeedtest() {
   const b = $("#speed-btn");
   b.classList.add("is-busy"); b.disabled = true;
@@ -3693,6 +3725,7 @@ function comandosGlobales() {
     { ico: "bolt", texto: "Prueba de velocidad de internet", run: () => goToSetting("aj-velocidad") },
     { ico: "download", texto: "Exportar dispositivos (Excel)", run: () => { location.href = "/api/export/devices.csv?excel=1"; } },
     { ico: "upload", texto: "Importar nombres, grupos y notas (CSV)", run: () => goToSetting("aj-datos") },
+    { ico: "storage", texto: "Copias de seguridad de la base", run: () => goToSetting("aj-datos") },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
   ].concat(conCuenta ? [{ ico: "lock", texto: "Cambiar la contraseña del panel", run: () => goToSetting("aj-cuenta") }] : []);
@@ -4063,6 +4096,7 @@ function bindUI() {
   $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
   $("#ri-forget").addEventListener("click", forgetRouterIdentity);
   $("#speed-btn").addEventListener("click", runSpeedtest);
+  $("#backup-btn").addEventListener("click", backupAhora);
   $("#import-btn").addEventListener("click", () => $("#import-file").click());
   $("#import-file").addEventListener("change", importElegir);
   $("#import-preview").addEventListener("click", (ev) => {

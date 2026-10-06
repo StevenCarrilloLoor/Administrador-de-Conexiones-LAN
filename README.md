@@ -294,6 +294,7 @@ junto al `.exe`) y ajústalo. Sin `config.ini` valen los valores por defecto.
 | server | `auth_required` | `true` | Exige inicio de sesión para todo el panel y la API. |
 | server | `db_path` | `data\lanmanager.db` | Archivo de la base de datos. Una ruta relativa cuelga de la carpeta de la aplicación (no del directorio desde el que se lance), `%VARIABLE%` se sustituye (p. ej. `%APPDATA%\AdministradorLAN\lan.db`) y la carpeta se crea si falta. |
 | server | `log_dir` | `logs` | Carpeta de `app.log` y `audit.log`. Mismas reglas que `db_path`. |
+| server | `backup_keep` | `7` | Copias de seguridad **diarias** de la base que se conservan en `backups\` junto a ella (0 = no hacer copias; entre 0 y 365). Aparte, antes de cada cambio de versión del esquema se guarda la base tal cual estaba (`lanmanager-vN-previa-….db`, no se rotan). Ver §9. |
 | scan | `interval` | `30` | Segundos entre escaneos automáticos. |
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
 | scan | `timeout` | `3.0` | Timeout del escaneo ARP por subred. |
@@ -311,7 +312,7 @@ junto al `.exe`) y ajústalo. Sin `config.ini` valen los valores por defecto.
 que tiene prioridad sobre el archivo. El nombre se forma **solo con la clave, sin la sección**:
 
 `LANMGR_HOST`, `LANMGR_PORT`, `LANMGR_AUTH_REQUIRED`, `LANMGR_DB_PATH`, `LANMGR_LOG_DIR`,
-`LANMGR_INTERVAL`, `LANMGR_ONLINE_TTL`, `LANMGR_TIMEOUT`, `LANMGR_AUTO_SCAN`,
+`LANMGR_BACKUP_KEEP`, `LANMGR_INTERVAL`, `LANMGR_ONLINE_TTL`, `LANMGR_TIMEOUT`, `LANMGR_AUTO_SCAN`,
 `LANMGR_RETENTION_DAYS`, `LANMGR_METRICS_RETENTION_DAYS`, `LANMGR_DAILY_RETENTION_DAYS`,
 `LANMGR_HEALTH_INTERVAL`, `LANMGR_DOWN_GRACE`, `LANMGR_DOWN_REARM`, `LANMGR_ROUTED_SUBNETS`,
 `LANMGR_ROUTED_INTERFACE`.
@@ -440,6 +441,8 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/export/presence.csv?days=N` | ✅ presencia por día de todos los equipos (1–366 días, 30 por defecto): una fila por equipo y día conocido, con los mismos números que la tira del panel; `?excel=1` para Excel |
 | GET | `/api/export/presence.json?days=N` | ✅ lo mismo en JSON, con el resumen de la ventana de cada equipo |
 | POST | `/api/import/labels` | ✅ importa nombres (`custom_name`), grupos (`device_group`) y notas (`notes`) desde un CSV —el de la exportación editado, o uno a mano con `mac`/`id` y `nombre`/`grupo`/`notas`—. Cuerpo JSON `{content_b64, apply}`: con `apply=false` solo describe los cambios fila a fila; con `true` los guarda todos en una transacción. Cruza por MAC (el id solo si no hay MAC), toca solo las columnas que trae el archivo (celda vacía = quitar), acepta `;`, `,` o tabuladores en UTF-8, Windows-1252 o UTF-16, y explica cada fila que no usa. Máx. 1 MB y 5000 filas |
+| GET | `/api/backup` | ✅ estado de las copias de seguridad: activadas, cuántas se conservan, carpeta, la última (archivo, hora y tamaño) y el último fallo |
+| POST | `/api/backup` | ✅ rehace ahora la copia de hoy (409 si `backup_keep = 0`) |
 | GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
 | POST | `/api/notifications/test` | ✅ envía una notificación de prueba por los canales activos (400 si no hay ninguno) |
 | GET | `/api/defense` | ✅ defensa ARP de esta PC: MAC de referencia y actual del gateway, si hay suplantación (`spoofed`) y si la entrada está fijada (`pinned`, `pinned_mac`) |
@@ -474,6 +477,18 @@ para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 El esquema está **versionado** (`PRAGMA user_version`, actualmente 6: la v6 añade las notas
 libres de cada equipo) y se migra solo al
 iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
+
+**Copias de seguridad.** Con la aplicación abierta se hace una copia al día de la base en
+`backups\` (junto a `lanmanager.db`): `lanmanager-AAAA-MM-DD.db`, con fecha local, y se
+conservan las `backup_keep` más recientes (7 por defecto; solo se borran archivos con ese
+nombre). Antes de migrar el esquema se guarda además la base tal cual estaba. Cada copia se
+hace con la API de copia de SQLite (es consistente aunque el escáner esté escribiendo), queda
+en un solo archivo, se comprueba con `quick_check` y solo entonces sustituye a la anterior.
+Ajustes › Datos y exportación muestra la última y permite hacer una al momento. Para
+**restaurar**: cierra la aplicación, pon la copia en lugar de `lanmanager.db` (borrando
+`lanmanager.db-wal` y `lanmanager.db-shm` si existen) y vuelve a abrirla. Las copias llevan
+los mismos datos que la base, incluidos los secretos cifrados con DPAPI, que solo se pueden
+descifrar con tu usuario de Windows.
 Los secretos (token de Telegram, contraseña SMTP, clave de firma de sesiones) se guardan
 **cifrados en reposo** con la protección de datos de Windows (DPAPI).
 
@@ -535,6 +550,7 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 | La gráfica de latencia del detalle dice "Gráfica no disponible" | Chart.js va incluido en la aplicación (`dashboard/vendor/chart.umd.min.js`), sin CDN ni internet: la política de seguridad del panel no permite cargarlo de fuera. Si falta el archivo solo se pierde esa gráfica; el resto funciona igual. |
 | Al arrancar sale "ERROR de configuracion" (o una ventana con el mismo detalle en el `.exe`) | `config.ini` o una variable `LANMGR_*` tiene un valor que no se entiende. El mensaje dice la clave, el valor recibido y dónde está; corrígelo y vuelve a arrancar (reglas en §6). No se arranca "a medias" para no dejar, por ejemplo, el panel sin contraseña. |
 | Abro `/docs` y no hay nada | Las páginas interactivas de la API están desactivadas (dependían de un CDN externo). Usa `/openapi.json` y la tabla de §8. |
+| Se estropeó la base o quiero volver a como estaba ayer | Cierra la aplicación y restaura una copia de `dataackups\` (pasos en §9). La de antes de una actualización se llama `lanmanager-vN-previa-….db`. |
 | `python` no se reconoce | Reinstala Python marcando *"Add Python to PATH"*, o usa el lanzador `py`. |
 
 Los registros quedan en `logs\app.log` (aplicación) y `logs\audit.log` (acciones

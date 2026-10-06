@@ -243,6 +243,11 @@ class Database:
         with self.connect() as conn:
             self._ensure_journal(conn)
             current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if 0 < current < max(MIGRATIONS):
+                # La base del usuario esta a punto de cambiar de esquema: se
+                # guarda tal cual estaba por si la migracion saliera mal.
+                from .backup import backup_before_migration
+                backup_before_migration(conn, self.path, current)
             if current == 0:
                 conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
                 conn.execute(f"PRAGMA user_version = {BASE_SCHEMA_VERSION}")

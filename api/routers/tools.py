@@ -420,6 +420,30 @@ def import_labels(body: LabelsImportIn, request: Request):
 
 
 # --------------------------------------------------------------------------- #
+# Copias de seguridad de la base (ver db/backup.py)
+# --------------------------------------------------------------------------- #
+@router.get("/api/backup")
+def backup_status(request: Request):
+    return request.app.state.backup.status()
+
+
+@router.post("/api/backup")
+def backup_now(request: Request):
+    """Rehace AHORA la copia de hoy (p. ej. antes de una importacion grande)."""
+    import sqlite3
+
+    from db.backup import BackupDisabled
+    try:
+        estado = request.app.state.backup.backup_now()
+    except BackupDisabled as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=500, detail=f"No se pudo hacer la copia: {exc}")
+    audit("backup_now", file=(estado.get("last") or {}).get("file"))
+    return estado
+
+
+# --------------------------------------------------------------------------- #
 # Wake-on-LAN
 # --------------------------------------------------------------------------- #
 @router.post("/api/devices/{device_id}/wake")
