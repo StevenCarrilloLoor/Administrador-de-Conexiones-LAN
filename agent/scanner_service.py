@@ -893,6 +893,15 @@ class ScannerService:
         cycle.after_gap = self._interval_ms(
             now, mono_now, awake_now, self._cycle_mono, self._cycle_wall,
             self._cycle_awake, quiet=True) <= 0
+        # Hasta donde responde el escaner de una ausencia: TTL + dos ciclos. Con
+        # la CADENCIA REAL, no solo la configurada: si los barridos tardan mas
+        # que el intervalo (el planificador agrupa las ejecuciones), la baja se
+        # confirma mas tarde sin que haya habido ningun hueco, y fecharla en la
+        # ultima observacion separaba sesiones y presencia diaria hasta 180 s.
+        paso = float(self.interval)
+        if not cycle.after_gap and self._cycle_mono is not None:
+            paso = max(paso, mono_now - self._cycle_mono)
+        limite_baja = self.online_ttl + 2 * paso
         notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
@@ -929,7 +938,7 @@ class ScannerService:
                         # que el escaner puede responder, ese "ahora" esta a
                         # horas de lo ultimo que se observo: se fecha alli.
                         closed_at = None
-                        if cycle.after_gap or age > self.online_ttl + 2 * self.interval:
+                        if cycle.after_gap or age > limite_baja:
                             closed_at = self._last_observation(batch, dev, now)
                         if self._device_observable(cycle, dev):
                             self._persist_gone(batch, dev, mac, cycle, closed_at)
