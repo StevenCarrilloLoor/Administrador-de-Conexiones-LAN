@@ -861,12 +861,19 @@ function renderNetCard() {
   let text = "Esperando el primer escaneo";
   dot.className = "dot";
   if (scanner) {
+    // Con el escaneo automático apagado no se escanea "cada N s": se dice tal cual,
+    // con la hora del último escaneo manual si lo hubo.
+    const autoOff = !!(st.config && st.config.auto_scan === false);
+    const noPuede = !!(st.capabilities && st.capabilities.can_scan === false);
     if (scanner.scanning) { text = "Escaneando ahora…"; dot.className = "dot busy"; }
     else if (scanner.last_error) { text = "El último escaneo falló"; dot.className = "dot crit"; }
-    else if (scanner.last_scan_at) {
+    else if (noPuede) { text = "No se puede escanear: revisa Npcap y los permisos"; dot.className = "dot crit"; }
+    else if (autoOff) {
+      text = "Escaneo automático desactivado" + (scanner.last_scan_at ? ` · último ${cuando(scanner.last_scan_at)}` : "");
+    } else if (scanner.last_scan_at) {
       text = `Escaneo cada ${scanner.interval_seconds || "?"} s · último ${cuando(scanner.last_scan_at)}`;
       dot.className = "dot on";
-    } else if (st.config && st.config.auto_scan === false) { text = "Escaneo automático desactivado"; }
+    }
   }
   $("#nc-scan-text").textContent = text;
 }
