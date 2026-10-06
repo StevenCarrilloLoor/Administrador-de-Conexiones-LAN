@@ -247,3 +247,116 @@ def test_la_ventana_se_lee_de_una_vez_y_agrupada_por_equipo(tmp_path):
     assert sorted(ventana[a]) == ["2026-09-01", "2026-09-02"]
     assert list(ventana[b]) == ["2026-09-02"], "lo que cae fuera de la ventana no entra"
     assert ventana[a]["2026-09-02"]["online_ms"] == 3000 and "device_id" not in ventana[a]["2026-09-02"]
+
+
+# --------------------------------------------------------------------------- #
+# Salud e identidad: al cerrar, lo que esta en curso no guarda nada mas
+# --------------------------------------------------------------------------- #
+def _base_con_un_equipo(tmp_path):
+    from datetime import datetime, timezone
+    from db.database import Database
+    from db.repositories import DeviceRepository
+    db = Database(str(tmp_path / "s.db"))
+    db.init()
+    dev = DeviceRepository(db).upsert_seen("AA:00:00:00:00:09", "10.0.0.9", None, None, None,
+                                           False, seen_at=datetime.now(timezone.utc)).device_id
+    return db, dev
+
+
+def _contar(db, tabla):
+    with db.connect() as c:
+        return int(c.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0])
+
+
+def test_una_medicion_de_salud_en_curso_no_guarda_tras_el_cierre(tmp_path, monkeypatch):
+    import threading
+    import agent.network_insights as ni
+    db, _ = _base_con_un_equipo(tmp_path)
+    svc = ni.DeviceHealthService(db)
+    sondeando, soltar = threading.Event(), threading.Event()
+
+    def ping_lento(ip, **kw):
+        sondeando.set()
+        soltar.wait(5)
+        return {"reachable": True, "latency_ms": 3.0, "packet_loss_pct": 0.0, "source": "icmp"}
+    monkeypatch.setattr(ni, "ping_probe", ping_lento)
+
+    resultado = {}
+    hilo = threading.Thread(target=lambda: resultado.update(svc.refresh()))
+    hilo.start()
+    assert sondeando.wait(5), "la medicion deberia haber empezado"
+    svc.stop()                       # el cierre llega con la medicion a medias
+    soltar.set()
+    hilo.join(10)
+
+    assert resultado["status"] == "stopped"
+    assert _contar(db, "device_metrics") == 0, "nada se guarda tras el cierre"
+
+
+def test_tras_el_cierre_no_empieza_otra_medicion_de_salud(tmp_path, monkeypatch):
+    import agent.network_insights as ni
+    db, _ = _base_con_un_equipo(tmp_path)
+    svc = ni.DeviceHealthService(db)
+    llamadas = []
+    monkeypatch.setattr(ni, "ping_probe", lambda ip, **kw: llamadas.append(ip) or {
+        "reachable": True, "latency_ms": 1.0, "packet_loss_pct": 0.0, "source": "icmp"})
+    svc.stop()
+    assert svc.refresh()["status"] == "stopped"
+    assert llamadas == [], "ni siquiera se sondea la red"
+
+
+def test_sin_cierre_la_salud_se_sigue_guardando(tmp_path, monkeypatch):
+    """Caso bueno: la parada no cambia nada mientras la app sigue abierta."""
+    import agent.network_insights as ni
+    db, _ = _base_con_un_equipo(tmp_path)
+    monkeypatch.setattr(ni, "ping_probe", lambda ip, **kw: {
+        "reachable": True, "latency_ms": 2.0, "packet_loss_pct": 0.0, "source": "icmp"})
+    assert ni.DeviceHealthService(db).refresh()["status"] == "ok"
+    assert _contar(db, "device_metrics") == 1
+
+
+def test_una_identificacion_en_curso_no_guarda_perfiles_tras_el_cierre(tmp_path, monkeypatch):
+    import threading
+    import agent.identity_service as ids
+    db, _ = _base_con_un_equipo(tmp_path)
+    for nombre in ("mdns_discover", "ssdp_discover", "wsd_discover"):
+        monkeypatch.setattr(ids, nombre, lambda timeout=1.2: {})
+    svc = ids.IdentityService(db)
+    sondeando, soltar = threading.Event(), threading.Event()
+
+    def sondeo_lento(ip):
+        sondeando.set()
+        soltar.wait(5)
+        return ("TELEVISOR", [80], {}, {})
+    monkeypatch.setattr(svc, "_probe_one", sondeo_lento)
+
+    resultado = {}
+    hilo = threading.Thread(target=lambda: resultado.update(svc.refresh()))
+    hilo.start()
+    assert sondeando.wait(5)
+    svc.stop()
+    soltar.set()
+    hilo.join(10)
+
+    assert resultado["status"] == "stopped"
+    assert _contar(db, "device_profiles") == 0, "ningun perfil se guarda tras el cierre"
+    assert svc.refresh()["status"] == "stopped", "y no empieza otra ronda"
+
+
+def test_detener_el_escaner_detiene_salud_e_identidad(tmp_path):
+    from db.database import Database
+    from agent.scanner_service import ScannerService
+    db = Database(str(tmp_path / "e.db"))
+    db.init()
+
+    class _Servicio:
+        def __init__(self):
+            self.detenido = False
+
+        def stop(self):
+            self.detenido = True
+
+    salud, identidad = _Servicio(), _Servicio()
+    svc = ScannerService(db, health_service=salud, identity_service=identidad)
+    svc.stop()
+    assert salud.detenido and identidad.detenido

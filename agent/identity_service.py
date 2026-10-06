@@ -1717,6 +1717,21 @@ class IdentityService:
         self._last_error: Optional[str] = None
         self._running = False
         self._run_lock = threading.Lock()
+        # Parada cooperativa (ver stop): una ronda en curso al cerrar la app no
+        # guarda perfiles despues del cierre.
+        self._stop = threading.Event()
+
+    def stop(self) -> None:
+        """Pide a una ronda de identificacion en curso que no guarde nada mas.
+
+        Los sondeos que aun no han empezado se cancelan y no se escribe ningun
+        perfil; una escritura que ya habia empezado termina entera.
+        """
+        self._stop.set()
+
+    def _stopped(self) -> dict:
+        return {"status": "stopped", "message": "La aplicacion se esta cerrando.",
+                "scanned": 0, "identified": 0, "reclassified": 0}
 
     @property
     def status(self) -> dict:
@@ -1932,6 +1947,8 @@ class IdentityService:
         }
 
     def refresh(self, device_ids: Optional[Iterable[int]] = None) -> dict:
+        if self._stop.is_set():
+            return self._stopped()
         if not self._run_lock.acquire(blocking=False):
             return {"status": "busy", "message": "La identificacion ya esta en curso."}
         self._running = True
@@ -1984,6 +2001,8 @@ class IdentityService:
                         log.warning("Descubrimiento %s fallido", protocol, exc_info=True)
                         maps[protocol] = {}
                 mdns_map, ssdp_map, wsd_map = maps["mDNS"], maps["SSDP"], maps["WS-Discovery"]
+            if self._stop.is_set():
+                return self._stopped()
 
             router_map = {}
             if self.router_clients_provider:
@@ -1999,6 +2018,10 @@ class IdentityService:
                     for row in devices
                 }
                 for future in as_completed(futures):
+                    if self._stop.is_set():
+                        for pendiente in futures:
+                            pendiente.cancel()
+                        break
                     device_id = futures[future]
                     try:
                         result = future.result()
@@ -2015,6 +2038,8 @@ class IdentityService:
                                     device_id, exc_info=True)
                         probes[device_id] = (None, [], {}, {})
 
+            if self._stop.is_set():
+                return self._stopped()
             # Una sola lectura de perfiles en vez de una consulta por equipo.
             previous_map = self.profiles.map_all()
             identified = 0

@@ -656,14 +656,23 @@ class ScannerService:
           ya estaba escribiendo (milisegundos): asi, cuando el llamador cierra
           la base, no queda ninguna escritura del escaneo en curso.
 
-        Los trabajos de salud e identificacion que ya estuvieran sondeando la
-        red no se interrumpen (sus servicios no tienen como): pueden guardar
-        sus resultados despues, sin efecto sobre la red.
+        Los trabajos de salud e identificacion reciben la orden de parar: lo
+        que no habia empezado se cancela y lo que estaba sondeando termina sin
+        guardar nada (una escritura ya empezada se completa entera).
         """
         self._stopping = True
         scheduler, self._scheduler = self._scheduler, None
         if scheduler is not None:
             scheduler.shutdown(wait=False)
+        # Salud e identidad: lo que no ha empezado no empieza y lo que esta en
+        # curso no guarda nada mas (ver sus metodos stop).
+        for servicio in (self.health_service, self.identity_service):
+            parar = getattr(servicio, "stop", None)
+            if callable(parar):
+                try:
+                    parar()
+                except Exception:
+                    log.debug("No se pudo detener %r", servicio, exc_info=True)
         self._stop_notify_worker()
         if self.rule_enforcer is not None:
             # Con el candado, una reconciliacion ya empezada termina antes y
