@@ -360,3 +360,37 @@ def test_detener_el_escaner_detiene_salud_e_identidad(tmp_path):
     svc = ScannerService(db, health_service=salud, identity_service=identidad)
     svc.stop()
     assert salud.detenido and identidad.detenido
+
+
+# --------------------------------------------------------------------------- #
+# Barridos lentos: la baja se fecha al confirmarla, no como tras un hueco
+# --------------------------------------------------------------------------- #
+def test_con_barridos_lentos_la_baja_se_fecha_al_confirmarla(db, monkeypatch):
+    """TTL 90 s e intervalo 30 s, pero los barridos llegan cada 90 s (tardan mas
+    que el intervalo y el planificador los agrupa). Sin ningun hueco, la baja se
+    confirma a los 180 s de la ultima respuesta: antes se fechaba en esa ultima
+    respuesta como si hubiera habido un hueco, y sesiones y presencia diaria se
+    separaban 180 s."""
+    from test_revision_datos import MOVIL, ROUTER, TV, _casa_en_marcha, _ciclos, _eventos, _red
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo, 2, paso=90)                  # el movil deja de contestar
+
+    tipo, marca, detalle = _eventos(db, MOVIL.mac)[-1]
+    assert (tipo, marca, detalle) == ("disconnected", tiempo.ahora, None), (
+        "baja confirmada y fechada en el ciclo que la confirma, sin 'Inferido'")
+
+
+def test_un_hueco_de_verdad_se_sigue_fechando_en_la_ultima_observacion(db, monkeypatch):
+    """Caso limite: un salto de 20 min sin ningun ciclo SI es un hueco aunque
+    antes hubiera barridos lentos; de lo que paso en medio no responde nadie."""
+    from test_revision_datos import MOVIL, ROUTER, TV, _casa_en_marcha, _ciclos, _eventos, _red
+    svc, tiempo = _casa_en_marcha(db, monkeypatch)
+    _ciclos(svc, tiempo, 2, paso=90)                  # cadencia lenta, todos presentes
+    ultima = tiempo.ahora
+    _red(monkeypatch, [ROUTER, TV])
+    _ciclos(svc, tiempo, paso=1200)                   # hueco de 20 min y el movil no esta
+
+    tipo, marca, detalle = _eventos(db, MOVIL.mac)[-1]
+    assert tipo == "disconnected" and marca == ultima
+    assert detalle and "hueco" in detalle
