@@ -53,6 +53,7 @@
     <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M7 3h10v18H7z M12 7h.01 M12 11a3 3 0 1 1 0 6a3 3 0 1 1 0-6z"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M12 8v5 M12 16h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11 M7 10l5 5 5-5 M4 20h16"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5 M7 10l5-5 5 5 M4 20h16"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
     <symbol id="i-route" viewBox="0 0 24 24"><path d="M6 17a2 2 0 1 1 0 4a2 2 0 1 1 0-4z M18 3a2 2 0 1 1 0 4a2 2 0 1 1 0-4z M8 19h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></symbol>
@@ -592,13 +593,28 @@
               <section class="panel" id="aj-datos" aria-labelledby="aj-datos-t">
                 <header class="panel-head stacked"><h2 id="aj-datos-t">Datos y exportación</h2>
                   <p id="retention-text">Exporta el inventario y el historial cuando quieras, en formato abierto.</p></header>
-                <div class="panel-body export-grid">
-                  <a class="btn" href="/api/export/devices.csv"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · CSV</a>
-                  <a class="btn" href="/api/export/devices.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · JSON</a>
-                  <a class="btn" href="/api/export/events.csv"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · CSV</a>
-                  <a class="btn" href="/api/export/events.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · JSON</a>
-                  <a class="btn" href="/api/export/presence.csv?days=90" title="Presencia por día de todos los equipos en los últimos 90 días"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · CSV</a>
-                  <a class="btn" href="/api/export/presence.json?days=90" title="Presencia por día de todos los equipos en los últimos 90 días"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · JSON</a>
+                <div class="panel-body">
+                  <div class="export-grid">
+                    <a class="btn" href="/api/export/devices.csv?excel=1" title="Para abrir con doble clic en Excel: separado por punto y coma, con tildes y decimales con coma"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · Excel</a>
+                    <a class="btn" href="/api/export/devices.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · JSON</a>
+                    <a class="btn" href="/api/export/events.csv?excel=1" title="Para abrir con doble clic en Excel: separado por punto y coma, con tildes y decimales con coma"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · Excel</a>
+                    <a class="btn" href="/api/export/events.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · JSON</a>
+                    <a class="btn" href="/api/export/presence.csv?days=90&amp;excel=1" title="Presencia por día de todos los equipos en los últimos 90 días, para Excel"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · Excel</a>
+                    <a class="btn" href="/api/export/presence.json?days=90" title="Presencia por día de todos los equipos en los últimos 90 días"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · JSON</a>
+                  </div>
+                  <p class="export-alt">CSV estándar (separado por comas, para otros programas):
+                    <a href="/api/export/devices.csv">dispositivos</a> ·
+                    <a href="/api/export/events.csv">eventos</a> ·
+                    <a href="/api/export/presence.csv?days=90">presencia 90 días</a></p>
+                  <div class="import-box">
+                    <h3>Importar nombres, grupos y notas</h3>
+                    <p>Descarga «Dispositivos · Excel», cambia las columnas <b>custom_name</b>, <b>device_group</b>
+                      o <b>notes</b> y vuelve a cargar el archivo guardado como CSV. Cada fila se cruza por MAC, solo se
+                      tocan esas columnas y verás todos los cambios antes de aplicarlos.</p>
+                    <button type="button" class="btn" id="import-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-upload"/></svg><span>Elegir archivo CSV…</span></button>
+                    <input type="file" id="import-file" accept=".csv,.txt,text/csv" hidden>
+                    <div id="import-preview" aria-live="polite" hidden></div>
+                  </div>
                 </div>
               </section>
 

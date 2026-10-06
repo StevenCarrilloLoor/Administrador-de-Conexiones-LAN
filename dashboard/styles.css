@@ -734,6 +734,18 @@ details[open]>summary .chev{transform:rotate(180deg)}
 .channels-foot{padding:14px 18px 18px;border-top:1px solid var(--line)}
 .export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:8px}
 .export-grid .btn{justify-content:flex-start}
+.export-alt{margin:10px 0 0;font-size:var(--fs-xs);color:var(--muted-2)}
+.import-box{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.import-box h3{margin:0 0 4px;font-size:var(--fs-sm);font-weight:var(--fw-semi)}
+.import-box>p{margin:0 0 10px;font-size:var(--fs-sm);color:var(--muted);max-width:70ch}
+#import-preview{margin-top:12px}
+.imp-sum{margin:0 0 2px}
+.imp-table{margin-top:10px}
+.imp-table th:first-child,.imp-table td:first-child{padding-left:8px}
+.imp-txt{white-space:pre-wrap;overflow-wrap:anywhere;max-width:32ch}
+.imp-det{margin-top:8px;font-size:var(--fs-sm)}
+.imp-det ul{margin:6px 0 0;padding-left:18px;color:var(--muted)}
+#import-preview .btn-row{margin-top:12px}
 .limits summary{display:flex;align-items:center;gap:10px;padding:16px 18px;cursor:pointer;list-style:none}
 .limits summary::-webkit-details-marker{display:none}
 .limits summary h2{font-size:15px;flex:1}

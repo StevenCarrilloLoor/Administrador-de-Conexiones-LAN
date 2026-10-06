@@ -164,6 +164,18 @@ class DeviceRepository:
         device_group: Optional[str] = None,
         notes: Optional[str] = None,
     ) -> Optional[dict]:
+        sets, params = self._meta_sets(custom_name, device_group, notes)
+        if not sets:
+            return self.get(device_id)
+        params.append(device_id)
+        with self.db.connect() as c:
+            c.execute(f"UPDATE devices SET {', '.join(sets)} WHERE id = ?", params)
+        return self.get(device_id)
+
+    @staticmethod
+    def _meta_sets(custom_name: Optional[str], device_group: Optional[str],
+                   notes: Optional[str]) -> tuple[list[str], list]:
+        """Columnas SET de update_meta: None = no tocar; vacio = quitar."""
         sets, params = [], []
         if custom_name is not None:
             sets.append("custom_name = ?"); params.append(custom_name or None)
@@ -172,12 +184,28 @@ class DeviceRepository:
         if notes is not None:
             # Texto libre; vacio = sin notas (la columna no admite NULL).
             sets.append("notes = ?"); params.append(notes.strip())
-        if not sets:
-            return self.get(device_id)
-        params.append(device_id)
+        return sets, params
+
+    def update_meta_many(self, changes: list[tuple[int, dict]]) -> int:
+        """Aplica varias ediciones de update_meta en UNA transaccion.
+
+        `changes` es [(device_id, {"custom_name"|"device_group"|"notes": valor})].
+        O se guardan todas o ninguna: una importacion a medias dejaria el
+        inventario con la mitad de los nombres nuevos. Devuelve las filas tocadas.
+        """
+        tocadas = 0
         with self.db.connect() as c:
-            c.execute(f"UPDATE devices SET {', '.join(sets)} WHERE id = ?", params)
-        return self.get(device_id)
+            for device_id, campos in changes:
+                sets, params = self._meta_sets(campos.get("custom_name"),
+                                               campos.get("device_group"),
+                                               campos.get("notes"))
+                if not sets:
+                    continue
+                params.append(int(device_id))
+                cur = c.execute(f"UPDATE devices SET {', '.join(sets)} WHERE id = ?",
+                                params)
+                tocadas += cur.rowcount
+        return tocadas
 
     def set_blocked(self, device_id: int, blocked: bool) -> None:
         with self.db.connect() as c:

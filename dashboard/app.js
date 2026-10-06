@@ -3176,6 +3176,97 @@ async function forgetRouterIdentity() {
     renderRouterIntegration();
   } catch (e) { toast("No se pudo olvidar la integración: " + e.message, "bad"); }
 }
+/* ---------------- importar nombres, grupos y notas desde CSV ---------------- */
+const IMPORT_MAX_BYTES = 1000000;   // el mismo límite que el servidor
+const IMPORT_CAMPOS = { custom_name: "Nombre", device_group: "Grupo", notes: "Notas" };
+let importPendiente = null;          // base64 del archivo en vista previa
+
+function leerBase64(file) {
+  return new Promise((resolve, reject) => {
+    const lector = new FileReader();
+    lector.onload = () => {
+      const url = String(lector.result || "");
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    lector.onerror = () => reject(new Error("No se pudo leer el archivo."));
+    lector.readAsDataURL(file);
+  });
+}
+function importMostrar(html) {
+  const box = $("#import-preview");
+  box.hidden = !html;
+  paint(box, html || "");
+}
+function importCorto(texto) {
+  const t = String(texto || "");
+  return t.length > 160 ? `${t.slice(0, 160)}…` : t;
+}
+function importInforme(r, archivo) {
+  const n = r.changes.length;
+  const campos = r.changes.reduce((s, c) => s + Object.keys(c.fields).length, 0);
+  const sep = { ";": "punto y coma", ",": "comas", "\t": "tabuladores" }[r.delimiter] || r.delimiter;
+  const partes = [
+    n ? `<b>${plural(n, "equipo cambia", "equipos cambian")}</b>` : "<b>Sin cambios</b>",
+    plural(r.unchanged, "igual", "iguales"),
+  ];
+  if (r.not_found.length) partes.push(plural(r.not_found.length, "fila sin equipo", "filas sin equipo"));
+  if (r.errors.length) partes.push(plural(r.errors.length, "fila con errores", "filas con errores"));
+  const filas = r.changes.flatMap((c) => Object.entries(c.fields).map(([campo, v], i) => `<tr>
+      <td>${i ? "" : `${esc(c.name)}<span class="dim mono"> ${esc(c.mac || "")}</span>`}</td>
+      <td>${esc(IMPORT_CAMPOS[campo] || campo)}</td>
+      <td class="dim imp-txt">${v.before ? esc(importCorto(v.before)) : "<i>vacío</i>"}</td>
+      <td class="imp-txt">${v.after ? esc(importCorto(v.after)) : "<i>se quita</i>"}</td></tr>`)).join("");
+  const lista = (items, texto) => (items.length ? `<details class="imp-det"><summary>${esc(texto)}</summary><ul>${
+    items.slice(0, 200).map((x) => `<li>Fila ${esc(x.row)}: ${esc(x.reason || x.key)}</li>`).join("")}${
+    items.length > 200 ? `<li>… y ${items.length - 200} más</li>` : ""}</ul></details>` : "");
+  return `<p class="imp-sum">${partes.join(" · ")}</p>
+    <p class="status-line">${esc(archivo)} · ${plural(r.rows, "fila", "filas")} · separado por ${esc(sep)} · ${esc(r.encoding)} ·
+      cruce por ${r.key === "mac" ? "MAC" : "id"} · columnas: ${esc(r.columns.map((c) => (IMPORT_CAMPOS[c] || c).toLowerCase()).join(", "))}</p>
+    ${n ? `<div class="table-scroll"><table class="htable imp-table"><thead><tr><th scope="col">Equipo</th><th scope="col">Campo</th>
+      <th scope="col">Ahora</th><th scope="col">Quedará</th></tr></thead><tbody>${filas}</tbody></table></div>` : ""}
+    ${lista(r.not_found, plural(r.not_found.length, "fila no coincide con ningún equipo", "filas no coinciden con ningún equipo"))}
+    ${lista(r.errors, plural(r.errors.length, "fila no se puede usar", "filas no se pueden usar"))}
+    <div class="btn-row">${n ? `<button type="button" class="btn btn-primary" data-import="apply"><span>Aplicar ${
+      plural(campos, "cambio", "cambios")}</span></button>` : ""}
+      <button type="button" class="btn" data-import="cancel">${n ? "Descartar" : "Cerrar"}</button></div>`;
+}
+async function importElegir(ev) {
+  const input = ev.target;
+  const file = input.files && input.files[0];
+  input.value = "";                  // así volver a elegir el mismo archivo también avisa
+  if (!file) return;
+  importPendiente = null;
+  if (!file.size) { importMostrar(`<p class="status-line bad">El archivo está vacío.</p>`); return; }
+  if (file.size > IMPORT_MAX_BYTES) {
+    importMostrar(`<p class="status-line bad">El archivo pesa más de 1 MB; la exportación de dispositivos ocupa mucho menos. ¿Es el archivo correcto?</p>`);
+    return;
+  }
+  const btn = $("#import-btn");
+  btn.classList.add("is-busy"); btn.disabled = true;
+  try {
+    const contenido = await leerBase64(file);
+    const r = await api("/api/import/labels", { method: "POST", body: JSON.stringify({ content_b64: contenido, apply: false }) });
+    importPendiente = r.changes.length ? contenido : null;
+    importMostrar(importInforme(r, file.name));
+  } catch (e) {
+    importMostrar(`<p class="status-line bad">${esc(e.message)}</p>`);
+  } finally { btn.classList.remove("is-busy"); btn.disabled = false; }
+}
+async function importAplicar(btn) {
+  if (!importPendiente) return;
+  btn.classList.add("is-busy"); btn.disabled = true;
+  try {
+    const r = await api("/api/import/labels", { method: "POST", body: JSON.stringify({ content_b64: importPendiente, apply: true }) });
+    importPendiente = null;
+    importMostrar("");
+    toast(r.message, "good");
+    loadDevices();
+  } catch (e) {
+    toast("No se pudo importar: " + e.message, "bad");
+    btn.classList.remove("is-busy"); btn.disabled = false;
+  }
+}
+
 async function runSpeedtest() {
   const b = $("#speed-btn");
   b.classList.add("is-busy"); b.disabled = true;
@@ -3600,7 +3691,8 @@ function comandosGlobales() {
     { ico: "plus", texto: "Crear una regla de horario", run: () => { navigate("reglas"); setTimeout(() => $("#rule-target").focus(), 60); } },
     { ico: "shield", texto: "Abrir la defensa ARP", run: () => goToSetting("aj-defensa") },
     { ico: "bolt", texto: "Prueba de velocidad de internet", run: () => goToSetting("aj-velocidad") },
-    { ico: "download", texto: "Exportar dispositivos (CSV)", run: () => { location.href = "/api/export/devices.csv"; } },
+    { ico: "download", texto: "Exportar dispositivos (Excel)", run: () => { location.href = "/api/export/devices.csv?excel=1"; } },
+    { ico: "upload", texto: "Importar nombres, grupos y notas (CSV)", run: () => goToSetting("aj-datos") },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
   ].concat(conCuenta ? [{ ico: "lock", texto: "Cambiar la contraseña del panel", run: () => goToSetting("aj-cuenta") }] : []);
@@ -3971,6 +4063,14 @@ function bindUI() {
   $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
   $("#ri-forget").addEventListener("click", forgetRouterIdentity);
   $("#speed-btn").addEventListener("click", runSpeedtest);
+  $("#import-btn").addEventListener("click", () => $("#import-file").click());
+  $("#import-file").addEventListener("change", importElegir);
+  $("#import-preview").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-import]");
+    if (!b) return;
+    if (b.dataset.import === "apply") importAplicar(b);
+    else { importPendiente = null; importMostrar(""); }
+  });
   $("#def-refresh").addEventListener("click", loadDefense);
   $("#def-baseline").addEventListener("click", defenseBaseline);
   $("#def-pin").addEventListener("click", defensePin);
