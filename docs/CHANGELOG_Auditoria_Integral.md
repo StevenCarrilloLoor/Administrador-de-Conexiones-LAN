@@ -6,13 +6,14 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **977 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **1086 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
-§6.quinquies, §6.sexies y §6.septies son las entregas posteriores (capacidades, rediseño de
-interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función por función, presencia
-por día, y verificación integral del sistema con su corrección).
+§6.quinquies, §6.sexies, §6.septies y §6.octies son las entregas posteriores (capacidades,
+rediseño de interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función por
+función, presencia por día, verificación integral del sistema con su corrección, y afinado con
+notas, Excel, importación y copias de seguridad).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -755,9 +756,113 @@ diaria sin un solo error).
 
 ---
 
+## 6.octies Octava entrega: afinado, cierre de pendientes y funciones nuevas
+
+**Fecha:** 2026-10-06. Rama `auditoria-integral`. Suite: **1086 pruebas en verde** (977 al
+empezar esta entrega).
+
+Dos objetivos: cerrar lo que la séptima entrega dejó escrito como pendiente o contrapartida, y
+añadir funciones que se usan a diario con un inventario de un centenar de equipos.
+
+### Pendientes de la séptima entrega que quedan cerrados
+| Lo que quedaba | Qué pasa ahora |
+|---|---|
+| La etiqueta **"red actual"** iba solo por rango | Se decide con la MAC del gateway: con la PC en otra red con el mismo rango, los equipos de casa salen como "Red anterior" |
+| Un **router sustituido** parecía otra red (5 min de inventario, vigilados sin aviso) | Si al menos tres equipos ya anotados en esa red (MAC fija, sin contar la PC) contestan bajo el gateway nuevo, es la misma red: las bajas y los avisos siguen y todos los anotados pasan al router nuevo |
+| Con **barridos lentos** la baja y la presencia diaria se separaban hasta ~180 s | El umbral usa la cadencia real de los barridos, no solo la configurada; un hueco de verdad (suspensión) se sigue fechando en la última observación |
+| Un sondeo de **salud o identidad** en curso podía escribir **tras el cierre** | Ambos servicios tienen `stop()`: lo pendiente se cancela y lo que estaba sondeando termina sin guardar |
+
+### Afinado
+- **`config.ini` mal escrito frente a fallo inesperado.** Solo los errores de configuración
+  (`ConfigError`) se presentan como "Error de configuración"; un fallo ajeno sale con su traza
+  en vez de mandar a revisar `config.ini`. `db_path`, `log_dir` y `routed_interface` rechazan
+  un comentario escrito detrás del valor, que antes se colaba en él.
+- **La tarjeta de red dice que el escaneo automático está apagado** (antes decía "Escaneo cada
+  30 s" aunque estuviera desactivado), con la hora del último escaneo manual.
+- **Un solo reloj por respuesta** en el detalle y la línea de tiempo de un equipo (una prueba
+  quedaba atada a la fecha en que se escribió).
+
+### Funciones nuevas
+- **Exportar la presencia por día** de todos los equipos (CSV y JSON, 1–366 días): los mismos
+  números que la tira de 30/90 días.
+- **Notas libres por equipo** (esquema v6): dónde está, de quién es, número de serie… Se editan
+  junto al nombre y el grupo, se ven en el detalle, cuentan en la búsqueda y se exportan. La
+  auditoría anota que cambiaron, no su texto. La migración es idempotente.
+- **Exportación que Excel en español abre bien.** En esta PC (es-EC) el separador de listas es
+  `;` y la coma es el decimal: el CSV de siempre se abría en una sola columna y con las tildes
+  rotas. La variante Excel (`?excel=1`, la que ofrecen ahora los botones) usa punto y coma,
+  coma decimal y BOM. En las dos variantes, una celda que empieza por `=`, `+`, `-` o `@` sale
+  con un apóstrofo: los nombres los publica cada equipo y uno llamado `=HYPERLINK(...)` no debe
+  ejecutarse al abrir la hoja.
+- **Importar nombres, grupos y notas desde CSV** con vista previa de cada cambio. Se cruza por
+  MAC, solo se tocan las columnas que trae el archivo, se guarda todo o nada, acepta lo que
+  guarda Excel en español (`;` y Windows-1252) y explica cada fila que no usa.
+- **Copias de seguridad de la base:** una al día en `data\backups\` (se conservan 7,
+  `backup_keep`), otra antes de cada migración de esquema, y "Hacer copia ahora" en Ajustes.
+  Cada copia es consistente, de un solo archivo y pasa `quick_check` antes de sustituir a la
+  anterior. El README explica cómo restaurar.
+
+### Revisión independiente antes de compilar
+Tres revisores (importación y exportación, copias de seguridad, panel), cada uno seguido de un
+verificador que tuvo que **reproducir** cada hallazgo: **10 defectos confirmados** (2 de gravedad
+media) y **3 descartados**. Todos corregidos:
+
+| Hallazgo | Corrección |
+|---|---|
+| "Aplicar" volvía a cruzar el archivo y podía guardar cambios que la vista previa no enseñó (una nota escrita entretanto en otra pestaña se borraba) | La vista previa lleva una huella de sus cambios; si al aplicar ya no coincide, 409 con la vista previa nueva y sin guardar nada |
+| Lo que Excel altera al guardar se proponía como cambio del usuario | Se reconoce y no se aplica (se lista aparte). Patrones medidos con el Excel real de esta PC: `0991234567`→`991234567`, `123456789012`→`1,23457E+11`, `12/05`→`12-may`, `2026-10-06`→`6/10/2026`… |
+| Las notas del detalle no se repintaban al guardar ni al importar | Se repinta el resumen del equipo abierto |
+| Una comilla sin cerrar daba un error 500 | 422 con la línea y el motivo |
+| Una fila rechazada tapaba a la fila repetida que la corregía, con un mensaje falso | La fila rechazada no "usa" el equipo |
+| El foco se perdía al descartar; una respuesta tardía borraba la vista previa de otro archivo | El foco vuelve a "Elegir archivo", que se desactiva mientras se aplica |
+| Dos bases en la misma carpeta compartían "la copia de hoy" y la rotación | Las copias llevan el nombre de su base |
+| Con el reloj mal puesto la rotación borraba la copia recién hecha | Nunca se borra la recién hecha y "última" es la última hecha |
+| Los `.tmp` de una copia cortada otro día se quedaban para siempre | Se retiran en la copia siguiente |
+| Un carácter de retroceso en las instrucciones para restaurar (`dataackups`) | Corregido, con una prueba que vigila caracteres de control en el README |
+
+Descartados por los verificadores (con motivo): cruzar por id una fila sin MAC (es el diseño:
+la MAC manda si está), leer como vacías las celdas de una fila corta (igualmente se cambió para
+que no toquen nada) y el anuncio de la región viva (no demostrable sin lector de pantalla;
+igualmente se dejó siempre presente).
+
+### Verificación de esta entrega
+- **Suite completa en verde:** 1086 pruebas (977 → 1086).
+- **Excel real de esta PC** (por COM, invisible): abrió la exportación en 39 columnas; tras
+  cambiar un nombre y una nota con salto de línea y guardar como "CSV (delimitado por comas)",
+  la importación detectó `;` y Windows-1252, propuso solo esos 2 cambios y dejó iguales los
+  otros 96 equipos.
+- **Migración y copias sobre una copia de la base real (v5):** la copia previa quedó en v5 sin
+  la columna de notas y la diaria en v6, ambas íntegras y con las mismas filas (98 equipos,
+  3197 eventos, 194 alertas, 190 días de presencia). El primer ensayo falló porque la ruta de
+  la carpeta de pruebas llegaba a 261 caracteres (Windows admite 259): de ahí los nombres más
+  cortos y el mensaje que explica una ruta demasiado larga. En la carpeta real son 175.
+- **Navegador** sobre una copia de la base: vista previa e importación aplicada, copia manual
+  desde Ajustes, sin errores de consola del código nuevo.
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.277.893 bytes,
+  `AdministradorLAN-test.exe` 37.279.410) y autotest del recién compilado: OK. En ambos el
+  panel es byte a byte el del repositorio y el PYZ lleva 1953 módulos, `db.backup` incluido.
+- **Autotest del `.exe` sobre una copia recién tomada de la base real (v5):** `RESULTADO
+  SELFTEST: OK`. El ejecutable hizo la copia previa (v5, 98 equipos, 3197 eventos, íntegra) y
+  migró la copia a v6; la base real conserva su hash (SHA-256 `b5fe6434025be0e6…`) y en
+  `dist\data` no quedó nada más.
+
+### Lo que queda fuera o es una contrapartida, dicho claramente
+- **Con el escaneo automático desactivado**, `/api/status` puede seguir yendo algo más lento
+  (sin cambios en esta entrega).
+- **Las copias de seguridad van en la misma unidad que la base:** protegen de una base dañada
+  o de una migración fallida, no de que se estropee el disco. Para eso hay que copiar
+  `data\backups\` a otro sitio.
+- **En la hoja de Excel** esos valores (teléfonos sin el 0, números largos, fechas) se ven
+  alterados aunque la importación no los aplique: lo que se protege es la base, no la vista de
+  Excel. Para editarlos, mejor desde el panel.
+- Siguen pendientes los puntos de entregas anteriores: ancho de banda por equipo, evidencia
+  multicast en la red real y actualización de `data/oui.csv`.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 977 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 1086 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
