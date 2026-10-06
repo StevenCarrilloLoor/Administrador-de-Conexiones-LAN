@@ -88,6 +88,77 @@ def export_events_csv(request: Request, limit: int = _EXPORT_LIMIT):
     return _attachment(_csv(rows, fields), "eventos.csv", "text/csv")
 
 
+# Presencia por dia: los mismos numeros que la tira de 30/90 dias del panel.
+_PRESENCE_DAYS = Query(default=30, ge=1, le=366)
+_PRESENCE_FIELDS = [
+    "device_id", "name", "mac", "ip", "basis", "day", "state",
+    "online_seconds", "absent_seconds", "observed_seconds", "blocked_seconds",
+    "presence_pct", "connections", "samples", "icmp_response_pct",
+    "tcp_confirmed_pct", "silent_present_pct",
+    "latency_p50_ms", "latency_p95_ms", "latency_max_ms",
+]
+
+
+def _presence_export(request: Request, days: int) -> dict:
+    """Presencia de todos los equipos en los ultimos `days` dias.
+
+    Cada equipo lleva su resumen de la ventana y sus dias conocidos (los
+    anteriores a su primera deteccion se omiten: no son datos de nadie). El
+    calculo es el de GET /api/devices/{id}/presence; la ventana se lee de una
+    sola vez.
+    """
+    from datetime import datetime, timezone
+
+    from agent.presence_daily import last_days, local_day, presence_report
+    from .devices import _local_tz, _presence_basis, visible_name
+
+    st = request.app.state
+    tz = _local_tz(st)
+    now = datetime.now(timezone.utc)
+    ventana = last_days(local_day(now, tz), days)
+    por_equipo = st.daily_repo.for_window(ventana[0], ventana[-1])
+    perfiles = st.profile_repo.map_all()
+    since = st.daily_repo.state()["since"]
+    equipos = []
+    for row in st.device_repo.all():
+        device_id = int(row["id"])
+        informe = presence_report(
+            row, por_equipo.get(device_id, {}), days=days, now=now, tz=tz,
+            tracking_since=since, basis=_presence_basis(st, row.get("ip")),
+        )
+        conocidos = [d for d in informe["series"] if d["state"] != "antes_de_conocerse"]
+        if not conocidos:
+            continue
+        equipos.append({
+            "device_id": device_id,
+            "name": visible_name(row, perfiles.get(device_id)),
+            "mac": row.get("mac"),
+            "ip": row.get("ip"),
+            "basis": informe["basis"],
+            "summary": informe["summaries"][str(days)],
+            "series": conocidos,
+        })
+    return {"days": days, "today": local_day(now, tz), "tracking_since": since,
+            "generated_at": now.isoformat(), "devices": equipos}
+
+
+@router.get("/api/export/presence.json")
+def export_presence_json(request: Request, days: int = _PRESENCE_DAYS):
+    data = _presence_export(request, days)
+    return _attachment(_json.dumps(data, ensure_ascii=False, indent=2),
+                       f"presencia_{days}d.json", "application/json")
+
+
+@router.get("/api/export/presence.csv")
+def export_presence_csv(request: Request, days: int = _PRESENCE_DAYS):
+    data = _presence_export(request, days)
+    rows = []
+    for equipo in data["devices"]:
+        comun = {k: equipo[k] for k in ("device_id", "name", "mac", "ip", "basis")}
+        rows.extend({**comun, **dia} for dia in equipo["series"])
+    return _attachment(_csv(rows, _PRESENCE_FIELDS), f"presencia_{days}d.csv", "text/csv")
+
+
 # --------------------------------------------------------------------------- #
 # Wake-on-LAN
 # --------------------------------------------------------------------------- #

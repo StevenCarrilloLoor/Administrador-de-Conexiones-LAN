@@ -436,6 +436,8 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/export/devices.json` | ✅ lo mismo en JSON |
 | GET | `/api/export/events.csv` | ✅ descarga el historial de eventos en CSV; `limit` de 1 a 100000 (5000 por defecto) |
 | GET | `/api/export/events.json` | ✅ lo mismo en JSON |
+| GET | `/api/export/presence.csv?days=N` | ✅ presencia por día de todos los equipos (1–366 días, 30 por defecto): una fila por equipo y día conocido, con los mismos números que la tira del panel |
+| GET | `/api/export/presence.json?days=N` | ✅ lo mismo en JSON, con el resumen de la ventana de cada equipo |
 | GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
 | POST | `/api/notifications/test` | ✅ envía una notificación de prueba por los canales activos (400 si no hay ninguno) |
 | GET | `/api/defense` | ✅ defensa ARP de esta PC: MAC de referencia y actual del gateway, si hay suplantación (`spoofed`) y si la entrada está fijada (`pinned`, `pinned_mac`) |
