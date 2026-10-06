@@ -550,7 +550,7 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 | La gráfica de latencia del detalle dice "Gráfica no disponible" | Chart.js va incluido en la aplicación (`dashboard/vendor/chart.umd.min.js`), sin CDN ni internet: la política de seguridad del panel no permite cargarlo de fuera. Si falta el archivo solo se pierde esa gráfica; el resto funciona igual. |
 | Al arrancar sale "ERROR de configuracion" (o una ventana con el mismo detalle en el `.exe`) | `config.ini` o una variable `LANMGR_*` tiene un valor que no se entiende. El mensaje dice la clave, el valor recibido y dónde está; corrígelo y vuelve a arrancar (reglas en §6). No se arranca "a medias" para no dejar, por ejemplo, el panel sin contraseña. |
 | Abro `/docs` y no hay nada | Las páginas interactivas de la API están desactivadas (dependían de un CDN externo). Usa `/openapi.json` y la tabla de §8. |
-| Se estropeó la base o quiero volver a como estaba ayer | Cierra la aplicación y restaura una copia de `dataackups\` (pasos en §9). La de antes de una actualización se llama `lanmanager-vN-previa-….db`. |
+| Se estropeó la base o quiero volver a como estaba ayer | Cierra la aplicación y restaura una copia de `data\backups\` (pasos en §9). La de antes de una actualización se llama `lanmanager-vN-previa-….db`. |
 | `python` no se reconoce | Reinstala Python marcando *"Add Python to PATH"*, o usa el lanzador `py`. |
 
 Los registros quedan en `logs\app.log` (aplicación) y `logs\audit.log` (acciones

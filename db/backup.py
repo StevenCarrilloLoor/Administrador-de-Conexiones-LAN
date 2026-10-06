@@ -10,6 +10,10 @@ saliera mal se lo llevarian todo. Las copias van a `backups\\` junto a la base:
 - `lanmanager-vN-previa-AAAAMMDD-HHMMSS.db`: la base tal cual estaba antes de
   subir el esquema desde la version N. No se rotan (una por migracion).
 
+El prefijo es el nombre de la base (`lanmanager` para `lanmanager.db`): otra base
+en la misma carpeta (una de pruebas) tiene sus propias copias y su propia
+rotacion, y no ocupa "la copia de hoy" de la buena.
+
 Cada copia se hace con la API de copia de SQLite (consistente aunque el escaner
 este escribiendo), se convierte a un solo archivo (sin -wal), se comprueba con
 `quick_check` y solo entonces sustituye a la anterior: una copia a medias nunca
@@ -29,7 +33,6 @@ from typing import Optional
 
 log = logging.getLogger("lanmanager.backup")
 
-DAILY_RE = re.compile(r"^lanmanager-(\d{4}-\d{2}-\d{2})\.db$")
 DEFAULT_KEEP = 7
 # MAX_PATH de Windows (260 con el nulo final). SQLite no usa rutas largas: con
 # una carpeta muy profunda solo diria "unable to open database file".
@@ -38,6 +41,11 @@ _MAX_PATH = 259
 
 def backup_dir_for(db_path: str | Path) -> Path:
     return Path(db_path).resolve().parent / "backups"
+
+
+def backup_prefix(db_path: str | Path) -> str:
+    """Prefijo de las copias de una base: su nombre sin extension."""
+    return Path(db_path).stem or "lanmanager"
 
 
 def copy_database(source: sqlite3.Connection, dest: Path) -> int:
@@ -86,6 +94,9 @@ class BackupService:
         self.db = db
         self.keep = max(0, int(keep))
         self.directory = Path(directory) if directory else backup_dir_for(db.path)
+        self.prefix = backup_prefix(db.path)
+        self._daily_re = re.compile(rf"^{re.escape(self.prefix)}-(\d{{4}}-\d{{2}}-\d{{2}})\.db$")
+        self._tmp_re = re.compile(rf"^{re.escape(self.prefix)}-.+\.db\.tmp$")
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
 
@@ -102,13 +113,13 @@ class BackupService:
         return momento.astimezone().date().isoformat()
 
     def daily_path(self, day: str) -> Path:
-        return self.directory / f"lanmanager-{day}.db"
+        return self.directory / f"{self.prefix}-{day}.db"
 
     def daily_copies(self) -> list[Path]:
         """Copias diarias, de la mas antigua a la mas reciente."""
         try:
             nombres = [p for p in self.directory.iterdir()
-                       if p.is_file() and DAILY_RE.match(p.name)]
+                       if p.is_file() and self._daily_re.match(p.name)]
         except OSError:
             return []
         return sorted(nombres, key=lambda p: p.name)
@@ -125,6 +136,7 @@ class BackupService:
             raise BackupDisabled("Las copias de seguridad están desactivadas (backup_keep = 0).")
         with self._lock:
             destino = self.daily_path(self._day(now))
+            self._clean_leftovers()
             try:
                 with self.db.connect() as conn:
                     size = copy_database(conn, destino)
@@ -133,14 +145,35 @@ class BackupService:
                 log.error("No se pudo hacer la copia de seguridad en %s: %s", destino, exc)
                 raise
             self.last_error = None
-            borradas = self._prune()
+            borradas = self._prune(destino)
             log.info("Copia de seguridad hecha: %s (%d bytes; %d antigua(s) retirada(s))",
                      destino, size, borradas)
         return self.status()
 
-    def _prune(self) -> int:
-        """Borra las copias diarias que sobran (solo las de ese patron)."""
-        sobran = self.daily_copies()[:-self.keep] if self.keep else []
+    def _clean_leftovers(self) -> None:
+        """Temporales de una copia que se corto de golpe (proceso cerrado a la
+        fuerza, apagon). Solo los de esta base; nunca hay dos copias a la vez."""
+        try:
+            restos = [p for p in self.directory.iterdir() if self._tmp_re.match(p.name)]
+        except OSError:
+            return
+        for resto in restos:
+            try:
+                resto.unlink()
+                log.info("Retirado un temporal de una copia interrumpida: %s", resto.name)
+            except OSError:
+                pass
+
+    def _prune(self, recien_hecha: Optional[Path] = None) -> int:
+        """Borra las copias diarias que sobran (solo las de ese patron).
+
+        Se ordenan por la fecha del nombre, pero la recien hecha no se borra
+        nunca: con el reloj de la PC mal puesto (una copia con fecha futura, o
+        una del ano 2000) la rotacion se llevaba la copia que acababa de hacer.
+        """
+        otras = [p for p in self.daily_copies() if p != recien_hecha]
+        cupo = self.keep - (1 if recien_hecha is not None else 0)
+        sobran = otras[:max(0, len(otras) - max(0, cupo))] if self.keep else []
         borradas = 0
         for vieja in sobran:
             try:
@@ -153,16 +186,21 @@ class BackupService:
     def status(self) -> dict:
         copias = self.daily_copies()
         ultima = None
-        if copias:
+        fechadas = []
+        for copia in copias:
             try:
-                info = copias[-1].stat()
-                ultima = {
-                    "file": copias[-1].name,
-                    "at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
-                    "size": info.st_size,
-                }
+                fechadas.append((copia.stat(), copia))
             except OSError:
-                ultima = None
+                continue
+        if fechadas:
+            # La ultima HECHA (por hora de escritura), no la de nombre mayor: con
+            # el reloj mal puesto puede haber una copia con fecha futura.
+            info, copia = max(fechadas, key=lambda par: par[0].st_mtime)
+            ultima = {
+                "file": copia.name,
+                "at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
+                "size": info.st_size,
+            }
         return {
             "enabled": self.enabled,
             "keep": self.keep,
@@ -183,7 +221,8 @@ def backup_before_migration(conn: sqlite3.Connection, db_path: str | Path,
     if str(db_path) == ":memory:" or not Path(db_path).exists():
         return None
     sello = datetime.now().strftime("%Y%m%d-%H%M%S")
-    destino = backup_dir_for(db_path) / f"lanmanager-v{version}-previa-{sello}.db"
+    destino = (backup_dir_for(db_path)
+               / f"{backup_prefix(db_path)}-v{version}-previa-{sello}.db")
     try:
         size = copy_database(conn, destino)
     except (sqlite3.Error, OSError) as exc:

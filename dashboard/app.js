@@ -2400,6 +2400,7 @@ async function saveEdit(ev) {
     closeEdit();
     toast("Equipo actualizado", "good");
     await loadDevices();
+    if (state.drawerId === id) renderDrawerResumen();
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
 
@@ -3180,6 +3181,8 @@ async function forgetRouterIdentity() {
 const IMPORT_MAX_BYTES = 1000000;   // el mismo límite que el servidor
 const IMPORT_CAMPOS = { custom_name: "Nombre", device_group: "Grupo", notes: "Notas" };
 let importPendiente = null;          // base64 del archivo en vista previa
+let importHuella = null;             // preview_id de esa vista previa
+let importArchivo = "";
 
 function leerBase64(file) {
   return new Promise((resolve, reject) => {
@@ -3193,9 +3196,19 @@ function leerBase64(file) {
   });
 }
 function importMostrar(html) {
-  const box = $("#import-preview");
-  box.hidden = !html;
-  paint(box, html || "");
+  paint($("#import-preview"), html || "");
+}
+/* Al cerrar la vista previa, el botón que tenía el foco desaparece: el foco
+   vuelve a "Elegir archivo" en vez de perderse en el <body>. */
+function importCerrar() {
+  importPendiente = null; importHuella = null;
+  importMostrar("");
+  $("#import-btn").focus();
+}
+function importVista(r) {
+  importPendiente = r.changes.length ? importPendiente : null;
+  importHuella = r.preview_id || null;
+  importMostrar(importInforme(r, importArchivo));
 }
 function importCorto(texto) {
   const t = String(texto || "");
@@ -3211,6 +3224,8 @@ function importInforme(r, archivo) {
   ];
   if (r.not_found.length) partes.push(plural(r.not_found.length, "fila sin equipo", "filas sin equipo"));
   if (r.errors.length) partes.push(plural(r.errors.length, "fila con errores", "filas con errores"));
+  const alterados = r.excel_altered || [];
+  if (alterados.length) partes.push(plural(alterados.length, "valor que Excel alteró", "valores que Excel alteró"));
   const filas = r.changes.flatMap((c) => Object.entries(c.fields).map(([campo, v], i) => `<tr>
       <td>${i ? "" : `${esc(c.name)}<span class="dim mono"> ${esc(c.mac || "")}</span>`}</td>
       <td>${esc(IMPORT_CAMPOS[campo] || campo)}</td>
@@ -3226,6 +3241,9 @@ function importInforme(r, archivo) {
       <th scope="col">Ahora</th><th scope="col">Quedará</th></tr></thead><tbody>${filas}</tbody></table></div>` : ""}
     ${lista(r.not_found, plural(r.not_found.length, "fila no coincide con ningún equipo", "filas no coinciden con ningún equipo"))}
     ${lista(r.errors, plural(r.errors.length, "fila no se puede usar", "filas no se pueden usar"))}
+    ${lista(alterados.map((x) => ({ row: x.row, reason: `${(IMPORT_CAMPOS[x.field] || x.field).toLowerCase()} «${
+      importCorto(x.before)}» quedó como «${importCorto(x.after)}» al guardar en Excel; se deja como estaba` })),
+      plural(alterados.length, "valor que Excel cambió al guardar y no se importa", "valores que Excel cambió al guardar y no se importan"))}
     <div class="btn-row">${n ? `<button type="button" class="btn btn-primary" data-import="apply"><span>Aplicar ${
       plural(campos, "cambio", "cambios")}</span></button>` : ""}
       <button type="button" class="btn" data-import="cancel">${n ? "Descartar" : "Cerrar"}</button></div>`;
@@ -3246,22 +3264,36 @@ async function importElegir(ev) {
   try {
     const contenido = await leerBase64(file);
     const r = await api("/api/import/labels", { method: "POST", body: JSON.stringify({ content_b64: contenido, apply: false }) });
-    importPendiente = r.changes.length ? contenido : null;
-    importMostrar(importInforme(r, file.name));
+    importPendiente = contenido;
+    importArchivo = file.name;
+    importVista(r);
   } catch (e) {
     importMostrar(`<p class="status-line bad">${esc(e.message)}</p>`);
   } finally { btn.classList.remove("is-busy"); btn.disabled = false; }
 }
 async function importAplicar(btn) {
   if (!importPendiente) return;
+  const contenido = importPendiente;
+  const elegir = $("#import-btn");
   btn.classList.add("is-busy"); btn.disabled = true;
+  elegir.disabled = true;             // otro archivo a mitad de aplicar se confundiría con este
   try {
-    const r = await api("/api/import/labels", { method: "POST", body: JSON.stringify({ content_b64: importPendiente, apply: true }) });
-    importPendiente = null;
-    importMostrar("");
+    // `expected`: solo se aplica lo que enseñó la vista previa.
+    const r = await api("/api/import/labels", { method: "POST",
+      body: JSON.stringify({ content_b64: contenido, apply: true, expected: importHuella }) });
+    elegir.disabled = false;
+    if (importPendiente === contenido) importCerrar();
     toast(r.message, "good");
-    loadDevices();
+    await loadDevices();
+    if (state.drawerId != null) renderDrawerResumen();
   } catch (e) {
+    elegir.disabled = false;
+    if (e.status === 409 && e.detail && e.detail.report) {
+      // El inventario cambió desde la vista previa: se enseña la nueva.
+      importVista(e.detail.report);
+      toast(e.message, "warn");
+      return;
+    }
     toast("No se pudo importar: " + e.message, "bad");
     btn.classList.remove("is-busy"); btn.disabled = false;
   }
@@ -4103,7 +4135,7 @@ function bindUI() {
     const b = ev.target.closest("[data-import]");
     if (!b) return;
     if (b.dataset.import === "apply") importAplicar(b);
-    else { importPendiente = null; importMostrar(""); }
+    else importCerrar();
   });
   $("#def-refresh").addEventListener("click", loadDefense);
   $("#def-baseline").addEventListener("click", defenseBaseline);
