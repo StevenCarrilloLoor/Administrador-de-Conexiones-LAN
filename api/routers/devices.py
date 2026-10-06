@@ -226,8 +226,18 @@ def _historical_cidr(ip: str) -> str:
     return str(ipaddress.ip_network(f"{ip}/24", strict=False))
 
 
-def network_context(ip: str | None, subnets: list[ActiveSubnet]) -> dict:
-    """Clasifica una IP por el adaptador físico que alcanza su segmento."""
+def network_context(ip: str | None, subnets: list[ActiveSubnet], *,
+                    gateway_mac: str | None = None,
+                    current_gateways: dict[str, str] | None = None) -> dict:
+    """Clasifica una IP por el adaptador físico que alcanza su segmento.
+
+    El rango no basta para decir que un equipo es de la red ACTUAL: dos redes
+    físicas distintas pueden usar el mismo (192.168.0.0/24 viene de fábrica en
+    medio mundo). Si se conoce la red en la que se vio al equipo (`gateway_mac`,
+    MAC de su gateway) y la MAC del gateway que contesta ahora en ese rango
+    (`current_gateways`), y no coinciden, el equipo es de otra red y sale como
+    "Red anterior". Sin alguno de los dos datos, decide el rango, como siempre.
+    """
     address = None
     try:
         address = _parse_ip(str(ip)) if ip else None
@@ -243,7 +253,12 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet]) -> dict:
             if address.version != network.version or address not in network:
                 continue
             description = f"{subnet.description} {subnet.iface}".lower()
-            if "red enrutada" in description or "routed:" in description:
+            routed = "red enrutada" in description or "routed:" in description
+            actual = (current_gateways or {}).get(str(network)) if not routed else None
+            if actual and gateway_mac and actual.upper() != str(gateway_mac).upper():
+                # Mismo rango, otra red física: el equipo NO está en la red actual.
+                break
+            if routed:
                 kind, prefix = "routed", "Enrutada"
             elif any(token in description for token in ("wi-fi", "wifi", "wireless")):
                 kind, prefix = "wifi", "Wi-Fi"
@@ -498,7 +513,9 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
                   scan_interval: int = 30, presence: dict | None = None,
                   networks: list[ActiveSubnet] | None = None, *,
                   local_macs: frozenset[str] | None = None,
-                  health_interval: int | None = None) -> dict:
+                  health_interval: int | None = None,
+                  gateway_mac: str | None = None,
+                  current_gateways: dict[str, str] | None = None) -> dict:
     out = dict(row)
     out["hostname"] = usable_hostname(row.get("hostname"))
     out["is_random_mac"] = bool(row.get("is_random_mac"))
@@ -545,7 +562,8 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
         disconnection_delay_seconds=ttl + scan_interval,
     )
     out.update({key: value for key, value in presence.items() if key != "sessions"})
-    out.update(network_context(row.get("ip"), networks or []))
+    out.update(network_context(row.get("ip"), networks or [],
+                               gateway_mac=gateway_mac, current_gateways=current_gateways))
     # La propia PC aparece en el inventario (una vez por adaptador con el que la
     # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
     macs = local_macs if local_macs is not None else local_mac_addresses()
@@ -589,15 +607,44 @@ def build_device_list(state: Any, request: Request | None = None, *,
         window_days=None if full_history else PRESENCE_WINDOW_DAYS)
     networks = current_networks(request, state=state)
     macs = local_mac_addresses()
+    gateways, actuales = network_identity(state)
     return [
         to_device_out(
             row, cfg.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
             events.get(int(row["id"]), []), cfg.scan_interval,
             networks=networks, local_macs=macs,
             health_interval=getattr(cfg, "health_interval", None),
+            gateway_mac=gateways.get(int(row["id"])), current_gateways=actuales,
         )
         for row in rows
     ]
+
+
+def _identidad_de(state: Any, device_id: int) -> dict:
+    anotadas, actuales = network_identity(state, device_id)
+    return {"gateway_mac": anotadas.get(int(device_id)), "current_gateways": actuales}
+
+
+def network_identity(state: Any, device_id: int | None = None) -> tuple[dict, dict]:
+    """(red anotada de los equipos, gateway que contesta ahora en cada rango).
+
+    Con `device_id` solo se lee la de ese equipo. Un fallo deja ambos vacios y la
+    etiqueta de red vuelve al criterio del rango: nunca rompe la lista.
+    """
+    try:
+        daily = getattr(state, "daily_repo", None)
+        if daily is None:
+            anotadas: dict = {}
+        elif device_id is None:
+            anotadas = daily.gateways()
+        else:
+            propia = daily.gateway_of(device_id)
+            anotadas = {int(device_id): propia} if propia else {}
+        scanner = getattr(state, "scanner", None)
+        actuales = dict(getattr(scanner, "current_gateways", None) or {})
+        return anotadas, actuales
+    except Exception:
+        return {}, {}
 
 
 @router.get("", response_model=list[DeviceOut])
@@ -753,6 +800,7 @@ def get_device(device_id: int, request: Request):
         st.metric_repo.latest_map(device_id).get(device_id), events,
         st.config.scan_interval, presence, current_networks(request),
         health_interval=getattr(st.config, "health_interval", None),
+        **_identidad_de(st, device_id),
     )
     out["history"] = events[:200]
     out["sessions"] = presence["sessions"][:100]
@@ -950,6 +998,7 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
         networks=current_networks(request),
         health_interval=getattr(st.config, "health_interval", None),
+        **_identidad_de(st, device_id),
     )
 
 
@@ -972,6 +1021,7 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
         st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
         networks=current_networks(request),
         health_interval=getattr(st.config, "health_interval", None),
+        **_identidad_de(st, device_id),
     )
 
 

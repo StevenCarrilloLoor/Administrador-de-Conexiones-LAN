@@ -394,3 +394,85 @@ def test_un_hueco_de_verdad_se_sigue_fechando_en_la_ultima_observacion(db, monke
     tipo, marca, detalle = _eventos(db, MOVIL.mac)[-1]
     assert tipo == "disconnected" and marca == ultima
     assert detalle and "hueco" in detalle
+
+
+# --------------------------------------------------------------------------- #
+# "Red actual": dos redes fisicas con el mismo rango no se confunden
+# --------------------------------------------------------------------------- #
+def _subred_casa():
+    from agent.interfaces import ActiveSubnet
+    return ActiveSubnet(iface="wifi", local_ip="192.168.100.106", cidr="192.168.100.0/24",
+                        gateway="192.168.100.1", host_count=254, description="Intel Wi-Fi")
+
+
+def test_la_etiqueta_de_red_usa_la_identidad_cuando_la_conoce():
+    import api.routers.devices as d
+    casa = _subred_casa()
+    actual = {"192.168.100.0/24": "AA:AA:AA:AA:AA:01"}
+
+    def etiqueta(gw, actuales=actual, subredes=(casa,)):
+        c = d.network_context("192.168.100.80", list(subredes),
+                              gateway_mac=gw, current_gateways=actuales)
+        return c["network_active"], c["network_label"].split(" ")[0]
+
+    assert etiqueta("aa:aa:aa:aa:aa:01") == (True, "Wi-Fi"), "misma red (sin distinguir mayusculas)"
+    assert etiqueta("BB:BB:BB:BB:BB:02") == (False, "Red"), "otra red fisica con el mismo rango"
+    # Casos limite: sin alguno de los dos datos decide el rango, como siempre.
+    assert etiqueta(None) == (True, "Wi-Fi")
+    assert etiqueta("BB:BB:BB:BB:BB:02", actuales={}) == (True, "Wi-Fi")
+    assert etiqueta("BB:BB:BB:BB:BB:02", actuales=None) == (True, "Wi-Fi")
+
+
+def test_una_red_enrutada_no_usa_la_identidad_del_gateway_local():
+    import api.routers.devices as d
+    from agent.interfaces import ActiveSubnet
+    enrutada = ActiveSubnet(iface="routed:192.168.0.100", local_ip="", cidr="10.1.1.0/24",
+                            gateway="192.168.0.100", host_count=254, description="Red enrutada")
+    c = d.network_context("10.1.1.150", [enrutada], gateway_mac="BB:BB:BB:BB:BB:02",
+                          current_gateways={"10.1.1.0/24": "AA:AA:AA:AA:AA:01"})
+    assert c["network_active"] is True and c["network_kind"] == "routed"
+
+
+def test_el_escaner_publica_el_gateway_de_cada_red_del_ultimo_ciclo(db, monkeypatch):
+    from test_presencia_diaria import CASA, OTRO_ROUTER, ROUTER, TV, VECINO, _Tiempo, _red, _servicio
+    tiempo = _Tiempo(monkeypatch)
+    svc = _servicio(db)
+    assert svc.current_gateways == {}, "antes del primer ciclo no se sabe nada"
+    _red(monkeypatch, [ROUTER, TV])
+    svc.scan_once()
+    assert svc.current_gateways == {"192.168.100.0/24": ROUTER.mac.upper()}
+
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])         # mismo rango, otro router
+    tiempo.avanzar(30)
+    svc.scan_once()
+    assert svc.current_gateways == {"192.168.100.0/24": OTRO_ROUTER.mac.upper()}
+
+    _red(monkeypatch, [])                            # barrido ciego: no se afirma nada
+    tiempo.avanzar(30)
+    svc.scan_once()
+    assert svc.current_gateways == {}
+
+
+async def test_en_otra_red_con_el_mismo_rango_los_de_casa_no_salen_como_actuales(
+        client, app, monkeypatch):
+    import api.routers.devices as d
+    from test_presencia_diaria import CASA, OTRO_ROUTER, ROUTER, TV, VECINO, _Tiempo, _red, _servicio
+    tiempo = _Tiempo(monkeypatch)
+    svc = _servicio(app.state.db)
+    monkeypatch.setattr(app.state, "scanner", svc)
+    monkeypatch.setattr(d, "_physical_subnets", lambda: [CASA])
+
+    _red(monkeypatch, [ROUTER, TV])                  # en casa: la TV queda anotada
+    svc.scan_once()
+    tiempo.avanzar(30)
+    svc.scan_once()
+    _red(monkeypatch, [OTRO_ROUTER, VECINO])         # la PC en otra red, mismo rango
+    tiempo.avanzar(30)
+    svc.scan_once()
+
+    equipos = {e["mac"]: e for e in (await client.get("/api/devices")).json()}
+    assert equipos[TV.mac]["network_active"] is False
+    assert equipos[TV.mac]["network_label"].startswith("Red anterior")
+    assert equipos[VECINO.mac]["network_active"] is True, "el de la red de ahora si es actual"
+    detalle = (await client.get(f"/api/devices/{equipos[TV.mac]['id']}")).json()
+    assert detalle["network_active"] is False, "el detalle dice lo mismo que la lista"
