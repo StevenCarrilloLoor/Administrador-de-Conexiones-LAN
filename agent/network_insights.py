@@ -207,6 +207,18 @@ class DeviceHealthService:
         self._lock = threading.Lock()
         self._last_refresh: Optional[str] = None
         self._last_error: Optional[str] = None
+        # Parada cooperativa (ver stop): una medicion en curso al cerrar la app
+        # abandona lo pendiente en vez de escribir despues del cierre.
+        self._stop = threading.Event()
+
+    def stop(self) -> None:
+        """Pide a una medicion en curso que no guarde nada mas y no empiece otra.
+
+        Las mediciones que aun no han empezado se cancelan; las que ya estan
+        sondeando terminan (acotadas por sus propios tiempos de espera) pero su
+        resultado se descarta. Nunca se corta una escritura a medias.
+        """
+        self._stop.set()
 
     @property
     def status(self) -> dict:
@@ -253,6 +265,9 @@ class DeviceHealthService:
         return result
 
     def refresh(self, device_ids: Optional[list[int]] = None) -> dict:
+        if self._stop.is_set():
+            return {"status": "stopped", "message": "La aplicacion se esta cerrando.",
+                    "measured": 0}
         if not self._lock.acquire(blocking=False):
             return {"status": "busy", "message": "La medicion ya esta en curso."}
         try:
@@ -283,6 +298,12 @@ class DeviceHealthService:
                     for row in rows
                 }
                 for future in as_completed(futures):
+                    if self._stop.is_set():
+                        # Cierre en curso: lo que no ha empezado no empieza y lo
+                        # que ya se midio no se guarda.
+                        for pendiente in futures:
+                            pendiente.cancel()
+                        break
                     row = futures[future]
                     try:
                         result = future.result()
@@ -297,6 +318,9 @@ class DeviceHealthService:
                         source=result.get("source", "icmp"), ts=now,
                     )
                     results.append({"device_id": int(row["id"]), "ip": row["ip"], **result})
+            if self._stop.is_set():
+                return {"status": "stopped", "message": "La aplicacion se esta cerrando.",
+                        "measured": len(results), "results": results}
             self._last_refresh = now.isoformat()
             self._last_error = None
             return {"status": "ok", "measured": len(results), "results": results}
