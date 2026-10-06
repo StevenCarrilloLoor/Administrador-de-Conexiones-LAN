@@ -25,6 +25,37 @@ CONFIG_FILE = apppaths.config_file()
 DEFAULT_PORT = 18765
 
 
+class ConfigError(ValueError):
+    """Un valor de config.ini (o de una variable LANMGR_*) no es valido.
+
+    Hereda de ValueError para no cambiar a quien ya lo capturaba asi, pero deja
+    distinguir "el usuario escribio algo mal" de un fallo inesperado del
+    programa: main.py y el lanzador solo presentan como problema de
+    configuracion lo que es de esta clase; lo demas se muestra con su traza.
+    """
+
+
+# Un comentario escrito DETRAS de un valor (`db_path = D:\lan.db ; mi base`):
+# configparser no los quita y acabaria formando parte del valor.
+_COMENTARIO_EN_LINEA = re.compile(r"\s[;#]")
+
+
+def _sin_comentario(value, *, key: str) -> str:
+    """Devuelve el valor sin espacios a los lados o rechaza un comentario en linea.
+
+    Para claves de texto libre (rutas, nombre de interfaz): una ruta o un nombre
+    de interfaz de Windows no llevan " ;" ni " #", asi que su presencia es casi
+    siempre un comentario que se habria colado en el valor sin avisar.
+    """
+    text = str(value).strip()
+    if _COMENTARIO_EN_LINEA.search(text):
+        raise ConfigError(
+            f"'{key}' parece llevar un comentario en la misma linea ({text!r}). "
+            "Escribe los comentarios en su propia linea, empezando por ';' o '#'."
+        )
+    return text
+
+
 def _read_config_text() -> tuple[str, bool]:
     """Texto de config.ini y si empezaba por BOM; ("", False) si no existe.
 
@@ -39,19 +70,19 @@ def _read_config_text() -> tuple[str, bool]:
     try:
         data = CONFIG_FILE.read_bytes()
     except OSError as exc:
-        raise ValueError(f"No se pudo leer {CONFIG_FILE.name}: {exc}") from exc
+        raise ConfigError(f"No se pudo leer {CONFIG_FILE.name}: {exc}") from exc
     consejo = "Abrelo con el Bloc de notas y guardalo con codificacion UTF-8."
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise ValueError(
+        raise ConfigError(
             f"{CONFIG_FILE.name} no esta guardado en UTF-8 (byte {exc.start}). {consejo}"
         ) from exc
     if "\x00" in text:
         # UTF-16 sin BOM: cada letra va seguida de un byte nulo, que es UTF-8
         # valido pero no es texto. Sin esto configparser se queja de lineas
         # sueltas con un caracter invisible, que no orienta a nadie.
-        raise ValueError(
+        raise ConfigError(
             f"{CONFIG_FILE.name} no esta guardado en UTF-8 (parece UTF-16). {consejo}"
         )
     # Saltos de linea uniformes, como los deja el modo texto al leer.
@@ -108,13 +139,13 @@ def _load_parser() -> configparser.ConfigParser:
     try:
         raw.read_string(text, source=CONFIG_FILE.name)
     except configparser.Error as exc:
-        raise ValueError(_parse_error(exc, text)) from exc
+        raise ConfigError(_parse_error(exc, text)) from exc
     for option, value in raw.defaults().items():
         cfg[configparser.DEFAULTSECT][option] = value
     for name in raw.sections():
         section = name.strip().lower()
         if cfg.has_section(section):
-            raise ValueError(
+            raise ConfigError(
                 f"{CONFIG_FILE.name}: la seccion [{section}] aparece mas de una "
                 f"vez (una de ellas escrita [{name}]). Junta sus claves bajo una "
                 "sola cabecera."
@@ -173,7 +204,7 @@ def _as_int(value, *, key: str, default: int, minimum: int, maximum: int) -> int
     try:
         number = int(str(value).strip())
     except (TypeError, ValueError) as exc:
-        raise ValueError(
+        raise ConfigError(
             f"'{key}' debe ser un numero entero {_received(key, value)}"
         ) from exc
     return max(minimum, min(maximum, number))
@@ -183,7 +214,7 @@ def _as_float(value, *, key: str, minimum: float, maximum: float) -> float:
     try:
         number = float(str(value).strip().replace(",", "."))
     except (TypeError, ValueError) as exc:
-        raise ValueError(
+        raise ConfigError(
             f"'{key}' debe ser un numero {_received(key, value)}"
         ) from exc
     return max(minimum, min(maximum, number))
@@ -213,7 +244,7 @@ def _as_bool(value, *, key: str) -> bool:
         return True
     if text in _FALSE_VALUES:
         return False
-    raise ValueError(
+    raise ConfigError(
         f"'{key}' debe ser true o false {_received(key, value)}"
     )
 
@@ -234,7 +265,7 @@ def _as_host(value, *, key: str) -> str:
     if not text:
         return "127.0.0.1"
     if not _HOST_RE.fullmatch(text):
-        raise ValueError(
+        raise ConfigError(
             f"'{key}' debe ser una direccion IP o un nombre de equipo, sin "
             f"espacios ni comillas {_received(key, value)}"
         )
@@ -272,7 +303,7 @@ def _default_path(factory, *, key: str) -> str:
     try:
         return str(factory())
     except OSError as exc:
-        raise ValueError(
+        raise ConfigError(
             f"No se pudo crear la carpeta por defecto de '{key}' junto a la "
             f"aplicacion ({exc}). Mueve el programa a una carpeta en la que "
             f"puedas escribir, o indica '{key}' en config.ini."
@@ -286,12 +317,12 @@ def _ensure_db_folder(db_path: str) -> None:
     path = Path(db_path)
     try:
         if path.is_dir():
-            raise ValueError(
+            raise ConfigError(
                 f"'{key}' debe ser un archivo, no una carpeta {_received(key, db_path)}"
             )
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise ValueError(
+        raise ConfigError(
             f"'{key}': no se pudo crear la carpeta {str(path.parent)!r} ({exc})."
         ) from exc
 
@@ -311,7 +342,7 @@ def _check_routed_subnets(value: str) -> None:
     try:
         parse_routed_subnets(value)
     except ValueError as exc:
-        raise ValueError(
+        raise ConfigError(
             f"'{key}' no es valido: {exc} {_received(key, value)}"
         ) from exc
 
@@ -342,7 +373,7 @@ class Config:
 
     @classmethod
     def load(cls) -> "Config":
-        """Carga la configuracion o lanza ValueError con un mensaje para el usuario.
+        """Carga la configuracion o lanza ConfigError con un mensaje para el usuario.
 
         Todo lo que puede estar mal escrito se comprueba AQUI, para que main.py
         y el lanzador del .exe lo muestren como un error de configuracion y no
@@ -352,11 +383,11 @@ class Config:
 
         # Vacio = ruta por defecto. Solo entonces se pide a apppaths, que crea
         # su carpeta: con una ruta propia no se deja un `data` vacio de recuerdo.
-        raw_db = str(_get(cfg, "server", "db_path", "")).strip()
+        raw_db = _sin_comentario(_get(cfg, "server", "db_path", ""), key="server.db_path")
         db_path = (_as_path(raw_db) if raw_db
                    else _default_path(apppaths.db_path, key="server.db_path"))
         _ensure_db_folder(db_path)
-        raw_logs = str(_get(cfg, "server", "log_dir", "")).strip()
+        raw_logs = _sin_comentario(_get(cfg, "server", "log_dir", ""), key="server.log_dir")
         log_dir = (_as_path(raw_logs) if raw_logs
                    else _default_path(apppaths.log_dir, key="server.log_dir"))
 
@@ -391,9 +422,9 @@ class Config:
             down_rearm=_as_int(_get(cfg, "scan", "down_rearm", 600),
                                key="scan.down_rearm", default=600, minimum=0, maximum=86400),
             routed_subnets=routed_subnets,
-            routed_interface=str(
-                _get(cfg, "scan", "routed_interface", "auto")
-            ).strip() or "auto",
+            routed_interface=_sin_comentario(
+                _get(cfg, "scan", "routed_interface", "auto"), key="scan.routed_interface",
+            ) or "auto",
             auth_required=_as_bool(_get(cfg, "server", "auth_required", "true"),
                                    key="server.auth_required"),
             db_path=db_path,

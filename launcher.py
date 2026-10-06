@@ -515,6 +515,19 @@ def main() -> int:
         run_tray(cfg, server, thread)
         return 0
     except Exception as exc:
+        try:
+            from api.config import ConfigError
+            es_config = isinstance(exc, ConfigError)
+        except Exception:  # pragma: no cover - el propio import fallo
+            es_config = False
+        if es_config:
+            # config.ini mal escrito: no es un fallo del programa y el mensaje ya
+            # dice que clave y que valor. Sin traza en el registro.
+            log.error("Configuracion no valida: %s", exc)
+            message_box(f"Error de configuración en config.ini:\n\n{exc}\n\n"
+                        "Corrígelo y vuelve a abrir el programa.",
+                        style=MB_ICONERROR)
+            return 1
         log.exception("Error fatal en el launcher")
         message_box(f"Error inesperado al iniciar:\n\n{exc}\n\n"
                     "Revisa logs\\launcher.log junto al ejecutable.",
