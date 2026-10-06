@@ -2,6 +2,8 @@
 exportacion CSV/JSON, Wake-on-LAN, notificaciones y defensa anti-spoofing."""
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import io
 import json as _json
@@ -9,7 +11,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from ..logging_setup import audit
 
@@ -19,13 +21,45 @@ router = APIRouter(tags=["tools"])
 # --------------------------------------------------------------------------- #
 # Exportacion CSV / JSON
 # --------------------------------------------------------------------------- #
-def _csv(rows: list[dict], fields: list[str]) -> str:
+# Primer caracter con el que una hoja de calculo trata la celda como formula.
+# Los nombres los publica cada equipo (mDNS, titulo HTTP, alias del router): un
+# movil ajeno llamado "=HYPERLINK(...)" no debe ejecutar nada al abrir la
+# exportacion. Se antepone un apostrofo, que Excel muestra como texto.
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _celda(value, *, excel: bool):
+    if isinstance(value, str):
+        return "'" + value if value.startswith(_FORMULA_START) else value
+    if excel and isinstance(value, float):
+        # Excel en espanol lee "12.5" como 125 o como una fecha.
+        return str(value).replace(".", ",")
+    return value
+
+
+def _csv(rows: list[dict], fields: list[str], *, excel: bool = False) -> str:
+    """CSV estandar (coma, UTF-8) o para Excel en espanol.
+
+    La variante Excel usa punto y coma (el separador de listas de Windows en
+    espanol: con comas, Excel lo abre todo en una sola columna), coma decimal y
+    BOM UTF-8 (sin el, Excel lee las tildes como Windows-1252 y salen rotas).
+    """
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
+    w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore",
+                       delimiter=";" if excel else ",")
     w.writeheader()
     for r in rows:
-        w.writerow(r)
-    return buf.getvalue()
+        w.writerow({k: _celda(r.get(k), excel=excel) for k in fields})
+    texto = buf.getvalue()
+    return "\ufeff" + texto if excel else texto
+
+
+# ?excel=1: la variante para abrir con doble clic en Excel (ver _csv).
+_EXCEL = Query(default=False)
+
+
+def _csv_name(base: str, excel: bool) -> str:
+    return f"{base}_excel.csv" if excel else f"{base}.csv"
 
 
 def _attachment(content: str, filename: str, media: str) -> Response:
@@ -49,7 +83,7 @@ def export_devices_json(request: Request):
 
 
 @router.get("/api/export/devices.csv")
-def export_devices_csv(request: Request):
+def export_devices_csv(request: Request, excel: bool = _EXCEL):
     rows = _enriched_devices(request)
     for row in rows:
         row["services"] = _json.dumps(row.get("services") or [], ensure_ascii=False)
@@ -66,7 +100,8 @@ def export_devices_csv(request: Request):
               "is_new_device",
               # Al final para no mover las columnas que ya usaba quien importe el CSV.
               "display_name", "is_self", "notes"]
-    return _attachment(_csv(rows, fields), "dispositivos.csv", "text/csv")
+    return _attachment(_csv(rows, fields, excel=excel),
+                       _csv_name("dispositivos", excel), "text/csv")
 
 
 # Un `limit` negativo llegaba tal cual al LIMIT de SQLite, que lo interpreta como
@@ -82,10 +117,12 @@ def export_events_json(request: Request, limit: int = _EXPORT_LIMIT):
 
 
 @router.get("/api/export/events.csv")
-def export_events_csv(request: Request, limit: int = _EXPORT_LIMIT):
+def export_events_csv(request: Request, limit: int = _EXPORT_LIMIT,
+                      excel: bool = _EXCEL):
     rows = request.app.state.event_repo.recent(limit=limit)
     fields = ["id", "device_id", "event_type", "detail", "timestamp"]
-    return _attachment(_csv(rows, fields), "eventos.csv", "text/csv")
+    return _attachment(_csv(rows, fields, excel=excel),
+                       _csv_name("eventos", excel), "text/csv")
 
 
 # Presencia por dia: los mismos numeros que la tira de 30/90 dias del panel.
@@ -150,13 +187,236 @@ def export_presence_json(request: Request, days: int = _PRESENCE_DAYS):
 
 
 @router.get("/api/export/presence.csv")
-def export_presence_csv(request: Request, days: int = _PRESENCE_DAYS):
+def export_presence_csv(request: Request, days: int = _PRESENCE_DAYS,
+                        excel: bool = _EXCEL):
     data = _presence_export(request, days)
     rows = []
     for equipo in data["devices"]:
         comun = {k: equipo[k] for k in ("device_id", "name", "mac", "ip", "basis")}
         rows.extend({**comun, **dia} for dia in equipo["series"])
-    return _attachment(_csv(rows, _PRESENCE_FIELDS), f"presencia_{days}d.csv", "text/csv")
+    return _attachment(_csv(rows, _PRESENCE_FIELDS, excel=excel),
+                       _csv_name(f"presencia_{days}d", excel), "text/csv")
+
+
+# --------------------------------------------------------------------------- #
+# Importacion de nombres, grupos y notas desde CSV
+# --------------------------------------------------------------------------- #
+# El archivo viaja en base64 dentro de un JSON y no como cuerpo text/csv: un
+# POST text/plain o text/csv es una peticion "simple" que cualquier web abierta
+# en el navegador podria lanzar contra la app; application/json exige permiso
+# previo (CORS) y la app no lo concede a nadie.
+_IMPORT_MAX_BYTES = 1_000_000
+_IMPORT_MAX_ROWS = 5000
+
+# Cabecera (en minusculas) -> campo. Valen las columnas de la exportacion de
+# dispositivos y sus equivalentes en espanol para un CSV escrito a mano.
+_IMPORT_HEADERS = {
+    "mac": "mac", "dirección mac": "mac", "direccion mac": "mac",
+    "id": "id",
+    "custom_name": "custom_name", "nombre": "custom_name",
+    "device_group": "device_group", "grupo": "device_group",
+    "notes": "notes", "notas": "notes",
+}
+_IMPORT_FIELDS = ("custom_name", "device_group", "notes")
+# Los mismos limites que PATCH /api/devices/{id} (DeviceUpdateIn).
+_IMPORT_LIMITS = {"custom_name": 120, "device_group": 60, "notes": 2000}
+_IMPORT_LABELS = {"custom_name": "nombre", "device_group": "grupo", "notes": "notas"}
+
+
+class LabelsImportIn(BaseModel):
+    content_b64: str = Field(min_length=1, max_length=(_IMPORT_MAX_BYTES * 4) // 3 + 8)
+    apply: bool = False
+
+
+def _decode_import(raw: bytes) -> tuple[str, str]:
+    """Texto del archivo y su codificacion.
+
+    Excel guarda "CSV (delimitado por comas)" en Windows-1252 y "CSV UTF-8" con
+    BOM; "Texto Unicode" es UTF-16. Se prueba en ese orden de certeza.
+    """
+    if raw.startswith(b"PK\x03\x04"):
+        raise HTTPException(status_code=422, detail=(
+            "Es un libro de Excel (.xlsx), no un CSV. En Excel: Archivo › Guardar "
+            "como › «CSV UTF-8 (delimitado por comas)» y carga ese archivo."))
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16"), "utf-16"
+        except UnicodeDecodeError:
+            pass
+    try:
+        return raw.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    if b"\x00" not in raw:
+        try:
+            return raw.decode("cp1252"), "windows-1252"
+        except UnicodeDecodeError:
+            pass
+    raise HTTPException(status_code=422, detail=(
+        "El archivo no parece un CSV de texto (UTF-8 o Windows-1252)."))
+
+
+def _delimiter(texto: str) -> str:
+    """Separador de la cabecera: Excel en espanol usa ';', el estandar ','."""
+    cabecera = next((linea for linea in texto.splitlines() if linea.strip()), "")
+    cuentas = {sep: cabecera.count(sep) for sep in (";", ",", "\t")}
+    mejor = max(cuentas, key=lambda sep: cuentas[sep])
+    return mejor if cuentas[mejor] else ","
+
+
+def _import_value(texto: str) -> str:
+    valor = texto.replace("\r\n", "\n").replace("\r", "\n").strip()
+    # Deshace la proteccion de la exportacion ('=algo -> =algo).
+    if valor.startswith("'") and valor[1:2] and valor[1] in "=+-@":
+        valor = valor[1:]
+    return valor
+
+
+def _labels_import(st, raw: bytes) -> dict:
+    """Cruza el CSV con el inventario y calcula los cambios (sin guardarlos)."""
+    from .devices import normalize_mac, visible_name
+
+    if len(raw) > _IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=(
+            f"El archivo supera {_IMPORT_MAX_BYTES // 1_000_000} MB."))
+    texto, codificacion = _decode_import(raw)
+    separador = _delimiter(texto)
+    lector = csv.reader(io.StringIO(texto, newline=""), delimiter=separador)
+    cabecera = next(lector, None)
+    if not cabecera:
+        raise HTTPException(status_code=422, detail="El archivo está vacío.")
+    columnas: dict[str, int] = {}
+    for posicion, nombre in enumerate(cabecera):
+        campo = _IMPORT_HEADERS.get(nombre.strip().strip("\ufeff").strip().lower())
+        if campo and campo not in columnas:
+            columnas[campo] = posicion
+    if "mac" not in columnas and "id" not in columnas:
+        raise HTTPException(status_code=422, detail=(
+            "Falta la columna «mac» (o «id») para saber a qué equipo va cada fila."))
+    editables = [campo for campo in _IMPORT_FIELDS if campo in columnas]
+    if not editables:
+        raise HTTPException(status_code=422, detail=(
+            "No hay nada que importar: faltan las columnas «custom_name», "
+            "«device_group» o «notes» (o «nombre», «grupo», «notas»)."))
+
+    equipos = st.device_repo.all()
+    por_mac = {}
+    for row in equipos:
+        mac = normalize_mac(row.get("mac"))
+        if mac:
+            por_mac.setdefault(mac, row)
+    por_id = {int(row["id"]): row for row in equipos}
+    perfiles = st.profile_repo.map_all()
+
+    cambios, sin_cambio, no_encontrados, errores = [], 0, [], []
+    vistos: dict[int, int] = {}
+    filas = 0
+    for numero, celdas in enumerate(lector, start=2):      # fila 1 = cabecera
+        if not any(celda.strip() for celda in celdas):
+            continue
+        filas += 1
+        if filas > _IMPORT_MAX_ROWS:
+            raise HTTPException(status_code=413, detail=(
+                f"El archivo tiene más de {_IMPORT_MAX_ROWS} filas."))
+
+        def celda(campo: str) -> str:
+            posicion = columnas.get(campo)
+            return celdas[posicion] if posicion is not None and posicion < len(celdas) else ""
+
+        # La MAC manda: el id de otra instalacion no es el mismo equipo.
+        mac_texto = celda("mac").strip()
+        row, clave = None, ""
+        if mac_texto:
+            mac = normalize_mac(mac_texto)
+            if not mac:
+                errores.append({"row": numero, "reason": f"MAC no válida: {mac_texto[:40]}"})
+                continue
+            clave, row = mac, por_mac.get(mac)
+        elif celda("id").strip():
+            clave = celda("id").strip()
+            try:
+                row = por_id.get(int(clave))
+            except ValueError:
+                errores.append({"row": numero, "reason": f"id no válido: {clave[:40]}"})
+                continue
+        else:
+            errores.append({"row": numero, "reason": "Sin MAC ni id."})
+            continue
+        if row is None:
+            no_encontrados.append({"row": numero, "key": clave[:40]})
+            continue
+        device_id = int(row["id"])
+        if device_id in vistos:
+            errores.append({"row": numero, "reason": (
+                f"El equipo ya aparece en la fila {vistos[device_id]}; se usa esa.")})
+            continue
+        vistos[device_id] = numero
+
+        nuevos, demasiado_largo = {}, None
+        for campo in editables:
+            valor = _import_value(celda(campo))
+            if len(valor) > _IMPORT_LIMITS[campo]:
+                demasiado_largo = (f"El campo {_IMPORT_LABELS[campo]} supera "
+                                   f"{_IMPORT_LIMITS[campo]} caracteres.")
+                break
+            antes = str(row.get(campo) or "")
+            if valor != antes:
+                nuevos[campo] = {"before": antes, "after": valor}
+        if demasiado_largo:
+            errores.append({"row": numero, "reason": demasiado_largo})
+            continue
+        if not nuevos:
+            sin_cambio += 1
+            continue
+        cambios.append({
+            "row": numero, "device_id": device_id, "mac": row.get("mac"),
+            "name": visible_name(row, perfiles.get(device_id)), "fields": nuevos,
+        })
+
+    return {
+        "rows": filas, "columns": editables,
+        "key": "mac" if "mac" in columnas else "id",
+        "delimiter": separador, "encoding": codificacion,
+        "changes": cambios, "unchanged": sin_cambio,
+        "not_found": no_encontrados, "errors": errores,
+    }
+
+
+@router.post("/api/import/labels")
+def import_labels(body: LabelsImportIn, request: Request):
+    """Nombres, grupos y notas desde un CSV (el de la exportacion, editado).
+
+    Con `apply=false` solo describe los cambios; con `apply=true` los guarda
+    todos en una transaccion. Las filas se cruzan por MAC (o por id si el archivo
+    no trae MAC) y solo se tocan las columnas que trae el archivo: una celda
+    vacia en una de esas columnas quita el valor.
+    """
+    try:
+        raw = base64.b64decode(body.content_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=422, detail="El contenido no es base64 válido.")
+    st = request.app.state
+    informe = _labels_import(st, raw)
+    aplicados = 0
+    if body.apply and informe["changes"]:
+        aplicados = st.device_repo.update_meta_many([
+            (cambio["device_id"], {campo: valor["after"]
+                                   for campo, valor in cambio["fields"].items()})
+            for cambio in informe["changes"]
+        ])
+        # Como en PATCH: se anota cuanto cambio, no el texto (las notas pueden
+        # llevar datos personales).
+        audit("labels_import", rows=informe["rows"], changed=aplicados,
+              columns=",".join(informe["columns"]))
+    n = len(informe["changes"])
+    if body.apply:
+        mensaje = (f"{aplicados} equipo(s) actualizado(s)." if n
+                   else "No había nada que cambiar.")
+    else:
+        mensaje = (f"{n} equipo(s) cambiarían." if n
+                   else "El archivo coincide con el inventario: no hay cambios.")
+    return {**informe, "applied": bool(body.apply), "updated": aplicados,
+            "message": mensaje}
 
 
 # --------------------------------------------------------------------------- #

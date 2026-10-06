@@ -77,7 +77,8 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   eliminar la regla o cerrar la aplicación. Las reglas se escriben como una frase ("bloquear
   internet al grupo Teléfonos de 22:00 a 07:00, de lunes a viernes"), se previsualizan en la
   semana antes de guardarlas y muestran su estado en vivo y su próximo cambio.
-- **Notificaciones, Wake-on-LAN, test de velocidad y exportación** CSV/JSON.
+- **Notificaciones, Wake-on-LAN, test de velocidad y exportación** CSV/JSON (con variante que
+  Excel en español abre con doble clic) e **importación de nombres, grupos y notas** desde CSV.
 - **Equipos detrás de un segundo router** (opcional): comprueba la presencia de equipos ya
   conocidos en una LAN enrutada mediante una ruta IPv4 temporal que se retira al salir. No
   descubre equipos nuevos ni extiende el bloqueo fuera del propio segmento (ver §5.5).
@@ -246,7 +247,7 @@ sistema en ningún momento**.
 | **Alertas** | Bandeja agrupada por asunto, con filtros por estado y gravedad, detalle con explicación y "marcar como leídas" por asunto o todo. |
 | **Reglas y horarios** | Constructor de reglas en frase, vista previa en la semana y lista de reglas con su estado en vivo. |
 | **Análisis** | Identificación, salud de 24 h desglosada por fuente, presencia de 30 días por equipo (vigilados o todos, ordenados por horas de ausencia), tipos y fabricantes (clic para filtrar), ancho de banda y router. |
-| **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación, prueba de velocidad, atajos y límites. |
+| **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación (Excel, CSV y JSON) e importación de nombres, grupos y notas con vista previa, prueba de velocidad, atajos y límites. |
 
 Atajos de teclado (se pueden desactivar en Ajustes, salvo `Ctrl`+`K`): `Ctrl`+`K` paleta de
 comandos (equipos, filtros y acciones; empieza con `>` para ver solo acciones), `/` filtrar la
@@ -432,12 +433,13 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
 | GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5) |
-| GET | `/api/export/devices.csv` | ✅ descarga el inventario (la misma lista que `GET /api/devices`) en CSV |
+| GET | `/api/export/devices.csv` | ✅ descarga el inventario (la misma lista que `GET /api/devices`) en CSV. Con `?excel=1` (vale en los tres CSV), la variante para Excel en español: punto y coma, coma decimal y BOM UTF-8; con comas y sin BOM, Excel lo abre en una sola columna y con las tildes rotas. En las dos variantes, una celda de texto que empieza por `=`, `+`, `-` o `@` sale con un apóstrofo delante para que la hoja no la ejecute como fórmula (los nombres los publica cada equipo) |
 | GET | `/api/export/devices.json` | ✅ lo mismo en JSON |
-| GET | `/api/export/events.csv` | ✅ descarga el historial de eventos en CSV; `limit` de 1 a 100000 (5000 por defecto) |
+| GET | `/api/export/events.csv` | ✅ descarga el historial de eventos en CSV; `limit` de 1 a 100000 (5000 por defecto); `?excel=1` para Excel |
 | GET | `/api/export/events.json` | ✅ lo mismo en JSON |
-| GET | `/api/export/presence.csv?days=N` | ✅ presencia por día de todos los equipos (1–366 días, 30 por defecto): una fila por equipo y día conocido, con los mismos números que la tira del panel |
+| GET | `/api/export/presence.csv?days=N` | ✅ presencia por día de todos los equipos (1–366 días, 30 por defecto): una fila por equipo y día conocido, con los mismos números que la tira del panel; `?excel=1` para Excel |
 | GET | `/api/export/presence.json?days=N` | ✅ lo mismo en JSON, con el resumen de la ventana de cada equipo |
+| POST | `/api/import/labels` | ✅ importa nombres (`custom_name`), grupos (`device_group`) y notas (`notes`) desde un CSV —el de la exportación editado, o uno a mano con `mac`/`id` y `nombre`/`grupo`/`notas`—. Cuerpo JSON `{content_b64, apply}`: con `apply=false` solo describe los cambios fila a fila; con `true` los guarda todos en una transacción. Cruza por MAC (el id solo si no hay MAC), toca solo las columnas que trae el archivo (celda vacía = quitar), acepta `;`, `,` o tabuladores en UTF-8, Windows-1252 o UTF-16, y explica cada fila que no usa. Máx. 1 MB y 5000 filas |
 | GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
 | POST | `/api/notifications/test` | ✅ envía una notificación de prueba por los canales activos (400 si no hay ninguno) |
 | GET | `/api/defense` | ✅ defensa ARP de esta PC: MAC de referencia y actual del gateway, si hay suplantación (`spoofed`) y si la entrada está fijada (`pinned`, `pinned_mac`) |
