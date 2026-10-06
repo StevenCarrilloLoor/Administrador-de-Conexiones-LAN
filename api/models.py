@@ -22,6 +22,7 @@ class DeviceOut(BaseModel):
     device_type: Optional[str] = None
     custom_name: Optional[str] = None
     device_group: Optional[str] = None
+    notes: str = ""
     is_random_mac: bool = False
     first_seen: Optional[str] = None
     last_seen: Optional[str] = None
@@ -127,6 +128,8 @@ class DeviceDetailOut(DeviceOut):
 class DeviceUpdateIn(BaseModel):
     custom_name: Optional[str] = Field(default=None, max_length=120)
     device_group: Optional[str] = Field(default=None, max_length=60)
+    # Notas libres (ubicacion, propietario, numero de serie...). None = no tocar.
+    notes: Optional[str] = Field(default=None, max_length=2000)
 
 
 class WatchIn(BaseModel):

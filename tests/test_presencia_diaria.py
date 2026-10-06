@@ -173,7 +173,8 @@ def _columnas(db, tabla):
 
 
 def test_una_base_nueva_nace_en_v5_con_las_tablas_diarias(db):
-    assert BASE_SCHEMA_VERSION == 5 and db.schema_version() == 5
+    # v5 trajo estas tablas; versiones posteriores las conservan.
+    assert BASE_SCHEMA_VERSION >= 5 and db.schema_version() == BASE_SCHEMA_VERSION
     columnas = _columnas(db, "device_daily")
     assert list(columnas) == [
         "day", "device_id", "online_ms", "observed_ms", "blocked_ms", "connections",
@@ -216,7 +217,7 @@ def test_una_base_v4_existente_se_migra_sin_perder_datos(tmp_path):
     migrada.init()                      # arranque de la version nueva
     migrada.init()                      # y otro mas: idempotente
 
-    assert migrada.schema_version() == 5
+    assert migrada.schema_version() == BASE_SCHEMA_VERSION
     assert "online_ms" in _columnas(migrada, "device_daily")
     assert "networks" in _columnas(migrada, "scan_runs")
     assert "gateway_mac" in _columnas(migrada, "device_networks")

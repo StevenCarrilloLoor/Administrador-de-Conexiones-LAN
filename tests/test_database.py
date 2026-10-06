@@ -60,10 +60,11 @@ def test_migration_applies_on_existing_db(tmp_path, monkeypatch):
     d.init()
     assert d.schema_version() == LATEST_VERSION
     next_version = LATEST_VERSION + 1
+    # Columna inventada solo para esta prueba ('notes' ya existe desde la v6).
     monkeypatch.setitem(dbmod.MIGRATIONS, next_version,
-                        "ALTER TABLE devices ADD COLUMN notes TEXT;")
+                        "ALTER TABLE devices ADD COLUMN columna_de_prueba TEXT;")
     d.init()
     assert d.schema_version() == next_version
     with d.connect() as c:
         cols = {r[1] for r in c.execute("PRAGMA table_info(devices)").fetchall()}
-    assert "notes" in cols
+    assert "columna_de_prueba" in cols

@@ -553,3 +553,95 @@ def test_sin_evidencia_suficiente_se_sigue_tratando_como_otra_red(db, monkeypatc
     assert _eventos(db, TV.mac)[-1][2] == INFERIDO_CIEGA, "sin evidencia: otra red"
     assert _alertas(db, "device_down") == []
     assert avisos.enviadas == [] or all(t != "Equipo vigilado caido" for t, _ in avisos.enviadas)
+
+
+# --------------------------------------------------------------------------- #
+# Notas libres por equipo (esquema v6)
+# --------------------------------------------------------------------------- #
+def test_una_base_v5_existente_gana_la_columna_de_notas_sin_perder_nada(tmp_path):
+    from db.database import BASE_SCHEMA_VERSION, Database
+    from db.repositories import DeviceRepository
+    ruta = str(tmp_path / "v5.db")
+    vieja = Database(ruta)
+    vieja.init()
+    dev = DeviceRepository(vieja).upsert_seen("AA:00:00:00:00:31", "10.0.0.31", None, None,
+                                              None, False).device_id
+    with vieja.connect() as c:                 # una instalacion de la version anterior
+        c.execute("ALTER TABLE devices DROP COLUMN notes")
+        c.execute("PRAGMA user_version = 5")
+
+    nueva = Database(ruta)
+    nueva.init()
+    nueva.init()                               # idempotente
+
+    assert BASE_SCHEMA_VERSION == 6 and nueva.schema_version() == 6
+    fila = DeviceRepository(nueva).get(dev)
+    assert fila["notes"] == "" and fila["mac"] == "AA:00:00:00:00:31"
+
+
+async def test_las_notas_se_guardan_se_ven_y_se_pueden_borrar(client, app):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:00:32", "10.0.0.32", None, None,
+                                            None, False).device_id
+    texto = "Debajo de la tele\nde Ana · S/N 1234"
+
+    r = await client.patch(f"/api/devices/{dev}", json={"notes": f"  {texto}  "})
+    assert r.status_code == 200 and r.json()["notes"] == texto, "se guardan sin espacios a los lados"
+    lista = {d["id"]: d for d in (await client.get("/api/devices")).json()}
+    assert lista[dev]["notes"] == texto
+    assert (await client.get(f"/api/devices/{dev}")).json()["notes"] == texto
+
+    # Editar el nombre sin mandar notas no las toca; mandar "" las borra.
+    await client.patch(f"/api/devices/{dev}", json={"custom_name": "TV salón"})
+    assert (await client.get(f"/api/devices/{dev}")).json()["notes"] == texto
+    r = await client.patch(f"/api/devices/{dev}", json={"notes": ""})
+    assert r.json()["notes"] == ""
+
+
+async def test_unas_notas_demasiado_largas_se_rechazan(client, app):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:00:33", "10.0.0.33", None, None,
+                                            None, False).device_id
+    r = await client.patch(f"/api/devices/{dev}", json={"notes": "x" * 2001})
+    assert r.status_code == 422
+    assert (await client.get(f"/api/devices/{dev}")).json()["notes"] == ""
+
+
+async def test_las_notas_van_en_la_exportacion_y_no_en_la_auditoria(client, app, monkeypatch):
+    import csv
+    import io
+    import api.routers.devices as d
+    auditado = []
+    monkeypatch.setattr(d, "audit", lambda accion, **campos: auditado.append((accion, campos)))
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:00:34", "10.0.0.34", None, None,
+                                            None, False).device_id
+    await client.patch(f"/api/devices/{dev}", json={"notes": "Clave del wifi de invitados en la nevera"})
+
+    filas = list(csv.DictReader(io.StringIO((await client.get("/api/export/devices.csv")).text)))
+    assert next(f for f in filas if f["id"] == str(dev))["notes"] == "Clave del wifi de invitados en la nevera"
+    accion, campos = auditado[-1]
+    assert accion == "device_update" and campos["notes_len"] == 40
+    assert "nevera" not in repr(campos), "el texto de las notas no va al registro de auditoria"
+
+
+def test_el_panel_edita_muestra_y_busca_las_notas():
+    from pathlib import Path
+    raiz = Path(__file__).resolve().parents[1] / "dashboard"
+    html = (raiz / "index.html").read_text(encoding="utf-8")
+    js = (raiz / "app.js").read_text(encoding="utf-8")
+    assert 'id="edit-notes"' in html and 'maxlength="2000"' in html
+    assert "notes: $(\"#edit-notes\").value.trim()" in js, "el guardado envia las notas"
+    assert "d.device_group, d.notes," in js, "la busqueda las incluye"
+    assert "${esc(d.notes)}" in js, "se muestran escapadas"
+
+
+def test_la_migracion_de_notas_es_idempotente_si_se_corto_a_medias(tmp_path):
+    """Caso limite: la columna ya existe pero la version quedo en 5 (el proceso se
+    corto entre las dos cosas). Antes el arranque fallaba con 'duplicate column'."""
+    from db.database import Database
+    ruta = str(tmp_path / "medias.db")
+    db = Database(ruta)
+    db.init()                                   # ya tiene la columna notes
+    with db.connect() as c:
+        c.execute("PRAGMA user_version = 5")
+    otra = Database(ruta)
+    otra.init()                                 # no debe lanzar
+    assert otra.schema_version() == 6

@@ -988,10 +988,14 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
     if not st.device_repo.get(device_id):
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     row = st.device_repo.update_meta(
-        device_id, custom_name=body.custom_name, device_group=body.device_group
+        device_id, custom_name=body.custom_name, device_group=body.device_group,
+        notes=body.notes,
     )
+    # Las notas pueden llevar datos personales: la auditoria anota que cambiaron
+    # y su longitud, no su texto.
     audit("device_update", device_id=device_id,
-          custom_name=body.custom_name, group=body.device_group)
+          custom_name=body.custom_name, group=body.device_group,
+          notes_len=None if body.notes is None else len(body.notes.strip()))
     return to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),

@@ -162,12 +162,16 @@ class DeviceRepository:
         device_id: int,
         custom_name: Optional[str] = None,
         device_group: Optional[str] = None,
+        notes: Optional[str] = None,
     ) -> Optional[dict]:
         sets, params = [], []
         if custom_name is not None:
             sets.append("custom_name = ?"); params.append(custom_name or None)
         if device_group is not None:
             sets.append("device_group = ?"); params.append(device_group or None)
+        if notes is not None:
+            # Texto libre; vacio = sin notas (la columna no admite NULL).
+            sets.append("notes = ?"); params.append(notes.strip())
         if not sets:
             return self.get(device_id)
         params.append(device_id)
