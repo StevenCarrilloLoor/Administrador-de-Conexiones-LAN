@@ -496,6 +496,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             # un solo salto al threadpool (SQLite bloquea). Antes eran cinco
             # saltos y se omitian las redes enrutadas. [M4]
             devices = await run_in_threadpool(devices_router.build_device_list, st)
+            # La proxima difusion de cambios tambien cubrira lo que cambie (o se
+            # retire) respecto a ESTA lista, sin mover la base de los demas.
+            st.device_delta.note_hello(devices)
             await ws.send_json({"type": "hello", "data": {
                 "devices": devices,
                 "scanner": st.scanner.status,
