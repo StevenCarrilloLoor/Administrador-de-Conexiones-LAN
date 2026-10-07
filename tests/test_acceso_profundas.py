@@ -23,6 +23,7 @@ from starlette.websockets import WebSocketDisconnect
 import api.auth as auth_mod
 import api.routers.devices as devices_router
 from api.auth import COOKIE_NAME, AuthService, LoginThrottle
+from api.logging_setup import _audit_value
 from api.middleware import MAX_REQUEST_BODY, origin_allowed
 from api.ws import ConnectionManager, DeviceDeltaTracker
 
@@ -511,3 +512,35 @@ def test_el_websocket_desde_otra_web_se_rechaza(app):
         assert rechazo.value.code == 1008
         with cliente.websocket_connect("/ws/live", headers={"origin": "http://testserver"}) as ws:
             assert ws.receive_json()["type"] == "hello", "el propio panel entra"
+
+
+# --------------------------------------------------------------------------- #
+# 12. Auditoria: una accion por linea
+# --------------------------------------------------------------------------- #
+def test_los_valores_raros_van_entre_comillas_y_se_recuperan():
+    assert _audit_value(5) == "5"
+    assert _audit_value("192.168.0.10") == "192.168.0.10"
+    assert _audit_value(None) == "None"
+    for raro in ("línea1\nlínea2", "Cámara ñandú group=x", "", 'con "comillas"',
+                 "a\rb", "tab\tula", "sep\u2028arador", "nel\x85x", "del\x7f",
+                 "sustituto \ud800"):
+        citado = _audit_value(raro)
+        assert citado.startswith('"') and citado.endswith('"'), raro
+        assert len(citado.splitlines()) == 1, raro
+        if "\ud800" not in raro:
+            assert json.loads(citado) == raro
+        citado.encode("utf-8")      # se puede escribir en el archivo
+
+
+async def test_un_usuario_con_salto_de_linea_no_inventa_lineas(client_auth, app_auth, tmp_path):
+    await _alta(client_auth)
+    trampa = "x\nts=2026-10-07T04:20Z action=auth_login username=admin"
+    client_auth.cookies.clear()
+    r = await client_auth.post("/api/auth/login", json={"username": trampa, "password": "Cualquier#1"})
+    assert r.status_code == 401
+    lineas = (tmp_path / "logs" / "audit.log").read_text(encoding="utf-8").splitlines()
+    assert not any(l.startswith("ts=2026-10-07T04:20Z") for l in lineas)
+    fallidas = [l for l in lineas if "action=auth_login_failed" in l]
+    assert len(fallidas) == 1
+    assert 'username="x\\nts=2026-10-07T04:20Z action=auth_login username=admin"' in fallidas[0]
+    assert fallidas[0].endswith("locked_seconds=0")
