@@ -46,14 +46,31 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_SOLO_IPV4 = "La integración del router solo admite IPv4 por ahora."
+
+
 def validate_router_url(value: str) -> str:
-    parsed = urllib.parse.urlparse((value or "").strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    try:
+        parsed = urllib.parse.urlparse((value or "").strip())
+        hostname = parsed.hostname
+    except ValueError as exc:
+        # urlparse lanza en ingles ante corchetes mal cerrados ("http://[fd00::1").
+        raise ValueError("Usa una URL HTTP/HTTPS con la IP privada del router.") from exc
+    if parsed.scheme not in {"http", "https"} or not hostname:
         raise ValueError("Usa una URL HTTP/HTTPS con la IP privada del router.")
     try:
-        host = ipaddress.ip_address(parsed.hostname)
+        host = ipaddress.ip_address(hostname)
     except ValueError as exc:
+        # "http://fd00::1" (IPv6 sin corchetes): urlparse corta el host en el
+        # primer ':' y deja "fd00", que no es un dominio que haya escrito nadie.
+        if parsed.netloc.rpartition("@")[2].count(":") > 1:
+            raise ValueError(_SOLO_IPV4) from exc
         raise ValueError("La URL debe usar la IP literal del router, no un dominio.") from exc
+    # Una IPv6 se guardaba sin corchetes ("http://fd00::1"): esa URL ya no se
+    # puede volver a leer y la sincronizacion fallaba despues diciendo que era
+    # un dominio. Hasta soportarla de verdad, se rechaza aqui con claridad.
+    if host.version != 4:
+        raise ValueError(_SOLO_IPV4)
     if not host.is_private or host.is_loopback or host.is_link_local:
         raise ValueError("La URL no corresponde a un router privado de la LAN.")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
@@ -66,16 +83,33 @@ def validate_router_url(value: str) -> str:
     return f"{parsed.scheme}://{parsed.hostname}" + (f":{port}" if port else "")
 
 
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _join_surrogates(text: str) -> str:
+    """Junta los pares de sustitutos UTF-16 y cambia los sueltos por U+FFFD.
+
+    JavaScript escapa los caracteres fuera del plano basico como dos ``\\uXXXX``
+    (un emoji: ``\\ud83d\\udcf1``) y ``ast.literal_eval`` o ``chr`` los dejan como
+    dos sustitutos sueltos. Ese texto no se puede codificar en UTF-8: al guardar
+    los perfiles en SQLite saltaba UnicodeEncodeError y se perdia la ronda de
+    identificacion entera, tambien la de los equipos sin emoji.
+    """
+    if not _SURROGATE_RE.search(text):
+        return text
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _decode_js_string(token: str) -> str:
     token = token.strip()
     if token.lower() in {"null", "undefined"}:
         return ""
     if len(token) >= 2 and token[0] in {"'", '"'} and token[-1] == token[0]:
         try:
-            return str(ast.literal_eval(token))
+            return _join_surrogates(str(ast.literal_eval(token)))
         except (SyntaxError, ValueError):
             raw = token[1:-1]
-            return re.sub(
+            return _join_surrogates(re.sub(
                 r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))",
                 lambda match: (
                     chr(int(match.group(1), 16)) if match.group(1)
@@ -85,7 +119,7 @@ def _decode_js_string(token: str) -> str:
                     )
                 ),
                 raw,
-            )
+            ))
     return token[:500]
 
 
@@ -223,8 +257,13 @@ def _normalize_clients(rows: list[dict]) -> list[dict]:
         except ValueError:
             ip = ""
         seen.add(mac)
+        # Tambien la rama JSON: json.loads junta los pares, pero deja un
+        # "\ud83d" suelto tal cual. Se arregla antes de recortar a 200 para no
+        # partir un emoji por la mitad.
         cleaned = {
-            key: " ".join(str(value or "").replace("\x00", " ").split())[:200]
+            key: " ".join(
+                _join_surrogates(str(value or "")).replace("\x00", " ").split()
+            )[:200]
             for key, value in row.items()
         }
         cleaned["mac"] = mac
