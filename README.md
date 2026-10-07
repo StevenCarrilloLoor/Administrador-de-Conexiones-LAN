@@ -362,7 +362,7 @@ Administrador de Conexiones LAN/
 │   └── cli.py             # inventario por consola
 ├── api/                   # Backend FastAPI
 │   ├── app.py             # app: rutas, WebSocket, panel estático
-│   ├── middleware.py      # GZip para la LAN y ETag en GET /api/*
+│   ├── middleware.py      # GZip para la LAN, ETag, HEAD y tope del cuerpo
 │   ├── config.py, auth.py, logging_setup.py, models.py, ws.py
 │   └── routers/           # devices, overview, alerts, rules, network, tools, auth
 ├── dashboard/             # Panel (HTML + CSS + JS vanilla, sin compilación)
@@ -464,6 +464,13 @@ falla si aparece una sin documentar o se documenta una que no existe.
 Las respuestas grandes se comprimen con GZip para los clientes de la LAN (no para la propia
 PC, donde solo costaría CPU) y `GET /api/*` lleva `ETag`: si nada cambió, la respuesta es un
 `304` sin cuerpo.
+
+Reglas comunes a todas las rutas:
+
+- `HEAD` sobre una ruta `GET /api/*` responde como el `GET`, sin cuerpo.
+- Un cuerpo de más de 2 MB recibe `413` (la importación de etiquetas, el mayor que envía el
+  panel, ocupa como mucho ~1,4 MB).
+- Un `422` de validación lista los errores (`loc`, `msg`, `type`) sin repetir el valor recibido.
 
 ---
 

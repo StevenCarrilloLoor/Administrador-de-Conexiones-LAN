@@ -1,13 +1,16 @@
-"""Middlewares HTTP de transporte: compresion para la LAN y ETag en la API.
+"""Middlewares HTTP de transporte: compresion para la LAN, ETag en la API, HEAD
+y tope del cuerpo.
 
-Los dos son ASGI puros (no BaseHTTPMiddleware) para no añadir una tarea ni una
-cola por peticion, y no tocan el WebSocket.
+Son ASGI puros (no BaseHTTPMiddleware) para no añadir una tarea ni una cola por
+peticion, y no tocan el WebSocket.
 """
 from __future__ import annotations
 
 import hashlib
 
+from starlette.exceptions import HTTPException
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -137,4 +140,90 @@ class ETagMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
-__all__ = ["LanGZipMiddleware", "ETagMiddleware"]
+class HeadAsGetMiddleware:
+    """HEAD sobre /api/* se atiende como el GET de la misma ruta, sin cuerpo.
+
+    Starlette añade HEAD a sus rutas GET, pero las de FastAPI solo declaran GET:
+    un HEAD no casaba con ninguna, caia en los estaticos montados en "/" y daba
+    404 en una ruta que funciona (un monitor veia "no existe"). Declarar HEAD en
+    cada ruta ensuciaria /openapi.json; aqui se cambia el metodo en una COPIA del
+    scope (el servidor sigue sabiendo que es HEAD) y se descarta el cuerpo, con
+    las mismas cabeceras que tendria el GET.
+    """
+
+    def __init__(self, app: ASGIApp, *, prefix: str = "/api/") -> None:
+        self.app = app
+        self.prefix = prefix
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (scope["type"] != "http" or scope.get("method") != "HEAD"
+                or not scope.get("path", "").startswith(self.prefix)):
+            await self.app(scope, receive, send)
+            return
+        scope = dict(scope)
+        scope["method"] = "GET"
+
+        async def send_without_body(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                if message.get("more_body", False):
+                    return
+                message = {"type": "http.response.body", "body": b"", "more_body": False}
+            await send(message)
+
+        await self.app(scope, receive, send_without_body)
+
+
+# Tope del cuerpo de una peticion. Lo mas grande que envia el panel es la
+# importacion de etiquetas: 1 MB de CSV en base64 dentro de un JSON (~1,4 MB).
+MAX_REQUEST_BODY = 2 * 1024 * 1024
+_TOO_LARGE_DETAIL = "La petición es demasiado grande (máximo 2 MB)."
+
+
+class BodySizeLimitMiddleware:
+    """413 para los cuerpos de peticion de mas de `max_body` bytes.
+
+    Sin tope, un cuerpo de 40 MB se leia, se analizaba en el bucle de eventos
+    (19 s con el servidor entero parado) y el 422 lo devolvia entero. Se mira el
+    Content-Length y, si no lo hay (chunked), se cuentan los trozos al leerlos.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_body: int = MAX_REQUEST_BODY) -> None:
+        self.app = app
+        self.max_body = max_body
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        for name, value in scope.get("headers") or []:
+            if name == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    declared = 0
+                if declared > self.max_body:
+                    response = JSONResponse({"detail": _TOO_LARGE_DETAIL}, status_code=413)
+                    await response(scope, receive, send)
+                    return
+                break
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_body:
+                    # La ruta esta leyendo el cuerpo: FastAPI deja pasar la
+                    # HTTPException y ExceptionMiddleware responde el 413.
+                    raise HTTPException(status_code=413, detail=_TOO_LARGE_DETAIL)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+__all__ = [
+    "LanGZipMiddleware", "ETagMiddleware", "HeadAsGetMiddleware",
+    "BodySizeLimitMiddleware", "MAX_REQUEST_BODY",
+]
