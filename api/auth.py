@@ -269,11 +269,14 @@ class AuthService:
         with self._revoked_lock:
             revoked = {k: v for k, v in self._revoked().items() if v >= now}
             revoked[sid] = int(payload.get("exp", now))
-            if len(revoked) > _MAX_REVOKED:
-                # Se conservan las que mas tardan en caducar (las demas caen antes).
-                keep = sorted(revoked.items(), key=lambda kv: kv[1])[-_MAX_REVOKED:]
-                revoked = dict(keep)
-            self.settings.set(_K_REVOKED, json.dumps(revoked, separators=(",", ":")))
+            lleno = len(revoked) > _MAX_REVOKED
+            if not lleno:
+                self.settings.set(_K_REVOKED, json.dumps(revoked, separators=(",", ":")))
+        if lleno:
+            # Mas de 1000 sesiones cerradas sin caducar en 7 dias no es un uso
+            # normal. Antes se descartaban las mas antiguas y esas cookies
+            # VOLVIAN a valer; lo seguro es cerrar todas (subir la generacion).
+            self.revoke_all_sessions()
         return sid
 
     def session_id(self, token: Optional[str]) -> Optional[str]:
@@ -308,7 +311,11 @@ class AuthService:
         stored_hash = self.settings.get(_K_HASH)
         if not stored_user or not stored_hash:
             return False
-        user_ok = hmac.compare_digest((username or "").strip(), stored_user)
+        # compare_digest solo admite str ASCII: con un usuario como "José" el
+        # login daba 500. Se comparan los bytes en UTF-8.
+        user_ok = hmac.compare_digest(
+            (username or "").strip().encode("utf-8", "surrogatepass"),
+            stored_user.encode("utf-8", "surrogatepass"))
         # Se verifica el hash SIEMPRE, incluso con el usuario equivocado, para que
         # el tiempo de respuesta no revele si el nombre de usuario existe.
         password_ok = verify_password(password, stored_hash)

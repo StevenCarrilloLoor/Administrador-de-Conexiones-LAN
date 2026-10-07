@@ -39,9 +39,10 @@ log = logging.getLogger("lanmanager.backup")
 DEFAULT_KEEP = 7
 # Copias previas a olvidar equipos que se conservan (rotan aparte de las diarias).
 FORGET_KEEP = 5
-# MAX_PATH de Windows (260 con el nulo final). SQLite no usa rutas largas: con
-# una carpeta muy profunda solo diria "unable to open database file".
-_MAX_PATH = 259
+# Limite de ruta para las copias. MAX_PATH de Windows es 260 con el nulo
+# final, pero SQLite falla ya desde 255 caracteres ("unable to open database
+# file", medido por la revision); se deja margen.
+_MAX_PATH = 250
 
 
 def backup_dir_for(db_path: str | Path) -> Path:
@@ -188,10 +189,15 @@ class BackupService:
             momento = momento.replace(tzinfo=timezone.utc)
         sello = momento.astimezone().strftime("%Y%m%d-%H%M%S")
         with self._lock:
-            destino, n = self.directory / f"{self.prefix}-olvido-{sello}.db", 1
-            while destino.exists():
-                n += 1
-                destino = self.directory / f"{self.prefix}-olvido-{sello}-{n}.db"
+            # Dentro del mismo segundo, el sufijo siguiente al MAYOR que haya: si
+            # se reutilizaba el primero libre (porque la rotacion lo acababa de
+            # borrar), la copia nueva se ordenaba como la mas antigua y era la
+            # siguiente en borrarse.
+            usados = [self._forget_re.match(p.name) for p in self.forget_copies()]
+            usados = [int(m.group(2) or 1) for m in usados if m and m.group(1) == sello]
+            n = max(usados) + 1 if usados else 1
+            nombre = f"{self.prefix}-olvido-{sello}" + (f"-{n}" if n > 1 else "")
+            destino = self.directory / f"{nombre}.db"
             self._clean_leftovers()
             try:
                 with self.db.connect() as conn:
@@ -207,6 +213,7 @@ class BackupService:
                     vieja.unlink()
                 except OSError as exc:
                     log.warning("No se pudo retirar la copia antigua %s: %s", vieja, exc)
+            self.last_error = None
             log.info("Copia previa a olvidar equipos: %s (%d bytes)", destino, size)
         return destino
 
