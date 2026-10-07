@@ -462,8 +462,11 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/openapi.json` | ✅ descripción OpenAPI de todas las rutas anteriores, en JSON. Las páginas `/docs` y `/redoc` están desactivadas (ver §5.1) |
 
 Las respuestas grandes se comprimen con GZip para los clientes de la LAN (no para la propia
-PC, donde solo costaría CPU) y `GET /api/*` lleva `ETag`: si nada cambió, la respuesta es un
-`304` sin cuerpo.
+PC, donde solo costaría CPU). `GET /api/*` lleva `ETag`: quien reenvíe la etiqueta en
+`If-None-Match` (un guion, un monitor) recibe un `304` sin cuerpo si la respuesta no cambió.
+El panel no la envía, y en `GET /api/devices` la etiqueta cambia cada segundo en cuanto hay un
+equipo en línea (`current_session_seconds` avanza con el reloj), así que ahí el `304` casi
+nunca llega.
 
 Reglas comunes a todas las rutas:
 

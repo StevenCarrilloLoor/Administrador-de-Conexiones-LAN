@@ -60,11 +60,15 @@ def _etag_values(header: str) -> set[str]:
 class ETagMiddleware:
     """ETag debil en las respuestas JSON 200 de GET /api/* y 304 si no cambiaron.
 
-    El navegador no reutiliza nada por su cuenta (la API responde `no-store` para
-    no dejar el inventario en disco): el panel guarda la etiqueta y la reenvia en
-    `If-None-Match`. Si la respuesta no cambio, recibe 304 sin cuerpo y puede
-    ahorrarse volver a interpretar y pintar. La exportacion queda fuera (son
-    descargas) y una respuesta mayor que `max_body` pasa sin etiqueta.
+    Sirve a los clientes que reenvian la etiqueta en `If-None-Match` (guiones,
+    monitores): si la respuesta no cambio, reciben 304 sin cuerpo. El panel NO
+    la reenvia y el navegador tampoco revalida por su cuenta (la API responde
+    `no-store` para no dejar el inventario en disco), asi que al panel no le
+    ahorra nada. Ademas la etiqueta cubre el cuerpo entero, campos que cambian con
+    el reloj incluidos: en cuanto hay un equipo en linea, `current_session_seconds`
+    hace que GET /api/devices cambie de etiqueta cada segundo y no de 304. La
+    exportacion queda fuera (son descargas) y una respuesta mayor que `max_body`
+    pasa sin etiqueta.
     """
 
     def __init__(self, app: ASGIApp, *, prefix: str = "/api/",
