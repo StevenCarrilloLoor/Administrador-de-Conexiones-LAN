@@ -1166,7 +1166,7 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
     # y su longitud, no su texto.
     audit("device_update", device_id=device_id,
           custom_name=body.custom_name, group=body.device_group,
-          notes_len=None if body.notes is None else len(body.notes.strip()))
+          notes_len=None if body.notes is None else len(row.get("notes") or ""))
     return to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),

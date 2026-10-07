@@ -212,15 +212,23 @@ class DeviceRepository:
     @staticmethod
     def _meta_sets(custom_name: Optional[str], device_group: Optional[str],
                    notes: Optional[str]) -> tuple[list[str], list]:
-        """Columnas SET de update_meta: None = no tocar; vacio = quitar."""
+        """Columnas SET de update_meta: None = no tocar; vacio = quitar.
+
+        Se normaliza igual que en la importacion CSV: nombre y grupo sin
+        espacios a los lados (solo espacios = quitar; antes "   " dejaba el
+        equipo con un nombre visible en blanco y un grupo "   " en el filtro),
+        y las notas con saltos de linea \\n. Asi exportar y volver a importar
+        sin tocar nada no propone cambios.
+        """
         sets, params = [], []
         if custom_name is not None:
-            sets.append("custom_name = ?"); params.append(custom_name or None)
+            sets.append("custom_name = ?"); params.append(custom_name.strip() or None)
         if device_group is not None:
-            sets.append("device_group = ?"); params.append(device_group or None)
+            sets.append("device_group = ?"); params.append(device_group.strip() or None)
         if notes is not None:
             # Texto libre; vacio = sin notas (la columna no admite NULL).
-            sets.append("notes = ?"); params.append(notes.strip())
+            sets.append("notes = ?")
+            params.append(notes.replace("\r\n", "\n").replace("\r", "\n").strip())
         return sets, params
 
     def update_meta_many(self, changes: list[tuple[int, dict]]) -> int:

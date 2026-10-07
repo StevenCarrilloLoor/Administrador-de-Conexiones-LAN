@@ -408,17 +408,17 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/devices` | ✅ lista con estado actual (incluye `is_self` para la propia PC) |
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
 | GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
-| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación |
+| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación; al agrupar, el grupo se recorta como en `PATCH` (solo espacios = quitarlo) |
 | GET | `/api/devices/stale?days=N` | ✅ equipos sin verse desde hace N días (1–3650, 30 por defecto); por defecto solo los de MAC privada y sin nombre, grupo ni notas (`random_only`, `unlabeled`). Cada uno dice si se puede olvidar, por qué no, y cuánto historial tiene |
 | POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` rehace antes la copia de seguridad de hoy (si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
 | GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas. Las sesiones salen de todo el historial retenido, así que `connection_count` es el mismo total que da la exportación (también en lo que devuelven `PATCH` y `/watch`); `history` lleva los 200 eventos más recientes y `sessions` las 100 últimas |
-| PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan) |
+| PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan). Se normaliza como en la importación: nombre y grupo sin espacios a los lados (solo espacios = quitarlo) y notas recortadas y con saltos de línea `\n`. 404 también si el equipo se olvida mientras se edita |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
 | GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" (`unobserved`: horas en que no se pudo saber de ese equipo) y da el porcentaje sobre lo observado |
 | GET | `/api/devices/{id}/presence?days=N` | ✅ presencia día a día (1–366): siempre N días, cada uno con su estado (`datos`, `sin_datos`, `estimado`, `antes_de_conocerse`), segundos en la red / ausente / registrados, salud del día y resúmenes de 30, 90 y N días |
 | POST | `/api/devices/{id}/block` | ✅ bloqueo IPv4 activo y persistente |
 | POST | `/api/devices/{id}/unblock` | ✅ restaura la conexión |
-| POST | `/api/devices/{id}/watch` | ✅ marca o desmarca el equipo como vigilado (`{"watched": true}`): si se cae, genera una alerta y dispara las notificaciones |
+| POST | `/api/devices/{id}/watch` | ✅ marca o desmarca el equipo como vigilado (`{"watched": true}`): si se cae, genera una alerta y dispara las notificaciones. 404 también si el equipo se olvida mientras tanto |
 | POST | `/api/devices/{id}/wake` | ✅ Wake-on-LAN: envía el paquete mágico a la MAC del equipo |
 | POST / DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
 | GET / POST | `/api/rules` | ✅ lista y crea reglas de bloqueo (inmediato o por horario), con aplicación activa |
