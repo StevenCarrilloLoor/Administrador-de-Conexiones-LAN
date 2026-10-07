@@ -294,7 +294,7 @@ junto al `.exe`) y ajústalo. Sin `config.ini` valen los valores por defecto.
 | server | `auth_required` | `true` | Exige inicio de sesión para todo el panel y la API. |
 | server | `db_path` | `data\lanmanager.db` | Archivo de la base de datos. Una ruta relativa cuelga de la carpeta de la aplicación (no del directorio desde el que se lance), `%VARIABLE%` se sustituye (p. ej. `%APPDATA%\AdministradorLAN\lan.db`) y la carpeta se crea si falta. |
 | server | `log_dir` | `logs` | Carpeta de `app.log` y `audit.log`. Mismas reglas que `db_path`. |
-| server | `backup_keep` | `7` | Copias de seguridad **diarias** de la base que se conservan en `backups\` junto a ella (0 = no hacer copias; entre 0 y 365). Aparte, antes de cada cambio de versión del esquema se guarda la base tal cual estaba (`lanmanager-vN-previa-….db`, no se rotan). Ver §9. |
+| server | `backup_keep` | `7` | Copias de seguridad **diarias** de la base que se conservan en `backups\` junto a ella (0 = no hacer copias; entre 0 y 365). Aparte, antes de cada cambio de versión del esquema se guarda la base tal cual estaba (`lanmanager-vN-previa-….db`, no se rotan), y antes de olvidar equipos, una copia propia (`lanmanager-olvido-….db`, se conservan las 5 últimas). Ver §9. |
 | scan | `interval` | `30` | Segundos entre escaneos automáticos. |
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
 | scan | `timeout` | `3.0` | Timeout del escaneo ARP por subred. |
@@ -410,7 +410,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
 | POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación; al agrupar, el grupo se recorta como en `PATCH` (solo espacios = quitarlo) |
 | GET | `/api/devices/stale?days=N` | ✅ equipos sin verse desde hace N días (1–3650, 30 por defecto); por defecto solo los de MAC privada y sin nombre, grupo ni notas (`random_only`, `unlabeled`). Cada uno dice si se puede olvidar, por qué no, y cuánto historial tiene |
-| POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` rehace antes la copia de seguridad de hoy (si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
+| POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` guarda antes una copia propia de la base, `lanmanager-olvido-AAAAMMDD-HHMMSS.db` (se conservan las 5 últimas; la diaria no se toca; `backup` dice su nombre; si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. Con `backup_keep = 0` no hay copia (`backup: null`) y `message` lo dice. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
 | GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas. Las sesiones salen de todo el historial retenido, así que `connection_count` es el mismo total que da la exportación (también en lo que devuelven `PATCH` y `/watch`); `history` lleva los 200 eventos más recientes y `sessions` las 100 últimas |
 | PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan). Se normaliza como en la importación: nombre y grupo sin espacios a los lados (solo espacios = quitarlo) y notas recortadas y con saltos de línea `\n`. 404 también si el equipo se olvida mientras se edita |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
@@ -485,7 +485,10 @@ iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde
 **Copias de seguridad.** Con la aplicación abierta se hace una copia al día de la base en
 `backups\` (junto a `lanmanager.db`): `lanmanager-AAAA-MM-DD.db`, con fecha local, y se
 conservan las `backup_keep` más recientes (7 por defecto; solo se borran archivos con ese
-nombre). Antes de migrar el esquema se guarda además la base tal cual estaba. Cada copia se
+nombre). Antes de migrar el esquema se guarda además la base tal cual estaba, y antes de
+olvidar equipos, una copia propia de cada borrado (`lanmanager-olvido-AAAAMMDD-HHMMSS.db`,
+hora local; se conservan las 5 últimas de ese nombre, así que olvidar otro equipo el mismo día
+no pisa la copia que tenía al anterior). Cada copia se
 hace con la API de copia de SQLite (es consistente aunque el escáner esté escribiendo), queda
 en un solo archivo, se comprueba con `quick_check` y solo entonces sustituye a la anterior.
 Ajustes › Datos y exportación muestra la última y permite hacer una al momento. Para
@@ -554,7 +557,7 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 | La gráfica de latencia del detalle dice "Gráfica no disponible" | Chart.js va incluido en la aplicación (`dashboard/vendor/chart.umd.min.js`), sin CDN ni internet: la política de seguridad del panel no permite cargarlo de fuera. Si falta el archivo solo se pierde esa gráfica; el resto funciona igual. |
 | Al arrancar sale "ERROR de configuracion" (o una ventana con el mismo detalle en el `.exe`) | `config.ini` o una variable `LANMGR_*` tiene un valor que no se entiende. El mensaje dice la clave, el valor recibido y dónde está; corrígelo y vuelve a arrancar (reglas en §6). No se arranca "a medias" para no dejar, por ejemplo, el panel sin contraseña. |
 | Abro `/docs` y no hay nada | Las páginas interactivas de la API están desactivadas (dependían de un CDN externo). Usa `/openapi.json` y la tabla de §8. |
-| Se estropeó la base o quiero volver a como estaba ayer | Cierra la aplicación y restaura una copia de `data\backups\` (pasos en §9). La de antes de una actualización se llama `lanmanager-vN-previa-….db`. |
+| Se estropeó la base o quiero volver a como estaba ayer | Cierra la aplicación y restaura una copia de `data\backups\` (pasos en §9). La de antes de una actualización se llama `lanmanager-vN-previa-….db`, y la de antes de olvidar equipos, `lanmanager-olvido-….db`. |
 | `python` no se reconoce | Reinstala Python marcando *"Add Python to PATH"*, o usa el lanzador `py`. |
 
 Los registros quedan en `logs\app.log` (aplicación) y `logs\audit.log` (acciones
