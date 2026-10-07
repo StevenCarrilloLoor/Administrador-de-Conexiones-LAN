@@ -176,8 +176,11 @@ Para ver el inventario directamente en la consola (Entregable Fase 1 #2):
 run_discovery.bat
 ```
 
-Escanea una vez, imprime la tabla de dispositivos y guarda el resultado en la BD y
-en `logs\discovery.log`. (También como administrador para resultados reales.)
+Escanea una vez, imprime la tabla de dispositivos y guarda el resultado en la misma BD que
+usa la aplicación (la de `db_path` en `config.ini` o `LANMGR_DB_PATH`) y en
+`logs\discovery.log`: da de alta los equipos nuevos con su alerta y refresca los conocidos. Las
+sesiones y la presencia diaria las lleva la aplicación mientras está abierta. (También como
+administrador para resultados reales.)
 
 ### 5.3 Verificación end-to-end
 Para comprobar que todo el stack funciona en tu equipo:

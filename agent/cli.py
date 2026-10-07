@@ -1,8 +1,9 @@
 """CLI de descubrimiento (Entregable Fase 1 #2).
 
 Ejecuta un escaneo real de la LAN e imprime el inventario por consola. Persiste
-el resultado en la BD (para que la API sirva "datos reales"). Detecta y explica
-la falta de Npcap/privilegios con claridad (requisito 7.2).
+el resultado en la BD que usa la aplicacion (la de config.ini o LANMGR_DB_PATH):
+da de alta los equipos nuevos con su alerta y refresca los ya conocidos. Detecta
+y explica la falta de Npcap/privilegios con claridad (requisito 7.2).
 
 Uso:
     python -m agent.cli            # un escaneo, imprime tabla y guarda en BD
@@ -28,7 +29,6 @@ from .discovery import discover
 from .interfaces import list_active_subnets
 from .oui import shared_lookup
 from .platform_checks import check_capabilities
-from .scanner_service import ScannerService
 
 RESET = "\033[0m"; BOLD = "\033[1m"; DIM = "\033[2m"
 GREEN = "\033[32m"; YELLOW = "\033[33m"; RED = "\033[31m"; CYAN = "\033[36m"
@@ -96,8 +96,12 @@ def print_table(devices) -> None:
 
 
 def persist(devices, db: Database) -> None:
-    """Guarda el escaneo en la BD usando la misma logica del servicio."""
-    svc = ScannerService(db)
+    """Guarda el escaneo en la BD: alta (con evento y alerta) de los equipos
+    nuevos y ultima vez visto de los conocidos.
+
+    No es el ciclo completo del escaner (sesiones, presencia diaria, bajas):
+    eso lo hace la aplicacion mientras esta abierta.
+    """
     now = datetime.now(timezone.utc)
     dev_repo = DeviceRepository(db)
     ev_repo = ConnectionEventRepository(db)
@@ -151,7 +155,15 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     print_banner()
-    db = Database()
+    # La misma base que la aplicacion: con db_path en config.ini (o
+    # LANMGR_DB_PATH) el inventario por consola escribia en data\lanmanager.db
+    # y la aplicacion no lo veia.
+    from api.config import Config, ConfigError
+    try:
+        db = Database(Config.load().db_path)
+    except ConfigError as exc:
+        print(_c(f"\nError de configuracion: {exc}", RED))
+        return 2
     save = not args.no_save
 
     if not args.watch:
@@ -160,7 +172,7 @@ def main(argv=None) -> int:
     print(_c(f"\nModo continuo (cada {args.interval}s). Ctrl+C para salir.", CYAN))
     try:
         while True:
-            code = run_once(db, save, args.timeout)
+            run_once(db, save, args.timeout)
             print(_c(f"\n[{datetime.now().strftime('%H:%M:%S')}] Esperando {args.interval}s...", DIM))
             time.sleep(args.interval)
     except KeyboardInterrupt:
