@@ -433,7 +433,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo |
 | POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |
 | GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
-| GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector |
+| GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector. La URL lleva la IPv4 privada del router; una IPv6 se rechaza con 400 ("solo admite IPv4 por ahora") |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
 | GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5) |
 | GET | `/api/export/devices.csv` | ✅ descarga el inventario (la misma lista que `GET /api/devices`) en CSV. Con `?excel=1` (vale en los tres CSV), la variante para Excel en español: punto y coma, coma decimal y BOM UTF-8; con comas y sin BOM, Excel lo abre en una sola columna y con las tildes rotas. En las dos variantes, una celda de texto que empieza por `=`, `+`, `-` o `@` sale con un apóstrofo delante para que la hoja no la ejecute como fórmula (los nombres los publica cada equipo) |

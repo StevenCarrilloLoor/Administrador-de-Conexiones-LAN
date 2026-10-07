@@ -46,14 +46,31 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_SOLO_IPV4 = "La integración del router solo admite IPv4 por ahora."
+
+
 def validate_router_url(value: str) -> str:
-    parsed = urllib.parse.urlparse((value or "").strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    try:
+        parsed = urllib.parse.urlparse((value or "").strip())
+        hostname = parsed.hostname
+    except ValueError as exc:
+        # urlparse lanza en ingles ante corchetes mal cerrados ("http://[fd00::1").
+        raise ValueError("Usa una URL HTTP/HTTPS con la IP privada del router.") from exc
+    if parsed.scheme not in {"http", "https"} or not hostname:
         raise ValueError("Usa una URL HTTP/HTTPS con la IP privada del router.")
     try:
-        host = ipaddress.ip_address(parsed.hostname)
+        host = ipaddress.ip_address(hostname)
     except ValueError as exc:
+        # "http://fd00::1" (IPv6 sin corchetes): urlparse corta el host en el
+        # primer ':' y deja "fd00", que no es un dominio que haya escrito nadie.
+        if parsed.netloc.rpartition("@")[2].count(":") > 1:
+            raise ValueError(_SOLO_IPV4) from exc
         raise ValueError("La URL debe usar la IP literal del router, no un dominio.") from exc
+    # Una IPv6 se guardaba sin corchetes ("http://fd00::1"): esa URL ya no se
+    # puede volver a leer y la sincronizacion fallaba despues diciendo que era
+    # un dominio. Hasta soportarla de verdad, se rechaza aqui con claridad.
+    if host.version != 4:
+        raise ValueError(_SOLO_IPV4)
     if not host.is_private or host.is_loopback or host.is_link_local:
         raise ValueError("La URL no corresponde a un router privado de la LAN.")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
