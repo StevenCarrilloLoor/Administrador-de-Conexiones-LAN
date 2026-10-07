@@ -141,3 +141,44 @@ async def test_editar_un_equipo_que_sigue_ahi_responde_como_siempre(client, app,
     r = await peticion(f"/api/devices/{dev}{ruta}", json=cuerpo)
     assert r.status_code == 200 and r.json()["id"] == dev
     assert auditado == ["device_watch" if ruta else "device_update"]
+
+
+# --------------------------------------------------------------------------- #
+# PATCH y la accion en lote 'group' normalizan como la importacion
+# --------------------------------------------------------------------------- #
+async def test_un_nombre_o_grupo_de_solo_espacios_es_quitarlo(client, app):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:62:01", "10.0.62.1", "router-casa",
+                                            None, None, False).device_id
+    await client.patch(f"/api/devices/{dev}", json={"custom_name": "Tele", "device_group": "Salon"})
+    r = (await client.patch(f"/api/devices/{dev}",
+                            json={"custom_name": "   ", "device_group": " \t "})).json()
+    assert r["custom_name"] is None and r["device_group"] is None
+    assert r["display_name"] == "router-casa", "antes quedaba un nombre visible en blanco"
+    lista = {d["id"]: d for d in (await client.get("/api/devices")).json()}
+    assert lista[dev]["display_name"] == "router-casa"
+
+
+async def test_patch_recorta_y_normaliza_los_saltos_de_las_notas(client, app):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:62:02", "10.0.62.2",
+                                            None, None, None, False).device_id
+    r = (await client.patch(f"/api/devices/{dev}", json={
+        "custom_name": "  Sala con espacios  ", "device_group": " grupo ",
+        "notes": "  linea1\r\nlinea2\rlinea3\r\n"})).json()
+    assert (r["custom_name"], r["device_group"]) == ("Sala con espacios", "grupo")
+    assert r["notes"] == "linea1\nlinea2\nlinea3"
+    # Un nombre con espacios DENTRO se respeta tal cual.
+    r = (await client.patch(f"/api/devices/{dev}", json={"custom_name": "Tele  del  salón"})).json()
+    assert r["custom_name"] == "Tele  del  salón"
+
+
+async def test_la_accion_en_lote_group_recorta_y_quita(client, app):
+    repo = app.state.device_repo
+    a = repo.upsert_seen("AA:00:00:00:62:03", "10.0.62.3", None, None, None, False).device_id
+    b = repo.upsert_seen("AA:00:00:00:62:04", "10.0.62.4", None, None, None, False).device_id
+    r = await client.post("/api/devices/bulk", json={"action": "group", "device_ids": [a, b],
+                                                     "device_group": "  Niños  "})
+    assert r.status_code == 200 and sorted(r.json()["succeeded"]) == sorted([a, b])
+    assert repo.get(a)["device_group"] == repo.get(b)["device_group"] == "Niños"
+    await client.post("/api/devices/bulk", json={"action": "group", "device_ids": [a],
+                                                 "device_group": "   "})
+    assert repo.get(a)["device_group"] is None and repo.get(b)["device_group"] == "Niños"
