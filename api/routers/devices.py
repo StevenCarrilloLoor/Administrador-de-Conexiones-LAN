@@ -1157,6 +1157,11 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
         device_id, custom_name=body.custom_name, device_group=body.device_group,
         notes=body.notes,
     )
+    if row is None:
+        # Se olvido entre la comprobacion y la escritura (otro panel, la
+        # limpieza de equipos viejos): no hay nada que editar ni que anotar.
+        # Antes to_device_out(None) lanzaba TypeError y la API daba 500.
+        raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     # Las notas pueden llevar datos personales: la auditoria anota que cambiaron
     # y su longitud, no su texto.
     audit("device_update", device_id=device_id,
@@ -1183,9 +1188,14 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
     if not st.device_repo.get(device_id):
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     st.device_repo.set_watched(device_id, body.watched)
+    row = st.device_repo.get(device_id)
+    if row is None:
+        # Olvidado en mitad de la peticion: 404 como si llegara despues (antes,
+        # 500), y sin anotar en la auditoria un cambio que no quedo en ningun sitio.
+        raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     audit("device_watch", device_id=device_id, watched=body.watched)
     return to_device_out(
-        st.device_repo.get(device_id), st.config.online_ttl,
+        row, st.config.online_ttl,
         st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),
         st.event_repo.list_for_device(device_id, limit=None), st.config.scan_interval,
