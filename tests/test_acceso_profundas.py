@@ -193,3 +193,26 @@ async def test_un_500_lleva_las_cabeceras_de_seguridad(app, monkeypatch):
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["cache-control"] == "no-store"
+
+
+# --------------------------------------------------------------------------- #
+# 5. Guardia de sesion sobre la ruta normalizada
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("ruta", [
+    "/api/auth/%2e%2e/%2e%2e/index.html",
+    "/api/auth/..%2f..%2fapp.js",
+    "/api/auth/..%5c..%5cindex.html",
+    "/api/auth/x%3F/%2e%2e/%2e%2e/%2e%2e/index.html",
+])
+async def test_el_prefijo_publico_con_puntos_no_sirve_el_panel(client_auth, ruta):
+    r = await client_auth.get(ruta, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/login", (ruta, r.status_code)
+
+
+async def test_las_rutas_publicas_reales_siguen_abiertas(client_auth):
+    assert (await client_auth.get("/api/auth/status")).status_code == 200
+    assert (await client_auth.get("/login.js")).status_code == 200
+    assert (await client_auth.get("/login", follow_redirects=False)).status_code == 200
+    # Salir del prefijo publico hacia la API exige sesion (401, no el panel).
+    r = await client_auth.get("/api/auth/%2e%2e/devices", follow_redirects=False)
+    assert r.status_code == 401

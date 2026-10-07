@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import posixpath
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -65,6 +66,18 @@ _PUBLIC_PREFIXES = ("/api/auth/",)
 _PUBLIC_EXACT: set[str] = {"/login", "/login.js"}
 
 log = logging.getLogger("lanmanager.api")
+
+
+def _normalized_path(path: str) -> str:
+    """La ruta tal como la resuelven los estaticos: barras invertidas como
+    separador y sin "." ni "..".
+
+    El guardia decidia sobre la ruta cruda: "/api/auth/../../index.html" empezaba
+    por el prefijo publico y StaticFiles, que si normaliza, servia el panel sin
+    sesion. Se usa scope["path"] (ya decodificado por el servidor), no
+    request.url.path, que vuelve a partir la ruta por un "?" o "#" decodificado.
+    """
+    return posixpath.normpath("/" + path.replace("\\", "/").lstrip("/"))
 
 
 class _PanelStaticFiles(StaticFiles):
@@ -336,7 +349,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def _auth_guard(request: Request, call_next):
         if not cfg.auth_required:
             return await call_next(request)
-        path = request.url.path
+        # Se decide sobre la ruta normalizada, la misma que serviran los estaticos.
+        path = _normalized_path(request.scope.get("path", ""))
         if path in _PUBLIC_EXACT or any(path.startswith(p) for p in _PUBLIC_PREFIXES):
             return await call_next(request)
         token = request.cookies.get(COOKIE_NAME)
