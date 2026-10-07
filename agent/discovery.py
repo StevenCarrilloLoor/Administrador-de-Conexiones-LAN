@@ -78,6 +78,12 @@ def resolve_hostname(ip: str) -> Optional[str]:
     return name
 
 
+def _resolve_timed(ip: str) -> tuple[Optional[str], float]:
+    """resolve_hostname y el instante (monotono) en que termino la consulta."""
+    name = resolve_hostname(ip)
+    return name, time.monotonic()
+
+
 class _HostnameCache:
     """DNS inverso con memoria entre ciclos.
 
@@ -113,15 +119,25 @@ class _HostnameCache:
             self._inflight.clear()
 
     def _store(self, ip: str, mac: str, future: Future) -> None:
+        """Guarda el resultado de una consulta (callback del Future).
+
+        La caducidad se cuenta desde que TERMINO la consulta, medido en su
+        propio hilo: wait() puede volver antes de que corra este callback, y
+        contar desde aqui alargaba la vida de la entrada lo que tardara en
+        correr (con el reloj de las pruebas, una media hora entera). Y solo se
+        guarda si la consulta sigue esperada: tras clear(), o si la IP ya se
+        pregunto para otra MAC, su resultado ya no es de nadie.
+        """
         try:
-            name = future.result()
+            name, done_at = future.result()
         except Exception:
-            name = None
+            name, done_at = None, time.monotonic()
         ttl = self.POSITIVE_TTL if name else self.NEGATIVE_TTL
         with self._lock:
-            if self._inflight.get(ip, (None, None))[1] is future:
-                del self._inflight[ip]
-            self._entries[ip] = (mac, name, time.monotonic() + ttl)
+            if self._inflight.get(ip, (None, None))[1] is not future:
+                return
+            del self._inflight[ip]
+            self._entries[ip] = (mac, name, done_at + ttl)
             if len(self._entries) > self.MAX_ENTRIES:
                 now = time.monotonic()
                 vivos = {k: v for k, v in self._entries.items() if v[2] > now}
@@ -146,7 +162,7 @@ class _HostnameCache:
                     continue
                 inflight = self._inflight.get(dev.ip)
                 if inflight is None or inflight[0] != dev.mac:
-                    future = self._pool.submit(resolve_hostname, dev.ip)
+                    future = self._pool.submit(_resolve_timed, dev.ip)
                     inflight = (dev.mac, future)
                     self._inflight[dev.ip] = inflight
                     # Si ya termino, el callback corre AQUI mismo: por eso el
@@ -159,7 +175,7 @@ class _HostnameCache:
         done, pending = wait(list(waiting), timeout=max(0.0, float(deadline)))
         for future in done:
             try:
-                name = future.result()
+                name = future.result()[0]
             except Exception:
                 name = None
             for dev in waiting[future]:
