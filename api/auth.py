@@ -136,20 +136,44 @@ class LoginThrottle:
         """Suma un fallo y devuelve los segundos de bloqueo aplicados (0 si aun no)."""
         current = now if now is not None else time.monotonic()
         with self._lock:
-            self._forget_expired(current)
-            failures, _ = self._state.get(key, (0, 0.0))
-            failures += 1
-            # `allowed_failures` son los fallos TOLERADOS: el bloqueo empieza en el
-            # siguiente. Con el valor por defecto (5), el sexto intento fallido es
-            # el primero que espera.
-            extra = failures - self.allowed_failures - 1
-            if extra >= 0:
-                lock = min(self.max_lock_seconds,
-                           self.base_lock_seconds * (2 ** min(extra, 16)))
-                self._state[key] = (failures, current + lock)
-                return int(lock)
-            self._state[key] = (failures, 0.0)
-            return 0
+            return self._add_failure_locked(key, current)
+
+    def reserve(self, key: str, now: Optional[float] = None) -> tuple[int, int]:
+        """Reserva un intento ANTES de comprobar la contraseña.
+
+        Devuelve `(espera, bloqueo)`. Si `espera` > 0, la clave ya esta bloqueada
+        y no se reserva nada. Si no, el intento cuenta YA como fallo (un acierto
+        posterior lo borra con `register_success`) y `bloqueo` son los segundos
+        de bloqueo que ese fallo aplico (0 si aun no).
+
+        Consultar el bloqueo antes del bcrypt y anotar el fallo despues dejaba que
+        N peticiones en paralelo pasaran todas el control: una tanda de 100
+        comprobaba ~36 contraseñas en vez de 6. Con la reserva, comprobar y anotar
+        son un solo paso bajo el cerrojo.
+        """
+        current = now if now is not None else time.monotonic()
+        with self._lock:
+            _, locked_until = self._state.get(key, (0, 0.0))
+            remaining = locked_until - current
+            if remaining > 0:
+                return max(1, int(remaining + 0.999)), 0
+            return 0, self._add_failure_locked(key, current)
+
+    def _add_failure_locked(self, key: str, current: float) -> int:
+        self._forget_expired(current)
+        failures, _ = self._state.get(key, (0, 0.0))
+        failures += 1
+        # `allowed_failures` son los fallos TOLERADOS: el bloqueo empieza en el
+        # siguiente. Con el valor por defecto (5), el sexto intento fallido es
+        # el primero que espera.
+        extra = failures - self.allowed_failures - 1
+        if extra >= 0:
+            lock = min(self.max_lock_seconds,
+                       self.base_lock_seconds * (2 ** min(extra, 16)))
+            self._state[key] = (failures, current + lock)
+            return int(lock)
+        self._state[key] = (failures, 0.0)
+        return 0
 
     def register_success(self, key: str) -> None:
         with self._lock:
