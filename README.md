@@ -365,7 +365,7 @@ Administrador de Conexiones LAN/
 │   └── cli.py             # inventario por consola
 ├── api/                   # Backend FastAPI
 │   ├── app.py             # app: rutas, WebSocket, panel estático
-│   ├── middleware.py      # GZip para la LAN y ETag en GET /api/*
+│   ├── middleware.py      # GZip para la LAN, ETag, HEAD, tope del cuerpo y origen
 │   ├── config.py, auth.py, logging_setup.py, models.py, ws.py
 │   └── routers/           # devices, overview, alerts, rules, network, tools, auth
 ├── dashboard/             # Panel (HTML + CSS + JS vanilla, sin compilación)
@@ -457,16 +457,30 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/defense/pin` | ✅ fija en Windows una entrada ARP estática para el gateway (requiere administrador) |
 | POST | `/api/defense/unpin` | ✅ retira esa entrada estática; responde `{ok, gateway, message}` |
 | GET | `/api/auth/status` | ✅ **pública**: si hay cuenta creada, si la sesión es válida, si se exige autenticación y si el cliente es la propia PC |
-| POST | `/api/auth/setup` | ✅ **pública**: crea el administrador (**solo desde localhost**) |
-| POST | `/api/auth/login` | ✅ **pública**, con freno contra fuerza bruta (429 + `Retry-After`) |
-| POST | `/api/auth/logout` | ✅ cierra la sesión de este navegador |
-| POST | `/api/auth/password` | ✅ cambia la contraseña (`old_password`, `new_password`) y revoca todas las sesiones; 422 si la actual no coincide o la nueva es débil |
-| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, `devices_delta` con solo los equipos que cambiaron, latido `ping`/`pong` |
+| POST | `/api/auth/setup` | ✅ **pública**: crea el administrador (**solo desde localhost**); el usuario se guarda sin los espacios de alrededor y la cookie es para ese usuario |
+| POST | `/api/auth/login` | ✅ **pública**, con freno contra fuerza bruta (429 + `Retry-After`): cada intento se anota antes de comprobar la contraseña, así que lanzarlos en paralelo no prueba más de los permitidos |
+| POST | `/api/auth/logout` | ✅ cierra la sesión en el servidor (esa cookie deja de valer aunque se haya copiado; las demás sesiones siguen) y sus conexiones en vivo |
+| POST | `/api/auth/password` | ✅ cambia la contraseña (`old_password`, `new_password`), revoca todas las sesiones y cierra sus conexiones en vivo; 422 si la actual no coincide o la nueva es débil (proponer una débil no cuenta como intento fallido) |
+| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, `devices_delta` con solo los equipos que cambiaron (incluidos los retirados), latido `ping`/`pong`. Se cierra con 1008 cuando su sesión deja de valer (logout, cambio de contraseña, caducidad) |
 | GET | `/openapi.json` | ✅ descripción OpenAPI de todas las rutas anteriores, en JSON. Las páginas `/docs` y `/redoc` están desactivadas (ver §5.1) |
 
 Las respuestas grandes se comprimen con GZip para los clientes de la LAN (no para la propia
-PC, donde solo costaría CPU) y `GET /api/*` lleva `ETag`: si nada cambió, la respuesta es un
-`304` sin cuerpo.
+PC, donde solo costaría CPU). `GET /api/*` lleva `ETag`: quien reenvíe la etiqueta en
+`If-None-Match` (un guion, un monitor) recibe un `304` sin cuerpo si la respuesta no cambió.
+El panel no la envía, y en `GET /api/devices` la etiqueta cambia cada segundo en cuanto hay un
+equipo en línea (`current_session_seconds` avanza con el reloj), así que ahí el `304` casi
+nunca llega.
+
+Reglas comunes a todas las rutas:
+
+- `HEAD` sobre una ruta `GET /api/*` responde como el `GET`, sin cuerpo.
+- Un cuerpo de más de 2 MB recibe `413` (la importación de etiquetas, el mayor que envía el
+  panel, ocupa como mucho ~1,4 MB).
+- `POST`, `PUT`, `PATCH`, `DELETE` y el WebSocket responden `403` si los lanza otra web desde el
+  navegador: `Origin` con otro host:puerto que la propia aplicación (también `Origin: null`) o
+  `Sec-Fetch-Site: cross-site`. Vale igual con y sin autenticación. Sin `Origin` (curl, guiones)
+  se aceptan.
+- Un `422` de validación lista los errores (`loc`, `msg`, `type`) sin repetir el valor recibido.
 
 ---
 

@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import posixpath
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -41,7 +44,13 @@ from db.repositories import (
 from .auth import COOKIE_NAME, AuthService, LoginThrottle
 from .config import Config
 from .logging_setup import setup_logging
-from .middleware import ETagMiddleware, LanGZipMiddleware
+from .middleware import (
+    BodySizeLimitMiddleware,
+    ETagMiddleware,
+    HeadAsGetMiddleware,
+    LanGZipMiddleware,
+    OriginCheckMiddleware,
+)
 from .routers import alerts as alerts_router
 from .routers import auth as auth_router
 from .routers import devices as devices_router
@@ -58,6 +67,63 @@ _PUBLIC_PREFIXES = ("/api/auth/",)
 _PUBLIC_EXACT: set[str] = {"/login", "/login.js"}
 
 log = logging.getLogger("lanmanager.api")
+
+
+def _normalized_path(path: str) -> str:
+    """La ruta tal como la resuelven los estaticos: barras invertidas como
+    separador y sin "." ni "..".
+
+    El guardia decidia sobre la ruta cruda: "/api/auth/../../index.html" empezaba
+    por el prefijo publico y StaticFiles, que si normaliza, servia el panel sin
+    sesion. Se usa scope["path"] (ya decodificado por el servidor), no
+    request.url.path, que vuelve a partir la ruta por un "?" o "#" decodificado.
+    """
+    return posixpath.normpath("/" + path.replace("\\", "/").lstrip("/"))
+
+
+class _PanelStaticFiles(StaticFiles):
+    """StaticFiles que responde 404, nunca 500, a nombres que Windows no admite.
+
+    "index.html::$INDEX_ALLOCATION" (un flujo NTFS) hacia que realpath lanzara
+    NotADirectoryError sin capturar: 500 con la traza en la consola. Ningun
+    archivo del panel lleva ":" ni los demas caracteres prohibidos.
+    """
+
+    _INVALID = frozenset('<>:"|?*')
+
+    def lookup_path(self, path: str):
+        if any(c in self._INVALID or ord(c) < 32 for c in path):
+            return "", None
+        try:
+            return super().lookup_path(path)
+        except OSError:
+            return "", None
+
+
+# Tope de errores y de longitud de cada texto en un 422: una lista de dos
+# millones de valores invalidos no debe producir otra respuesta de megas.
+_MAX_VALIDATION_ERRORS = 50
+_MAX_ERROR_TEXT = 500
+
+
+def _json_safe(value, depth: int = 0):
+    """Copia serializable de un error de validacion: sin NaN/Infinity (el JSON
+    estricto no los admite) ni sustitutos sueltos (UTF-8 no puede codificarlos)."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if depth > 6:
+        return None
+    if isinstance(value, dict):
+        return {_json_safe(str(k), depth + 1): _json_safe(v, depth + 1)
+                for k, v in value.items() if k != "input"}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v, depth + 1) for v in value]
+    text = str(value)
+    if len(text) > _MAX_ERROR_TEXT:
+        text = text[:_MAX_ERROR_TEXT] + "…"
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def create_app(config: Config | None = None) -> FastAPI:
@@ -252,6 +318,31 @@ def create_app(config: Config | None = None) -> FastAPI:
         "base-uri 'none'; "
         "object-src 'none'"
     )
+    _SECURITY_HEADERS = {
+        "Content-Security-Policy": _CSP,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Permissions-Policy": "geolocation=(), microphone=(), camera=(), interest-cohort=()",
+    }
+
+    def _security_headers_for(path: str) -> dict[str, str]:
+        headers = dict(_SECURITY_HEADERS)
+        # El inventario de la red no debe quedar cacheado en disco por el navegador.
+        if path.startswith("/api/"):
+            headers["Cache-Control"] = "no-store"
+        return headers
+
+    # Orden de los middlewares: en Starlette el ultimo en registrarse es el mas
+    # EXTERNO. De dentro hacia fuera quedan: tope del cuerpo, guardia de sesion,
+    # comprobacion de origen, cabeceras de seguridad, ETag, GZip y HEAD.
+
+    # Tope del cuerpo (413). Va por dentro del guardia, pegado a las rutas: la
+    # HTTPException que lanza al contar los trozos la convierte en 413 la propia
+    # FastAPI mientras lee el cuerpo, sin pasar por las capas BaseHTTPMiddleware.
+    app.add_middleware(BodySizeLimitMiddleware)
 
     # Middleware de autenticacion: protege API y dashboard. Deja pasar las rutas
     # publicas (login/setup/status y la pagina de login). [Fase 3]
@@ -259,7 +350,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def _auth_guard(request: Request, call_next):
         if not cfg.auth_required:
             return await call_next(request)
-        path = request.url.path
+        # Se decide sobre la ruta normalizada, la misma que serviran los estaticos.
+        path = _normalized_path(request.scope.get("path", ""))
         if path in _PUBLIC_EXACT or any(path.startswith(p) for p in _PUBLIC_PREFIXES):
             return await call_next(request)
         token = request.cookies.get(COOKIE_NAME)
@@ -270,33 +362,54 @@ def create_app(config: Config | None = None) -> FastAPI:
             return JSONResponse({"detail": "No autenticado"}, status_code=401)
         return RedirectResponse(url="/login", status_code=302)
 
+    # Peticiones lanzadas desde otra web (Origin ajeno o Sec-Fetch-Site:
+    # cross-site): 403 en POST/PUT/PATCH/DELETE y en el saludo del WebSocket, con y
+    # sin autenticacion. Por fuera del guardia, para que decida antes que la sesion.
+    app.add_middleware(OriginCheckMiddleware)
+
     # IMPORTANTE: este middleware se registra DESPUES del de autenticacion, y en
     # Starlette el ultimo en registrarse es el mas EXTERNO. Asi las cabeceras
     # tambien acompañan a las respuestas que el guardia corta antes de llegar a la
-    # ruta (401 de la API y redireccion a /login), que si no saldrian desnudas.
+    # ruta (401 de la API y redireccion a /login), que si no saldrian desnudas, y a
+    # los 403 y 413 de los middlewares de dentro.
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
         response = await call_next(request)
-        response.headers.setdefault("Content-Security-Policy", _CSP)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-        response.headers.setdefault(
-            "Permissions-Policy",
-            "geolocation=(), microphone=(), camera=(), interest-cohort=()",
-        )
-        # El inventario de la red no debe quedar cacheado en disco por el navegador.
-        if request.url.path.startswith("/api/"):
-            response.headers.setdefault("Cache-Control", "no-store")
+        for name, value in _security_headers_for(request.url.path).items():
+            response.headers.setdefault(name, value)
         return response
+
+    # Un error no controlado lo responde ServerErrorMiddleware, que esta por fuera
+    # de todos los middlewares: sin esto el 500 salia sin CSP, nosniff ni las
+    # demas cabeceras. La traza sigue llegando al registro (Starlette la relanza).
+    async def _internal_error(request: Request, exc: Exception):
+        return PlainTextResponse("Internal Server Error", status_code=500,
+                                 headers=_security_headers_for(request.url.path))
+
+    app.add_exception_handler(Exception, _internal_error)
+
+    # 422 propio: el de FastAPI repetia la entrada recibida ("input") y fallaba con
+    # 500 al serializar NaN, Infinity o un sustituto suelto ("\ud800"), y con un
+    # cuerpo enorme devolvia otro igual de grande. Aqui van los errores sin la
+    # entrada, en un JSON que siempre se puede codificar.
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        errors = list(exc.errors())
+        detail = [_json_safe(error) for error in errors[:_MAX_VALIDATION_ERRORS]]
+        if len(errors) > _MAX_VALIDATION_ERRORS:
+            detail.append({"type": "too_many_errors", "loc": [],
+                           "msg": f"Y {len(errors) - _MAX_VALIDATION_ERRORS} errores más."})
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    app.add_exception_handler(RequestValidationError, _validation_error)
 
     # Transporte (ASGI puro). El ultimo registrado es el mas externo: la GZip
     # comprime lo que ya lleva cabeceras y ETag, y el ETag se calcula sobre el
     # JSON sin comprimir (etiqueta debil, valida para cualquier codificacion).
     app.add_middleware(ETagMiddleware)
     app.add_middleware(LanGZipMiddleware)
+    # HEAD de /api/* como GET sin cuerpo; el mas externo, para que todo lo de
+    # dentro (ETag incluido) vea un GET corriente.
+    app.add_middleware(HeadAsGetMiddleware)
 
     # Routers
     app.include_router(auth_router.router)
@@ -349,18 +462,43 @@ def create_app(config: Config | None = None) -> FastAPI:
         import os
         return FileResponse(os.path.join(cfg.dashboard_dir, "login.html"))
 
+    async def _watch_session(ws: WebSocket, token: str | None) -> None:
+        """Revalida la sesion de la conexion cada cierto tiempo; si ya no vale
+        (caducada, cerrada en otro sitio), la cierra con 1008. Complementa el
+        cierre inmediato que hacen el logout y el cambio de contraseña."""
+        while True:
+            await asyncio.sleep(st.ws.SESSION_RECHECK_SECONDS)
+            if not await run_in_threadpool(st.auth.verify_session_token, token):
+                await st.ws.disconnect(ws)
+                try:
+                    await ws.close(code=st.ws.SESSION_CLOSE_CODE)
+                except Exception:
+                    pass
+                return
+
     @app.websocket("/ws/live")
     async def ws_live(ws: WebSocket):
+        # El saludo desde otra web (Origin ajeno) ya lo rechaza OriginCheckMiddleware.
         # Autenticacion del WebSocket por cookie (el middleware HTTP no cubre WS).
-        if cfg.auth_required and not st.auth.verify_session_token(ws.cookies.get(COOKIE_NAME)):
-            await ws.close(code=1008)  # policy violation
-            return
-        await st.ws.connect(ws)
+        token = ws.cookies.get(COOKIE_NAME)
+        session = None
+        if cfg.auth_required:
+            if not st.auth.verify_session_token(token):
+                await ws.close(code=1008)  # policy violation
+                return
+            # Cada conexion queda asociada a su sesion: el logout cierra las de
+            # esa sesion y un cambio de contraseña, todas.
+            session = st.auth.session_id(token)
+        await st.ws.connect(ws, session=session)
+        watcher = asyncio.create_task(_watch_session(ws, token)) if cfg.auth_required else None
         try:
             # Estado inicial al conectar: la MISMA lista que GET /api/devices, en
             # un solo salto al threadpool (SQLite bloquea). Antes eran cinco
             # saltos y se omitian las redes enrutadas. [M4]
             devices = await run_in_threadpool(devices_router.build_device_list, st)
+            # La proxima difusion de cambios tambien cubrira lo que cambie (o se
+            # retire) respecto a ESTA lista, sin mover la base de los demas.
+            st.device_delta.note_hello(devices)
             await ws.send_json({"type": "hello", "data": {
                 "devices": devices,
                 "scanner": st.scanner.status,
@@ -378,9 +516,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             await st.ws.disconnect(ws)
         except Exception:
             await st.ws.disconnect(ws)
+        finally:
+            if watcher is not None:
+                watcher.cancel()
 
     # Dashboard estatico (montado al final para no tapar las rutas de la API)
-    app.mount("/", StaticFiles(directory=cfg.dashboard_dir, html=True), name="dashboard")
+    app.mount("/", _PanelStaticFiles(directory=cfg.dashboard_dir, html=True), name="dashboard")
 
     return app
 

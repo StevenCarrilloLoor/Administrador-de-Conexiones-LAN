@@ -35,6 +35,11 @@ _K_USER = "auth_username"
 _K_HASH = "auth_password_hash"
 _K_SECRET = "auth_secret"
 _K_TOKEN_VERSION = "auth_token_version"
+# Sesiones cerradas con logout antes de caducar: {id: caducidad (epoch)}.
+_K_REVOKED = "auth_revoked_sessions"
+# Tope de la lista: cada entrada se purga sola al caducar (7 dias), asi que solo
+# se alcanzaria con miles de logouts en una semana.
+_MAX_REVOKED = 1000
 
 
 # --------------------------------------------------------------------------- #
@@ -136,20 +141,44 @@ class LoginThrottle:
         """Suma un fallo y devuelve los segundos de bloqueo aplicados (0 si aun no)."""
         current = now if now is not None else time.monotonic()
         with self._lock:
-            self._forget_expired(current)
-            failures, _ = self._state.get(key, (0, 0.0))
-            failures += 1
-            # `allowed_failures` son los fallos TOLERADOS: el bloqueo empieza en el
-            # siguiente. Con el valor por defecto (5), el sexto intento fallido es
-            # el primero que espera.
-            extra = failures - self.allowed_failures - 1
-            if extra >= 0:
-                lock = min(self.max_lock_seconds,
-                           self.base_lock_seconds * (2 ** min(extra, 16)))
-                self._state[key] = (failures, current + lock)
-                return int(lock)
-            self._state[key] = (failures, 0.0)
-            return 0
+            return self._add_failure_locked(key, current)
+
+    def reserve(self, key: str, now: Optional[float] = None) -> tuple[int, int]:
+        """Reserva un intento ANTES de comprobar la contraseña.
+
+        Devuelve `(espera, bloqueo)`. Si `espera` > 0, la clave ya esta bloqueada
+        y no se reserva nada. Si no, el intento cuenta YA como fallo (un acierto
+        posterior lo borra con `register_success`) y `bloqueo` son los segundos
+        de bloqueo que ese fallo aplico (0 si aun no).
+
+        Consultar el bloqueo antes del bcrypt y anotar el fallo despues dejaba que
+        N peticiones en paralelo pasaran todas el control: una tanda de 100
+        comprobaba ~36 contraseñas en vez de 6. Con la reserva, comprobar y anotar
+        son un solo paso bajo el cerrojo.
+        """
+        current = now if now is not None else time.monotonic()
+        with self._lock:
+            _, locked_until = self._state.get(key, (0, 0.0))
+            remaining = locked_until - current
+            if remaining > 0:
+                return max(1, int(remaining + 0.999)), 0
+            return 0, self._add_failure_locked(key, current)
+
+    def _add_failure_locked(self, key: str, current: float) -> int:
+        self._forget_expired(current)
+        failures, _ = self._state.get(key, (0, 0.0))
+        failures += 1
+        # `allowed_failures` son los fallos TOLERADOS: el bloqueo empieza en el
+        # siguiente. Con el valor por defecto (5), el sexto intento fallido es
+        # el primero que espera.
+        extra = failures - self.allowed_failures - 1
+        if extra >= 0:
+            lock = min(self.max_lock_seconds,
+                       self.base_lock_seconds * (2 ** min(extra, 16)))
+            self._state[key] = (failures, current + lock)
+            return int(lock)
+        self._state[key] = (failures, 0.0)
+        return 0
 
     def register_success(self, key: str) -> None:
         with self._lock:
@@ -170,6 +199,8 @@ class LoginThrottle:
 class AuthService:
     def __init__(self, settings: SettingsRepository):
         self.settings = settings
+        # Dos logouts a la vez no deben pisarse la lista de revocadas.
+        self._revoked_lock = threading.Lock()
 
     # -- estado --
     def is_configured(self) -> bool:
@@ -200,7 +231,55 @@ class AuthService:
         """Invalida TODAS las sesiones emitidas hasta ahora."""
         version = self.token_version() + 1
         self.settings.set(_K_TOKEN_VERSION, str(version))
+        # Las revocadas una a una ya no hacen falta: su generacion ya no vale.
+        with self._revoked_lock:
+            self.settings.set(_K_REVOKED, "{}")
         return version
+
+    # -- revocacion de una sola sesion (logout) --
+    def _revoked(self) -> dict[str, int]:
+        try:
+            data = json.loads(self.settings.get(_K_REVOKED) or "{}")
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        revoked: dict[str, int] = {}
+        for sid, exp in data.items():
+            try:
+                revoked[str(sid)] = int(exp)
+            except (TypeError, ValueError):
+                continue
+        return revoked
+
+    def revoke_session(self, token: Optional[str]) -> Optional[str]:
+        """Invalida en el servidor la sesion de `token` (cerrar sesion).
+
+        Borrar la cookie solo se lo pide al navegador: una copia del token (por
+        HTTP en la LAN viaja en claro) seguia valiendo los 7 dias. Se guarda su
+        identificador con su caducidad; las entradas caducadas se purgan en cada
+        escritura, asi la lista no crece sin limite. Devuelve el identificador
+        revocado, o None si el token no era una sesion valida.
+        """
+        payload = self._valid_payload(token)
+        if payload is None:
+            return None
+        sid = _session_id(token, payload)
+        now = int(time.time())
+        with self._revoked_lock:
+            revoked = {k: v for k, v in self._revoked().items() if v >= now}
+            revoked[sid] = int(payload.get("exp", now))
+            if len(revoked) > _MAX_REVOKED:
+                # Se conservan las que mas tardan en caducar (las demas caen antes).
+                keep = sorted(revoked.items(), key=lambda kv: kv[1])[-_MAX_REVOKED:]
+                revoked = dict(keep)
+            self.settings.set(_K_REVOKED, json.dumps(revoked, separators=(",", ":")))
+        return sid
+
+    def session_id(self, token: Optional[str]) -> Optional[str]:
+        """Identificador de la sesion de un token valido (None si no lo es)."""
+        payload = self._valid_payload(token)
+        return None if payload is None else _session_id(token, payload)
 
     # -- alta / verificacion --
     def setup(self, username: str, password: str) -> None:
@@ -241,12 +320,16 @@ class AuthService:
             "u": username,
             "exp": int(time.time()) + int(ttl),
             "v": self.token_version(),
+            # Identificador propio de esta sesion: permite revocarla sola (logout)
+            # y que dos accesos en el mismo segundo no compartan token.
+            "j": secrets.token_urlsafe(12),
         }
         raw = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8")
         sig = hmac.new(self._secret(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
         return f"{raw}.{sig}"
 
-    def verify_session_token(self, token: Optional[str]) -> Optional[str]:
+    def _valid_payload(self, token: Optional[str]) -> Optional[dict]:
+        """Contenido de un token con firma, caducidad, generacion y usuario validos."""
         if not token or "." not in token:
             return None
         try:
@@ -264,6 +347,24 @@ class AuthService:
             # La cuenta pudo renombrarse o borrarse despues de emitir la cookie.
             if not username or username != self.settings.get(_K_USER):
                 return None
-            return username
+            return payload
         except Exception:
             return None
+
+    def verify_session_token(self, token: Optional[str]) -> Optional[str]:
+        payload = self._valid_payload(token)
+        if payload is None:
+            return None
+        # Una sesion cerrada con logout ya no vale aunque la firma sea correcta.
+        if _session_id(token, payload) in self._revoked():
+            return None
+        return payload.get("u")
+
+
+def _session_id(token: str, payload: dict) -> str:
+    """Identificador de sesion: el `j` del token o, en los emitidos antes de
+    existir, el principio de la firma (igual de unico para ese token)."""
+    sid = payload.get("j")
+    if isinstance(sid, str) and sid:
+        return sid
+    return "s:" + token.rsplit(".", 1)[1][:32]
