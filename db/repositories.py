@@ -600,18 +600,58 @@ class ConnectionEventRepository:
             )
             return int(cur.lastrowid)
 
-    def list_for_device(self, device_id: int, limit: int = 100) -> list[dict]:
+    def list_for_device(self, device_id: int, limit: Optional[int] = 100) -> list[dict]:
+        """Eventos de un equipo, del mas reciente al mas antiguo.
+
+        `limit=None` devuelve todo el historial retenido: el detalle cuenta las
+        conexiones "en total" con el, igual que la exportacion (antes leia los
+        2000 ultimos y daba 1000 conexiones donde la exportacion daba 2601).
+        """
         # Desempate por id: dos eventos del mismo escaneo comparten marca de
         # tiempo y, sin el, su orden dependia del plan de la consulta.
         if not storable_id(device_id):
             return []
+        query = ("SELECT * FROM connection_events WHERE device_id = ?"
+                 " ORDER BY timestamp DESC, id DESC")
+        params: list[Any] = [device_id]
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        with self.db.connect() as c:
+            rows = c.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_for_device_since(self, device_id: int, since: datetime) -> list[dict]:
+        """Eventos de un equipo desde `since`, en orden cronologico, MAS el ultimo
+        evento de presencia ('connected' o 'disconnected') anterior.
+
+        Ese evento de arrastre dice si la sesion ya estaba abierta en `since`
+        (el mismo criterio que map_by_device con ventana). La linea de tiempo
+        corta asi por fecha y no por numero de filas: con un tope de 5000 filas,
+        un equipo con 5202 eventos en 30 dias perdia sus primeras sesiones y
+        esas horas salian como "sin datos".
+        """
+        if not storable_id(device_id):
+            return []
+        corte = iso(since)
         with self.db.connect() as c:
             rows = c.execute(
-                "SELECT * FROM connection_events WHERE device_id = ?"
-                " ORDER BY timestamp DESC, id DESC LIMIT ?",
-                (device_id, limit),
+                """
+                SELECT * FROM connection_events
+                 WHERE device_id = ? AND timestamp >= ?
+                UNION ALL
+                SELECT * FROM (
+                    SELECT * FROM connection_events
+                     WHERE device_id = ? AND timestamp < ?
+                       AND event_type IN ('connected', 'disconnected')
+                     ORDER BY timestamp DESC, id DESC
+                     LIMIT 1
+                )
+                 ORDER BY timestamp, id
+                """,
+                (device_id, corte, device_id, corte),
             ).fetchall()
-            return [dict(r) for r in rows]
+        return [dict(r) for r in rows]
 
     def map_by_device(self, window_days: Optional[int] = None) -> dict[int, list[dict]]:
         """Eventos agrupados por dispositivo, en orden cronologico.

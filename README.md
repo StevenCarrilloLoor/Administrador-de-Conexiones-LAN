@@ -411,7 +411,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación |
 | GET | `/api/devices/stale?days=N` | ✅ equipos sin verse desde hace N días (1–3650, 30 por defecto); por defecto solo los de MAC privada y sin nombre, grupo ni notas (`random_only`, `unlabeled`). Cada uno dice si se puede olvidar, por qué no, y cuánto historial tiene |
 | POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` rehace antes la copia de seguridad de hoy (si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
-| GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
+| GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas. Las sesiones salen de todo el historial retenido, así que `connection_count` es el mismo total que da la exportación (también en lo que devuelven `PATCH` y `/watch`); `history` lleva los 200 eventos más recientes y `sessions` las 100 últimas |
 | PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan) |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
 | GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" (`unobserved`: horas en que no se pudo saber de ese equipo) y da el porcentaje sobre lo observado |
