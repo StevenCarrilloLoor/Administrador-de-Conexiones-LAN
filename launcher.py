@@ -221,12 +221,15 @@ def _probe_host(cfg) -> str:
     direcciones comodin (0.0.0.0, ::, vacio, localhost) si son accesibles por el
     loopback; una IP concreta hay que sondearla tal cual.
     """
+    from api.config import url_host
+
     host = (getattr(cfg, "host", "") or "").strip()
     if host in ("", "0.0.0.0", "localhost"):
         return "127.0.0.1"
     if host == "::":
         return "[::1]"
-    return host
+    # Va dentro de una URL: una IPv6 concreta (::1) necesita corchetes.
+    return url_host(host)
 
 
 def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
@@ -278,11 +281,14 @@ def loopback_port_in_use(cfg) -> bool:
 
 
 def dashboard_url(cfg) -> str:
+    from api.config import url_host
+
     # 0.0.0.0 / :: no son direccionables por el navegador: usar localhost para abrir. [M11]
     host = cfg.host
     if host in ("0.0.0.0", "::", ""):
         host = "localhost"
-    return f"http://{host}:{cfg.port}/"
+    # Con host = ::1 salia "http://::1:puerto/", que el navegador rechaza.
+    return f"http://{url_host(host)}:{cfg.port}/"
 
 
 # --------------------------------------------------------------------------- #
