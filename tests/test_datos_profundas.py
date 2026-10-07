@@ -367,3 +367,129 @@ async def test_un_interrogante_que_no_es_cosa_de_excel_si_se_importa(client, app
     r = (await _importar_bytes(client, texto.encode(codificacion), apply=True)).json()
     assert r["excel_altered"] == [] and r["updated"] == 1
     assert app.state.device_repo.get(dev)["custom_name"] == despues
+
+
+# --------------------------------------------------------------------------- #
+# Importacion: lectura del archivo
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("delante", ["\r\n", ";\r\n", "   \r\n", ",,,\r\n\r\n"])
+async def test_las_filas_en_blanco_antes_de_la_cabecera_se_saltan(client, app, delante):
+    app.state.device_repo.upsert_seen("AA:00:00:00:66:01", "10.0.66.1", None, None, None, False)
+    texto = "\ufeff" + delante + "mac;nombre\r\nAA:00:00:00:66:01;TV prueba\r\nAA:00:00:00:66:99;X\r\n"
+    r = await _importar_bytes(client, texto.encode("utf-8"))
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["delimiter"] == ";" and j["rows"] == 2
+    cabecera = delante.count("\r\n") + 1
+    assert j["changes"][0]["row"] == cabecera + 1, "las filas son las del archivo"
+    assert j["not_found"] == [{"row": cabecera + 2, "key": "AA:00:00:00:66:99"}]
+
+
+async def test_un_archivo_solo_con_filas_en_blanco_sigue_siendo_vacio(client, app):
+    r = await _importar_bytes(client, b";;\r\n   \r\n\r\n")
+    assert r.status_code == 422 and r.json()["detail"] == "El archivo está vacío."
+
+
+@pytest.mark.parametrize("cabecera, nombres", [
+    ("mac,custom_name,nombre", ("«custom_name» (columna 2)", "«nombre» (columna 3)")),
+    ("mac,nombre,custom_name", ("«nombre» (columna 2)", "«custom_name» (columna 3)")),
+    ("mac,custom_name,MAC", ("«mac» (columna 1)", "«MAC» (columna 3)")),
+    ("id,Notas,notes,mac", ("«Notas» (columna 2)", "«notes» (columna 3)")),
+])
+async def test_dos_columnas_para_el_mismo_campo_dan_422_nombrandolas(client, app,
+                                                                     cabecera, nombres):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:66:02", "10.0.66.2",
+                                            None, None, None, False).device_id
+    app.state.device_repo.update_meta(dev, custom_name="Mi router no tocar")
+    texto = f"{cabecera}\nAA:00:00:00:66:02,Mi router no tocar,NUEVO NOMBRE\n"
+    r = await _importar_bytes(client, texto.encode("utf-8"), apply=True)
+    assert r.status_code == 422
+    assert all(n in r.json()["detail"] for n in nombres), r.json()["detail"]
+    assert app.state.device_repo.get(dev)["custom_name"] == "Mi router no tocar"
+
+
+async def test_columnas_que_no_se_importan_no_cuentan_como_repetidas(client, app):
+    app.state.device_repo.upsert_seen("AA:00:00:00:66:03", "10.0.66.3", None, None, None, False)
+    texto = "mac,custom_name,display_name,detected_name\nAA:00:00:00:66:03,Tele,Otro,Otro\n"
+    r = await _importar_bytes(client, texto.encode("utf-8"))
+    assert r.status_code == 200 and r.json()["columns"] == ["custom_name"]
+
+
+async def test_una_comilla_sin_cerrar_al_final_no_se_come_las_filas_siguientes(client, app):
+    repo = app.state.device_repo
+    a = repo.upsert_seen("AA:00:00:00:66:04", "10.0.66.4", None, None, None, False).device_id
+    repo.upsert_seen("AA:00:00:00:66:05", "10.0.66.5", None, None, None, False)
+    texto = 'mac,nombre\nAA:00:00:00:66:04,"abc\nAA:00:00:00:66:05,x\n'
+    r = await _importar_bytes(client, texto.encode("utf-8"), apply=True)
+    assert r.status_code == 422 and "comilla sin cerrar" in r.json()["detail"]
+    assert repo.get(a)["custom_name"] is None, "antes proponia 'abc\\nAA:...,x' como nombre"
+
+
+async def test_las_comillas_bien_puestas_y_las_de_dentro_de_un_texto_valen(client, app):
+    repo = app.state.device_repo
+    a = repo.upsert_seen("AA:00:00:00:66:06", "10.0.66.6", None, None, None, False).device_id
+    b = repo.upsert_seen("AA:00:00:00:66:07", "10.0.66.7", None, None, None, False).device_id
+    texto = ('mac,nombre,notas\nAA:00:00:00:66:06,Tele "grande",\"linea1\nlinea2\"\n'
+             'AA:00:00:00:66:07,"Con ""comillas""",\n')
+    r = await _importar_bytes(client, texto.encode("utf-8"), apply=True)
+    assert r.status_code == 200, r.text
+    assert repo.get(a)["custom_name"] == 'Tele "grande"' and repo.get(a)["notes"] == "linea1\nlinea2"
+    assert repo.get(b)["custom_name"] == 'Con "comillas"'
+    assert [c["row"] for c in r.json()["changes"]] == [2, 3], "filas como las numera Excel"
+
+
+async def test_el_mensaje_de_la_vista_previa_sale_de_los_recuentos(client, app):
+    repo = app.state.device_repo
+    dev = repo.upsert_seen("AA:00:00:00:67:01", "10.0.67.1", None, None, None, False).device_id
+    repo.update_meta(dev, custom_name="Tele")
+
+    async def mensaje(texto):
+        r = await _importar_bytes(client, texto.encode("utf-8"))
+        assert r.status_code == 200, r.text
+        return r.json()["message"]
+
+    desconocidas = "".join(f"AA:00:00:00:99:{i:02X},X\n" for i in range(50))
+    assert await mensaje("mac,nombre\n" + desconocidas) == (
+        "Ninguna fila coincide con un equipo del inventario: no hay cambios. "
+        "Aparte: 50 fila(s) sin equipo en el inventario.")
+    assert await mensaje("mac,nombre\n") == (
+        "El archivo no tiene filas de datos: no hay nada que importar.")
+    largo = "n" * 121
+    assert (await mensaje(f"mac,nombre\nAA:00:00:00:67:01,{largo}\nAA:00:00:00:67:01,{largo}\n")
+            ).startswith("Ninguna fila se pudo usar: no hay cambios.")
+    assert await mensaje("mac,nombre\nAA:00:00:00:67:01,Tele\nAA:00:00:00:99:01,X\n") == (
+        "No hay cambios: 1 fila(s) coinciden con el inventario. "
+        "Aparte: 1 fila(s) sin equipo en el inventario.")
+    assert await mensaje("mac,nombre\nAA:00:00:00:67:01,Tele\n") == (
+        "El archivo coincide con el inventario: no hay cambios.")
+    assert await mensaje("mac,nombre\nAA:00:00:00:67:01,Radio\n") == "1 equipo(s) cambiarían."
+
+
+def _archivo_de(tamano: int) -> bytes:
+    """CSV de exactamente `tamano` bytes con 5000 filas como mucho."""
+    datos = b"mac,notes\n"
+    fila = b"AA:00:00:00:68:99," + b"n" * 181 + b"\n"            # 200 bytes
+    datos += fila * ((tamano - len(datos) - 200) // len(fila))
+    return datos + b"AA:00:00:00:68:98," + b"n" * (tamano - len(datos) - 19) + b"\n"
+
+
+async def test_todo_lo_que_pasa_de_1_mb_recibe_el_mismo_413(client, app):
+    import api.routers.tools as tools
+    limite = tools._IMPORT_MAX_BYTES
+    for exceso in (1, 3, 6, 400_000):
+        datos = _archivo_de(limite + exceso)
+        assert len(datos) == limite + exceso
+        r = await _importar_bytes(client, datos)
+        assert r.status_code == 413, (exceso, r.text[:200])
+        assert r.json() == {"detail": "El archivo supera 1 MB."}, "antes, 422 con el archivo copiado"
+
+
+async def test_un_archivo_de_justo_1_mb_se_lee(client, app):
+    import api.routers.tools as tools
+    datos = _archivo_de(tools._IMPORT_MAX_BYTES)
+    assert len(datos) == tools._IMPORT_MAX_BYTES
+    r = await _importar_bytes(client, datos)
+    assert r.status_code == 200, r.text[:300]
+    filas = datos.count(b"\n") - 1
+    assert 4900 < filas <= 5000
+    assert r.json()["rows"] == len(r.json()["not_found"]) == filas
