@@ -406,15 +406,42 @@ def _sustituido_por_ansi(antes: str, despues: str) -> bool:
     cabe: 'Ñandú ☕ 日本 😀' quedaba 'Ñandú ? ?? ??' (comprobado con el Excel
     de esta PC). Un caracter fuera del plano basico (emoji) son dos unidades
     UTF-16 y puede salir como uno o dos '?'. Solo cuenta si algo se sustituyo.
+
+    Se recorre `antes` una sola vez llevando las posiciones de `despues` a las
+    que se puede haber llegado. Con una expresion regular ('\\?\\??' por emoji),
+    una fila con 30 emojis seguidos y una racha de '?' que no encajaba probaba
+    2^30 combinaciones y paraba el servidor entero.
+
+    Esas posiciones forman siempre un intervalo [lo, hi] y todo lo que hay entre
+    lo y hi-1 son '?' (solo se ensancha al consumir '?'); por eso basta llevar
+    los dos extremos y el coste es lineal.
     """
-    patron, sustituye = [], False
+    # Cada caracter da uno ('?' o el mismo) y un emoji como mucho dos.
+    largos = sum(1 for c in antes if ord(c) > 0xFFFF)
+    if not len(antes) <= len(despues) <= len(antes) + largos:
+        return False
+    lo = hi = 0
+    sustituye = False
+    n = len(despues)
     for caracter in antes:
-        if _cabe_en_cp1252(caracter):
-            patron.append(re.escape(caracter))
-        else:
-            sustituye = True
-            patron.append(r"\?\??" if ord(caracter) > 0xFFFF else r"\?")
-    return sustituye and re.fullmatch("".join(patron), despues) is not None
+        cabe = _cabe_en_cp1252(caracter)
+        if cabe and caracter != "?":
+            # Solo la posicion hi puede tener este caracter: las de antes son '?'.
+            if hi < n and despues[hi] == caracter:
+                lo = hi = hi + 1
+                continue
+            return False
+        # Un '?' literal, o un caracter que Excel cambio por uno o dos '?'.
+        sustituye = sustituye or not cabe
+        hay_en_hi = hi < n and despues[hi] == "?"
+        if lo == hi and not hay_en_hi:
+            return False
+        nuevo_hi = hi + 1 if hay_en_hi else hi
+        if (not cabe and ord(caracter) > 0xFFFF and hay_en_hi
+                and hi + 1 < n and despues[hi + 1] == "?"):
+            nuevo_hi = hi + 2
+        lo, hi = lo + 1, nuevo_hi
+    return sustituye and lo <= n <= hi
 
 
 def _excel_lo_altero(antes: str, despues: str, codificacion: str = "") -> bool:

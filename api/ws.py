@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -187,21 +188,26 @@ class DeviceDeltaTracker:
     """
 
     VOLATILE_FIELDS = frozenset({"last_seen", "current_session_seconds"})
-    # Saludos cuyas firmas se guardan enteras entre dos difusiones. Pasado el
-    # tope (muchas reconexiones sin escaneo), la siguiente difusion manda todos
-    # los equipos: envios de mas, nunca de menos.
+    # Saludos que se recuerdan entre dos difusiones. Pasado el tope (muchas
+    # reconexiones sin escaneo), la siguiente difusion manda todos los equipos:
+    # envios de mas, nunca de menos.
     MAX_HELLO_BASES = 16
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._snapshot: dict[int, dict[str, Any]] = {}
-        self._hello_bases: list[dict[int, dict[str, Any]]] = []
+        # De cada equipo se guarda solo una huella de su firma (16 bytes): con
+        # la firma entera, 16 saludos sin escaneo entre medias retenian 16 copias
+        # del inventario (unos 2,4 KB por equipo y copia; 77 MB con 2000 equipos).
+        self._snapshot: dict[int, bytes] = {}
+        self._hello_bases: list[dict[int, bytes]] = []
         self._hello_ids: set[int] = set()
         self._hello_overflow = False
         self.rev = 0
 
-    def _firma(self, device: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in device.items() if k not in self.VOLATILE_FIELDS}
+    def _firma(self, device: dict[str, Any]) -> bytes:
+        estable = {k: v for k, v in device.items() if k not in self.VOLATILE_FIELDS}
+        texto = json.dumps(estable, sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.blake2b(texto.encode("utf-8", "surrogatepass"), digest_size=16).digest()
 
     def note_hello(self, devices: Iterable[dict[str, Any]]) -> None:
         """Anota la lista que un cliente acaba de recibir en su saludo."""

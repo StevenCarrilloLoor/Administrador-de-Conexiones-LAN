@@ -467,11 +467,33 @@ class Config:
         `config.ini` se quedaba pelado. Por eso se edita la LINEA concreta y se
         deja intacto todo lo demas.
         """
+        nuevo, tenia_bom = cls._routed_interface_text(value)
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
+        # Se respeta el BOM si el archivo lo traia: es lo que el editor del
+        # usuario espera encontrar al volver a abrirlo.
+        temp.write_text(nuevo, encoding="utf-8-sig" if tenia_bom else "utf-8")
+        temp.replace(CONFIG_FILE)
+
+    @classmethod
+    def check_routed_interface(cls, value: str) -> None:
+        """Lanza ConfigError si guardar `value` dejaria config.ini sin cargar.
+
+        No escribe nada. PUT /api/network/routed-interface lo usa ANTES de
+        aplicar la interfaz: si no, con un config.ini que ya no se podia
+        guardar respondia 400 pero la interfaz nueva quedaba aplicada en memoria
+        (y el panel la mostraba como activa) hasta el siguiente arranque.
+        """
+        cls._routed_interface_text(value)
+
+    @classmethod
+    def _routed_interface_text(cls, value: str) -> tuple[str, bool]:
+        """Texto de config.ini con la interfaz cambiada, ya comprobado, y si
+        el archivo llevaba BOM. Lanza ConfigError si no se podria leer."""
         limpio = str(value).strip() or "auto"
         # La misma regla que aplica load() a esta clave: lo que no podria leer
         # al arrancar tampoco se escribe.
         _sin_comentario(limpio, key="scan.routed_interface")
-        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
         # Misma lectura que load(): con BOM, la primera cabecera llegaba como
         # BOM + "[scan]", no se reconocia y se añadia una seccion [scan] repetida.
@@ -544,9 +566,4 @@ class Config:
                 "linea que empieza con espacios se toma como continuacion de la "
                 "anterior). El archivo no se ha modificado; revisa esa seccion a mano."
             )
-
-        temp = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
-        # Se respeta el BOM si el archivo lo traia: es lo que el editor del
-        # usuario espera encontrar al volver a abrirlo.
-        temp.write_text(nuevo, encoding="utf-8-sig" if tenia_bom else "utf-8")
-        temp.replace(CONFIG_FILE)
+        return nuevo, tenia_bom
