@@ -109,7 +109,7 @@ async def test_olvidar_borra_el_historial_conserva_las_alertas_y_copia_antes(cli
     assert fila is not None and fila[0] is None, "la alerta queda, sin equipo"
     assert _filas(app, "connection_events", otro) == 2, "los demas no se tocan"
 
-    # La copia de hoy se hizo ANTES de borrar: el equipo sigue en ella.
+    # La copia previa se hizo ANTES de borrar: el equipo sigue en ella.
     copia = Path(app.state.backup.directory, r["backup"])
     con = sqlite3.connect(str(copia))
     try:
@@ -124,7 +124,8 @@ async def test_si_no_se_puede_copiar_no_se_borra_nada(client, app, monkeypatch):
 
     def falla(now=None):
         raise OSError("disco lleno")
-    monkeypatch.setattr(app.state.backup, "backup_now", falla)
+    # La copia previa a olvidar es la propia del borrado, no la diaria.
+    monkeypatch.setattr(app.state.backup, "backup_before_forget", falla)
     r = await client.post("/api/devices/forget", json={"device_ids": [dev], "apply": True})
     assert r.status_code == 500 and "no se ha borrado nada" in r.json()["detail"]
     assert app.state.device_repo.get(dev) is not None

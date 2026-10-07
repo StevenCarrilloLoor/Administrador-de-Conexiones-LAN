@@ -7,12 +7,13 @@ import binascii
 import csv
 import hashlib
 import io
+import ipaddress
 import json as _json
 import re
-from typing import Optional
+from typing import Iterable, Iterator, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ..logging_setup import audit
@@ -28,15 +29,42 @@ router = APIRouter(tags=["tools"])
 # movil ajeno llamado "=HYPERLINK(...)" no debe ejecutar nada al abrir la
 # exportacion. Se antepone un apostrofo, que Excel muestra como texto.
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+# Tambien se protege lo que YA empieza por apostrofo: si no, el nombre "'=x"
+# salia igual que la proteccion de "=x" y al reimportarlo perdia el apostrofo.
+# La importacion quita exactamente un apostrofo delante de cualquiera de estos.
+_PROTEGIDO = _FORMULA_START + ("'",)
 
 
 def _celda(value, *, excel: bool):
     if isinstance(value, str):
-        return "'" + value if value.startswith(_FORMULA_START) else value
+        return "'" + value if value.startswith(_PROTEGIDO) else value
     if excel and isinstance(value, float):
         # Excel en espanol lee "12.5" como 125 o como una fecha.
         return str(value).replace(".", ",")
     return value
+
+
+def _ip_excel(value):
+    """IPv4 como formula de texto ="192.168.1.10" para la variante Excel.
+
+    Excel en espanol toma el punto como separador de miles: 192.168.100.157 se
+    abria como el numero 192168100157 y la celda salia como "##########". La
+    formula ="..." la deja como texto. Lo que no es una IPv4 valida va como
+    cualquier otra celda (con su proteccion contra formulas).
+    """
+    if isinstance(value, str):
+        try:
+            ipaddress.IPv4Address(value)
+        except ValueError:
+            pass
+        else:
+            return f'="{value}"'
+    return _celda(value, excel=True)
+
+
+def _fila_csv(r: dict, fields: list[str], *, excel: bool) -> dict:
+    return {k: _ip_excel(r.get(k)) if excel and k == "ip" else _celda(r.get(k), excel=excel)
+            for k in fields}
 
 
 def _csv(rows: list[dict], fields: list[str], *, excel: bool = False) -> str:
@@ -45,13 +73,14 @@ def _csv(rows: list[dict], fields: list[str], *, excel: bool = False) -> str:
     La variante Excel usa punto y coma (el separador de listas de Windows en
     espanol: con comas, Excel lo abre todo en una sola columna), coma decimal y
     BOM UTF-8 (sin el, Excel lee las tildes como Windows-1252 y salen rotas).
+    La columna `ip` va como texto (ver _ip_excel).
     """
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore",
                        delimiter=";" if excel else ",")
     w.writeheader()
     for r in rows:
-        w.writerow({k: _celda(r.get(k), excel=excel) for k in fields})
+        w.writerow(_fila_csv(r, fields, excel=excel))
     texto = buf.getvalue()
     return "\ufeff" + texto if excel else texto
 
@@ -87,9 +116,12 @@ def export_devices_json(request: Request):
 @router.get("/api/export/devices.csv")
 def export_devices_csv(request: Request, excel: bool = _EXCEL):
     rows = _enriched_devices(request)
+    # En la variante Excel la coma es el decimal: "22,80" se abria como el
+    # numero 22,8 y "5000,7000" como 5000,7 (puertos que no existen).
+    sep_puertos = " / " if excel else ","
     for row in rows:
         row["services"] = _json.dumps(row.get("services") or [], ensure_ascii=False)
-        row["open_ports"] = ",".join(str(value) for value in row.get("open_ports") or [])
+        row["open_ports"] = sep_puertos.join(str(value) for value in row.get("open_ports") or [])
     fields = ["id", "mac", "ip", "network_label", "network_cidr", "network_active",
               "hostname", "vendor", "device_type", "custom_name",
               "device_group", "is_random_mac", "first_seen", "last_seen",
@@ -138,13 +170,21 @@ _PRESENCE_FIELDS = [
 ]
 
 
-def _presence_export(request: Request, days: int) -> dict:
+def _presence_export(request: Request, days: int) -> tuple[dict, Iterator[dict]]:
     """Presencia de todos los equipos en los ultimos `days` dias.
 
-    Cada equipo lleva su resumen de la ventana y sus dias conocidos (los
-    anteriores a su primera deteccion se omiten: no son datos de nadie). El
-    calculo es el de GET /api/devices/{id}/presence; la ventana se lee de una
-    sola vez.
+    Devuelve la cabecera (dias, hoy, desde cuando se registra, hora) y un
+    generador con un equipo cada vez: su resumen de la ventana y sus dias
+    conocidos (los anteriores a su primera deteccion se omiten: no son datos
+    de nadie). El calculo es el de GET /api/devices/{id}/presence.
+
+    Va equipo a equipo para poder responder en streaming: con 2000 equipos y
+    366 dias, montarlo todo en memoria (y luego el JSON con sangria) llegaba a
+    2 GB en el servidor y dejaba la portada hasta 20 s sin responder. Los
+    datos de cada equipo se leen con su propia consulta (por clave primaria),
+    asi que no se retiene la ventana entera ni una transaccion abierta
+    mientras dura la descarga. Lo que puede fallar al empezar (la lista de
+    equipos, el estado) se lee antes de devolver nada.
     """
     from datetime import datetime, timezone
 
@@ -155,49 +195,102 @@ def _presence_export(request: Request, days: int) -> dict:
     tz = _local_tz(st)
     now = datetime.now(timezone.utc)
     ventana = last_days(local_day(now, tz), days)
-    por_equipo = st.daily_repo.for_window(ventana[0], ventana[-1])
     perfiles = st.profile_repo.map_all()
     since = st.daily_repo.state()["since"]
-    equipos = []
-    for row in st.device_repo.all():
-        device_id = int(row["id"])
-        informe = presence_report(
-            row, por_equipo.get(device_id, {}), days=days, now=now, tz=tz,
-            tracking_since=since, basis=_presence_basis(st, row.get("ip")),
-        )
-        conocidos = [d for d in informe["series"] if d["state"] != "antes_de_conocerse"]
-        if not conocidos:
-            continue
-        equipos.append({
-            "device_id": device_id,
-            "name": visible_name(row, perfiles.get(device_id)),
-            "mac": row.get("mac"),
-            "ip": row.get("ip"),
-            "basis": informe["basis"],
-            "summary": informe["summaries"][str(days)],
-            "series": conocidos,
-        })
-    return {"days": days, "today": local_day(now, tz), "tracking_since": since,
-            "generated_at": now.isoformat(), "devices": equipos}
+    filas = st.device_repo.all()
+    cabecera = {"days": days, "today": local_day(now, tz), "tracking_since": since,
+                "generated_at": now.isoformat()}
+
+    def equipos() -> Iterator[dict]:
+        for row in filas:
+            device_id = int(row["id"])
+            informe = presence_report(
+                row, st.daily_repo.for_device(device_id, ventana), days=days, now=now,
+                tz=tz, tracking_since=since, basis=_presence_basis(st, row.get("ip")),
+            )
+            conocidos = [d for d in informe["series"] if d["state"] != "antes_de_conocerse"]
+            if not conocidos:
+                continue
+            yield {
+                "device_id": device_id,
+                "name": visible_name(row, perfiles.get(device_id)),
+                "mac": row.get("mac"),
+                "ip": row.get("ip"),
+                "basis": informe["basis"],
+                "summary": informe["summaries"][str(days)],
+                "series": conocidos,
+            }
+    return cabecera, equipos()
+
+
+# Tamano minimo de cada trozo de una descarga en streaming: muchos trozos
+# pequenos (un equipo con un solo dia) serian muchos envios por la red.
+_TROZO = 256 * 1024
+
+
+def _en_trozos(textos: Iterable[str]) -> Iterator[str]:
+    pendiente, tamano = [], 0
+    for texto in textos:
+        pendiente.append(texto)
+        tamano += len(texto)
+        if tamano >= _TROZO:
+            yield "".join(pendiente)
+            pendiente, tamano = [], 0
+    if pendiente:
+        yield "".join(pendiente)
+
+
+def _descarga(trozos: Iterable[str], filename: str, media: str) -> StreamingResponse:
+    return StreamingResponse(_en_trozos(trozos), media_type=media,
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _presence_json(cabecera: dict, equipos: Iterable[dict]) -> Iterator[str]:
+    """El mismo objeto de siempre, con "devices" al final, escrito por partes.
+
+    JSON compacto: con sangria ocupaba 480 MB para 2000 equipos x 366 dias,
+    5 veces el CSV con los mismos datos.
+    """
+    compacto = {"ensure_ascii": False, "separators": (",", ":")}
+    yield _json.dumps(cabecera, **compacto)[:-1] + ',"devices":['
+    for n, equipo in enumerate(equipos):
+        yield ("," if n else "") + _json.dumps(equipo, **compacto)
+    yield "]}"
+
+
+def _presence_csv(equipos: Iterable[dict], *, excel: bool) -> Iterator[str]:
+    """Las mismas filas y bytes que _csv(), una fila por equipo y dia, por partes."""
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=_PRESENCE_FIELDS, extrasaction="ignore",
+                       delimiter=";" if excel else ",")
+    if excel:
+        buf.write("\ufeff")
+    w.writeheader()
+    for equipo in equipos:
+        comun = {k: equipo[k] for k in ("device_id", "name", "mac", "ip", "basis")}
+        for dia in equipo["series"]:
+            w.writerow(_fila_csv({**comun, **dia}, _PRESENCE_FIELDS, excel=excel))
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate()
+    resto = buf.getvalue()
+    if resto:
+        yield resto
 
 
 @router.get("/api/export/presence.json")
 def export_presence_json(request: Request, days: int = _PRESENCE_DAYS):
-    data = _presence_export(request, days)
-    return _attachment(_json.dumps(data, ensure_ascii=False, indent=2),
-                       f"presencia_{days}d.json", "application/json")
+    cabecera, equipos = _presence_export(request, days)
+    return _descarga(_presence_json(cabecera, equipos),
+                     f"presencia_{days}d.json", "application/json")
 
 
 @router.get("/api/export/presence.csv")
 def export_presence_csv(request: Request, days: int = _PRESENCE_DAYS,
                         excel: bool = _EXCEL):
-    data = _presence_export(request, days)
-    rows = []
-    for equipo in data["devices"]:
-        comun = {k: equipo[k] for k in ("device_id", "name", "mac", "ip", "basis")}
-        rows.extend({**comun, **dia} for dia in equipo["series"])
-    return _attachment(_csv(rows, _PRESENCE_FIELDS, excel=excel),
-                       _csv_name(f"presencia_{days}d", excel), "text/csv")
+    _, equipos = _presence_export(request, days)
+    return _descarga(_presence_csv(equipos, excel=excel),
+                     _csv_name(f"presencia_{days}d", excel), "text/csv")
 
 
 # --------------------------------------------------------------------------- #
@@ -223,10 +316,22 @@ _IMPORT_FIELDS = ("custom_name", "device_group", "notes")
 # Los mismos limites que PATCH /api/devices/{id} (DeviceUpdateIn).
 _IMPORT_LIMITS = {"custom_name": 120, "device_group": 60, "notes": 2000}
 _IMPORT_LABELS = {"custom_name": "nombre", "device_group": "grupo", "notes": "notas"}
+# Longitud del base64 de un archivo de _IMPORT_MAX_BYTES (sin espacios: el
+# decodificador estricto no los admite). Uno mas largo siempre pasa del limite.
+_IMPORT_MAX_B64 = -(-_IMPORT_MAX_BYTES // 3) * 4
+
+
+def _demasiado_grande() -> HTTPException:
+    return HTTPException(status_code=413, detail=(
+        f"El archivo supera {_IMPORT_MAX_BYTES // 1_000_000} MB."))
 
 
 class LabelsImportIn(BaseModel):
-    content_b64: str = Field(min_length=1, max_length=(_IMPORT_MAX_BYTES * 4) // 3 + 8)
+    # Sin max_length: Pydantic respondia con un 422 en ingles que copiaba el
+    # archivo entero en "input" (1,8 MB de respuesta) a partir de 1.000.006
+    # bytes, y con el 413 propio por debajo. El tamano se comprueba a mano en
+    # la ruta, antes de decodificar, con el mismo 413 para todo lo que pase.
+    content_b64: str = Field(min_length=1)
     apply: bool = False
     # `preview_id` de la vista previa que vio el usuario. Si se da, solo se
     # aplica cuando los cambios siguen siendo exactamente esos.
@@ -261,9 +366,14 @@ def _decode_import(raw: bytes) -> tuple[str, str]:
         "El archivo no parece un CSV de texto (UTF-8 o Windows-1252)."))
 
 
+def _linea_en_blanco(linea: str) -> bool:
+    """Sin nada mas que espacios, separadores y comillas (Excel deja filas ';;;')."""
+    return not linea.strip(" \t;,\"\ufeff\u00a0\v\f")
+
+
 def _delimiter(texto: str) -> str:
     """Separador de la cabecera: Excel en espanol usa ';', el estandar ','."""
-    cabecera = next((linea for linea in texto.splitlines() if linea.strip()), "")
+    cabecera = next((linea for linea in texto.splitlines() if not _linea_en_blanco(linea)), "")
     cuentas = {sep: cabecera.count(sep) for sep in (";", ",", "\t")}
     mejor = max(cuentas, key=lambda sep: cuentas[sep])
     return mejor if cuentas[mejor] else ","
@@ -281,7 +391,33 @@ _FECHA_TEXTO = re.compile(r"^\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?$")
 _FECHA_EXCEL = re.compile(r"^(?:\d{1,2}-[^\W\d_]{3,4}\.?(?:-\d{2,4})?|\d{1,2}/\d{1,2}/\d{2,4})$")
 
 
-def _excel_lo_altero(antes: str, despues: str) -> bool:
+def _cabe_en_cp1252(caracter: str) -> bool:
+    try:
+        caracter.encode("cp1252")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _sustituido_por_ansi(antes: str, despues: str) -> bool:
+    """Si `despues` es `antes` guardado en Windows-1252 por Excel.
+
+    "CSV (delimitado por comas)" guarda en ANSI y cambia por '?' lo que no
+    cabe: 'Ñandú ☕ 日本 😀' quedaba 'Ñandú ? ?? ??' (comprobado con el Excel
+    de esta PC). Un caracter fuera del plano basico (emoji) son dos unidades
+    UTF-16 y puede salir como uno o dos '?'. Solo cuenta si algo se sustituyo.
+    """
+    patron, sustituye = [], False
+    for caracter in antes:
+        if _cabe_en_cp1252(caracter):
+            patron.append(re.escape(caracter))
+        else:
+            sustituye = True
+            patron.append(r"\?\??" if ord(caracter) > 0xFFFF else r"\?")
+    return sustituye and re.fullmatch("".join(patron), despues) is not None
+
+
+def _excel_lo_altero(antes: str, despues: str, codificacion: str = "") -> bool:
     """Si `despues` es lo que Excel hace con `antes` al guardar un CSV."""
     if not antes or antes == despues:
         return False
@@ -289,13 +425,21 @@ def _excel_lo_altero(antes: str, despues: str) -> bool:
         return True
     if _NUMERICO.match(antes) and _CIENTIFICO.match(despues):
         return True
+    if codificacion == "windows-1252" and _sustituido_por_ansi(antes, despues):
+        return True
     return bool(_FECHA_TEXTO.match(antes) and _FECHA_EXCEL.match(despues))
+
+
+# Lo que la exportacion protege con un apostrofo delante (ver _PROTEGIDO). El
+# retorno de carro ya llega aqui convertido en salto de linea.
+_DESPROTEGER = "".join(_PROTEGIDO) + "\n"
 
 
 def _import_value(texto: str) -> str:
     valor = texto.replace("\r\n", "\n").replace("\r", "\n").strip()
-    # Deshace la proteccion de la exportacion ('=algo -> =algo).
-    if valor.startswith("'") and valor[1:2] and valor[1] in "=+-@":
+    # Deshace la proteccion de la exportacion ('=algo -> =algo, ''x -> 'x,
+    # '<tab>x -> <tab>x): quita UN apostrofo, el que puso la exportacion.
+    if valor.startswith("'") and valor[1:2] and valor[1] in _DESPROTEGER:
         valor = valor[1:]
     return valor
 
@@ -303,32 +447,59 @@ def _import_value(texto: str) -> str:
 def _labels_import(st, raw: bytes) -> dict:
     """Cruza el CSV con el inventario y calcula los cambios (sin guardarlos)."""
     if len(raw) > _IMPORT_MAX_BYTES:
-        raise HTTPException(status_code=413, detail=(
-            f"El archivo supera {_IMPORT_MAX_BYTES // 1_000_000} MB."))
+        raise _demasiado_grande()
     texto, codificacion = _decode_import(raw)
     separador = _delimiter(texto)
-    lector = csv.reader(io.StringIO(texto, newline=""), delimiter=separador)
+    # strict: una comilla sin cerrar al final del archivo es un error. Sin el,
+    # el modulo csv se tragaba en silencio las filas siguientes dentro de una
+    # sola celda (el nombre del primer equipo pasaba a ser "abc\nA4:16:...,x"
+    # y el segundo equipo desaparecia del informe sin error).
+    lector = csv.reader(io.StringIO(texto, newline=""), delimiter=separador, strict=True)
     try:
         return _labels_from_rows(st, lector, separador, codificacion)
     except csv.Error as exc:
         # Una comilla sin cerrar se traga el resto del archivo como una sola
-        # celda hasta pasar el limite del modulo csv (131072 caracteres).
+        # celda hasta pasar el limite del modulo csv (131072 caracteres) o
+        # hasta el final del archivo.
         raise HTTPException(status_code=422, detail=(
             f"No se puede leer el archivo cerca de la línea {lector.line_num}: "
-            "una celda es demasiado larga o tiene una comilla sin cerrar.")) from exc
+            "una celda es demasiado larga o tiene una comilla sin cerrar "
+            "(o mal puesta).")) from exc
+
+
+# Nombre legible de cada campo para los mensajes de la cabecera.
+_IMPORT_CAMPO = {"mac": "MAC", "id": "id", **_IMPORT_LABELS}
 
 
 def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
     from .devices import normalize_mac, visible_name
 
-    cabecera = next(lector, None)
+    # Las filas en blanco (o solo con separadores) antes de la cabecera se
+    # saltan, como hace _delimiter; antes la primera, vacia, se tomaba por
+    # cabecera y se respondia "El archivo está vacío." Los numeros de fila
+    # siguen siendo los del archivo (los de Excel): cuentan las saltadas.
+    cabecera, linea_cabecera = None, 0
+    for linea_cabecera, celdas in enumerate(lector, start=1):
+        if not all(_linea_en_blanco(celda) for celda in celdas):
+            cabecera = celdas
+            break
     if not cabecera:
         raise HTTPException(status_code=422, detail="El archivo está vacío.")
     columnas: dict[str, int] = {}
+    titulos: dict[str, str] = {}
     for posicion, nombre in enumerate(cabecera):
-        campo = _IMPORT_HEADERS.get(nombre.strip().strip("\ufeff").strip().lower())
-        if campo and campo not in columnas:
-            columnas[campo] = posicion
+        titulo = nombre.strip().strip("\ufeff").strip()
+        campo = _IMPORT_HEADERS.get(titulo.lower())
+        if not campo:
+            continue
+        if campo in columnas:
+            # Antes se usaba la primera sin avisar: "mac,custom_name,nombre"
+            # decia que el archivo coincidia aunque «nombre» traia otro valor.
+            raise HTTPException(status_code=422, detail=(
+                f"Las columnas «{titulos[campo]}» (columna {columnas[campo] + 1}) y "
+                f"«{titulo}» (columna {posicion + 1}) van al mismo campo "
+                f"({_IMPORT_CAMPO[campo]}): deja solo una."))
+        columnas[campo], titulos[campo] = posicion, titulo
     if "mac" not in columnas and "id" not in columnas:
         raise HTTPException(status_code=422, detail=(
             "Falta la columna «mac» (o «id») para saber a qué equipo va cada fila."))
@@ -350,7 +521,7 @@ def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
     cambios, sin_cambio, no_encontrados, errores, alterados = [], 0, [], [], []
     vistos: dict[int, int] = {}
     filas = 0
-    for numero, celdas in enumerate(lector, start=2):      # fila 1 = cabecera
+    for numero, celdas in enumerate(lector, start=linea_cabecera + 1):
         if not any(celda.strip() for celda in celdas):
             continue
         filas += 1
@@ -404,7 +575,7 @@ def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
             antes = str(row.get(campo) or "")
             if valor == antes:
                 continue
-            if _excel_lo_altero(antes, valor):
+            if _excel_lo_altero(antes, valor, codificacion):
                 de_excel.append({"row": numero, "device_id": device_id,
                                  "field": campo, "before": antes, "after": valor})
                 continue
@@ -451,10 +622,13 @@ def import_labels(body: LabelsImportIn, request: Request):
     no trae MAC) y solo se tocan las columnas que trae el archivo: una celda
     vacia en una de esas columnas quita el valor (una fila mas corta que la
     cabecera no toca las columnas a las que no llega). Lo que Excel altera al
-    guardar (ceros a la izquierda, numeros largos, fechas) no se aplica: va en
-    `excel_altered`. Con `expected` (el `preview_id` de la vista previa) solo se
-    aplica si los cambios siguen siendo esos; si no, 409 con la vista nueva.
+    guardar (ceros a la izquierda, numeros largos, fechas, los '?' de un CSV
+    guardado en ANSI) no se aplica: va en `excel_altered`. Con `expected` (el
+    `preview_id` de la vista previa) solo se aplica si los cambios siguen
+    siendo esos; si no, 409 con la vista nueva.
     """
+    if len(body.content_b64) > _IMPORT_MAX_B64:
+        raise _demasiado_grande()
     try:
         raw = base64.b64decode(body.content_b64, validate=True)
     except (binascii.Error, ValueError):
@@ -486,10 +660,41 @@ def import_labels(body: LabelsImportIn, request: Request):
         mensaje = (f"{aplicados} equipo(s) actualizado(s)." if n
                    else "No había nada que cambiar.")
     else:
-        mensaje = (f"{n} equipo(s) cambiarían." if n
-                   else "El archivo coincide con el inventario: no hay cambios.")
+        mensaje = _mensaje_previa(informe)
     return {**informe, "applied": bool(body.apply), "updated": aplicados,
             "message": mensaje}
+
+
+def _mensaje_previa(informe: dict) -> str:
+    """Resumen de la vista previa construido con los recuentos.
+
+    Antes decia "El archivo coincide con el inventario" siempre que no hubiera
+    cambios, tambien con 50 MAC desconocidas, con solo la cabecera o con todas
+    las filas rechazadas. El panel compone su propio resumen; este lo leen los
+    demas clientes de la API.
+    """
+    n, iguales = len(informe["changes"]), informe["unchanged"]
+    aparte = []
+    if informe["not_found"]:
+        aparte.append(f"{len(informe['not_found'])} fila(s) sin equipo en el inventario")
+    if informe["errors"]:
+        aparte.append(f"{len(informe['errors'])} fila(s) que no se pueden usar")
+    if informe["excel_altered"]:
+        aparte.append(f"{len(informe['excel_altered'])} valor(es) que Excel alteró "
+                      "y no se importan")
+    cola = f" Aparte: {', '.join(aparte)}." if aparte else ""
+    if n:
+        return f"{n} equipo(s) cambiarían.{cola}"
+    if not informe["rows"]:
+        return "El archivo no tiene filas de datos: no hay nada que importar."
+    if not iguales:
+        motivo = ("Ninguna fila coincide con un equipo del inventario"
+                  if informe["not_found"] and not informe["errors"]
+                  else "Ninguna fila se pudo usar")
+        return f"{motivo}: no hay cambios.{cola}"
+    if aparte:
+        return f"No hay cambios: {iguales} fila(s) coinciden con el inventario.{cola}"
+    return "El archivo coincide con el inventario: no hay cambios."
 
 
 # --------------------------------------------------------------------------- #
