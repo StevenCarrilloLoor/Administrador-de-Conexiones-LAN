@@ -424,7 +424,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET / POST | `/api/rules` | ✅ lista y crea reglas de bloqueo (inmediato o por horario), con aplicación activa |
 | DELETE | `/api/rules/{id}` | ✅ borra la regla y reconcilia el bloqueo: los equipos que ya no cubre ninguna regla recuperan la conexión |
 | GET | `/api/alerts` | ✅ lista reciente, con tope; filtros `severity`, `state`, `alert_type`, `device_id` y agrupación `group=1\|device\|type` |
-| POST | `/api/alerts/ack` | ✅ marca muchas de una vez (por ids, por tipo, por equipo o todas) |
+| POST | `/api/alerts/ack` | ✅ marca muchas de una vez (`alert_ids`, `alert_type`, `device_id`, o `{}` para todas); un campo desconocido es un 422 y no marca nada |
 | POST | `/api/alerts/{id}/ack` | ✅ marca una alerta como vista |
 | POST | `/api/network/scan` | ✅ fuerza un escaneo |
 | GET | `/api/network/subnets` | ✅ subredes físicas activas y redes enrutadas configuradas (solo lectura) |

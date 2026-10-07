@@ -182,3 +182,45 @@ async def test_la_accion_en_lote_group_recorta_y_quita(client, app):
     await client.post("/api/devices/bulk", json={"action": "group", "device_ids": [a],
                                                  "device_group": "   "})
     assert repo.get(a)["device_group"] is None and repo.get(b)["device_group"] == "Niños"
+
+
+# --------------------------------------------------------------------------- #
+# POST /api/alerts/ack: un campo desconocido no significa "todas"
+# --------------------------------------------------------------------------- #
+async def _sin_leer(client) -> int:
+    return len((await client.get("/api/alerts?state=unread")).json())
+
+
+@pytest.mark.parametrize("cuerpo", [
+    {"ids": [1]},                                  # nombre natural pero equivocado
+    {"alert_ids": [1], "todas": False},            # un campo bueno y otro de mas
+    {"tipo": "new_device"},
+])
+async def test_un_campo_desconocido_da_422_y_no_marca_nada(client, app, cuerpo):
+    for i in range(3):
+        app.state.alert_repo.add("new_device", f"Equipo nuevo {i}")
+    r = await client.post("/api/alerts/ack", json=cuerpo)
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["type"] == "extra_forbidden"
+    assert await _sin_leer(client) == 3, "antes marcaba como leidas TODAS"
+
+
+async def test_los_cuerpos_validos_siguen_funcionando(client, app):
+    ids = [app.state.alert_repo.add("new_device", f"Equipo nuevo {i}") for i in range(3)]
+    r = await client.post("/api/alerts/ack", json={"alert_ids": ids[:1]})
+    assert r.status_code == 200 and r.json()["acknowledged"] == 1
+    # Caso limite: el cuerpo vacio sigue siendo "todas las pendientes".
+    assert (await client.post("/api/alerts/ack", json={})).json()["acknowledged"] == 2
+    assert await _sin_leer(client) == 0
+
+
+def test_el_panel_solo_envia_campos_que_el_servidor_conoce():
+    import re
+    from pathlib import Path
+
+    from api.routers.alerts import AckManyIn
+    js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
+    cuerpos = re.findall(r'api\("/api/alerts/ack",\s*\{[^}]*?JSON\.stringify\((\{[^}]*\})\)', js)
+    assert len(cuerpos) == 2, cuerpos
+    campos = {campo for cuerpo in cuerpos for campo in re.findall(r"(\w+)\s*:", cuerpo)}
+    assert campos and campos <= set(AckManyIn.model_fields), campos
