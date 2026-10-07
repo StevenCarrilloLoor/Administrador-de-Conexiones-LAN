@@ -224,3 +224,58 @@ def test_el_panel_solo_envia_campos_que_el_servidor_conoce():
     assert len(cuerpos) == 2, cuerpos
     campos = {campo for cuerpo in cuerpos for campo in re.findall(r"(\w+)\s*:", cuerpo)}
     assert campos and campos <= set(AckManyIn.model_fields), campos
+
+
+# --------------------------------------------------------------------------- #
+# Exportacion ?excel=1: puertos e IP que Excel no convierte en numeros
+# --------------------------------------------------------------------------- #
+def _filas_csv(respuesta, sep):
+    import csv
+    import io
+    return {f["mac"]: f for f in csv.DictReader(io.StringIO(respuesta.content.decode("utf-8-sig")),
+                                               delimiter=sep)}
+
+
+async def test_la_variante_excel_no_deja_que_excel_lea_puertos_o_ips_como_numeros(client, app):
+    repo = app.state.device_repo
+    dos = repo.upsert_seen("AA:00:00:00:63:01", "192.168.100.157", None, None, None, False).device_id
+    app.state.profile_repo.upsert(dos, open_ports=[22, 80])
+    uno = repo.upsert_seen("AA:00:00:00:63:02", "10.0.63.2", None, None, None, False).device_id
+    app.state.profile_repo.upsert(uno, open_ports=[554])
+
+    excel = await client.get("/api/export/devices.csv?excel=1")
+    assert '"=""192.168.100.157"""' in excel.content.decode("utf-8-sig"), "formula de texto"
+    filas = _filas_csv(excel, ";")
+    assert filas["AA:00:00:00:63:01"]["open_ports"] == "22 / 80", "Excel leia 22,80 como 22,8"
+    assert filas["AA:00:00:00:63:01"]["ip"] == '="192.168.100.157"'
+    assert filas["AA:00:00:00:63:02"]["open_ports"] == "554"
+
+    # La variante estandar no cambia.
+    estandar = _filas_csv(await client.get("/api/export/devices.csv"), ",")
+    assert estandar["AA:00:00:00:63:01"]["open_ports"] == "22,80"
+    assert estandar["AA:00:00:00:63:01"]["ip"] == "192.168.100.157"
+
+
+async def test_una_ip_vacia_o_que_no_es_ipv4_no_se_convierte_en_formula(client, app):
+    repo = app.state.device_repo
+    repo.upsert_seen("AA:00:00:00:63:03", None, None, None, None, False)
+    repo.upsert_seen("AA:00:00:00:63:04", "fe80::1", None, None, None, False)
+    repo.upsert_seen("AA:00:00:00:63:05", "=1+1", None, None, None, False)
+    filas = _filas_csv(await client.get("/api/export/devices.csv?excel=1"), ";")
+    assert filas["AA:00:00:00:63:03"]["ip"] == "", "sin IP no sale =\"\""
+    assert filas["AA:00:00:00:63:04"]["ip"] == "fe80::1"
+    assert filas["AA:00:00:00:63:05"]["ip"] == "'=1+1", "lo raro sigue protegido"
+    assert filas["AA:00:00:00:63:03"]["open_ports"] == ""
+
+
+async def test_la_presencia_para_excel_tambien_lleva_la_ip_como_texto(client, app):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:63:06", "192.168.100.158",
+                                            None, None, None, False).device_id
+    hoy = datetime.now().date().isoformat()
+    with app.state.db.connect() as c:
+        c.execute("INSERT INTO device_daily (day, device_id, online_ms, observed_ms)"
+                  " VALUES (?, ?, 1000, 2000)", (hoy, dev))
+    excel = _filas_csv(await client.get("/api/export/presence.csv?days=7&excel=1"), ";")
+    assert excel["AA:00:00:00:63:06"]["ip"] == '="192.168.100.158"'
+    estandar = _filas_csv(await client.get("/api/export/presence.csv?days=7"), ",")
+    assert estandar["AA:00:00:00:63:06"]["ip"] == "192.168.100.158"

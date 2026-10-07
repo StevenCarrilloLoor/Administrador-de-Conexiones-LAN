@@ -7,6 +7,7 @@ import binascii
 import csv
 import hashlib
 import io
+import ipaddress
 import json as _json
 import re
 from typing import Optional
@@ -39,19 +40,43 @@ def _celda(value, *, excel: bool):
     return value
 
 
+def _ip_excel(value):
+    """IPv4 como formula de texto ="192.168.1.10" para la variante Excel.
+
+    Excel en espanol toma el punto como separador de miles: 192.168.100.157 se
+    abria como el numero 192168100157 y la celda salia como "##########". La
+    formula ="..." la deja como texto. Lo que no es una IPv4 valida va como
+    cualquier otra celda (con su proteccion contra formulas).
+    """
+    if isinstance(value, str):
+        try:
+            ipaddress.IPv4Address(value)
+        except ValueError:
+            pass
+        else:
+            return f'="{value}"'
+    return _celda(value, excel=True)
+
+
+def _fila_csv(r: dict, fields: list[str], *, excel: bool) -> dict:
+    return {k: _ip_excel(r.get(k)) if excel and k == "ip" else _celda(r.get(k), excel=excel)
+            for k in fields}
+
+
 def _csv(rows: list[dict], fields: list[str], *, excel: bool = False) -> str:
     """CSV estandar (coma, UTF-8) o para Excel en espanol.
 
     La variante Excel usa punto y coma (el separador de listas de Windows en
     espanol: con comas, Excel lo abre todo en una sola columna), coma decimal y
     BOM UTF-8 (sin el, Excel lee las tildes como Windows-1252 y salen rotas).
+    La columna `ip` va como texto (ver _ip_excel).
     """
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore",
                        delimiter=";" if excel else ",")
     w.writeheader()
     for r in rows:
-        w.writerow({k: _celda(r.get(k), excel=excel) for k in fields})
+        w.writerow(_fila_csv(r, fields, excel=excel))
     texto = buf.getvalue()
     return "\ufeff" + texto if excel else texto
 
@@ -87,9 +112,12 @@ def export_devices_json(request: Request):
 @router.get("/api/export/devices.csv")
 def export_devices_csv(request: Request, excel: bool = _EXCEL):
     rows = _enriched_devices(request)
+    # En la variante Excel la coma es el decimal: "22,80" se abria como el
+    # numero 22,8 y "5000,7000" como 5000,7 (puertos que no existen).
+    sep_puertos = " / " if excel else ","
     for row in rows:
         row["services"] = _json.dumps(row.get("services") or [], ensure_ascii=False)
-        row["open_ports"] = ",".join(str(value) for value in row.get("open_ports") or [])
+        row["open_ports"] = sep_puertos.join(str(value) for value in row.get("open_ports") or [])
     fields = ["id", "mac", "ip", "network_label", "network_cidr", "network_active",
               "hostname", "vendor", "device_type", "custom_name",
               "device_group", "is_random_mac", "first_seen", "last_seen",
