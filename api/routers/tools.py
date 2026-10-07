@@ -255,10 +255,22 @@ _IMPORT_FIELDS = ("custom_name", "device_group", "notes")
 # Los mismos limites que PATCH /api/devices/{id} (DeviceUpdateIn).
 _IMPORT_LIMITS = {"custom_name": 120, "device_group": 60, "notes": 2000}
 _IMPORT_LABELS = {"custom_name": "nombre", "device_group": "grupo", "notes": "notas"}
+# Longitud del base64 de un archivo de _IMPORT_MAX_BYTES (sin espacios: el
+# decodificador estricto no los admite). Uno mas largo siempre pasa del limite.
+_IMPORT_MAX_B64 = -(-_IMPORT_MAX_BYTES // 3) * 4
+
+
+def _demasiado_grande() -> HTTPException:
+    return HTTPException(status_code=413, detail=(
+        f"El archivo supera {_IMPORT_MAX_BYTES // 1_000_000} MB."))
 
 
 class LabelsImportIn(BaseModel):
-    content_b64: str = Field(min_length=1, max_length=(_IMPORT_MAX_BYTES * 4) // 3 + 8)
+    # Sin max_length: Pydantic respondia con un 422 en ingles que copiaba el
+    # archivo entero en "input" (1,8 MB de respuesta) a partir de 1.000.006
+    # bytes, y con el 413 propio por debajo. El tamano se comprueba a mano en
+    # la ruta, antes de decodificar, con el mismo 413 para todo lo que pase.
+    content_b64: str = Field(min_length=1)
     apply: bool = False
     # `preview_id` de la vista previa que vio el usuario. Si se da, solo se
     # aplica cuando los cambios siguen siendo exactamente esos.
@@ -293,9 +305,14 @@ def _decode_import(raw: bytes) -> tuple[str, str]:
         "El archivo no parece un CSV de texto (UTF-8 o Windows-1252)."))
 
 
+def _linea_en_blanco(linea: str) -> bool:
+    """Sin nada mas que espacios, separadores y comillas (Excel deja filas ';;;')."""
+    return not linea.strip(" \t;,\"\ufeff\u00a0\v\f")
+
+
 def _delimiter(texto: str) -> str:
     """Separador de la cabecera: Excel en espanol usa ';', el estandar ','."""
-    cabecera = next((linea for linea in texto.splitlines() if linea.strip()), "")
+    cabecera = next((linea for linea in texto.splitlines() if not _linea_en_blanco(linea)), "")
     cuentas = {sep: cabecera.count(sep) for sep in (";", ",", "\t")}
     mejor = max(cuentas, key=lambda sep: cuentas[sep])
     return mejor if cuentas[mejor] else ","
@@ -369,32 +386,59 @@ def _import_value(texto: str) -> str:
 def _labels_import(st, raw: bytes) -> dict:
     """Cruza el CSV con el inventario y calcula los cambios (sin guardarlos)."""
     if len(raw) > _IMPORT_MAX_BYTES:
-        raise HTTPException(status_code=413, detail=(
-            f"El archivo supera {_IMPORT_MAX_BYTES // 1_000_000} MB."))
+        raise _demasiado_grande()
     texto, codificacion = _decode_import(raw)
     separador = _delimiter(texto)
-    lector = csv.reader(io.StringIO(texto, newline=""), delimiter=separador)
+    # strict: una comilla sin cerrar al final del archivo es un error. Sin el,
+    # el modulo csv se tragaba en silencio las filas siguientes dentro de una
+    # sola celda (el nombre del primer equipo pasaba a ser "abc\nA4:16:...,x"
+    # y el segundo equipo desaparecia del informe sin error).
+    lector = csv.reader(io.StringIO(texto, newline=""), delimiter=separador, strict=True)
     try:
         return _labels_from_rows(st, lector, separador, codificacion)
     except csv.Error as exc:
         # Una comilla sin cerrar se traga el resto del archivo como una sola
-        # celda hasta pasar el limite del modulo csv (131072 caracteres).
+        # celda hasta pasar el limite del modulo csv (131072 caracteres) o
+        # hasta el final del archivo.
         raise HTTPException(status_code=422, detail=(
             f"No se puede leer el archivo cerca de la línea {lector.line_num}: "
-            "una celda es demasiado larga o tiene una comilla sin cerrar.")) from exc
+            "una celda es demasiado larga o tiene una comilla sin cerrar "
+            "(o mal puesta).")) from exc
+
+
+# Nombre legible de cada campo para los mensajes de la cabecera.
+_IMPORT_CAMPO = {"mac": "MAC", "id": "id", **_IMPORT_LABELS}
 
 
 def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
     from .devices import normalize_mac, visible_name
 
-    cabecera = next(lector, None)
+    # Las filas en blanco (o solo con separadores) antes de la cabecera se
+    # saltan, como hace _delimiter; antes la primera, vacia, se tomaba por
+    # cabecera y se respondia "El archivo está vacío." Los numeros de fila
+    # siguen siendo los del archivo (los de Excel): cuentan las saltadas.
+    cabecera, linea_cabecera = None, 0
+    for linea_cabecera, celdas in enumerate(lector, start=1):
+        if not all(_linea_en_blanco(celda) for celda in celdas):
+            cabecera = celdas
+            break
     if not cabecera:
         raise HTTPException(status_code=422, detail="El archivo está vacío.")
     columnas: dict[str, int] = {}
+    titulos: dict[str, str] = {}
     for posicion, nombre in enumerate(cabecera):
-        campo = _IMPORT_HEADERS.get(nombre.strip().strip("\ufeff").strip().lower())
-        if campo and campo not in columnas:
-            columnas[campo] = posicion
+        titulo = nombre.strip().strip("\ufeff").strip()
+        campo = _IMPORT_HEADERS.get(titulo.lower())
+        if not campo:
+            continue
+        if campo in columnas:
+            # Antes se usaba la primera sin avisar: "mac,custom_name,nombre"
+            # decia que el archivo coincidia aunque «nombre» traia otro valor.
+            raise HTTPException(status_code=422, detail=(
+                f"Las columnas «{titulos[campo]}» (columna {columnas[campo] + 1}) y "
+                f"«{titulo}» (columna {posicion + 1}) van al mismo campo "
+                f"({_IMPORT_CAMPO[campo]}): deja solo una."))
+        columnas[campo], titulos[campo] = posicion, titulo
     if "mac" not in columnas and "id" not in columnas:
         raise HTTPException(status_code=422, detail=(
             "Falta la columna «mac» (o «id») para saber a qué equipo va cada fila."))
@@ -416,7 +460,7 @@ def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
     cambios, sin_cambio, no_encontrados, errores, alterados = [], 0, [], [], []
     vistos: dict[int, int] = {}
     filas = 0
-    for numero, celdas in enumerate(lector, start=2):      # fila 1 = cabecera
+    for numero, celdas in enumerate(lector, start=linea_cabecera + 1):
         if not any(celda.strip() for celda in celdas):
             continue
         filas += 1
@@ -517,10 +561,13 @@ def import_labels(body: LabelsImportIn, request: Request):
     no trae MAC) y solo se tocan las columnas que trae el archivo: una celda
     vacia en una de esas columnas quita el valor (una fila mas corta que la
     cabecera no toca las columnas a las que no llega). Lo que Excel altera al
-    guardar (ceros a la izquierda, numeros largos, fechas) no se aplica: va en
-    `excel_altered`. Con `expected` (el `preview_id` de la vista previa) solo se
-    aplica si los cambios siguen siendo esos; si no, 409 con la vista nueva.
+    guardar (ceros a la izquierda, numeros largos, fechas, los '?' de un CSV
+    guardado en ANSI) no se aplica: va en `excel_altered`. Con `expected` (el
+    `preview_id` de la vista previa) solo se aplica si los cambios siguen
+    siendo esos; si no, 409 con la vista nueva.
     """
+    if len(body.content_b64) > _IMPORT_MAX_B64:
+        raise _demasiado_grande()
     try:
         raw = base64.b64decode(body.content_b64, validate=True)
     except (binascii.Error, ValueError):
@@ -552,10 +599,41 @@ def import_labels(body: LabelsImportIn, request: Request):
         mensaje = (f"{aplicados} equipo(s) actualizado(s)." if n
                    else "No había nada que cambiar.")
     else:
-        mensaje = (f"{n} equipo(s) cambiarían." if n
-                   else "El archivo coincide con el inventario: no hay cambios.")
+        mensaje = _mensaje_previa(informe)
     return {**informe, "applied": bool(body.apply), "updated": aplicados,
             "message": mensaje}
+
+
+def _mensaje_previa(informe: dict) -> str:
+    """Resumen de la vista previa construido con los recuentos.
+
+    Antes decia "El archivo coincide con el inventario" siempre que no hubiera
+    cambios, tambien con 50 MAC desconocidas, con solo la cabecera o con todas
+    las filas rechazadas. El panel compone su propio resumen; este lo leen los
+    demas clientes de la API.
+    """
+    n, iguales = len(informe["changes"]), informe["unchanged"]
+    aparte = []
+    if informe["not_found"]:
+        aparte.append(f"{len(informe['not_found'])} fila(s) sin equipo en el inventario")
+    if informe["errors"]:
+        aparte.append(f"{len(informe['errors'])} fila(s) que no se pueden usar")
+    if informe["excel_altered"]:
+        aparte.append(f"{len(informe['excel_altered'])} valor(es) que Excel alteró "
+                      "y no se importan")
+    cola = f" Aparte: {', '.join(aparte)}." if aparte else ""
+    if n:
+        return f"{n} equipo(s) cambiarían.{cola}"
+    if not informe["rows"]:
+        return "El archivo no tiene filas de datos: no hay nada que importar."
+    if not iguales:
+        motivo = ("Ninguna fila coincide con un equipo del inventario"
+                  if informe["not_found"] and not informe["errors"]
+                  else "Ninguna fila se pudo usar")
+        return f"{motivo}: no hay cambios.{cola}"
+    if aparte:
+        return f"No hay cambios: {iguales} fila(s) coinciden con el inventario.{cola}"
+    return "El archivo coincide con el inventario: no hay cambios."
 
 
 # --------------------------------------------------------------------------- #
