@@ -170,3 +170,66 @@ def test_un_alias_con_medio_emoji_tampoco_impide_guardar(db, identificacion_sin_
     perfiles = DeviceProfileRepository(db)
     assert all(perfiles.get(i) is not None for i in ids)
     assert _sin_sustitutos(perfiles.get(ids[0])["detected_name"] or "")
+
+
+# --------------------------------------------------------------------------- #
+# 4. validate_router_url y las IPv6
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("url", [
+    "http://[fd00::1]",
+    "http://[fd00::1]:80/",
+    "https://[::1]",
+    "http://[fe80::1%25eth0]",
+    "http://fd00::1",            # sin corchetes: urlparse leia el host "fd00"
+    "http://admin@fd00::1",
+])
+def test_una_ipv6_se_rechaza_con_un_mensaje_claro(url):
+    with pytest.raises(ValueError, match="solo admite IPv4"):
+        validate_router_url(url)
+
+
+def test_la_ipv4_sigue_valiendo_y_es_idempotente():
+    for url in ("http://192.168.100.1/", "https://10.0.0.1:443", "http://172.16.0.1:80"):
+        normalizada = validate_router_url(url)
+        assert validate_router_url(normalizada) == normalizada
+    # Caso limite: un dominio sigue con su propio mensaje, no con el de IPv6.
+    with pytest.raises(ValueError, match="no un dominio"):
+        validate_router_url("http://router.lan/")
+    # Corchete sin cerrar: mensaje propio en vez del "Invalid IPv6 URL" de urlparse.
+    with pytest.raises(ValueError, match="URL HTTP/HTTPS"):
+        validate_router_url("http://[fd00::1")
+
+
+def test_configurar_una_ipv6_no_la_guarda(db):
+    """Sin gateway detectado se guardaba 'http://fd00::1' y el panel la daba
+    por configurada."""
+    settings = SettingsRepository(db)
+    servicio = RouterIdentityService(db, settings, gateway_provider=None)
+    with pytest.raises(ValueError, match="solo admite IPv4"):
+        servicio.configure("http://[fd00::1]", "admin")
+    assert settings.get("router_identity_url", "") == ""
+    assert servicio.status["configured"] is False
+
+
+def test_una_ipv6_guardada_antes_falla_al_sincronizar_con_el_mensaje_correcto(db, monkeypatch):
+    """La URL rota ya guardada ('http://fd00::1') decia 'no un dominio'."""
+    def no_debe_conectar(self):
+        raise AssertionError("no debe intentar hablar con el router")
+
+    monkeypatch.setattr(
+        "agent.router_integration.HuaweiEG8145V5Client.fetch_once", no_debe_conectar,
+    )
+    settings = SettingsRepository(db)
+    settings.set("router_identity_url", "http://fd00::1")
+    settings.set("router_identity_username", "admin")
+    servicio = RouterIdentityService(db, settings, gateway_provider=None)
+    with pytest.raises(ValueError, match="solo admite IPv4"):
+        servicio.sync(password="x")
+    assert "solo admite IPv4" in servicio.status["last_error"]
+
+
+async def test_la_ruta_de_configuracion_rechaza_la_ipv6_con_400(client):
+    r = await client.put("/api/network/router/integration",
+                         json={"base_url": "http://[fd00::1]", "username": "admin"})
+    assert r.status_code == 400
+    assert "solo admite IPv4" in r.json()["detail"]
