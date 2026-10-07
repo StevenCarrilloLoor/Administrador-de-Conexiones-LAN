@@ -941,7 +941,10 @@ def get_device(device_id: int, request: Request):
     row = st.device_repo.get(device_id)
     if not row:
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
-    events = st.event_repo.list_for_device(device_id, limit=2000)
+    # Todo el historial retenido: `connection_count` es un total y tiene que
+    # coincidir con el de la exportacion (con los 2000 ultimos eventos daba la
+    # mitad). `history` sigue llevando solo los 200 mas recientes.
+    events = st.event_repo.list_for_device(device_id, limit=None)
     # Un solo reloj por respuesta: las sesiones y "conexiones en 24 h" se miden
     # con la misma hora que el resto de la ruta.
     presence = analyze_presence(
@@ -1048,11 +1051,19 @@ def device_timeline(device_id: int, request: Request,
 
     now = datetime.now(timezone.utc)
     start = now - timedelta(hours=hours)
-    events = st.event_repo.list_for_device(device_id, limit=5000)
+    retraso = st.config.online_ttl + st.config.scan_interval
+    # Se lee por FECHA, no por numero de filas: los eventos desde el inicio de
+    # la ventana mas el anterior que abre la sesion en curso. El corte se
+    # adelanta lo que `analyze_presence` une como microcorte (`retraso`): una
+    # sesion que acaba justo antes de la ventana y otra que empieza dentro se
+    # funden igual que con el historial completo, asi que los tramos de la
+    # ventana salen identicos y sin leer semanas de eventos.
+    events = st.event_repo.list_for_device_since(
+        device_id, start - timedelta(seconds=retraso))
     presence = analyze_presence(
         row, events, online=compute_online(row.get("last_seen"), st.config.online_ttl),
         connection_accuracy_seconds=st.config.scan_interval,
-        disconnection_delay_seconds=st.config.online_ttl + st.config.scan_interval,
+        disconnection_delay_seconds=retraso,
         now=now,
     )
 
@@ -1154,7 +1165,7 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
     return to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),
-        st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
+        st.event_repo.list_for_device(device_id, limit=None), st.config.scan_interval,
         networks=current_networks(request),
         health_interval=getattr(st.config, "health_interval", None),
         **_identidad_de(st, device_id),
@@ -1177,7 +1188,7 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
         st.device_repo.get(device_id), st.config.online_ttl,
         st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),
-        st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
+        st.event_repo.list_for_device(device_id, limit=None), st.config.scan_interval,
         networks=current_networks(request),
         health_interval=getattr(st.config, "health_interval", None),
         **_identidad_de(st, device_id),

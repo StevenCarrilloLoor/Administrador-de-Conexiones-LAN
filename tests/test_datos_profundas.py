@@ -1,0 +1,99 @@
+"""Frente DATOS de la auditoria profunda: inventario, importacion y exportacion,
+copias, olvidar equipos y alertas.
+
+Cada bloque reproduce un hallazgo confirmado por un verificador con un caso
+bueno y un caso limite.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import api.routers.devices as devices_router
+from db.repositories import iso
+
+AHORA = datetime.now(timezone.utc)
+
+
+def _con_eventos(app, mac, ip, pares, paso_min, sesion_min):
+    """Equipo con `pares` sesiones connected/disconnected cada `paso_min` minutos."""
+    inicio = AHORA - timedelta(minutes=pares * paso_min + 30)
+    dev = app.state.device_repo.upsert_seen(mac, ip, None, None, None, False,
+                                            seen_at=inicio).device_id
+    filas = []
+    for i in range(pares):
+        t = inicio + timedelta(minutes=i * paso_min)
+        filas.append((dev, "connected", f"IP {ip}", iso(t)))
+        filas.append((dev, "disconnected", None, iso(t + timedelta(minutes=sesion_min))))
+    with app.state.db.connect() as c:
+        c.executemany("INSERT INTO connection_events (device_id, event_type, detail, timestamp)"
+                      " VALUES (?, ?, ?, ?)", filas)
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
+                  (iso(AHORA - timedelta(minutes=20)), dev))
+    return dev
+
+
+# --------------------------------------------------------------------------- #
+# El detalle cuenta todo el historial retenido, como la exportacion, y la
+# linea de tiempo corta por fecha y no por numero de filas
+# --------------------------------------------------------------------------- #
+async def test_el_detalle_patch_y_watch_cuentan_todo_el_historial(client, app):
+    dev = _con_eventos(app, "AA:00:00:00:60:01", "10.0.60.1", 1101, 22, 11)   # 2202 eventos
+    detalle = (await client.get(f"/api/devices/{dev}")).json()
+    exportado = next(e for e in (await client.get("/api/export/devices.json")).json()
+                     if e["id"] == dev)
+    assert detalle["connection_count"] == exportado["connection_count"] == 1101, \
+        "con los 2000 ultimos eventos el detalle daba 1000"
+    assert (await client.patch(f"/api/devices/{dev}",
+                               json={"notes": "x"})).json()["connection_count"] == 1101
+    assert (await client.post(f"/api/devices/{dev}/watch",
+                              json={"watched": False})).json()["connection_count"] == 1101
+    # Lo que se pinta sigue acotado: 200 eventos y 100 sesiones, las mas recientes.
+    assert len(detalle["history"]) == 200 and len(detalle["sessions"]) == 100
+    assert detalle["history"][0]["timestamp"] > detalle["history"][-1]["timestamp"]
+
+
+async def test_un_equipo_sin_eventos_sigue_teniendo_detalle(client, app):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:60:02", "10.0.60.2",
+                                            None, None, None, False).device_id
+    detalle = (await client.get(f"/api/devices/{dev}")).json()
+    assert detalle["history"] == [] and detalle["connection_count"] == 1   # sesion en curso
+    assert app.state.event_repo.list_for_device(dev, limit=None) == []
+
+
+async def test_la_linea_de_tiempo_no_pierde_sesiones_con_mas_de_5000_eventos(client, app):
+    dev = _con_eventos(app, "AA:00:00:00:60:03", "10.0.60.3", 2601, 16, 8)    # 5202 eventos
+    r = (await client.get(f"/api/devices/{dev}/timeline?hours=720")).json()
+    assert len(r["segments"]) == 2601, "con el tope de 5000 filas salian 2500"
+    assert r["segments"][0]["from"] == r["known_from"], "las primeras horas no son 'sin datos'"
+    assert r["online_seconds"] == 2601 * 8 * 60
+
+
+async def test_la_linea_de_tiempo_ve_la_sesion_abierta_antes_de_la_ventana(client, app):
+    """Caso limite: los eventos que deciden el principio de la ventana son
+    ANTERIORES a ella. Una sesion abierta hace dos dias, y un microcorte justo
+    en el borde (baja 60 s antes, alta 30 s despues: menos que el retraso de
+    desconexion, asi que el historial completo lo une en una sola sesion)."""
+    cfg = app.state.config
+    retraso = cfg.online_ttl + cfg.scan_interval
+    inicio = AHORA - timedelta(hours=24)
+    repo = app.state.device_repo
+    abierta = repo.upsert_seen("AA:00:00:00:60:04", "10.0.60.4", None, None, None, False,
+                               seen_at=AHORA - timedelta(days=2)).device_id
+    app.state.event_repo.add(abierta, "connected", ts=AHORA - timedelta(days=2))
+    repo.upsert_seen("AA:00:00:00:60:04", "10.0.60.4", None, None, None, False)
+
+    borde = repo.upsert_seen("AA:00:00:00:60:05", "10.0.60.5", None, None, None, False,
+                             seen_at=AHORA - timedelta(days=2)).device_id
+    app.state.event_repo.add(borde, "connected", ts=AHORA - timedelta(days=2))
+    app.state.event_repo.add(borde, "disconnected", ts=inicio - timedelta(seconds=60))
+    app.state.event_repo.add(borde, "connected", ts=inicio + timedelta(seconds=30))
+    repo.upsert_seen("AA:00:00:00:60:05", "10.0.60.5", None, None, None, False)
+    assert 90 <= retraso, "el caso necesita un hueco menor que el retraso"
+
+    for dev in (abierta, borde):
+        r = (await client.get(f"/api/devices/{dev}/timeline?hours=24")).json()
+        assert len(r["segments"]) == 1, dev
+        assert r["segments"][0]["from"] == r["window_start"], dev
+        assert r["segments"][0]["active"] is True
