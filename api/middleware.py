@@ -1,12 +1,14 @@
-"""Middlewares HTTP de transporte: compresion para la LAN, ETag en la API, HEAD
-y tope del cuerpo.
+"""Middlewares HTTP de transporte: compresion para la LAN, ETag en la API, HEAD,
+tope del cuerpo y rechazo de peticiones lanzadas desde otra web.
 
 Son ASGI puros (no BaseHTTPMiddleware) para no añadir una tarea ni una cola por
-peticion, y no tocan el WebSocket.
+peticion. Solo la comprobacion de origen mira tambien el WebSocket.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
+from urllib.parse import urlsplit
 
 from starlette.exceptions import HTTPException
 from starlette.middleware.gzip import GZipMiddleware
@@ -14,6 +16,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+_log = logging.getLogger("lanmanager.api")
 
 
 class LanGZipMiddleware:
@@ -223,7 +226,97 @@ class BodySizeLimitMiddleware:
         await self.app(scope, limited_receive, send)
 
 
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _host_port(netloc: str, scheme: str) -> tuple[str, int] | None:
+    """(host, puerto) de un `host[:puerto]`, con el puerto por defecto del esquema."""
+    try:
+        parts = urlsplit("//" + netloc)
+        host = (parts.hostname or "").rstrip(".")
+        port = parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    if port is None:
+        port = 443 if scheme in ("https", "wss") else 80
+    return host, port
+
+
+def origin_allowed(scope: Scope) -> bool:
+    """False si la peticion la lanza otra web desde el navegador.
+
+    Otra web es: `Sec-Fetch-Site: cross-site`, o un `Origin` cuyo host:puerto no
+    es el de `Host` (incluido `Origin: null`, el de un iframe aislado o un
+    archivo local). Sin `Origin` (curl, guiones, el propio lanzador) se permite:
+    los navegadores siempre lo mandan en estos metodos y en el WebSocket.
+    """
+    origin = host = fetch_site = None
+    for name, value in scope.get("headers") or []:
+        if name == b"origin" and origin is None:
+            origin = value.decode("latin-1").strip()
+        elif name == b"host" and host is None:
+            host = value.decode("latin-1").strip()
+        elif name == b"sec-fetch-site" and fetch_site is None:
+            fetch_site = value.decode("latin-1").strip().lower()
+    if fetch_site == "cross-site":
+        return False
+    if origin is None:
+        return True
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.netloc or not host:
+        return False
+    requested = _host_port(parts.netloc, parts.scheme)
+    served = _host_port(host, scope.get("scheme", "http"))
+    return requested is not None and requested == served
+
+
+class OriginCheckMiddleware:
+    """403 a lo que otra web abierta en el navegador lanza contra la aplicacion.
+
+    El JSON obligatorio solo protegia las rutas con cuerpo: un POST sin cuerpo
+    (bloquear, escanear, fijar la ARP...) se podia disparar con un formulario o
+    un fetch no-cors, y el WebSocket (que no pasa por CORS) entregaba el
+    inventario a cualquier pagina. Se comprueba en los metodos que cambian algo
+    y en el saludo del WebSocket, con y sin autenticacion.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        kind = scope["type"]
+        if kind == "websocket" and not origin_allowed(scope):
+            _log.warning("WebSocket rechazado: origen ajeno %r", _origin_of(scope))
+            # Cerrar antes de aceptar hace que el servidor responda 403.
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if (kind == "http" and scope.get("method") in _UNSAFE_METHODS
+                and not origin_allowed(scope)):
+            _log.warning("Peticion %s %s rechazada: origen ajeno %r",
+                         scope.get("method"), scope.get("path"), _origin_of(scope))
+            response = JSONResponse(
+                {"detail": "Petición rechazada: no viene de esta aplicación (Origin ajeno)."},
+                status_code=403,
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _origin_of(scope: Scope) -> str | None:
+    for name, value in scope.get("headers") or []:
+        if name == b"origin":
+            return value.decode("latin-1")[:200]
+    return None
+
+
 __all__ = [
     "LanGZipMiddleware", "ETagMiddleware", "HeadAsGetMiddleware",
-    "BodySizeLimitMiddleware", "MAX_REQUEST_BODY",
+    "BodySizeLimitMiddleware", "OriginCheckMiddleware", "origin_allowed",
+    "MAX_REQUEST_BODY",
 ]

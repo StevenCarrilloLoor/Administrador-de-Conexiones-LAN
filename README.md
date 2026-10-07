@@ -362,7 +362,7 @@ Administrador de Conexiones LAN/
 │   └── cli.py             # inventario por consola
 ├── api/                   # Backend FastAPI
 │   ├── app.py             # app: rutas, WebSocket, panel estático
-│   ├── middleware.py      # GZip para la LAN, ETag, HEAD y tope del cuerpo
+│   ├── middleware.py      # GZip para la LAN, ETag, HEAD, tope del cuerpo y origen
 │   ├── config.py, auth.py, logging_setup.py, models.py, ws.py
 │   └── routers/           # devices, overview, alerts, rules, network, tools, auth
 ├── dashboard/             # Panel (HTML + CSS + JS vanilla, sin compilación)
@@ -470,6 +470,10 @@ Reglas comunes a todas las rutas:
 - `HEAD` sobre una ruta `GET /api/*` responde como el `GET`, sin cuerpo.
 - Un cuerpo de más de 2 MB recibe `413` (la importación de etiquetas, el mayor que envía el
   panel, ocupa como mucho ~1,4 MB).
+- `POST`, `PUT`, `PATCH`, `DELETE` y el WebSocket responden `403` si los lanza otra web desde el
+  navegador: `Origin` con otro host:puerto que la propia aplicación (también `Origin: null`) o
+  `Sec-Fetch-Site: cross-site`. Vale igual con y sin autenticación. Sin `Origin` (curl, guiones)
+  se aceptan.
 - Un `422` de validación lista los errores (`loc`, `msg`, `type`) sin repetir el valor recibido.
 
 ---

@@ -23,7 +23,7 @@ from starlette.websockets import WebSocketDisconnect
 import api.auth as auth_mod
 import api.routers.devices as devices_router
 from api.auth import COOKIE_NAME, AuthService, LoginThrottle
-from api.middleware import MAX_REQUEST_BODY
+from api.middleware import MAX_REQUEST_BODY, origin_allowed
 from api.ws import ConnectionManager, DeviceDeltaTracker
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -216,3 +216,76 @@ async def test_las_rutas_publicas_reales_siguen_abiertas(client_auth):
     # Salir del prefijo publico hacia la API exige sesion (401, no el panel).
     r = await client_auth.get("/api/auth/%2e%2e/devices", follow_redirects=False)
     assert r.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# 11. Peticiones lanzadas desde otra web
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cabeceras, esperado", [
+    ({}, 200),                                                   # curl, guiones
+    ({"origin": "http://test"}, 200),                            # el propio panel
+    ({"origin": "http://test:80"}, 200),                         # puerto por defecto explicito
+    ({"origin": "http://evil.example"}, 403),
+    ({"origin": "null"}, 403),
+    ({"origin": "http://test:8080"}, 403),                       # otro puerto del mismo equipo
+    ({"sec-fetch-site": "cross-site"}, 403),
+    ({"origin": "http://test", "sec-fetch-site": "same-origin"}, 200),
+])
+async def test_post_desde_otra_web_se_rechaza(client, cabeceras, esperado):
+    r = await client.post("/api/maintenance/database/check", headers=cabeceras)
+    assert r.status_code == esperado, r.text
+    if esperado == 403:
+        assert "default-src 'self'" in r.headers["content-security-policy"]
+
+
+async def test_los_get_no_se_tocan_y_con_autenticacion_tambien_se_rechaza(client, client_auth):
+    ajeno = {"origin": "http://evil.example"}
+    assert (await client.get("/api/status", headers=ajeno)).status_code == 200
+    # Con autenticacion, ni siquiera llega a probar la contraseña.
+    r = await client_auth.post("/api/auth/login", headers=ajeno,
+                               json={"username": "admin", "password": CLAVE})
+    assert r.status_code == 403
+    # El login desde la propia pagina sigue funcionando.
+    propio = {"origin": "http://test"}
+    assert (await client_auth.post("/api/auth/setup", headers=propio,
+                                   json={"username": "admin", "password": CLAVE})).status_code == 200
+    assert (await client_auth.post("/api/maintenance/database/check",
+                                   headers=propio)).status_code == 200
+
+
+def test_comparacion_de_origen_y_host():
+    def scope(origin=None, host="127.0.0.1:18765", scheme="http", **extra):
+        headers = [(b"host", host.encode())] if host else []
+        if origin is not None:
+            headers.append((b"origin", origin.encode()))
+        for nombre, valor in extra.items():
+            headers.append((nombre.replace("_", "-").encode(), valor.encode()))
+        return {"type": "http", "scheme": scheme, "headers": headers}
+
+    assert origin_allowed(scope("http://127.0.0.1:18765"))
+    assert origin_allowed(scope("http://LOCALHOST:18765", host="localhost:18765"))
+    assert origin_allowed(scope("http://[::1]:18765", host="[::1]:18765"))
+    assert origin_allowed(scope("https://panel.lan", host="panel.lan:443", scheme="https"))
+    assert origin_allowed(scope("http://192.168.0.15:18765", host="192.168.0.15:18765",
+                                scheme="ws"))
+    assert not origin_allowed(scope("http://127.0.0.1:18766"))
+    assert not origin_allowed(scope("http://127.0.0.1.evil.example:18765"))
+    assert not origin_allowed(scope("file://"))
+    assert not origin_allowed(scope("http://127.0.0.1:99999"))
+    assert not origin_allowed(scope("http://127.0.0.1:18765", host=None))
+    assert not origin_allowed(scope(sec_fetch_site="cross-site"))
+    assert origin_allowed(scope(sec_fetch_site="none"))
+
+
+@pytest.mark.filterwarnings("ignore:Using `httpx` with `starlette.testclient`")
+def test_el_websocket_desde_otra_web_se_rechaza(app):
+    from fastapi.testclient import TestClient
+    app.state.scanner.start = lambda **kwargs: None
+    app.state.scanner.stop = lambda: None
+    with TestClient(app) as cliente:
+        with pytest.raises(WebSocketDisconnect) as rechazo:
+            with cliente.websocket_connect("/ws/live", headers={"origin": "http://evil.example"}):
+                pass
+        assert rechazo.value.code == 1008
+        with cliente.websocket_connect("/ws/live", headers={"origin": "http://testserver"}) as ws:
+            assert ws.receive_json()["type"] == "hello", "el propio panel entra"
