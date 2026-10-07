@@ -544,3 +544,64 @@ async def test_un_usuario_con_salto_de_linea_no_inventa_lineas(client_auth, app_
     assert len(fallidas) == 1
     assert 'username="x\\nts=2026-10-07T04:20Z action=auth_login username=admin"' in fallidas[0]
     assert fallidas[0].endswith("locked_seconds=0")
+
+
+# --------------------------------------------------------------------------- #
+# 13. Equipos retirados en la primera difusion
+# --------------------------------------------------------------------------- #
+def _equipo(device_id, **extra):
+    base = {"id": device_id, "online": False, "display_name": f"e{device_id}",
+            "last_seen": "2026-10-04T10:00:00+00:00", "current_session_seconds": None}
+    base.update(extra)
+    return base
+
+
+def test_la_primera_difusion_anuncia_los_retirados_del_saludo():
+    tracker = DeviceDeltaTracker()
+    tracker.note_hello([_equipo(1), _equipo(2), _equipo(3)])
+    assert tracker.rev == 0, "el saludo no mueve el rev"
+    delta = tracker.diff([_equipo(1), _equipo(3)])
+    assert delta["removed"] == [2]
+    assert tracker.diff([_equipo(1), _equipo(3)]) is None
+
+
+def test_entre_dos_difusiones_el_saludo_cuenta_como_otra_base():
+    tracker = DeviceDeltaTracker()
+    tracker.diff([_equipo(1)])
+    # Un cliente entra cuando ya existe el 2 y el 1 esta en linea...
+    tracker.note_hello([_equipo(1, online=True), _equipo(2)])
+    # ...y antes de la siguiente difusion el 2 se olvida y el 1 vuelve a como estaba.
+    delta = tracker.diff([_equipo(1)])
+    assert delta["removed"] == [2]
+    assert [d["id"] for d in delta["changed"]] == [1], "el cliente nuevo lo tenia en linea"
+    assert tracker.diff([_equipo(1)]) is None
+
+    # Con demasiados saludos sin difusion se manda todo: de mas, nunca de menos.
+    for _ in range(DeviceDeltaTracker.MAX_HELLO_BASES + 1):
+        tracker.note_hello([_equipo(1)])
+    assert [d["id"] for d in tracker.diff([_equipo(1)])["changed"]] == [1]
+
+
+@pytest.mark.filterwarnings("ignore:Using `httpx` with `starlette.testclient`")
+def test_olvidar_tras_arrancar_quita_el_equipo_de_los_paneles_abiertos(app, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(devices_router, "local_mac_addresses", lambda: frozenset())
+    visto = datetime.now(timezone.utc) - timedelta(days=40)
+    repo = app.state.device_repo
+    viejo = repo.upsert_seen("4E:00:00:00:50:01", "10.0.50.1", None, None, None, True,
+                             seen_at=visto).device_id
+    otro = repo.upsert_seen("4E:00:00:00:50:02", "10.0.50.2", None, None, None, True,
+                            seen_at=visto).device_id
+    app.state.scanner.start = lambda **kwargs: None
+    app.state.scanner.stop = lambda: None
+    with TestClient(app) as cliente:
+        with cliente.websocket_connect("/ws/live") as ws:
+            saludo = ws.receive_json()
+            assert {d["id"] for d in saludo["data"]["devices"]} == {viejo, otro}
+            r = cliente.post("/api/devices/forget", json={"device_ids": [viejo], "apply": True})
+            assert r.status_code == 200 and r.json()["forgotten"] == [viejo]
+            delta = ws.receive_json()
+    assert delta["type"] == "devices_delta"
+    assert delta["data"]["removed"] == [viejo]

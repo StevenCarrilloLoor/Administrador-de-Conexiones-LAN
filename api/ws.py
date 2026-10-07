@@ -178,27 +178,55 @@ class DeviceDeltaTracker:
     saludo: si el saludo moviera la base, otro cliente ya conectado podria perder
     un cambio. Por eso la primera difusion tras arrancar puede llevar la lista
     entera, y una base vieja solo produce envios de mas, nunca de menos.
+
+    Los saludos enviados desde la ultima difusion cuentan como bases ADICIONALES
+    (`note_hello`), sin mover el rev ni la base comun: la siguiente difusion
+    tambien cubre lo que cambio respecto a cada uno. Sin esto, la primera tras
+    arrancar no podia anunciar ningun equipo retirado (la base estaba vacia) y un
+    equipo olvidado se quedaba como fantasma en los paneles abiertos.
     """
 
     VOLATILE_FIELDS = frozenset({"last_seen", "current_session_seconds"})
+    # Saludos cuyas firmas se guardan enteras entre dos difusiones. Pasado el
+    # tope (muchas reconexiones sin escaneo), la siguiente difusion manda todos
+    # los equipos: envios de mas, nunca de menos.
+    MAX_HELLO_BASES = 16
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._snapshot: dict[int, dict[str, Any]] = {}
+        self._hello_bases: list[dict[int, dict[str, Any]]] = []
+        self._hello_ids: set[int] = set()
+        self._hello_overflow = False
         self.rev = 0
 
     def _firma(self, device: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in device.items() if k not in self.VOLATILE_FIELDS}
+
+    def note_hello(self, devices: Iterable[dict[str, Any]]) -> None:
+        """Anota la lista que un cliente acaba de recibir en su saludo."""
+        with self._lock:
+            firmas = {int(device["id"]): self._firma(device) for device in devices}
+            self._hello_ids.update(firmas)
+            if len(self._hello_bases) < self.MAX_HELLO_BASES:
+                self._hello_bases.append(firmas)
+            else:
+                self._hello_overflow = True
 
     def diff(self, devices: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
         """Devuelve {"rev", "changed", "removed"} o None si nada cambio."""
         with self._lock:
             nuevos = {int(device["id"]): device for device in devices}
             firmas = {device_id: self._firma(device) for device_id, device in nuevos.items()}
+            bases = [self._snapshot, *self._hello_bases]
             changed = [nuevos[device_id] for device_id, firma in firmas.items()
-                       if self._snapshot.get(device_id) != firma]
-            removed = sorted(set(self._snapshot) - set(nuevos))
+                       if self._hello_overflow
+                       or any(base.get(device_id) != firma for base in bases)]
+            removed = sorted((set(self._snapshot) | self._hello_ids) - set(nuevos))
             self._snapshot = firmas
+            self._hello_bases = []
+            self._hello_ids = set()
+            self._hello_overflow = False
             if not changed and not removed:
                 return None
             self.rev += 1
