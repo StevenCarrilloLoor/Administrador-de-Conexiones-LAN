@@ -326,6 +326,121 @@ async def test_la_actual_equivocada_si_cuenta(client_auth):
 
 
 # --------------------------------------------------------------------------- #
+# 9. Logout en el servidor
+# --------------------------------------------------------------------------- #
+async def test_tras_el_logout_la_cookie_copiada_ya_no_vale(client_auth):
+    await _alta(client_auth)
+    token = (await _login(client_auth)).cookies[COOKIE_NAME]
+    otra = (await _login(client_auth)).cookies[COOKIE_NAME]
+    assert token != otra, "cada acceso tiene su propia sesion"
+    assert (await client_auth.get("/api/status", headers=_cookie(token))).status_code == 200
+
+    r = await client_auth.post("/api/auth/logout", headers=_cookie(token))
+    assert r.status_code == 200
+    assert (await client_auth.get("/api/status", headers=_cookie(token))).status_code == 401
+    estado = (await client_auth.get("/api/auth/status", headers=_cookie(token))).json()
+    assert estado["authenticated"] is False
+    # Cerrar una sesion no cierra las demas.
+    assert (await client_auth.get("/api/status", headers=_cookie(otra))).status_code == 200
+
+
+def test_la_lista_de_revocadas_se_purga_y_admite_tokens_antiguos(repos):
+    auth = AuthService(repos["set"])
+    auth.setup("steven", CLAVE)
+    repos["set"].set("auth_revoked_sessions", json.dumps({"vieja": int(time.time()) - 10}))
+
+    # Un token emitido antes de existir el identificador "j" tambien se revoca.
+    payload = {"u": "steven", "exp": int(time.time()) + 3600, "v": auth.token_version()}
+    raw = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    antiguo = raw + "." + hmac.new(auth._secret(), raw.encode(), hashlib.sha256).hexdigest()
+    assert auth.verify_session_token(antiguo) == "steven"
+    assert auth.revoke_session(antiguo)
+    assert auth.verify_session_token(antiguo) is None
+
+    guardadas = json.loads(repos["set"].get("auth_revoked_sessions"))
+    assert "vieja" not in guardadas and len(guardadas) == 1, "la caducada se purgo sola"
+    assert auth.revoke_session("no-es-un-token") is None
+
+    auth.change_password(CLAVE, "OtraClave99")
+    assert json.loads(repos["set"].get("auth_revoked_sessions")) == {}, \
+        "el cambio de contraseña ya revoca todas: la lista sobra"
+
+
+# --------------------------------------------------------------------------- #
+# 10. WebSocket de sesiones cerradas
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def vivo(app_auth):
+    from fastapi.testclient import TestClient
+    app_auth.state.scanner.start = lambda **kwargs: None
+    app_auth.state.scanner.stop = lambda: None
+    with TestClient(app_auth) as cliente:
+        r = cliente.post("/api/auth/setup", json={"username": "admin", "password": CLAVE})
+        assert r.status_code == 200
+        yield cliente
+
+
+def _sesion(cliente):
+    cliente.cookies.clear()
+    r = cliente.post("/api/auth/login", json={"username": "admin", "password": CLAVE})
+    cliente.cookies.clear()
+    assert r.status_code == 200
+    return r.cookies[COOKIE_NAME]
+
+
+def _cerrado_con(ws):
+    ws.send_text("ping")
+    with pytest.raises(WebSocketDisconnect) as cierre:
+        ws.receive_text()
+    return cierre.value.code
+
+
+@pytest.mark.filterwarnings("ignore:Using `httpx` with `starlette.testclient`")
+def test_el_logout_cierra_solo_los_websocket_de_esa_sesion(vivo):
+    a, b = _sesion(vivo), _sesion(vivo)
+    with vivo.websocket_connect("/ws/live", headers=_cookie(a)) as ws_a, \
+            vivo.websocket_connect("/ws/live", headers=_cookie(b)) as ws_b:
+        assert ws_a.receive_json()["type"] == "hello"
+        assert ws_b.receive_json()["type"] == "hello"
+        assert vivo.post("/api/auth/logout", headers=_cookie(b)).status_code == 200
+        assert _cerrado_con(ws_b) == 1008
+        ws_a.send_text("ping")
+        assert ws_a.receive_text() == "pong", "la otra sesion sigue en vivo"
+
+
+@pytest.mark.filterwarnings("ignore:Using `httpx` with `starlette.testclient`")
+def test_cambiar_la_contrasena_cierra_todos_los_websocket(vivo):
+    a, b = _sesion(vivo), _sesion(vivo)
+    with vivo.websocket_connect("/ws/live", headers=_cookie(a)) as ws_a, \
+            vivo.websocket_connect("/ws/live", headers=_cookie(b)) as ws_b:
+        ws_a.receive_json()
+        ws_b.receive_json()
+        r = vivo.post("/api/auth/password", headers=_cookie(b),
+                      json={"old_password": CLAVE, "new_password": "OtraClave99"})
+        assert r.status_code == 200
+        assert _cerrado_con(ws_a) == 1008
+        assert _cerrado_con(ws_b) == 1008
+    nueva = r.cookies[COOKIE_NAME]
+    with vivo.websocket_connect("/ws/live", headers=_cookie(nueva)) as ws:
+        assert ws.receive_json()["type"] == "hello", "con la cookie nueva se vuelve a entrar"
+
+
+@pytest.mark.filterwarnings("ignore:Using `httpx` with `starlette.testclient`")
+def test_la_sesion_se_revalida_con_el_socket_abierto(vivo, monkeypatch):
+    monkeypatch.setattr(ConnectionManager, "SESSION_RECHECK_SECONDS", 0.05)
+    a = _sesion(vivo)
+    with vivo.websocket_connect("/ws/live", headers=_cookie(a)) as ws:
+        ws.receive_json()
+        time.sleep(0.2)
+        ws.send_text("ping")
+        assert ws.receive_text() == "pong", "mientras la sesion vale, sigue abierta"
+        # Revocada por fuera del gestor (sin cerrar sockets): la revalidacion la corta.
+        vivo.app.state.auth.revoke_session(a)
+        time.sleep(0.4)
+        assert _cerrado_con(ws) == 1008
+
+
+# --------------------------------------------------------------------------- #
 # 11. Peticiones lanzadas desde otra web
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("cabeceras, esperado", [

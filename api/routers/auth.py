@@ -156,6 +156,9 @@ def change_password(body: PasswordChange, request: Request, response: Response):
         raise HTTPException(status_code=422, detail=str(exc))
     request.app.state.login_throttle.register_success(key)
     audit("auth_password_changed", username=auth.username())
+    # Las conexiones en vivo abiertas con las sesiones revocadas se cierran ya;
+    # si no, seguian recibiendo el inventario hasta desconectarse solas.
+    request.app.state.ws.close_sessions_threadsafe(None)
     # La sesion actual tambien quedo invalidada: se emite una cookie nueva para no
     # echar de la aplicacion a quien acaba de cambiar su propia contraseña.
     _set_cookie(response, request, auth.create_session_token(auth.username() or ""))
@@ -164,5 +167,9 @@ def change_password(body: PasswordChange, request: Request, response: Response):
 
 @router.post("/logout")
 def logout(request: Request, response: Response):
+    """Cierra esta sesion en el servidor (no solo en el navegador)."""
+    sid = request.app.state.auth.revoke_session(request.cookies.get(COOKIE_NAME))
+    if sid:
+        request.app.state.ws.close_sessions_threadsafe({sid})
     response.delete_cookie(COOKIE_NAME, path="/")
     return {"ok": True}

@@ -462,14 +462,35 @@ def create_app(config: Config | None = None) -> FastAPI:
         import os
         return FileResponse(os.path.join(cfg.dashboard_dir, "login.html"))
 
+    async def _watch_session(ws: WebSocket, token: str | None) -> None:
+        """Revalida la sesion de la conexion cada cierto tiempo; si ya no vale
+        (caducada, cerrada en otro sitio), la cierra con 1008. Complementa el
+        cierre inmediato que hacen el logout y el cambio de contraseña."""
+        while True:
+            await asyncio.sleep(st.ws.SESSION_RECHECK_SECONDS)
+            if not await run_in_threadpool(st.auth.verify_session_token, token):
+                await st.ws.disconnect(ws)
+                try:
+                    await ws.close(code=st.ws.SESSION_CLOSE_CODE)
+                except Exception:
+                    pass
+                return
+
     @app.websocket("/ws/live")
     async def ws_live(ws: WebSocket):
         # El saludo desde otra web (Origin ajeno) ya lo rechaza OriginCheckMiddleware.
         # Autenticacion del WebSocket por cookie (el middleware HTTP no cubre WS).
-        if cfg.auth_required and not st.auth.verify_session_token(ws.cookies.get(COOKIE_NAME)):
-            await ws.close(code=1008)  # policy violation
-            return
-        await st.ws.connect(ws)
+        token = ws.cookies.get(COOKIE_NAME)
+        session = None
+        if cfg.auth_required:
+            if not st.auth.verify_session_token(token):
+                await ws.close(code=1008)  # policy violation
+                return
+            # Cada conexion queda asociada a su sesion: el logout cierra las de
+            # esa sesion y un cambio de contraseña, todas.
+            session = st.auth.session_id(token)
+        await st.ws.connect(ws, session=session)
+        watcher = asyncio.create_task(_watch_session(ws, token)) if cfg.auth_required else None
         try:
             # Estado inicial al conectar: la MISMA lista que GET /api/devices, en
             # un solo salto al threadpool (SQLite bloquea). Antes eran cinco
@@ -492,6 +513,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             await st.ws.disconnect(ws)
         except Exception:
             await st.ws.disconnect(ws)
+        finally:
+            if watcher is not None:
+                watcher.cancel()
 
     # Dashboard estatico (montado al final para no tapar las rutas de la API)
     app.mount("/", _PanelStaticFiles(directory=cfg.dashboard_dir, html=True), name="dashboard")

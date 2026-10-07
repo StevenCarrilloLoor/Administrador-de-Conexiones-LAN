@@ -456,9 +456,9 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/auth/status` | ✅ **pública**: si hay cuenta creada, si la sesión es válida, si se exige autenticación y si el cliente es la propia PC |
 | POST | `/api/auth/setup` | ✅ **pública**: crea el administrador (**solo desde localhost**); el usuario se guarda sin los espacios de alrededor y la cookie es para ese usuario |
 | POST | `/api/auth/login` | ✅ **pública**, con freno contra fuerza bruta (429 + `Retry-After`): cada intento se anota antes de comprobar la contraseña, así que lanzarlos en paralelo no prueba más de los permitidos |
-| POST | `/api/auth/logout` | ✅ cierra la sesión de este navegador |
-| POST | `/api/auth/password` | ✅ cambia la contraseña (`old_password`, `new_password`) y revoca todas las sesiones; 422 si la actual no coincide o la nueva es débil (proponer una débil no cuenta como intento fallido) |
-| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, `devices_delta` con solo los equipos que cambiaron, latido `ping`/`pong` |
+| POST | `/api/auth/logout` | ✅ cierra la sesión en el servidor (esa cookie deja de valer aunque se haya copiado; las demás sesiones siguen) y sus conexiones en vivo |
+| POST | `/api/auth/password` | ✅ cambia la contraseña (`old_password`, `new_password`), revoca todas las sesiones y cierra sus conexiones en vivo; 422 si la actual no coincide o la nueva es débil (proponer una débil no cuenta como intento fallido) |
+| WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, `devices_delta` con solo los equipos que cambiaron, latido `ping`/`pong`. Se cierra con 1008 cuando su sesión deja de valer (logout, cambio de contraseña, caducidad) |
 | GET | `/openapi.json` | ✅ descripción OpenAPI de todas las rutas anteriores, en JSON. Las páginas `/docs` y `/redoc` están desactivadas (ver §5.1) |
 
 Las respuestas grandes se comprimen con GZip para los clientes de la LAN (no para la propia

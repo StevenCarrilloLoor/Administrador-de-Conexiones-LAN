@@ -35,6 +35,11 @@ _K_USER = "auth_username"
 _K_HASH = "auth_password_hash"
 _K_SECRET = "auth_secret"
 _K_TOKEN_VERSION = "auth_token_version"
+# Sesiones cerradas con logout antes de caducar: {id: caducidad (epoch)}.
+_K_REVOKED = "auth_revoked_sessions"
+# Tope de la lista: cada entrada se purga sola al caducar (7 dias), asi que solo
+# se alcanzaria con miles de logouts en una semana.
+_MAX_REVOKED = 1000
 
 
 # --------------------------------------------------------------------------- #
@@ -194,6 +199,8 @@ class LoginThrottle:
 class AuthService:
     def __init__(self, settings: SettingsRepository):
         self.settings = settings
+        # Dos logouts a la vez no deben pisarse la lista de revocadas.
+        self._revoked_lock = threading.Lock()
 
     # -- estado --
     def is_configured(self) -> bool:
@@ -224,7 +231,55 @@ class AuthService:
         """Invalida TODAS las sesiones emitidas hasta ahora."""
         version = self.token_version() + 1
         self.settings.set(_K_TOKEN_VERSION, str(version))
+        # Las revocadas una a una ya no hacen falta: su generacion ya no vale.
+        with self._revoked_lock:
+            self.settings.set(_K_REVOKED, "{}")
         return version
+
+    # -- revocacion de una sola sesion (logout) --
+    def _revoked(self) -> dict[str, int]:
+        try:
+            data = json.loads(self.settings.get(_K_REVOKED) or "{}")
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        revoked: dict[str, int] = {}
+        for sid, exp in data.items():
+            try:
+                revoked[str(sid)] = int(exp)
+            except (TypeError, ValueError):
+                continue
+        return revoked
+
+    def revoke_session(self, token: Optional[str]) -> Optional[str]:
+        """Invalida en el servidor la sesion de `token` (cerrar sesion).
+
+        Borrar la cookie solo se lo pide al navegador: una copia del token (por
+        HTTP en la LAN viaja en claro) seguia valiendo los 7 dias. Se guarda su
+        identificador con su caducidad; las entradas caducadas se purgan en cada
+        escritura, asi la lista no crece sin limite. Devuelve el identificador
+        revocado, o None si el token no era una sesion valida.
+        """
+        payload = self._valid_payload(token)
+        if payload is None:
+            return None
+        sid = _session_id(token, payload)
+        now = int(time.time())
+        with self._revoked_lock:
+            revoked = {k: v for k, v in self._revoked().items() if v >= now}
+            revoked[sid] = int(payload.get("exp", now))
+            if len(revoked) > _MAX_REVOKED:
+                # Se conservan las que mas tardan en caducar (las demas caen antes).
+                keep = sorted(revoked.items(), key=lambda kv: kv[1])[-_MAX_REVOKED:]
+                revoked = dict(keep)
+            self.settings.set(_K_REVOKED, json.dumps(revoked, separators=(",", ":")))
+        return sid
+
+    def session_id(self, token: Optional[str]) -> Optional[str]:
+        """Identificador de la sesion de un token valido (None si no lo es)."""
+        payload = self._valid_payload(token)
+        return None if payload is None else _session_id(token, payload)
 
     # -- alta / verificacion --
     def setup(self, username: str, password: str) -> None:
@@ -265,12 +320,16 @@ class AuthService:
             "u": username,
             "exp": int(time.time()) + int(ttl),
             "v": self.token_version(),
+            # Identificador propio de esta sesion: permite revocarla sola (logout)
+            # y que dos accesos en el mismo segundo no compartan token.
+            "j": secrets.token_urlsafe(12),
         }
         raw = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8")
         sig = hmac.new(self._secret(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
         return f"{raw}.{sig}"
 
-    def verify_session_token(self, token: Optional[str]) -> Optional[str]:
+    def _valid_payload(self, token: Optional[str]) -> Optional[dict]:
+        """Contenido de un token con firma, caducidad, generacion y usuario validos."""
         if not token or "." not in token:
             return None
         try:
@@ -288,6 +347,24 @@ class AuthService:
             # La cuenta pudo renombrarse o borrarse despues de emitir la cookie.
             if not username or username != self.settings.get(_K_USER):
                 return None
-            return username
+            return payload
         except Exception:
             return None
+
+    def verify_session_token(self, token: Optional[str]) -> Optional[str]:
+        payload = self._valid_payload(token)
+        if payload is None:
+            return None
+        # Una sesion cerrada con logout ya no vale aunque la firma sea correcta.
+        if _session_id(token, payload) in self._revoked():
+            return None
+        return payload.get("u")
+
+
+def _session_id(token: str, payload: dict) -> str:
+    """Identificador de sesion: el `j` del token o, en los emitidos antes de
+    existir, el principio de la firma (igual de unico para ese token)."""
+    sid = payload.get("j")
+    if isinstance(sid, str) and sid:
+        return sid
+    return "s:" + token.rsplit(".", 1)[1][:32]

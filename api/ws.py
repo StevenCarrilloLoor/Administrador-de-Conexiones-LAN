@@ -23,8 +23,17 @@ class ConnectionManager:
     # solo cliente atascado retrasaba la difusion a todos los demas.
     SEND_TIMEOUT_SECONDS = 5.0
 
+    # Codigo de cierre cuando la sesion de la conexion deja de valer (logout,
+    # cambio de contraseña): "policy violation", el mismo que en el saludo.
+    SESSION_CLOSE_CODE = 1008
+    # Cada cuanto revalida su sesion una conexion abierta (caducidad, revocacion
+    # hecha desde otro proceso). Logout y cambio de contraseña cierran al momento.
+    SESSION_RECHECK_SECONDS = 60.0
+
     def __init__(self) -> None:
         self._clients: set[WebSocket] = set()
+        # Sesion con la que se abrio cada conexion (None sin autenticacion).
+        self._sessions: dict[WebSocket, str | None] = {}
         self._lock = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -32,18 +41,72 @@ class ConnectionManager:
         """Guarda el loop principal para poder difundir desde hilos (scanner)."""
         self._loop = loop
 
-    async def connect(self, ws: WebSocket) -> None:
+    async def connect(self, ws: WebSocket, session: str | None = None) -> None:
         await ws.accept()
+        if self._loop is None:
+            # Sin lifespan (pruebas en proceso) el loop se conoce aqui.
+            self._loop = asyncio.get_running_loop()
         async with self._lock:
             self._clients.add(ws)
+            self._sessions[ws] = session
             total = len(self._clients)
         log.info("Cliente WS conectado (total=%d)", total)
 
     async def disconnect(self, ws: WebSocket) -> None:
         async with self._lock:
             self._clients.discard(ws)
+            self._sessions.pop(ws, None)
             total = len(self._clients)
         log.info("Cliente WS desconectado (total=%d)", total)
+
+    async def close_sessions(self, sessions: set[str] | None = None) -> int:
+        """Cierra (1008) las conexiones de esas sesiones, o todas con None.
+
+        Antes la cookie solo se comprobaba al abrir el WebSocket: tras un logout o
+        un cambio de contraseña, la conexion ya abierta seguia recibiendo el
+        inventario. Devuelve cuantas se cerraron.
+        """
+        async with self._lock:
+            victims = [ws for ws in self._clients
+                       if sessions is None or self._sessions.get(ws) in sessions]
+            for ws in victims:
+                self._clients.discard(ws)
+                self._sessions.pop(ws, None)
+        for ws in victims:
+            try:
+                await asyncio.wait_for(ws.close(code=self.SESSION_CLOSE_CODE), timeout=2.0)
+            except Exception:
+                pass
+        if victims:
+            log.info("Conexiones WS cerradas por fin de sesion: %d", len(victims))
+        return len(victims)
+
+    def close_sessions_threadsafe(self, sessions: set[str] | None = None,
+                                  wait_seconds: float = 3.0) -> int:
+        """`close_sessions` desde un hilo (las rutas sincronas corren en el pool).
+
+        Espera a que terminen los cierres (con tope) para que, cuando la ruta
+        responda, esas conexiones ya esten cerradas. Desde el propio loop no se
+        puede esperar: solo se programa.
+        """
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return 0
+        try:
+            future = asyncio.run_coroutine_threadsafe(self.close_sessions(sessions), loop)
+        except RuntimeError:
+            return 0
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            return 0
+        try:
+            return future.result(timeout=wait_seconds)
+        except Exception:
+            log.warning("No se pudieron cerrar a tiempo las conexiones WS de la sesion")
+            return 0
 
     async def _send(self, ws: WebSocket, text: str) -> None:
         await asyncio.wait_for(ws.send_text(text), timeout=self.SEND_TIMEOUT_SECONDS)
@@ -73,6 +136,7 @@ class ConnectionManager:
             async with self._lock:
                 for ws in dead:
                     self._clients.discard(ws)
+                    self._sessions.pop(ws, None)
             for ws in dead:
                 await self._close_quietly(ws)
             log.info("Clientes WS descartados por no responder: %d", len(dead))
