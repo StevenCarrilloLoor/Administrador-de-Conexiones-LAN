@@ -711,13 +711,19 @@ button.bar:hover>span{color:var(--text)}
 .rank{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:var(--fs-sm)}
 
 /* --------------------------------- ajustes ------------------------------ */
-.settings{display:flex;flex-wrap:wrap;gap:var(--s7);align-items:flex-start}
+.settings{display:flex;flex-wrap:wrap;gap:var(--s7);align-items:flex-start;container-type:inline-size}
 .subnav{flex:1 1 190px;max-width:220px;position:sticky;top:84px;display:flex;flex-direction:column;gap:2px;font-size:var(--fs-sm)}
 .subnav a{display:flex;align-items:center;height:32px;padding:0 10px;border-radius:var(--r-sm);color:var(--muted)}
 .subnav a:hover{background:var(--hover);color:var(--text);text-decoration:none}
 .subnav a.is-current{background:var(--surface-3);color:var(--text);font-weight:var(--fw-semi)}
 .settings-body{flex:999 1 560px;min-width:0;max-width:880px;display:flex;flex-direction:column;gap:var(--s5)}
 .settings-body>.panel{scroll-margin-top:84px}
+/* Si el contenido no cabe al lado del indice (190 + 28 + 560 = 778 px) baja
+   debajo de el. Un indice pegado arriba (sticky, sin fondo) tapaba entonces el
+   texto al desplazarse: en ese caso pasa a ser una fila de enlaces normal. */
+@container (max-width: 777px){
+  .subnav{position:static;flex-direction:row;flex-wrap:wrap;flex-basis:100%;max-width:none}
+}
 .channels{display:flex;flex-direction:column;margin-top:12px}
 .channel{border-top:1px solid var(--line)}
 .channel summary{display:flex;align-items:center;gap:14px;padding:14px 18px;cursor:pointer;list-style:none}
