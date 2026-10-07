@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -41,7 +43,12 @@ from db.repositories import (
 from .auth import COOKIE_NAME, AuthService, LoginThrottle
 from .config import Config
 from .logging_setup import setup_logging
-from .middleware import ETagMiddleware, LanGZipMiddleware
+from .middleware import (
+    BodySizeLimitMiddleware,
+    ETagMiddleware,
+    HeadAsGetMiddleware,
+    LanGZipMiddleware,
+)
 from .routers import alerts as alerts_router
 from .routers import auth as auth_router
 from .routers import devices as devices_router
@@ -58,6 +65,51 @@ _PUBLIC_PREFIXES = ("/api/auth/",)
 _PUBLIC_EXACT: set[str] = {"/login", "/login.js"}
 
 log = logging.getLogger("lanmanager.api")
+
+
+class _PanelStaticFiles(StaticFiles):
+    """StaticFiles que responde 404, nunca 500, a nombres que Windows no admite.
+
+    "index.html::$INDEX_ALLOCATION" (un flujo NTFS) hacia que realpath lanzara
+    NotADirectoryError sin capturar: 500 con la traza en la consola. Ningun
+    archivo del panel lleva ":" ni los demas caracteres prohibidos.
+    """
+
+    _INVALID = frozenset('<>:"|?*')
+
+    def lookup_path(self, path: str):
+        if any(c in self._INVALID or ord(c) < 32 for c in path):
+            return "", None
+        try:
+            return super().lookup_path(path)
+        except OSError:
+            return "", None
+
+
+# Tope de errores y de longitud de cada texto en un 422: una lista de dos
+# millones de valores invalidos no debe producir otra respuesta de megas.
+_MAX_VALIDATION_ERRORS = 50
+_MAX_ERROR_TEXT = 500
+
+
+def _json_safe(value, depth: int = 0):
+    """Copia serializable de un error de validacion: sin NaN/Infinity (el JSON
+    estricto no los admite) ni sustitutos sueltos (UTF-8 no puede codificarlos)."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if depth > 6:
+        return None
+    if isinstance(value, dict):
+        return {_json_safe(str(k), depth + 1): _json_safe(v, depth + 1)
+                for k, v in value.items() if k != "input"}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v, depth + 1) for v in value]
+    text = str(value)
+    if len(text) > _MAX_ERROR_TEXT:
+        text = text[:_MAX_ERROR_TEXT] + "…"
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def create_app(config: Config | None = None) -> FastAPI:
@@ -252,6 +304,31 @@ def create_app(config: Config | None = None) -> FastAPI:
         "base-uri 'none'; "
         "object-src 'none'"
     )
+    _SECURITY_HEADERS = {
+        "Content-Security-Policy": _CSP,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Permissions-Policy": "geolocation=(), microphone=(), camera=(), interest-cohort=()",
+    }
+
+    def _security_headers_for(path: str) -> dict[str, str]:
+        headers = dict(_SECURITY_HEADERS)
+        # El inventario de la red no debe quedar cacheado en disco por el navegador.
+        if path.startswith("/api/"):
+            headers["Cache-Control"] = "no-store"
+        return headers
+
+    # Orden de los middlewares: en Starlette el ultimo en registrarse es el mas
+    # EXTERNO. De dentro hacia fuera quedan: tope del cuerpo, guardia de sesion,
+    # cabeceras de seguridad, ETag, GZip y HEAD.
+
+    # Tope del cuerpo (413). Va por dentro del guardia, pegado a las rutas: la
+    # HTTPException que lanza al contar los trozos la convierte en 413 la propia
+    # FastAPI mientras lee el cuerpo, sin pasar por las capas BaseHTTPMiddleware.
+    app.add_middleware(BodySizeLimitMiddleware)
 
     # Middleware de autenticacion: protege API y dashboard. Deja pasar las rutas
     # publicas (login/setup/status y la pagina de login). [Fase 3]
@@ -273,30 +350,46 @@ def create_app(config: Config | None = None) -> FastAPI:
     # IMPORTANTE: este middleware se registra DESPUES del de autenticacion, y en
     # Starlette el ultimo en registrarse es el mas EXTERNO. Asi las cabeceras
     # tambien acompañan a las respuestas que el guardia corta antes de llegar a la
-    # ruta (401 de la API y redireccion a /login), que si no saldrian desnudas.
+    # ruta (401 de la API y redireccion a /login), que si no saldrian desnudas, y a
+    # los 413 del tope del cuerpo.
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
         response = await call_next(request)
-        response.headers.setdefault("Content-Security-Policy", _CSP)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-        response.headers.setdefault(
-            "Permissions-Policy",
-            "geolocation=(), microphone=(), camera=(), interest-cohort=()",
-        )
-        # El inventario de la red no debe quedar cacheado en disco por el navegador.
-        if request.url.path.startswith("/api/"):
-            response.headers.setdefault("Cache-Control", "no-store")
+        for name, value in _security_headers_for(request.url.path).items():
+            response.headers.setdefault(name, value)
         return response
+
+    # Un error no controlado lo responde ServerErrorMiddleware, que esta por fuera
+    # de todos los middlewares: sin esto el 500 salia sin CSP, nosniff ni las
+    # demas cabeceras. La traza sigue llegando al registro (Starlette la relanza).
+    async def _internal_error(request: Request, exc: Exception):
+        return PlainTextResponse("Internal Server Error", status_code=500,
+                                 headers=_security_headers_for(request.url.path))
+
+    app.add_exception_handler(Exception, _internal_error)
+
+    # 422 propio: el de FastAPI repetia la entrada recibida ("input") y fallaba con
+    # 500 al serializar NaN, Infinity o un sustituto suelto ("\ud800"), y con un
+    # cuerpo enorme devolvia otro igual de grande. Aqui van los errores sin la
+    # entrada, en un JSON que siempre se puede codificar.
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        errors = list(exc.errors())
+        detail = [_json_safe(error) for error in errors[:_MAX_VALIDATION_ERRORS]]
+        if len(errors) > _MAX_VALIDATION_ERRORS:
+            detail.append({"type": "too_many_errors", "loc": [],
+                           "msg": f"Y {len(errors) - _MAX_VALIDATION_ERRORS} errores más."})
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    app.add_exception_handler(RequestValidationError, _validation_error)
 
     # Transporte (ASGI puro). El ultimo registrado es el mas externo: la GZip
     # comprime lo que ya lleva cabeceras y ETag, y el ETag se calcula sobre el
     # JSON sin comprimir (etiqueta debil, valida para cualquier codificacion).
     app.add_middleware(ETagMiddleware)
     app.add_middleware(LanGZipMiddleware)
+    # HEAD de /api/* como GET sin cuerpo; el mas externo, para que todo lo de
+    # dentro (ETag incluido) vea un GET corriente.
+    app.add_middleware(HeadAsGetMiddleware)
 
     # Routers
     app.include_router(auth_router.router)
@@ -380,7 +473,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             await st.ws.disconnect(ws)
 
     # Dashboard estatico (montado al final para no tapar las rutas de la API)
-    app.mount("/", StaticFiles(directory=cfg.dashboard_dir, html=True), name="dashboard")
+    app.mount("/", _PanelStaticFiles(directory=cfg.dashboard_dir, html=True), name="dashboard")
 
     return app
 
