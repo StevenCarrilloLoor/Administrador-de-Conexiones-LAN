@@ -10,10 +10,10 @@ import io
 import ipaddress
 import json as _json
 import re
-from typing import Optional
+from typing import Iterable, Iterator, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ..logging_setup import audit
@@ -170,13 +170,21 @@ _PRESENCE_FIELDS = [
 ]
 
 
-def _presence_export(request: Request, days: int) -> dict:
+def _presence_export(request: Request, days: int) -> tuple[dict, Iterator[dict]]:
     """Presencia de todos los equipos en los ultimos `days` dias.
 
-    Cada equipo lleva su resumen de la ventana y sus dias conocidos (los
-    anteriores a su primera deteccion se omiten: no son datos de nadie). El
-    calculo es el de GET /api/devices/{id}/presence; la ventana se lee de una
-    sola vez.
+    Devuelve la cabecera (dias, hoy, desde cuando se registra, hora) y un
+    generador con un equipo cada vez: su resumen de la ventana y sus dias
+    conocidos (los anteriores a su primera deteccion se omiten: no son datos
+    de nadie). El calculo es el de GET /api/devices/{id}/presence.
+
+    Va equipo a equipo para poder responder en streaming: con 2000 equipos y
+    366 dias, montarlo todo en memoria (y luego el JSON con sangria) llegaba a
+    2 GB en el servidor y dejaba la portada hasta 20 s sin responder. Los
+    datos de cada equipo se leen con su propia consulta (por clave primaria),
+    asi que no se retiene la ventana entera ni una transaccion abierta
+    mientras dura la descarga. Lo que puede fallar al empezar (la lista de
+    equipos, el estado) se lee antes de devolver nada.
     """
     from datetime import datetime, timezone
 
@@ -187,49 +195,102 @@ def _presence_export(request: Request, days: int) -> dict:
     tz = _local_tz(st)
     now = datetime.now(timezone.utc)
     ventana = last_days(local_day(now, tz), days)
-    por_equipo = st.daily_repo.for_window(ventana[0], ventana[-1])
     perfiles = st.profile_repo.map_all()
     since = st.daily_repo.state()["since"]
-    equipos = []
-    for row in st.device_repo.all():
-        device_id = int(row["id"])
-        informe = presence_report(
-            row, por_equipo.get(device_id, {}), days=days, now=now, tz=tz,
-            tracking_since=since, basis=_presence_basis(st, row.get("ip")),
-        )
-        conocidos = [d for d in informe["series"] if d["state"] != "antes_de_conocerse"]
-        if not conocidos:
-            continue
-        equipos.append({
-            "device_id": device_id,
-            "name": visible_name(row, perfiles.get(device_id)),
-            "mac": row.get("mac"),
-            "ip": row.get("ip"),
-            "basis": informe["basis"],
-            "summary": informe["summaries"][str(days)],
-            "series": conocidos,
-        })
-    return {"days": days, "today": local_day(now, tz), "tracking_since": since,
-            "generated_at": now.isoformat(), "devices": equipos}
+    filas = st.device_repo.all()
+    cabecera = {"days": days, "today": local_day(now, tz), "tracking_since": since,
+                "generated_at": now.isoformat()}
+
+    def equipos() -> Iterator[dict]:
+        for row in filas:
+            device_id = int(row["id"])
+            informe = presence_report(
+                row, st.daily_repo.for_device(device_id, ventana), days=days, now=now,
+                tz=tz, tracking_since=since, basis=_presence_basis(st, row.get("ip")),
+            )
+            conocidos = [d for d in informe["series"] if d["state"] != "antes_de_conocerse"]
+            if not conocidos:
+                continue
+            yield {
+                "device_id": device_id,
+                "name": visible_name(row, perfiles.get(device_id)),
+                "mac": row.get("mac"),
+                "ip": row.get("ip"),
+                "basis": informe["basis"],
+                "summary": informe["summaries"][str(days)],
+                "series": conocidos,
+            }
+    return cabecera, equipos()
+
+
+# Tamano minimo de cada trozo de una descarga en streaming: muchos trozos
+# pequenos (un equipo con un solo dia) serian muchos envios por la red.
+_TROZO = 256 * 1024
+
+
+def _en_trozos(textos: Iterable[str]) -> Iterator[str]:
+    pendiente, tamano = [], 0
+    for texto in textos:
+        pendiente.append(texto)
+        tamano += len(texto)
+        if tamano >= _TROZO:
+            yield "".join(pendiente)
+            pendiente, tamano = [], 0
+    if pendiente:
+        yield "".join(pendiente)
+
+
+def _descarga(trozos: Iterable[str], filename: str, media: str) -> StreamingResponse:
+    return StreamingResponse(_en_trozos(trozos), media_type=media,
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _presence_json(cabecera: dict, equipos: Iterable[dict]) -> Iterator[str]:
+    """El mismo objeto de siempre, con "devices" al final, escrito por partes.
+
+    JSON compacto: con sangria ocupaba 480 MB para 2000 equipos x 366 dias,
+    5 veces el CSV con los mismos datos.
+    """
+    compacto = {"ensure_ascii": False, "separators": (",", ":")}
+    yield _json.dumps(cabecera, **compacto)[:-1] + ',"devices":['
+    for n, equipo in enumerate(equipos):
+        yield ("," if n else "") + _json.dumps(equipo, **compacto)
+    yield "]}"
+
+
+def _presence_csv(equipos: Iterable[dict], *, excel: bool) -> Iterator[str]:
+    """Las mismas filas y bytes que _csv(), una fila por equipo y dia, por partes."""
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=_PRESENCE_FIELDS, extrasaction="ignore",
+                       delimiter=";" if excel else ",")
+    if excel:
+        buf.write("\ufeff")
+    w.writeheader()
+    for equipo in equipos:
+        comun = {k: equipo[k] for k in ("device_id", "name", "mac", "ip", "basis")}
+        for dia in equipo["series"]:
+            w.writerow(_fila_csv({**comun, **dia}, _PRESENCE_FIELDS, excel=excel))
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate()
+    resto = buf.getvalue()
+    if resto:
+        yield resto
 
 
 @router.get("/api/export/presence.json")
 def export_presence_json(request: Request, days: int = _PRESENCE_DAYS):
-    data = _presence_export(request, days)
-    return _attachment(_json.dumps(data, ensure_ascii=False, indent=2),
-                       f"presencia_{days}d.json", "application/json")
+    cabecera, equipos = _presence_export(request, days)
+    return _descarga(_presence_json(cabecera, equipos),
+                     f"presencia_{days}d.json", "application/json")
 
 
 @router.get("/api/export/presence.csv")
 def export_presence_csv(request: Request, days: int = _PRESENCE_DAYS,
                         excel: bool = _EXCEL):
-    data = _presence_export(request, days)
-    rows = []
-    for equipo in data["devices"]:
-        comun = {k: equipo[k] for k in ("device_id", "name", "mac", "ip", "basis")}
-        rows.extend({**comun, **dia} for dia in equipo["series"])
-    return _attachment(_csv(rows, _PRESENCE_FIELDS, excel=excel),
-                       _csv_name(f"presencia_{days}d", excel), "text/csv")
+    _, equipos = _presence_export(request, days)
+    return _descarga(_presence_csv(equipos, excel=excel),
+                     _csv_name(f"presencia_{days}d", excel), "text/csv")
 
 
 # --------------------------------------------------------------------------- #
