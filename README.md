@@ -435,7 +435,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector. La URL lleva la IPv4 privada del router; una IPv6 se rechaza con 400 ("solo admite IPv4 por ahora") |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
-| GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5) |
+| GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5). `PUT` la guarda en `config.ini` cambiando solo su línea; si con el cambio el archivo ya no se pudiera leer, no lo toca y responde 400 diciendo qué corregir |
 | GET | `/api/export/devices.csv` | ✅ descarga el inventario (la misma lista que `GET /api/devices`) en CSV. Con `?excel=1` (vale en los tres CSV), la variante para Excel en español: punto y coma, coma decimal y BOM UTF-8; con comas y sin BOM, Excel lo abre en una sola columna y con las tildes rotas. En las dos variantes, una celda de texto que empieza por `=`, `+`, `-` o `@` sale con un apóstrofo delante para que la hoja no la ejecute como fórmula (los nombres los publica cada equipo) |
 | GET | `/api/export/devices.json` | ✅ lo mismo en JSON |
 | GET | `/api/export/events.csv` | ✅ descarga el historial de eventos en CSV; `limit` de 1 a 100000 (5000 por defecto); `?excel=1` para Excel |
