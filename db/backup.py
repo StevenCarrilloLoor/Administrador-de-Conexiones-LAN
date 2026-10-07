@@ -9,6 +9,9 @@ saliera mal se lo llevarian todo. Las copias van a `backups\\` junto a la base:
   `keep` mas recientes y se borran solo las que siguen ESE patron.
 - `lanmanager-vN-previa-AAAAMMDD-HHMMSS.db`: la base tal cual estaba antes de
   subir el esquema desde la version N. No se rotan (una por migracion).
+- `lanmanager-olvido-AAAAMMDD-HHMMSS.db`: la base justo antes de olvidar
+  equipos (POST /api/devices/forget), con hora local. Se conservan las
+  `FORGET_KEEP` mas recientes de ESE patron; la diaria no se toca.
 
 El prefijo es el nombre de la base (`lanmanager` para `lanmanager.db`): otra base
 en la misma carpeta (una de pruebas) tiene sus propias copias y su propia
@@ -34,6 +37,8 @@ from typing import Optional
 log = logging.getLogger("lanmanager.backup")
 
 DEFAULT_KEEP = 7
+# Copias previas a olvidar equipos que se conservan (rotan aparte de las diarias).
+FORGET_KEEP = 5
 # MAX_PATH de Windows (260 con el nulo final). SQLite no usa rutas largas: con
 # una carpeta muy profunda solo diria "unable to open database file".
 _MAX_PATH = 259
@@ -96,6 +101,8 @@ class BackupService:
         self.directory = Path(directory) if directory else backup_dir_for(db.path)
         self.prefix = backup_prefix(db.path)
         self._daily_re = re.compile(rf"^{re.escape(self.prefix)}-(\d{{4}}-\d{{2}}-\d{{2}})\.db$")
+        self._forget_re = re.compile(
+            rf"^{re.escape(self.prefix)}-olvido-(\d{{8}}-\d{{6}})(?:-(\d+))?\.db$")
         self._tmp_re = re.compile(rf"^{re.escape(self.prefix)}-.+\.db\.tmp$")
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
@@ -149,6 +156,59 @@ class BackupService:
             log.info("Copia de seguridad hecha: %s (%d bytes; %d antigua(s) retirada(s))",
                      destino, size, borradas)
         return self.status()
+
+    def forget_copies(self) -> list[Path]:
+        """Copias previas a olvidar equipos, de la mas antigua a la mas reciente."""
+        try:
+            copias = [p for p in self.directory.iterdir()
+                      if p.is_file() and self._forget_re.match(p.name)]
+        except OSError:
+            return []
+
+        def orden(copia: Path) -> tuple[str, int]:
+            # Por la hora del nombre y, dentro del mismo segundo, por el "-N".
+            m = self._forget_re.match(copia.name)
+            return m.group(1), int(m.group(2) or 1)
+        return sorted(copias, key=orden)
+
+    def backup_before_forget(self, now: Optional[datetime] = None) -> Path:
+        """Copia la base con nombre propio antes de olvidar equipos.
+
+        Antes se rehacia la copia diaria: olvidar otro equipo el mismo dia (o
+        pulsar "Hacer copia ahora") la sobrescribia, y la unica copia con el
+        primer equipo y su historial de hoy se perdia. Cada borrado tiene ahora
+        la suya (`<prefijo>-olvido-AAAAMMDD-HHMMSS.db`, hora local; si ya
+        existe una de ese segundo se anade "-2", "-3"...) y solo se rotan
+        entre ellas: se conservan las FORGET_KEEP mas recientes.
+        """
+        if not self.enabled:
+            raise BackupDisabled("Las copias de seguridad están desactivadas (backup_keep = 0).")
+        momento = now or datetime.now(timezone.utc)
+        if momento.tzinfo is None:
+            momento = momento.replace(tzinfo=timezone.utc)
+        sello = momento.astimezone().strftime("%Y%m%d-%H%M%S")
+        with self._lock:
+            destino, n = self.directory / f"{self.prefix}-olvido-{sello}.db", 1
+            while destino.exists():
+                n += 1
+                destino = self.directory / f"{self.prefix}-olvido-{sello}-{n}.db"
+            self._clean_leftovers()
+            try:
+                with self.db.connect() as conn:
+                    size = copy_database(conn, destino)
+            except (sqlite3.Error, OSError) as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                log.error("No se pudo copiar la base antes de olvidar equipos en %s: %s",
+                          destino, exc)
+                raise
+            otras = [p for p in self.forget_copies() if p != destino]
+            for vieja in otras[:max(0, len(otras) - (FORGET_KEEP - 1))]:
+                try:
+                    vieja.unlink()
+                except OSError as exc:
+                    log.warning("No se pudo retirar la copia antigua %s: %s", vieja, exc)
+            log.info("Copia previa a olvidar equipos: %s (%d bytes)", destino, size)
+        return destino
 
     def _clean_leftovers(self) -> None:
         """Temporales de una copia que se corto de golpe (proceso cerrado a la

@@ -3339,6 +3339,18 @@ function huellaTexto(t) {
   if (t.metrics) partes.push(plural(t.metrics, "medición", "mediciones"));
   return partes.length ? partes.join(", ") : "nada de historial";
 }
+/* Lo que el diálogo de olvidar dice de la copia previa. Se pregunta al servidor
+   antes de abrirlo: con backup_keep = 0 no se hace copia y no se puede prometer. */
+async function avisoCopiaPrevia() {
+  try {
+    const b = await api("/api/backup");
+    return b.enabled
+      ? "Antes se guarda una copia de seguridad de la base."
+      : "Las copias de seguridad están desactivadas (backup_keep = 0): no se hará copia previa y no se podrá recuperar.";
+  } catch (e) {
+    return "No se pudo comprobar si las copias de seguridad están activadas: puede que no haya copia previa.";
+  }
+}
 async function forgetDevice(id) {
   let r;
   try {
@@ -3352,10 +3364,11 @@ async function forgetDevice(id) {
   }
   const alertas = it.footprint.alerts
     ? ` ${plural(it.footprint.alerts, "alerta suya se conserva", "alertas suyas se conservan")}, sin equipo.` : "";
+  const copia = await avisoCopiaPrevia();
   const ok = await dialogo({
     titulo: `¿Olvidar «${it.name}»?`,
     texto: `Se borrará del inventario con su historial: ${huellaTexto(it.footprint)}.${alertas} ` +
-      "Si vuelve a conectarse aparecerá como equipo nuevo. Antes se hace una copia de seguridad de la base.",
+      `Si vuelve a conectarse aparecerá como equipo nuevo. ${copia}`,
     confirmar: "Olvidar", peligro: true,
   });
   if (!ok) return;
@@ -3404,11 +3417,11 @@ async function staleBuscar() {
 async function staleOlvidar(btn) {
   const ids = staleIds.slice();
   if (!ids.length) return;
+  const copia = await avisoCopiaPrevia();
   const ok = await dialogo({
     titulo: `¿Olvidar ${plural(ids.length, "equipo", "equipos")}?`,
     texto: "Se borrarán del inventario con su historial (conexiones, presencia y mediciones); sus alertas " +
-      "se conservan sin equipo. Antes se hace una copia de seguridad de la base. Si alguno vuelve a " +
-      "conectarse aparecerá como equipo nuevo.",
+      `se conservan sin equipo. ${copia} Si alguno vuelve a conectarse aparecerá como equipo nuevo.`,
     confirmar: "Olvidar", peligro: true,
   });
   if (!ok) return;

@@ -890,8 +890,11 @@ def stale_devices(request: Request, days: int = _STALE_DAYS,
 def forget_devices(body: ForgetIn, request: Request):
     """Olvida equipos: con `apply=false` dice que se borraria; con `true` lo borra.
 
-    Antes de borrar se rehace la copia de seguridad de hoy (si no se puede, no
-    se borra nada). Los que no se pueden olvidar se devuelven con su motivo.
+    Antes de borrar se guarda una copia de la base con nombre propio
+    (`<prefijo>-olvido-AAAAMMDD-HHMMSS.db`, ver db/backup.py; `backup` dice
+    cual) y, si no se puede, no se borra nada. Con las copias desactivadas
+    (backup_keep = 0) se borra sin copia y el mensaje lo dice. Los que no se
+    pueden olvidar se devuelven con su motivo.
     """
     st = request.app.state
     ids = list(dict.fromkeys(int(value) for value in body.device_ids))
@@ -909,8 +912,14 @@ def forget_devices(body: ForgetIn, request: Request):
     copia = None
     if se_pueden and st.backup.enabled:
         import sqlite3
+
+        from db.backup import BackupDisabled
+        # Una copia propia por borrado, no la diaria: rehacer la de hoy
+        # sobrescribia la que guardaba al equipo olvidado antes ese mismo dia.
         try:
-            copia = (st.backup.backup_now().get("last") or {}).get("file")
+            copia = st.backup.backup_before_forget().name
+        except BackupDisabled:
+            copia = None
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(status_code=500, detail=(
                 f"No se pudo hacer la copia de seguridad previa y no se ha borrado "
@@ -927,10 +936,13 @@ def forget_devices(body: ForgetIn, request: Request):
             it.update(forgettable=False,
                       reason="Se volvió a conectar: no se ha olvidado.")
     n = len(olvidados)
+    mensaje = f"{n} equipo(s) olvidado(s)." if n else "No se olvidó ningún equipo."
+    if n and copia is None:
+        mensaje += (" Las copias de seguridad están desactivadas (backup_keep = 0): "
+                    "no se hizo copia previa y no se puede recuperar.")
     respuesta.update(
         applied=True, forgotten=olvidados, backup=copia,
-        forgettable=n, totals=_totals(items),
-        message=(f"{n} equipo(s) olvidado(s)." if n else "No se olvidó ningún equipo."),
+        forgettable=n, totals=_totals(items), message=mensaje,
     )
     return respuesta
 
@@ -941,7 +953,10 @@ def get_device(device_id: int, request: Request):
     row = st.device_repo.get(device_id)
     if not row:
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
-    events = st.event_repo.list_for_device(device_id, limit=2000)
+    # Todo el historial retenido: `connection_count` es un total y tiene que
+    # coincidir con el de la exportacion (con los 2000 ultimos eventos daba la
+    # mitad). `history` sigue llevando solo los 200 mas recientes.
+    events = st.event_repo.list_for_device(device_id, limit=None)
     # Un solo reloj por respuesta: las sesiones y "conexiones en 24 h" se miden
     # con la misma hora que el resto de la ruta.
     presence = analyze_presence(
@@ -1048,11 +1063,19 @@ def device_timeline(device_id: int, request: Request,
 
     now = datetime.now(timezone.utc)
     start = now - timedelta(hours=hours)
-    events = st.event_repo.list_for_device(device_id, limit=5000)
+    retraso = st.config.online_ttl + st.config.scan_interval
+    # Se lee por FECHA, no por numero de filas: los eventos desde el inicio de
+    # la ventana mas el anterior que abre la sesion en curso. El corte se
+    # adelanta lo que `analyze_presence` une como microcorte (`retraso`): una
+    # sesion que acaba justo antes de la ventana y otra que empieza dentro se
+    # funden igual que con el historial completo, asi que los tramos de la
+    # ventana salen identicos y sin leer semanas de eventos.
+    events = st.event_repo.list_for_device_since(
+        device_id, start - timedelta(seconds=retraso))
     presence = analyze_presence(
         row, events, online=compute_online(row.get("last_seen"), st.config.online_ttl),
         connection_accuracy_seconds=st.config.scan_interval,
-        disconnection_delay_seconds=st.config.online_ttl + st.config.scan_interval,
+        disconnection_delay_seconds=retraso,
         now=now,
     )
 
@@ -1146,15 +1169,20 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
         device_id, custom_name=body.custom_name, device_group=body.device_group,
         notes=body.notes,
     )
+    if row is None:
+        # Se olvido entre la comprobacion y la escritura (otro panel, la
+        # limpieza de equipos viejos): no hay nada que editar ni que anotar.
+        # Antes to_device_out(None) lanzaba TypeError y la API daba 500.
+        raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     # Las notas pueden llevar datos personales: la auditoria anota que cambiaron
     # y su longitud, no su texto.
     audit("device_update", device_id=device_id,
           custom_name=body.custom_name, group=body.device_group,
-          notes_len=None if body.notes is None else len(body.notes.strip()))
+          notes_len=None if body.notes is None else len(row.get("notes") or ""))
     return to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),
-        st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
+        st.event_repo.list_for_device(device_id, limit=None), st.config.scan_interval,
         networks=current_networks(request),
         health_interval=getattr(st.config, "health_interval", None),
         **_identidad_de(st, device_id),
@@ -1172,12 +1200,17 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
     if not st.device_repo.get(device_id):
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     st.device_repo.set_watched(device_id, body.watched)
+    row = st.device_repo.get(device_id)
+    if row is None:
+        # Olvidado en mitad de la peticion: 404 como si llegara despues (antes,
+        # 500), y sin anotar en la auditoria un cambio que no quedo en ningun sitio.
+        raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     audit("device_watch", device_id=device_id, watched=body.watched)
     return to_device_out(
-        st.device_repo.get(device_id), st.config.online_ttl,
+        row, st.config.online_ttl,
         st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),
-        st.event_repo.list_for_device(device_id, limit=2000), st.config.scan_interval,
+        st.event_repo.list_for_device(device_id, limit=None), st.config.scan_interval,
         networks=current_networks(request),
         health_interval=getattr(st.config, "health_interval", None),
         **_identidad_de(st, device_id),

@@ -297,7 +297,7 @@ junto al `.exe`) y ajústalo. Sin `config.ini` valen los valores por defecto.
 | server | `auth_required` | `true` | Exige inicio de sesión para todo el panel y la API. |
 | server | `db_path` | `data\lanmanager.db` | Archivo de la base de datos. Una ruta relativa cuelga de la carpeta de la aplicación (no del directorio desde el que se lance), `%VARIABLE%` se sustituye (p. ej. `%APPDATA%\AdministradorLAN\lan.db`) y la carpeta se crea si falta. |
 | server | `log_dir` | `logs` | Carpeta de `app.log` y `audit.log`. Mismas reglas que `db_path`. |
-| server | `backup_keep` | `7` | Copias de seguridad **diarias** de la base que se conservan en `backups\` junto a ella (0 = no hacer copias; entre 0 y 365). Aparte, antes de cada cambio de versión del esquema se guarda la base tal cual estaba (`lanmanager-vN-previa-….db`, no se rotan). Ver §9. |
+| server | `backup_keep` | `7` | Copias de seguridad **diarias** de la base que se conservan en `backups\` junto a ella (0 = no hacer copias; entre 0 y 365). Aparte, antes de cada cambio de versión del esquema se guarda la base tal cual estaba (`lanmanager-vN-previa-….db`, no se rotan), y antes de olvidar equipos, una copia propia (`lanmanager-olvido-….db`, se conservan las 5 últimas). Ver §9. |
 | scan | `interval` | `30` | Segundos entre escaneos automáticos. |
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
 | scan | `timeout` | `3.0` | Timeout del escaneo ARP por subred. |
@@ -411,23 +411,23 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/devices` | ✅ lista con estado actual (incluye `is_self` para la propia PC) |
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
 | GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
-| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación |
+| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación; al agrupar, el grupo se recorta como en `PATCH` (solo espacios = quitarlo) |
 | GET | `/api/devices/stale?days=N` | ✅ equipos sin verse desde hace N días (1–3650, 30 por defecto); por defecto solo los de MAC privada y sin nombre, grupo ni notas (`random_only`, `unlabeled`). Cada uno dice si se puede olvidar, por qué no, y cuánto historial tiene |
-| POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` rehace antes la copia de seguridad de hoy (si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
-| GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
-| PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan) |
+| POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` guarda antes una copia propia de la base, `lanmanager-olvido-AAAAMMDD-HHMMSS.db` (se conservan las 5 últimas; la diaria no se toca; `backup` dice su nombre; si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. Con `backup_keep = 0` no hay copia (`backup: null`) y `message` lo dice. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
+| GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas. Las sesiones salen de todo el historial retenido, así que `connection_count` es el mismo total que da la exportación (también en lo que devuelven `PATCH` y `/watch`); `history` lleva los 200 eventos más recientes y `sessions` las 100 últimas |
+| PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan). Se normaliza como en la importación: nombre y grupo sin espacios a los lados (solo espacios = quitarlo) y notas recortadas y con saltos de línea `\n`. 404 también si el equipo se olvida mientras se edita |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
 | GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" (`unobserved`: horas en que no se pudo saber de ese equipo) y da el porcentaje sobre lo observado |
 | GET | `/api/devices/{id}/presence?days=N` | ✅ presencia día a día (1–366): siempre N días, cada uno con su estado (`datos`, `sin_datos`, `estimado`, `antes_de_conocerse`), segundos en la red / ausente / registrados, salud del día y resúmenes de 30, 90 y N días |
 | POST | `/api/devices/{id}/block` | ✅ bloqueo IPv4 activo y persistente |
 | POST | `/api/devices/{id}/unblock` | ✅ restaura la conexión |
-| POST | `/api/devices/{id}/watch` | ✅ marca o desmarca el equipo como vigilado (`{"watched": true}`): si se cae, genera una alerta y dispara las notificaciones |
+| POST | `/api/devices/{id}/watch` | ✅ marca o desmarca el equipo como vigilado (`{"watched": true}`): si se cae, genera una alerta y dispara las notificaciones. 404 también si el equipo se olvida mientras tanto |
 | POST | `/api/devices/{id}/wake` | ✅ Wake-on-LAN: envía el paquete mágico a la MAC del equipo |
 | POST / DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
 | GET / POST | `/api/rules` | ✅ lista y crea reglas de bloqueo (inmediato o por horario), con aplicación activa |
 | DELETE | `/api/rules/{id}` | ✅ borra la regla y reconcilia el bloqueo: los equipos que ya no cubre ninguna regla recuperan la conexión |
 | GET | `/api/alerts` | ✅ lista reciente, con tope; filtros `severity`, `state`, `alert_type`, `device_id` y agrupación `group=1\|device\|type` |
-| POST | `/api/alerts/ack` | ✅ marca muchas de una vez (por ids, por tipo, por equipo o todas) |
+| POST | `/api/alerts/ack` | ✅ marca muchas de una vez (`alert_ids`, `alert_type`, `device_id`, o `{}` para todas); un campo desconocido es un 422 y no marca nada |
 | POST | `/api/alerts/{id}/ack` | ✅ marca una alerta como vista |
 | POST | `/api/network/scan` | ✅ fuerza un escaneo |
 | GET | `/api/network/subnets` | ✅ subredes físicas activas y redes enrutadas configuradas (solo lectura) |
@@ -439,13 +439,13 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector. La URL lleva la IPv4 privada del router; una IPv6 se rechaza con 400 ("solo admite IPv4 por ahora") |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
 | GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5). `PUT` la guarda en `config.ini` cambiando solo su línea; si con el cambio el archivo ya no se pudiera leer, no lo toca y responde 400 diciendo qué corregir |
-| GET | `/api/export/devices.csv` | ✅ descarga el inventario (la misma lista que `GET /api/devices`) en CSV. Con `?excel=1` (vale en los tres CSV), la variante para Excel en español: punto y coma, coma decimal y BOM UTF-8; con comas y sin BOM, Excel lo abre en una sola columna y con las tildes rotas. En las dos variantes, una celda de texto que empieza por `=`, `+`, `-` o `@` sale con un apóstrofo delante para que la hoja no la ejecute como fórmula (los nombres los publica cada equipo) |
+| GET | `/api/export/devices.csv` | ✅ descarga el inventario (la misma lista que `GET /api/devices`) en CSV. Con `?excel=1` (vale en los tres CSV), la variante para Excel en español: punto y coma, coma decimal y BOM UTF-8; con comas y sin BOM, Excel lo abre en una sola columna y con las tildes rotas. En esa variante la columna `ip` (aquí y en la presencia) va como `="192.168.1.10"`, que Excel trata como texto (si no, la lee como un número con puntos de miles), y `open_ports` va separado por ` / ` (con comas, «22,80» se abría como el decimal 22,8). En las dos variantes, una celda de texto que empieza por `=`, `+`, `-`, `@`, tabulador, retorno de carro o un apóstrofo sale con un apóstrofo delante para que la hoja no la ejecute como fórmula (los nombres los publica cada equipo); la importación quita exactamente ese apóstrofo, así que exportar y reimportar sin tocar nada no propone cambios |
 | GET | `/api/export/devices.json` | ✅ lo mismo en JSON |
 | GET | `/api/export/events.csv` | ✅ descarga el historial de eventos en CSV; `limit` de 1 a 100000 (5000 por defecto); `?excel=1` para Excel |
 | GET | `/api/export/events.json` | ✅ lo mismo en JSON |
-| GET | `/api/export/presence.csv?days=N` | ✅ presencia por día de todos los equipos (1–366 días, 30 por defecto): una fila por equipo y día conocido, con los mismos números que la tira del panel; `?excel=1` para Excel |
-| GET | `/api/export/presence.json?days=N` | ✅ lo mismo en JSON, con el resumen de la ventana de cada equipo |
-| POST | `/api/import/labels` | ✅ importa nombres (`custom_name`), grupos (`device_group`) y notas (`notes`) desde un CSV —el de la exportación editado, o uno a mano con `mac`/`id` y `nombre`/`grupo`/`notas`—. Cuerpo JSON `{content_b64, apply}`: con `apply=false` solo describe los cambios fila a fila; con `true` los guarda todos en una transacción. Cruza por MAC (el id solo si no hay MAC), toca solo las columnas que trae el archivo (celda vacía = quitar), acepta `;`, `,` o tabuladores en UTF-8, Windows-1252 o UTF-16, y explica cada fila que no usa. Máx. 1 MB y 5000 filas |
+| GET | `/api/export/presence.csv?days=N` | ✅ presencia por día de todos los equipos (1–366 días, 30 por defecto): una fila por equipo y día conocido, con los mismos números que la tira del panel; `?excel=1` para Excel. Se envía en streaming, equipo a equipo, así que un inventario grande no se monta entero en memoria ni deja la API sin responder mientras se descarga |
+| GET | `/api/export/presence.json?days=N` | ✅ lo mismo en JSON (compacto, sin sangría, y también en streaming), con el resumen de la ventana de cada equipo |
+| POST | `/api/import/labels` | ✅ importa nombres (`custom_name`), grupos (`device_group`) y notas (`notes`) desde un CSV —el de la exportación editado, o uno a mano con `mac`/`id` y `nombre`/`grupo`/`notas`—. Cuerpo JSON `{content_b64, apply}`: con `apply=false` solo describe los cambios fila a fila; con `true` los guarda todos en una transacción. Cruza por MAC (el id solo si no hay MAC), toca solo las columnas que trae el archivo (celda vacía = quitar), acepta `;`, `,` o tabuladores en UTF-8, Windows-1252 o UTF-16, y explica cada fila que no usa. Lo que Excel cambió al guardar (ceros a la izquierda, números largos, fechas y, en un CSV guardado en Windows-1252, los caracteres que no caben y quedan como `?`) va aparte en `excel_altered` y no se aplica. Las filas en blanco antes de la cabecera se saltan; dos columnas para el mismo campo (p. ej. `custom_name` y `nombre`) o una comilla sin cerrar dan 422 con el motivo, y `message` resume los recuentos. Máx. 1 MB (413 por encima, sea cual sea el tamaño) y 5000 filas |
 | GET | `/api/maintenance/database` | ✅ estado de la base: ruta, tamaño (y del `-wal`), versión del esquema, filas por tabla y copias de seguridad |
 | POST | `/api/maintenance/database/check` | ✅ comprueba la integridad (`PRAGMA quick_check`) y dice cuánto tardó |
 | GET | `/api/backup` | ✅ estado de las copias de seguridad: activadas, cuántas se conservan, carpeta, la última (archivo, hora y tamaño) y el último fallo |
@@ -488,7 +488,10 @@ iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde
 **Copias de seguridad.** Con la aplicación abierta se hace una copia al día de la base en
 `backups\` (junto a `lanmanager.db`): `lanmanager-AAAA-MM-DD.db`, con fecha local, y se
 conservan las `backup_keep` más recientes (7 por defecto; solo se borran archivos con ese
-nombre). Antes de migrar el esquema se guarda además la base tal cual estaba. Cada copia se
+nombre). Antes de migrar el esquema se guarda además la base tal cual estaba, y antes de
+olvidar equipos, una copia propia de cada borrado (`lanmanager-olvido-AAAAMMDD-HHMMSS.db`,
+hora local; se conservan las 5 últimas de ese nombre, así que olvidar otro equipo el mismo día
+no pisa la copia que tenía al anterior). Cada copia se
 hace con la API de copia de SQLite (es consistente aunque el escáner esté escribiendo), queda
 en un solo archivo, se comprueba con `quick_check` y solo entonces sustituye a la anterior.
 Ajustes › Datos y exportación muestra la última y permite hacer una al momento. Para
@@ -557,7 +560,7 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 | La gráfica de latencia del detalle dice "Gráfica no disponible" | Chart.js va incluido en la aplicación (`dashboard/vendor/chart.umd.min.js`), sin CDN ni internet: la política de seguridad del panel no permite cargarlo de fuera. Si falta el archivo solo se pierde esa gráfica; el resto funciona igual. |
 | Al arrancar sale "ERROR de configuracion" (o una ventana con el mismo detalle en el `.exe`) | `config.ini` o una variable `LANMGR_*` tiene un valor que no se entiende. El mensaje dice la clave, el valor recibido y dónde está; corrígelo y vuelve a arrancar (reglas en §6). No se arranca "a medias" para no dejar, por ejemplo, el panel sin contraseña. |
 | Abro `/docs` y no hay nada | Las páginas interactivas de la API están desactivadas (dependían de un CDN externo). Usa `/openapi.json` y la tabla de §8. |
-| Se estropeó la base o quiero volver a como estaba ayer | Cierra la aplicación y restaura una copia de `data\backups\` (pasos en §9). La de antes de una actualización se llama `lanmanager-vN-previa-….db`. |
+| Se estropeó la base o quiero volver a como estaba ayer | Cierra la aplicación y restaura una copia de `data\backups\` (pasos en §9). La de antes de una actualización se llama `lanmanager-vN-previa-….db`, y la de antes de olvidar equipos, `lanmanager-olvido-….db`. |
 | `python` no se reconoce | Reinstala Python marcando *"Add Python to PATH"*, o usa el lanzador `py`. |
 
 Los registros quedan en `logs\app.log` (aplicación) y `logs\audit.log` (acciones
