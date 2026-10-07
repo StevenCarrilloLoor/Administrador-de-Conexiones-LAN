@@ -276,6 +276,18 @@ def _as_host(value, *, key: str) -> str:
     return text
 
 
+def url_host(host: str) -> str:
+    """Direccion lista para ir en una URL: una IPv6 literal, entre corchetes.
+
+    `_as_host` admite IPv6 (`::1`, `fe80::1%12`), pero `http://::1:18765/` no es
+    una URL: el navegador no la abre y urlsplit no sabe sacar el puerto. Hay
+    que escribir `http://[::1]:18765/` (RFC 3986). Un nombre de equipo o una
+    IPv4 nunca llevan ':', asi que se devuelven tal cual.
+    """
+    text = str(host or "").strip().strip("[]")
+    return f"[{text}]" if ":" in text else text
+
+
 # %VARIABLE% al estilo de Windows. Solo se sustituye si la variable existe, asi
 # que un '%' suelto ("100% datos") sigue siendo literal.
 _ENV_REF = re.compile(r"%([A-Za-z_][A-Za-z0-9_()]*)%")

@@ -98,7 +98,7 @@ def main() -> int:
     import uvicorn
 
     from agent.platform_checks import check_capabilities
-    from api.config import Config, ConfigError
+    from api.config import Config, ConfigError, url_host
 
     try:
         cfg = Config.load()
@@ -109,7 +109,9 @@ def main() -> int:
     _install_console_close_handler()
 
     # 0.0.0.0 no es direccionable por el navegador: mostrar localhost. [M11]
-    shown_host = "localhost" if cfg.host in ("0.0.0.0", "::", "") else cfg.host
+    # Una IPv6 concreta va entre corchetes: "http://::1:puerto/" no es una URL.
+    shown_host = ("localhost" if cfg.host in ("0.0.0.0", "::", "")
+                  else url_host(cfg.host))
     print("=" * 70)
     print("  Administrador de Conexiones LAN - analisis avanzado")
     print("=" * 70)

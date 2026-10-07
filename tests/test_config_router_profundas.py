@@ -296,6 +296,72 @@ async def test_la_ruta_responde_400_si_config_ini_no_se_puede_actualizar(app, cl
 
 
 # --------------------------------------------------------------------------- #
+# 3. URL con host IPv6 en el lanzador y en main.py
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("host, esperado", [
+    ("::1", "http://[::1]:18765/"),
+    ("fe80::1%12", "http://[fe80::1%12]:18765/"),
+    ("fd00::15", "http://[fd00::15]:18765/"),
+    ("192.168.0.15", "http://192.168.0.15:18765/"),
+    ("mi-pc.local", "http://mi-pc.local:18765/"),
+    ("0.0.0.0", "http://localhost:18765/"),
+    ("::", "http://localhost:18765/"),
+])
+def test_dashboard_url_pone_corchetes_solo_a_ipv6(host, esperado):
+    url = launcher.dashboard_url(SimpleNamespace(host=host, port=18765))
+    assert url == esperado
+    # urlsplit sabe sacar el puerto: antes, con '::1', lanzaba ValueError.
+    assert urllib.parse.urlsplit(url).port == 18765
+
+
+def test_el_sondeo_del_lanzador_usa_corchetes_y_el_socket_no():
+    cfg = SimpleNamespace(host="::1", port=18765)
+    assert launcher._probe_host(cfg) == "[::1]"
+    # loopback_port_in_use quita los corchetes para socket.create_connection.
+    assert launcher._probe_host(cfg).strip("[]") == "::1"
+    assert launcher._probe_host(SimpleNamespace(host="::", port=1)) == "[::1]"
+    assert launcher._probe_host(SimpleNamespace(host="192.168.0.15", port=1)) == "192.168.0.15"
+
+
+def test_url_host_no_duplica_corchetes():
+    assert cfgmod.url_host("[::1]") == "[::1]"
+    assert cfgmod.url_host(" ::1 ") == "[::1]"
+    assert cfgmod.url_host("127.0.0.1") == "127.0.0.1"
+
+
+@pytest.mark.parametrize("host, mostrado", [
+    ("::1", "http://[::1]:9000/"),
+    ("127.0.0.1", "http://127.0.0.1:9000/"),
+])
+def test_main_muestra_la_url_con_corchetes(ini, tmp_path, monkeypatch, capsys, host, mostrado):
+    import uvicorn
+    import main as main_module
+
+    llamadas: list[dict] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: llamadas.append({"app": app, **kw}))
+    monkeypatch.setattr(main_module, "_install_console_close_handler", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["main.py"])
+    ini.write_text(
+        "[server]\n"
+        f"host = {host}\nport = 9000\n"
+        f"db_path = {(tmp_path / 'datos' / 'lan.db').as_posix()}\n"
+        f"log_dir = {(tmp_path / 'registros').as_posix()}\n"
+        "[scan]\nauto_scan = false\n",
+        encoding="utf-8",
+    )
+    try:
+        assert main_module.main() == 0
+        salida = capsys.readouterr().out
+        assert f"Dashboard:  {mostrado}" in salida
+        assert f"API:        {mostrado}api/status" in salida
+        # Uvicorn sigue recibiendo la direccion sin corchetes.
+        assert llamadas[0]["host"] == host
+    finally:
+        for llamada in llamadas:
+            llamada["app"].state.db.close()
+
+
+# --------------------------------------------------------------------------- #
 # 4. validate_router_url y las IPv6
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("url", [
