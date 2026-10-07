@@ -66,16 +66,33 @@ def validate_router_url(value: str) -> str:
     return f"{parsed.scheme}://{parsed.hostname}" + (f":{port}" if port else "")
 
 
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _join_surrogates(text: str) -> str:
+    """Junta los pares de sustitutos UTF-16 y cambia los sueltos por U+FFFD.
+
+    JavaScript escapa los caracteres fuera del plano basico como dos ``\\uXXXX``
+    (un emoji: ``\\ud83d\\udcf1``) y ``ast.literal_eval`` o ``chr`` los dejan como
+    dos sustitutos sueltos. Ese texto no se puede codificar en UTF-8: al guardar
+    los perfiles en SQLite saltaba UnicodeEncodeError y se perdia la ronda de
+    identificacion entera, tambien la de los equipos sin emoji.
+    """
+    if not _SURROGATE_RE.search(text):
+        return text
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _decode_js_string(token: str) -> str:
     token = token.strip()
     if token.lower() in {"null", "undefined"}:
         return ""
     if len(token) >= 2 and token[0] in {"'", '"'} and token[-1] == token[0]:
         try:
-            return str(ast.literal_eval(token))
+            return _join_surrogates(str(ast.literal_eval(token)))
         except (SyntaxError, ValueError):
             raw = token[1:-1]
-            return re.sub(
+            return _join_surrogates(re.sub(
                 r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))",
                 lambda match: (
                     chr(int(match.group(1), 16)) if match.group(1)
@@ -85,7 +102,7 @@ def _decode_js_string(token: str) -> str:
                     )
                 ),
                 raw,
-            )
+            ))
     return token[:500]
 
 
@@ -223,8 +240,13 @@ def _normalize_clients(rows: list[dict]) -> list[dict]:
         except ValueError:
             ip = ""
         seen.add(mac)
+        # Tambien la rama JSON: json.loads junta los pares, pero deja un
+        # "\ud83d" suelto tal cual. Se arregla antes de recortar a 200 para no
+        # partir un emoji por la mitad.
         cleaned = {
-            key: " ".join(str(value or "").replace("\x00", " ").split())[:200]
+            key: " ".join(
+                _join_surrogates(str(value or "")).replace("\x00", " ").split()
+            )[:200]
             for key, value in row.items()
         }
         cleaned["mac"] = mac
