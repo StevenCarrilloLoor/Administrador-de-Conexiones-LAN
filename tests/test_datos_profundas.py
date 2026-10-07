@@ -635,3 +635,84 @@ def test_el_panel_solo_promete_la_copia_si_las_copias_estan_activas(js, copias, 
             assert "Antes se guarda" not in texto
     assert r["rutas"] == ["POST /api/devices/forget", "GET /api/backup", "GET /api/backup"], \
         "se pregunta por las copias antes de abrir cada dialogo, y al cancelar no se borra"
+
+
+# --------------------------------------------------------------------------- #
+# Exportacion de presencia en streaming: equipo a equipo y JSON compacto
+# --------------------------------------------------------------------------- #
+def _con_presencia(app, n=3, dias=5):
+    from agent.presence_daily import last_days, local_day
+    hoy = local_day(datetime.now(timezone.utc), app.state.scanner.local_tz)
+    ids = []
+    for i in range(n):
+        dev = app.state.device_repo.upsert_seen(
+            f"AA:00:00:00:72:{i:02X}", f"192.168.100.{150 + i}", None, None, None, False,
+            seen_at=AHORA - timedelta(days=dias)).device_id
+        app.state.daily_repo.add_cycle([(d, 3_600_000, 7_200_000, 0, 1, dev)
+                                        for d in last_days(hoy, dias)])
+        ids.append(dev)
+    return ids
+
+
+class _Peticion:
+    def __init__(self, app):
+        self.app = app
+
+
+def test_la_presencia_se_lee_equipo_a_equipo_al_ir_enviando(app, monkeypatch):
+    from api.routers import tools
+    ids = _con_presencia(app)
+    leidos = []
+    original = app.state.daily_repo.for_device
+    monkeypatch.setattr(app.state.daily_repo, "for_device",
+                        lambda device_id, days: leidos.append(device_id) or original(device_id, days))
+    cabecera, equipos = tools._presence_export(_Peticion(app), 7)
+    assert leidos == [] and set(cabecera) == {"days", "today", "tracking_since", "generated_at"}
+    primero = next(equipos)
+    assert leidos == [primero["device_id"]], "solo se ha leido el equipo que se envia"
+    assert sorted([primero["device_id"]] + [e["device_id"] for e in equipos]) == sorted(ids)
+
+
+async def test_el_json_de_presencia_es_compacto_y_con_la_forma_de_siempre(client, app):
+    ids = _con_presencia(app)
+    r = await client.get("/api/export/presence.json?days=7")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
+    assert 'filename="presencia_7d.json"' in r.headers["content-disposition"]
+    assert "\n" not in r.text and ", " not in r.text.split('"devices"')[0], "sin sangria"
+    datos = r.json()
+    assert list(datos) == ["days", "today", "tracking_since", "generated_at", "devices"]
+    assert sorted(e["device_id"] for e in datos["devices"]) == sorted(ids)
+    assert all(len(e["series"]) >= 5 and e["summary"] for e in datos["devices"])
+    # El orden de los equipos es el de siempre (el del inventario).
+    orden = [int(row["id"]) for row in app.state.device_repo.all()]
+    assert [e["device_id"] for e in datos["devices"]] == [i for i in orden if i in ids]
+
+
+@pytest.mark.parametrize("excel", [False, True])
+async def test_el_csv_en_streaming_es_identico_al_de_una_pieza(client, app, excel):
+    from api.routers import tools
+    _con_presencia(app)
+    r = await client.get(f"/api/export/presence.csv?days=7{'&excel=1' if excel else ''}")
+    _, equipos = tools._presence_export(_Peticion(app), 7)
+    filas = [{**{k: e[k] for k in ("device_id", "name", "mac", "ip", "basis")}, **dia}
+             for e in equipos for dia in e["series"]]
+    esperado = tools._csv(filas, tools._PRESENCE_FIELDS, excel=excel)
+    assert r.content.decode("utf-8") == esperado
+    assert r.content.startswith(b"\xef\xbb\xbf") is excel
+
+
+async def test_sin_equipos_la_presencia_sale_vacia_pero_valida(client, app):
+    from api.routers.tools import _PRESENCE_FIELDS
+    datos = (await client.get("/api/export/presence.json?days=7")).json()
+    assert datos["devices"] == [] and datos["days"] == 7
+    solo_cabecera = await client.get("/api/export/presence.csv?days=7&excel=1")
+    assert solo_cabecera.content.decode("utf-8-sig").splitlines() == [";".join(_PRESENCE_FIELDS)]
+
+
+def test_los_trozos_juntan_lo_pequeno_y_no_pierden_nada():
+    from api.routers import tools
+    piezas = ["a" * 1000] * 600 + ["fin"]
+    trozos = list(tools._en_trozos(piezas))
+    assert "".join(trozos) == "".join(piezas)
+    assert all(len(t) >= tools._TROZO for t in trozos[:-1]) and len(trozos) == 3
+    assert list(tools._en_trozos([])) == []
