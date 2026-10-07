@@ -173,6 +173,129 @@ def test_un_alias_con_medio_emoji_tampoco_impide_guardar(db, identificacion_sin_
 
 
 # --------------------------------------------------------------------------- #
+# 2. save_routed_interface: misma lectura que configparser y comprobacion previa
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def ini(tmp_path, monkeypatch):
+    """config.ini temporal, rutas por defecto en tmp y sin variables LANMGR_*."""
+    for clave in [k for k in os.environ if k.upper().startswith("LANMGR_")]:
+        monkeypatch.delenv(clave, raising=False)
+    carpeta = tmp_path / "app"
+    carpeta.mkdir()
+    monkeypatch.setattr(apppaths, "app_dir", lambda: carpeta)
+    ruta = carpeta / "config.ini"
+    monkeypatch.setattr(cfgmod, "CONFIG_FILE", ruta)
+    return ruta
+
+
+def _sin_temporales(ruta) -> bool:
+    return list(ruta.parent.glob("*.tmp")) == []
+
+
+def test_clave_con_dos_puntos_se_sustituye_en_su_sitio(ini):
+    """Caso A: 'routed_interface: 12' es valido para configparser; antes se
+    añadia una segunda clave y el siguiente arranque fallaba."""
+    ini.write_text("[scan]\nrouted_interface: 12\ninterval = 30\n", encoding="utf-8")
+    assert Config.load().routed_interface == "12"
+
+    Config.save_routed_interface("auto")
+
+    texto = ini.read_text(encoding="utf-8")
+    assert texto.count("routed_interface") == 1
+    assert texto == "[scan]\nrouted_interface = auto\ninterval = 30\n"
+    cfg = Config.load()
+    assert (cfg.routed_interface, cfg.scan_interval) == ("auto", 30)
+
+
+def test_cabecera_con_comentario_no_duplica_la_seccion(ini):
+    """Caso B: '[scan] ; ajustes del escaner' es la seccion [scan] para
+    configparser; antes se añadia otra cabecera [scan] al final."""
+    ini.write_text("[scan] ; ajustes del escaner\ninterval = 30\nrouted_interface = 12\n",
+                   encoding="utf-8")
+    assert Config.load().routed_interface == "12"
+
+    Config.save_routed_interface("auto")
+
+    texto = ini.read_text(encoding="utf-8")
+    assert texto.count("[scan]") == 1
+    assert "[scan] ; ajustes del escaner" in texto, "el comentario de la cabecera se conserva"
+    assert Config.load().routed_interface == "auto"
+
+
+def test_cabecera_con_comentario_sin_la_clave_la_crea_dentro(ini):
+    """Variante: la clave no existe y [scan] (con comentario) no es la ultima seccion."""
+    ini.write_text("[scan] ; ajustes\ninterval = 30\n\n[server]\nport = 9000\n",
+                   encoding="utf-8")
+    Config.save_routed_interface("7")
+    texto = ini.read_text(encoding="utf-8")
+    assert texto.count("[scan]") == 1
+    assert texto.index("routed_interface = 7") < texto.index("[server]")
+    cfg = Config.load()
+    assert (cfg.routed_interface, cfg.scan_interval, cfg.port) == ("7", 30, 9000)
+
+
+def test_control_con_igual_y_cabecera_limpia_sigue_igual(ini):
+    ini.write_text("[scan]\ninterval = 30\nrouted_interface = 12\n", encoding="utf-8")
+    Config.save_routed_interface("auto")
+    assert ini.read_text(encoding="utf-8") == "[scan]\ninterval = 30\nrouted_interface = auto\n"
+
+
+def test_si_el_resultado_no_carga_no_se_escribe_nada(ini):
+    """Caso limite: config.ini ya tiene una clave repetida (editado a mano con
+    la app abierta). Antes se reescribia igual; ahora ConfigError y el archivo
+    queda byte a byte como estaba."""
+    original = "[server]\nport = 9000\nport = 9001\n[scan]\nrouted_interface = 12\n".encode("utf-8")
+    ini.write_bytes(original)
+
+    with pytest.raises(ConfigError) as exc:
+        Config.save_routed_interface("auto")
+
+    mensaje = str(exc.value)
+    assert "No se guardo la interfaz" in mensaje
+    assert "'port' esta repetida" in mensaje, "dice que linea corregir"
+    assert ini.read_bytes() == original
+    assert _sin_temporales(ini)
+
+
+def test_si_el_resultado_no_deja_la_interfaz_en_scan_no_se_escribe(ini):
+    """Caso limite: '  [scan]' con sangria es, para configparser, continuacion
+    del valor anterior; la clave escrita caeria en [server] y no se leeria."""
+    original = "[server]\nhost = 1\n  [scan]\nrouted_interface = 12\n"
+    ini.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ConfigError) as exc:
+        Config.save_routed_interface("auto")
+
+    assert "routed_interface = auto" in str(exc.value)
+    assert ini.read_text(encoding="utf-8") == original
+    assert _sin_temporales(ini)
+
+
+def test_un_valor_con_comentario_no_se_escribe(ini):
+    """load() rechaza 'routed_interface = 12 ; nota'; guardarlo dejaria la app
+    sin arrancar."""
+    ini.write_text("[scan]\nrouted_interface = auto\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        Config.save_routed_interface("12 ; nota")
+    assert ini.read_text(encoding="utf-8") == "[scan]\nrouted_interface = auto\n"
+
+
+async def test_la_ruta_responde_400_si_config_ini_no_se_puede_actualizar(app, client, ini):
+    """PUT /api/network/routed-interface explica el fallo en vez de dejar un
+    config.ini que impide el siguiente arranque. La preferencia del servicio se
+    sustituye para no tocar las rutas de Windows."""
+    original = b"[scan]\nrouted_interface = 12\nrouted_interface = 13\n"
+    ini.write_bytes(original)
+    app.state.routed_presence.set_interface_preference = lambda value: {
+        "interface_preference": "auto", "installed_count": 0,
+    }
+    r = await client.put("/api/network/routed-interface", json={"interface": "auto"})
+    assert r.status_code == 400
+    assert "No se guardo la interfaz" in r.json()["detail"]
+    assert ini.read_bytes() == original
+
+
+# --------------------------------------------------------------------------- #
 # 4. validate_router_url y las IPv6
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("url", [

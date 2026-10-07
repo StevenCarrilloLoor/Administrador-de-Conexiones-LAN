@@ -120,7 +120,7 @@ def _parse_error(exc: configparser.Error, text: str) -> str:
     return f"{name} no se pudo leer: {exc}"
 
 
-def _load_parser() -> configparser.ConfigParser:
+def _load_parser(text: str | None = None) -> configparser.ConfigParser:
     """Lee config.ini y devuelve un parser con las secciones en minusculas.
 
     configparser distingue mayusculas en el nombre de la seccion: `[Server]` y
@@ -128,13 +128,17 @@ def _load_parser() -> configparser.ConfigParser:
     que `save_routed_interface` si reconocia `[Scan]` y guardaba ahi una
     interfaz que luego nadie leia. Sus errores (clave o seccion repetida, linea
     suelta) no son ValueError y salian como traza cruda; aqui se convierten.
+
+    Con `text` se lee ese texto en lugar del archivo: `save_routed_interface`
+    comprueba asi lo que va a escribir antes de sustituir config.ini.
     """
     # `interpolation=None`: por defecto configparser trata '%' como sintaxis y
     # revienta con InterpolationSyntaxError ante un valor tan normal como una
     # ruta con '%APPDATA%' o una carpeta llamada '100% datos'. Aqui no se usa
     # interpolacion en ningun sitio, asi que se desactiva y el '%' es literal.
     cfg = configparser.ConfigParser(interpolation=None)
-    text, _ = _read_config_text()
+    if text is None:
+        text, _ = _read_config_text()
     raw = configparser.ConfigParser(interpolation=None)
     try:
         raw.read_string(text, source=CONFIG_FILE.name)
@@ -452,6 +456,9 @@ class Config:
         deja intacto todo lo demas.
         """
         limpio = str(value).strip() or "auto"
+        # La misma regla que aplica load() a esta clave: lo que no podria leer
+        # al arrancar tampoco se escribe.
+        _sin_comentario(limpio, key="scan.routed_interface")
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
         # Misma lectura que load(): con BOM, la primera cabecera llegaba como
@@ -465,17 +472,25 @@ class Config:
         vio_scan = False
         for numero, linea in enumerate(lineas):
             desnuda = linea.strip()
-            if desnuda.startswith("[") and desnuda.endswith("]"):
+            # Un comentario que contenga la clave no es la clave.
+            if not desnuda or desnuda.startswith((";", "#")):
+                continue
+            # Cabeceras y claves con las MISMAS expresiones que configparser.
+            # Antes solo contaba una cabecera terminada en ']' y una clave con
+            # '=': "[scan] ; ajustes" o "routed_interface: 12" (validas para
+            # configparser) no se veian y se añadia una seccion o una clave
+            # repetida que impedia el siguiente arranque.
+            cabecera = configparser.ConfigParser.SECTCRE.match(desnuda)
+            if cabecera:
                 if seccion == "scan" and fin_de_scan is None:
                     fin_de_scan = numero
-                seccion = desnuda[1:-1].strip().lower()
+                seccion = cabecera.group("header").strip().lower()
                 if seccion == "scan":
                     vio_scan = True
                 continue
-            # Un comentario que contenga la clave no es la clave.
-            if desnuda.startswith((";", "#")) or "=" not in desnuda:
-                continue
-            if seccion == "scan" and desnuda.split("=", 1)[0].strip().lower() == "routed_interface":
+            clave = configparser.ConfigParser.OPTCRE.match(desnuda)
+            if (clave and seccion == "scan"
+                    and clave.group("option").strip().lower() == "routed_interface"):
                 indice_clave = numero
 
         if indice_clave is not None:
@@ -496,10 +511,30 @@ class Config:
                 lineas.extend(["[scan]", nueva])
         else:
             lineas = ["[scan]", f"routed_interface = {limpio}"]
+        nuevo = chr(10).join(lineas) + chr(10)
+
+        # Antes de sustituir el archivo, el texto nuevo se lee con el mismo
+        # cargador que Config.load y se comprueba que [scan] da la interfaz
+        # pedida. Si no, no se escribe nada: un config.ini que no carga impide
+        # abrir la aplicacion, y es mejor un error ahora, con el archivo intacto.
+        try:
+            comprobado = _load_parser(nuevo)
+        except ConfigError as exc:
+            raise ConfigError(
+                f"No se guardo la interfaz: {CONFIG_FILE.name} quedaria sin poder "
+                f"leerse ({exc}). El archivo no se ha modificado; corrigelo a mano "
+                "y vuelve a intentarlo."
+            ) from exc
+        if comprobado.get("scan", "routed_interface", fallback=None) != limpio:
+            raise ConfigError(
+                f"No se guardo la interfaz: con el cambio, {CONFIG_FILE.name} no "
+                f"leeria 'routed_interface = {limpio}' en la seccion [scan] (una "
+                "linea que empieza con espacios se toma como continuacion de la "
+                "anterior). El archivo no se ha modificado; revisa esa seccion a mano."
+            )
 
         temp = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
         # Se respeta el BOM si el archivo lo traia: es lo que el editor del
         # usuario espera encontrar al volver a abrirlo.
-        temp.write_text(chr(10).join(lineas) + chr(10),
-                        encoding="utf-8-sig" if tenia_bom else "utf-8")
+        temp.write_text(nuevo, encoding="utf-8-sig" if tenia_bom else "utf-8")
         temp.replace(CONFIG_FILE)
