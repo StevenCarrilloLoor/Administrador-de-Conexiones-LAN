@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urlparse
 
 from db.database import Database
 from db.repositories import (
@@ -613,7 +613,7 @@ def _process_mdns_packet(payload: bytes, source_ip: str, by_ip: dict[str, dict],
         for record in records
         if record["type"] == 16 and isinstance(record["value"], list)
     }
-    entry = by_ip.setdefault(source_ip, {"names": set(), "services": {}})
+    by_ip.setdefault(source_ip, {"names": set(), "services": {}})
     for record in records:
         name, value, rtype = str(record["name"]), record["value"], record["type"]
         if rtype == 12 and isinstance(value, str):

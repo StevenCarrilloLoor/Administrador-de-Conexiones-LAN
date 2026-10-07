@@ -983,7 +983,6 @@ class ScannerService:
         if not cycle.after_gap and self._cycle_mono is not None:
             paso = max(paso, mono_now - self._cycle_mono)
         limite_baja = self.online_ttl + 2 * paso
-        notifications = cycle.notifications
         confirmed_online = set(current_macs)
 
         with self._batch() as batch:
