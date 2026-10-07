@@ -97,3 +97,47 @@ async def test_la_linea_de_tiempo_ve_la_sesion_abierta_antes_de_la_ventana(clien
         assert len(r["segments"]) == 1, dev
         assert r["segments"][0]["from"] == r["window_start"], dev
         assert r["segments"][0]["active"] is True
+
+
+# --------------------------------------------------------------------------- #
+# PATCH y /watch: si el equipo se olvida en mitad de la peticion, 404 (no 500)
+# --------------------------------------------------------------------------- #
+def _olvidar_al_escribir(app, monkeypatch, metodo):
+    """El olvido se cuela entre la comprobacion de la ruta y su escritura."""
+    repo = app.state.device_repo
+    original = getattr(repo, metodo)
+
+    def escribir_tras_olvidar(device_id, *args, **kwargs):
+        repo.delete_many([device_id])
+        return original(device_id, *args, **kwargs)
+    monkeypatch.setattr(repo, metodo, escribir_tras_olvidar)
+
+
+@pytest.mark.parametrize("metodo, ruta, cuerpo", [
+    ("update_meta", "", {"custom_name": "Tele"}),
+    ("set_watched", "/watch", {"watched": True}),
+])
+async def test_editar_un_equipo_que_se_olvida_a_la_vez_da_404(client, app, monkeypatch,
+                                                             metodo, ruta, cuerpo):
+    auditado = []
+    monkeypatch.setattr(devices_router, "audit", lambda accion, **campos: auditado.append(accion))
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:61:01", "10.0.61.1",
+                                            None, None, None, False).device_id
+    _olvidar_al_escribir(app, monkeypatch, metodo)
+    peticion = client.post if ruta else client.patch
+    r = await peticion(f"/api/devices/{dev}{ruta}", json=cuerpo)
+    assert r.status_code == 404 and r.json()["detail"] == "Dispositivo no encontrado"
+    assert auditado == [], "no se anota un cambio que no quedo en ningun sitio"
+
+
+@pytest.mark.parametrize("ruta, cuerpo", [("", {"notes": "Salon"}), ("/watch", {"watched": True})])
+async def test_editar_un_equipo_que_sigue_ahi_responde_como_siempre(client, app, monkeypatch,
+                                                                   ruta, cuerpo):
+    auditado = []
+    monkeypatch.setattr(devices_router, "audit", lambda accion, **campos: auditado.append(accion))
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:61:02", "10.0.61.2",
+                                            None, None, None, False).device_id
+    peticion = client.post if ruta else client.patch
+    r = await peticion(f"/api/devices/{dev}{ruta}", json=cuerpo)
+    assert r.status_code == 200 and r.json()["id"] == dev
+    assert auditado == ["device_watch" if ruta else "device_update"]
