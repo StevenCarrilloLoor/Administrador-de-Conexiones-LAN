@@ -12,6 +12,8 @@ import pytest
 
 import api.routers.devices as devices_router
 from db.repositories import iso
+# El arnes de node del panel (sus pruebas se saltan si no hay node).
+from test_revision_panel import con_node, js  # noqa: F401
 
 AHORA = datetime.now(timezone.utc)
 
@@ -493,3 +495,143 @@ async def test_un_archivo_de_justo_1_mb_se_lee(client, app):
     filas = datos.count(b"\n") - 1
     assert 4900 < filas <= 5000
     assert r.json()["rows"] == len(r.json()["not_found"]) == filas
+
+
+# --------------------------------------------------------------------------- #
+# Olvidar equipos: una copia propia por borrado, que el siguiente no pisa
+# --------------------------------------------------------------------------- #
+def _viejo(app, mac, ip):
+    """Equipo visto hace 40 dias con algo de historial: se puede olvidar."""
+    visto = AHORA - timedelta(days=40)
+    dev = app.state.device_repo.upsert_seen(mac, ip, None, None, None, True,
+                                            seen_at=visto).device_id
+    app.state.event_repo.add(dev, "connected", ts=visto)
+    app.state.event_repo.add(dev, "disconnected", ts=visto + timedelta(minutes=5))
+    return dev
+
+
+def _tiene(copia, device_id) -> bool:
+    import sqlite3
+    con = sqlite3.connect(str(copia))
+    try:
+        return con.execute("SELECT COUNT(*) FROM devices WHERE id = ?",
+                           (device_id,)).fetchone()[0] == 1
+    finally:
+        con.close()
+
+
+@pytest.fixture
+def sin_macs_propias(monkeypatch):
+    monkeypatch.setattr(devices_router, "local_mac_addresses", lambda: frozenset())
+
+
+async def test_olvidar_otro_equipo_el_mismo_dia_no_pisa_la_copia_anterior(
+        client, app, sin_macs_propias):
+    import re
+    from pathlib import Path
+    a = _viejo(app, "4E:00:00:00:70:01", "10.0.70.1")
+    b = _viejo(app, "4E:00:00:00:70:02", "10.0.70.2")
+    carpeta = Path(app.state.backup.directory)
+
+    ra = (await client.post("/api/devices/forget", json={"device_ids": [a], "apply": True})).json()
+    rb = (await client.post("/api/devices/forget", json={"device_ids": [b], "apply": True})).json()
+    assert ra["forgotten"] == [a] and rb["forgotten"] == [b]
+    patron = re.compile(r"^api-olvido-\d{8}-\d{6}(-\d+)?\.db$")
+    assert patron.match(ra["backup"]) and patron.match(rb["backup"]), (ra["backup"], rb["backup"])
+    assert ra["backup"] != rb["backup"], "dos borrados en el mismo segundo: '-2'"
+    assert _tiene(carpeta / ra["backup"], a), "antes la segunda copia sustituia a la primera"
+    assert _tiene(carpeta / rb["backup"], b) and not _tiene(carpeta / rb["backup"], a)
+    assert ra["message"] == "1 equipo(s) olvidado(s)."
+    assert app.state.backup.daily_copies() == [], "la copia diaria no se toca"
+
+
+def _base_con_un_equipo(tmp_path):
+    from db.database import Database
+    from db.repositories import DeviceRepository
+    db = Database(str(tmp_path / "lanmanager.db"))
+    db.init()
+    DeviceRepository(db).upsert_seen("AA:00:00:00:71:01", "10.0.71.1", None, None, None, False)
+    return db
+
+
+def test_las_copias_de_olvidar_rotan_entre_ellas_y_no_tocan_las_demas(tmp_path):
+    from db.backup import FORGET_KEEP, BackupService
+    svc = BackupService(_base_con_un_equipo(tmp_path), keep=7)
+    carpeta = tmp_path / "backups"
+    carpeta.mkdir()
+    ajenas = ["lanmanager-2026-10-06.db", "lanmanager-v5-previa-20260101-101010.db",
+              "otra-olvido-20200101-000000.db", "lanmanager-olvido-notas.txt"]
+    for nombre in ajenas:
+        (carpeta / nombre).write_bytes(b"no tocar")
+    viejas = [f"lanmanager-olvido-202601{d:02d}-120000.db" for d in range(1, 7)]
+    for nombre in viejas:
+        (carpeta / nombre).write_bytes(b"vieja")
+
+    nueva = svc.backup_before_forget(datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc))
+    assert nueva.name.startswith("lanmanager-olvido-20261007-")
+    quedan = [p.name for p in svc.forget_copies()]
+    assert len(quedan) == FORGET_KEEP == 5
+    assert quedan == viejas[-4:] + [nueva.name], "se van las mas antiguas"
+    assert all((carpeta / nombre).read_bytes() == b"no tocar" for nombre in ajenas)
+
+
+def test_dos_copias_de_olvidar_en_el_mismo_segundo_no_se_pisan(tmp_path):
+    from db.backup import BackupService
+    svc = BackupService(_base_con_un_equipo(tmp_path), keep=7)
+    momento = datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc)
+    primera = svc.backup_before_forget(momento)
+    segunda = svc.backup_before_forget(momento)
+    tercera = svc.backup_before_forget(momento)
+    assert segunda.name == primera.name.replace(".db", "-2.db")
+    assert tercera.name == primera.name.replace(".db", "-3.db")
+    assert [p.name for p in svc.forget_copies()] == [primera.name, segunda.name, tercera.name]
+    assert svc.daily_copies() == []
+
+
+async def test_con_las_copias_desactivadas_el_mensaje_lo_dice(client, app, sin_macs_propias):
+    from db.backup import BackupDisabled
+    app.state.backup.keep = 0
+    dev = _viejo(app, "4E:00:00:00:70:03", "10.0.70.3")
+    r = (await client.post("/api/devices/forget", json={"device_ids": [dev], "apply": True})).json()
+    assert r["forgotten"] == [dev] and r["backup"] is None
+    assert r["message"] == ("1 equipo(s) olvidado(s). Las copias de seguridad están "
+                            "desactivadas (backup_keep = 0): no se hizo copia previa y no se "
+                            "puede recuperar.")
+    with pytest.raises(BackupDisabled):
+        app.state.backup.backup_before_forget()
+    # Sin nada que olvidar no hay aviso que dar.
+    r = (await client.post("/api/devices/forget", json={"device_ids": [999999], "apply": True})).json()
+    assert r["message"] == "No se olvidó ningún equipo."
+
+
+_OLVIDABLE = {"id": 7, "name": "Móvil viejo", "mac": "4E:00:00:00:70:07", "forgettable": True,
+              "reason": None, "footprint": {"events": 2, "presence_days": 1, "metrics": 0,
+                                            "alerts": 0}}
+
+
+@con_node
+@pytest.mark.parametrize("copias, esperado", [
+    ({"body": {"enabled": True, "keep": 7}}, "Antes se guarda una copia de seguridad de la base."),
+    ({"body": {"enabled": False, "keep": 0}}, "Las copias de seguridad están desactivadas"),
+    ({"status": 500, "body": {"detail": "x"}}, "No se pudo comprobar si las copias"),
+])
+def test_el_panel_solo_promete_la_copia_si_las_copias_estan_activas(js, copias, esperado):
+    import json
+    r = js(f"""
+        __respuestas["POST /api/devices/forget"] = {{ body: {{ devices: [{json.dumps(_OLVIDABLE)}],
+                                                               forgettable: 1 }} }};
+        __respuestas["GET /api/backup"] = {json.dumps(copias)};
+        __respuestaDialogo = false;              // se cancela: no se borra nada
+        await forgetDevice(7);
+        staleIds = [7, 8];
+        await staleOlvidar(__el("#stale-forget"));
+        return {{ textos: __dialogos.map((d) => d.texto),
+                 rutas: __peticiones.map((p) => `${{p.metodo}} ${{p.ruta}}`) }};
+    """)
+    assert len(r["textos"]) == 2
+    for texto in r["textos"]:
+        assert esperado in texto, texto
+        if "desactivadas" in esperado or "comprobar" in esperado:
+            assert "Antes se guarda" not in texto
+    assert r["rutas"] == ["POST /api/devices/forget", "GET /api/backup", "GET /api/backup"], \
+        "se pregunta por las copias antes de abrir cada dialogo, y al cancelar no se borra"

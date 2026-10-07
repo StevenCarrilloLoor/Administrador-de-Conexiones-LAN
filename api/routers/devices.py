@@ -890,8 +890,11 @@ def stale_devices(request: Request, days: int = _STALE_DAYS,
 def forget_devices(body: ForgetIn, request: Request):
     """Olvida equipos: con `apply=false` dice que se borraria; con `true` lo borra.
 
-    Antes de borrar se rehace la copia de seguridad de hoy (si no se puede, no
-    se borra nada). Los que no se pueden olvidar se devuelven con su motivo.
+    Antes de borrar se guarda una copia de la base con nombre propio
+    (`<prefijo>-olvido-AAAAMMDD-HHMMSS.db`, ver db/backup.py; `backup` dice
+    cual) y, si no se puede, no se borra nada. Con las copias desactivadas
+    (backup_keep = 0) se borra sin copia y el mensaje lo dice. Los que no se
+    pueden olvidar se devuelven con su motivo.
     """
     st = request.app.state
     ids = list(dict.fromkeys(int(value) for value in body.device_ids))
@@ -909,8 +912,14 @@ def forget_devices(body: ForgetIn, request: Request):
     copia = None
     if se_pueden and st.backup.enabled:
         import sqlite3
+
+        from db.backup import BackupDisabled
+        # Una copia propia por borrado, no la diaria: rehacer la de hoy
+        # sobrescribia la que guardaba al equipo olvidado antes ese mismo dia.
         try:
-            copia = (st.backup.backup_now().get("last") or {}).get("file")
+            copia = st.backup.backup_before_forget().name
+        except BackupDisabled:
+            copia = None
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(status_code=500, detail=(
                 f"No se pudo hacer la copia de seguridad previa y no se ha borrado "
@@ -927,10 +936,13 @@ def forget_devices(body: ForgetIn, request: Request):
             it.update(forgettable=False,
                       reason="Se volvió a conectar: no se ha olvidado.")
     n = len(olvidados)
+    mensaje = f"{n} equipo(s) olvidado(s)." if n else "No se olvidó ningún equipo."
+    if n and copia is None:
+        mensaje += (" Las copias de seguridad están desactivadas (backup_keep = 0): "
+                    "no se hizo copia previa y no se puede recuperar.")
     respuesta.update(
         applied=True, forgotten=olvidados, backup=copia,
-        forgettable=n, totals=_totals(items),
-        message=(f"{n} equipo(s) olvidado(s)." if n else "No se olvidó ningún equipo."),
+        forgettable=n, totals=_totals(items), message=mensaje,
     )
     return respuesta
 
