@@ -219,6 +219,113 @@ async def test_las_rutas_publicas_reales_siguen_abiertas(client_auth):
 
 
 # --------------------------------------------------------------------------- #
+# 6. Freno de intentos en paralelo
+# --------------------------------------------------------------------------- #
+def test_la_reserva_cuenta_el_intento_antes_de_comprobarlo():
+    freno = LoginThrottle(allowed_failures=5, base_lock_seconds=30)
+    resultados = [freno.reserve("ip", now=0.0) for _ in range(8)]
+    assert resultados[:5] == [(0, 0)] * 5
+    assert resultados[5] == (0, 30), "el sexto se comprueba y deja el bloqueo puesto"
+    assert resultados[6][0] == 30 and resultados[7][0] == 30
+    # Un acierto borra lo reservado.
+    freno.register_success("ip")
+    assert freno.reserve("ip", now=0.0) == (0, 0)
+
+
+def test_en_paralelo_solo_pasan_los_intentos_permitidos():
+    freno = LoginThrottle(allowed_failures=5, base_lock_seconds=30)
+    barrera = threading.Barrier(60)
+    pasan = []
+
+    def intento():
+        barrera.wait()
+        espera, _ = freno.reserve("10.0.0.9")
+        if not espera:
+            pasan.append(1)
+
+    hilos = [threading.Thread(target=intento) for _ in range(60)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    assert len(pasan) == 6
+
+
+async def test_login_en_paralelo_no_comprueba_mas_de_seis_contrasenas(app_auth, monkeypatch):
+    async with _cliente(app_auth) as c:
+        await _alta(c)
+        comprobadas = []
+
+        def lenta(password, stored):
+            comprobadas.append(password)
+            time.sleep(0.05)
+            return False
+
+        monkeypatch.setattr(auth_mod, "verify_password", lenta)
+        c.cookies.clear()
+        respuestas = await asyncio.gather(*(
+            c.post("/api/auth/login", json={"username": "admin", "password": f"Prueba#{i}"})
+            for i in range(30)))
+    codigos = collections.Counter(r.status_code for r in respuestas)
+    assert len(comprobadas) <= 6, f"se comprobaron {len(comprobadas)} contraseñas"
+    assert codigos[401] == 5 and codigos[429] == 25
+
+
+async def test_un_acierto_tras_fallos_entra_y_reinicia_el_freno(client_auth):
+    await _alta(client_auth)
+    for _ in range(5):
+        assert (await _login(client_auth, clave="mala-clave")).status_code == 401
+    assert (await _login(client_auth)).status_code == 200
+    assert (await _login(client_auth, clave="mala-clave")).status_code == 401, "contador a cero"
+
+
+# --------------------------------------------------------------------------- #
+# 7. Usuario con espacios alrededor
+# --------------------------------------------------------------------------- #
+async def test_alta_con_espacios_da_una_cookie_que_sirve(client_auth):
+    r = await client_auth.post("/api/auth/setup",
+                               json={"username": "  admin  ", "password": CLAVE})
+    assert r.status_code == 200 and r.json()["username"] == "admin"
+    assert (await client_auth.get("/api/devices")).status_code == 200
+    estado = (await client_auth.get("/api/auth/status")).json()
+    assert estado["authenticated"] is True and estado["username"] == "admin"
+
+
+async def test_login_con_espacios_da_una_cookie_que_sirve(client_auth):
+    await _alta(client_auth)
+    client_auth.cookies.clear()
+    r = await client_auth.post("/api/auth/login", json={"username": "admin ", "password": CLAVE})
+    assert r.status_code == 200 and r.json()["username"] == "admin"
+    token = r.cookies[COOKIE_NAME]
+    client_auth.cookies.clear()
+    assert (await client_auth.get("/api/devices", headers=_cookie(token))).status_code == 200
+
+
+# --------------------------------------------------------------------------- #
+# 8. Una contraseña nueva debil no es un intento fallido
+# --------------------------------------------------------------------------- #
+async def test_proponer_contrasenas_debiles_no_bloquea_al_usuario(client_auth):
+    await _alta(client_auth)
+    for debil in ("12345678", "password", "aaaabbbb", "11111111", "qwertyui",
+                  "adminadmin", "aabbaabb"):
+        r = await client_auth.post("/api/auth/password",
+                                   json={"old_password": CLAVE, "new_password": debil})
+        assert r.status_code == 422, debil
+    assert (await _login(client_auth)).status_code == 200
+
+
+async def test_la_actual_equivocada_si_cuenta(client_auth):
+    await _alta(client_auth)
+    codigos = []
+    for _ in range(7):
+        r = await client_auth.post("/api/auth/password",
+                                   json={"old_password": "no-es-esta", "new_password": "OtraClave99"})
+        codigos.append(r.status_code)
+    assert codigos[:6] == [422] * 6 and codigos[6] == 429
+    assert (await _login(client_auth)).status_code == 429
+
+
+# --------------------------------------------------------------------------- #
 # 11. Peticiones lanzadas desde otra web
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("cabeceras, esperado", [

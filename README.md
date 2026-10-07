@@ -454,10 +454,10 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/defense/pin` | ✅ fija en Windows una entrada ARP estática para el gateway (requiere administrador) |
 | POST | `/api/defense/unpin` | ✅ retira esa entrada estática; responde `{ok, gateway, message}` |
 | GET | `/api/auth/status` | ✅ **pública**: si hay cuenta creada, si la sesión es válida, si se exige autenticación y si el cliente es la propia PC |
-| POST | `/api/auth/setup` | ✅ **pública**: crea el administrador (**solo desde localhost**) |
-| POST | `/api/auth/login` | ✅ **pública**, con freno contra fuerza bruta (429 + `Retry-After`) |
+| POST | `/api/auth/setup` | ✅ **pública**: crea el administrador (**solo desde localhost**); el usuario se guarda sin los espacios de alrededor y la cookie es para ese usuario |
+| POST | `/api/auth/login` | ✅ **pública**, con freno contra fuerza bruta (429 + `Retry-After`): cada intento se anota antes de comprobar la contraseña, así que lanzarlos en paralelo no prueba más de los permitidos |
 | POST | `/api/auth/logout` | ✅ cierra la sesión de este navegador |
-| POST | `/api/auth/password` | ✅ cambia la contraseña (`old_password`, `new_password`) y revoca todas las sesiones; 422 si la actual no coincide o la nueva es débil |
+| POST | `/api/auth/password` | ✅ cambia la contraseña (`old_password`, `new_password`) y revoca todas las sesiones; 422 si la actual no coincide o la nueva es débil (proponer una débil no cuenta como intento fallido) |
 | WS | `/ws/live` | ✅ altas/bajas y métricas en vivo, `devices_delta` con solo los equipos que cambiaron, latido `ping`/`pong` |
 | GET | `/openapi.json` | ✅ descripción OpenAPI de todas las rutas anteriores, en JSON. Las páginas `/docs` y `/redoc` están desactivadas (ver §5.1) |
 
