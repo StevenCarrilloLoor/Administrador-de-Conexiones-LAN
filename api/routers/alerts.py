@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Optional, Union
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from db.repositories import SQLITE_INT_MAX, SQLITE_INT_MIN
 from ..logging_setup import audit
@@ -166,7 +166,14 @@ def list_alerts(request: Request,
 
 
 class AckManyIn(BaseModel):
-    """Seleccion de alertas a marcar. Sin campos = todas las no leidas."""
+    """Seleccion de alertas a marcar. Sin campos = todas las no leidas.
+
+    Un campo desconocido es un 422: como el cuerpo vacio significa "todas",
+    un nombre mal escrito ({"ids": [5]} en vez de alert_ids) se ignoraba y
+    marcaba como leidas TODAS las pendientes, sin forma de deshacerlo.
+    """
+    model_config = ConfigDict(extra="forbid")
+
     alert_ids: Optional[list[DbId]] = Field(default=None, max_length=5000)
     alert_type: Optional[str] = Field(default=None, max_length=40)
     device_id: Optional[DbId] = None
