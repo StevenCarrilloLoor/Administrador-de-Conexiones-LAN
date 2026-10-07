@@ -29,11 +29,15 @@ router = APIRouter(tags=["tools"])
 # movil ajeno llamado "=HYPERLINK(...)" no debe ejecutar nada al abrir la
 # exportacion. Se antepone un apostrofo, que Excel muestra como texto.
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+# Tambien se protege lo que YA empieza por apostrofo: si no, el nombre "'=x"
+# salia igual que la proteccion de "=x" y al reimportarlo perdia el apostrofo.
+# La importacion quita exactamente un apostrofo delante de cualquiera de estos.
+_PROTEGIDO = _FORMULA_START + ("'",)
 
 
 def _celda(value, *, excel: bool):
     if isinstance(value, str):
-        return "'" + value if value.startswith(_FORMULA_START) else value
+        return "'" + value if value.startswith(_PROTEGIDO) else value
     if excel and isinstance(value, float):
         # Excel en espanol lee "12.5" como 125 o como una fecha.
         return str(value).replace(".", ",")
@@ -309,7 +313,33 @@ _FECHA_TEXTO = re.compile(r"^\d{1,4}[/-]\d{1,2}(?:[/-]\d{1,4})?$")
 _FECHA_EXCEL = re.compile(r"^(?:\d{1,2}-[^\W\d_]{3,4}\.?(?:-\d{2,4})?|\d{1,2}/\d{1,2}/\d{2,4})$")
 
 
-def _excel_lo_altero(antes: str, despues: str) -> bool:
+def _cabe_en_cp1252(caracter: str) -> bool:
+    try:
+        caracter.encode("cp1252")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _sustituido_por_ansi(antes: str, despues: str) -> bool:
+    """Si `despues` es `antes` guardado en Windows-1252 por Excel.
+
+    "CSV (delimitado por comas)" guarda en ANSI y cambia por '?' lo que no
+    cabe: 'Ñandú ☕ 日本 😀' quedaba 'Ñandú ? ?? ??' (comprobado con el Excel
+    de esta PC). Un caracter fuera del plano basico (emoji) son dos unidades
+    UTF-16 y puede salir como uno o dos '?'. Solo cuenta si algo se sustituyo.
+    """
+    patron, sustituye = [], False
+    for caracter in antes:
+        if _cabe_en_cp1252(caracter):
+            patron.append(re.escape(caracter))
+        else:
+            sustituye = True
+            patron.append(r"\?\??" if ord(caracter) > 0xFFFF else r"\?")
+    return sustituye and re.fullmatch("".join(patron), despues) is not None
+
+
+def _excel_lo_altero(antes: str, despues: str, codificacion: str = "") -> bool:
     """Si `despues` es lo que Excel hace con `antes` al guardar un CSV."""
     if not antes or antes == despues:
         return False
@@ -317,13 +347,21 @@ def _excel_lo_altero(antes: str, despues: str) -> bool:
         return True
     if _NUMERICO.match(antes) and _CIENTIFICO.match(despues):
         return True
+    if codificacion == "windows-1252" and _sustituido_por_ansi(antes, despues):
+        return True
     return bool(_FECHA_TEXTO.match(antes) and _FECHA_EXCEL.match(despues))
+
+
+# Lo que la exportacion protege con un apostrofo delante (ver _PROTEGIDO). El
+# retorno de carro ya llega aqui convertido en salto de linea.
+_DESPROTEGER = "".join(_PROTEGIDO) + "\n"
 
 
 def _import_value(texto: str) -> str:
     valor = texto.replace("\r\n", "\n").replace("\r", "\n").strip()
-    # Deshace la proteccion de la exportacion ('=algo -> =algo).
-    if valor.startswith("'") and valor[1:2] and valor[1] in "=+-@":
+    # Deshace la proteccion de la exportacion ('=algo -> =algo, ''x -> 'x,
+    # '<tab>x -> <tab>x): quita UN apostrofo, el que puso la exportacion.
+    if valor.startswith("'") and valor[1:2] and valor[1] in _DESPROTEGER:
         valor = valor[1:]
     return valor
 
@@ -432,7 +470,7 @@ def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
             antes = str(row.get(campo) or "")
             if valor == antes:
                 continue
-            if _excel_lo_altero(antes, valor):
+            if _excel_lo_altero(antes, valor, codificacion):
                 de_excel.append({"row": numero, "device_id": device_id,
                                  "field": campo, "before": antes, "after": valor})
                 continue
