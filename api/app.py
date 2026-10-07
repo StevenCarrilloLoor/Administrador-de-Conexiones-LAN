@@ -49,6 +49,7 @@ from .middleware import (
     ETagMiddleware,
     HeadAsGetMiddleware,
     LanGZipMiddleware,
+    OriginCheckMiddleware,
 )
 from .routers import alerts as alerts_router
 from .routers import auth as auth_router
@@ -336,7 +337,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     # Orden de los middlewares: en Starlette el ultimo en registrarse es el mas
     # EXTERNO. De dentro hacia fuera quedan: tope del cuerpo, guardia de sesion,
-    # cabeceras de seguridad, ETag, GZip y HEAD.
+    # comprobacion de origen, cabeceras de seguridad, ETag, GZip y HEAD.
 
     # Tope del cuerpo (413). Va por dentro del guardia, pegado a las rutas: la
     # HTTPException que lanza al contar los trozos la convierte en 413 la propia
@@ -361,11 +362,16 @@ def create_app(config: Config | None = None) -> FastAPI:
             return JSONResponse({"detail": "No autenticado"}, status_code=401)
         return RedirectResponse(url="/login", status_code=302)
 
+    # Peticiones lanzadas desde otra web (Origin ajeno o Sec-Fetch-Site:
+    # cross-site): 403 en POST/PUT/PATCH/DELETE y en el saludo del WebSocket, con y
+    # sin autenticacion. Por fuera del guardia, para que decida antes que la sesion.
+    app.add_middleware(OriginCheckMiddleware)
+
     # IMPORTANTE: este middleware se registra DESPUES del de autenticacion, y en
     # Starlette el ultimo en registrarse es el mas EXTERNO. Asi las cabeceras
     # tambien acompañan a las respuestas que el guardia corta antes de llegar a la
     # ruta (401 de la API y redireccion a /login), que si no saldrian desnudas, y a
-    # los 413 del tope del cuerpo.
+    # los 403 y 413 de los middlewares de dentro.
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
         response = await call_next(request)
@@ -458,6 +464,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.websocket("/ws/live")
     async def ws_live(ws: WebSocket):
+        # El saludo desde otra web (Origin ajeno) ya lo rechaza OriginCheckMiddleware.
         # Autenticacion del WebSocket por cookie (el middleware HTTP no cubre WS).
         if cfg.auth_required and not st.auth.verify_session_token(ws.cookies.get(COOKIE_NAME)):
             await ws.close(code=1008)  # policy violation
