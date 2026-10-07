@@ -6,14 +6,14 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **1086 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **1289 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
-§6.quinquies, §6.sexies, §6.septies y §6.octies son las entregas posteriores (capacidades,
+§6.quinquies, §6.sexies, §6.septies, §6.octies y §6.nonies son las entregas posteriores (capacidades,
 rediseño de interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función por
-función, presencia por día, verificación integral del sistema con su corrección, y afinado con
-notas, Excel, importación y copias de seguridad).
+función, presencia por día, verificación integral del sistema con su corrección, afinado con
+notas, Excel, importación y copias de seguridad, y pruebas profundas de código y de funcionamiento).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -860,9 +860,97 @@ igualmente se dejó siempre presente).
 
 ---
 
+## 6.nonies Novena entrega: pruebas profundas de código y de funcionamiento
+
+**Fecha:** 2026-10-07. Rama `auditoria-integral`. Suite: **1289 pruebas en verde** (1086 al
+empezar esta entrega).
+
+### Funciones nuevas
+- **Olvidar equipos que ya no se ven.** "Olvidar este equipo…" en el detalle y "Equipos que ya
+  no se ven" en Ajustes › Datos (7, 30, 90, 180 días o un año; por defecto solo MAC privadas y
+  sin nombre, grupo ni notas). Borra el equipo con su historial y conserva sus alertas sin
+  equipo. Antes guarda una copia propia (`<base>-olvido-AAAAMMDD-HHMMSS.db`, se conservan 5) y,
+  si no puede, no borra nada. No se puede con esta PC, equipos conectados, vigilados o con
+  reglas propias o de su grupo, y cada uno dice por qué. El borrado va con el candado del
+  guardado del escáner y vuelve a comprobar dentro que el equipo sigue desconectado.
+- **Estado de la base** en Ajustes: tamaño, versión del esquema, filas por tabla y "Comprobar
+  integridad".
+
+### Cómo se probó
+- **Código.** Cobertura de ramas de la suite medida con `coverage`: 83 % al empezar y
+  85 % al terminar; los módulos con menos cobertura recibieron pruebas propias
+  (`agent/cli.py` del 0 % al 94 %, `agent/npcap_bootstrap.py` del 34 % al
+  75 %). Análisis estático con `ruff` (reglas F, E9, B y PLE): ningún fallo real; se
+  limpió el código muerto. La suite completa se pasó varias veces con la máquina cargada para
+  cazar pruebas intermitentes: apareció una y era una carrera real en la caché de DNS.
+- **Funcionamiento.** Cinco probadores independientes, cada uno con su servidor aislado y su
+  copia de la base (inventario, datos, acceso y sesión, robustez y rendimiento, código no
+  cubierto), y un verificador por área que reprodujo cada hallazgo desde cero: **38 hallazgos,
+  37 confirmados**. Se corrigieron en tres frentes aislados (acceso, datos, configuración), cada
+  uno con su revisor, que volvió a reproducir los casos y buscó regresiones; las regresiones
+  que encontraron también se corrigieron.
+- **Navegador.** Las seis secciones a 1440, 1024 y 375 px de ancho sin textos rotos ni
+  desbordes; olvidar, limpieza, estado de la base, importación y WebSocket comprobados sobre
+  una copia de la base.
+
+### Defectos corregidos (los de más peso)
+| Hallazgo | Corrección |
+|---|---|
+| El freno de contraseñas se saltaba lanzando los intentos en paralelo (28 a 35 contraseñas por tanda en vez de 6) | El intento se reserva antes de comprobar la contraseña |
+| El usuario del login se escribía sin escapar en `audit.log`: se podían inventar líneas de auditoría | Una acción por línea; los valores raros van entre comillas |
+| Cambiar la contraseña no cortaba los WebSocket abiertos, y cerrar sesión no invalidaba la cookie en el servidor | Sesiones con identificador, lista de revocadas y cierre de sus WebSocket |
+| Ninguna comprobación de origen: otra web abierta en el navegador podía lanzar acciones contra la app (sobre todo sin contraseña) | 403 si el `Origin` no es el del propio panel |
+| `/api/auth/` seguido de `..` servía el panel sin sesión; rutas NTFS (`::$INDEX_ALLOCATION`) daban 500 | El guardia decide sobre la ruta normalizada; esas rutas dan 404 |
+| NaN, Infinity o caracteres sustitutos en un JSON daban 500, y un 422 devolvía el cuerpo entero (uno de 40 MB tardaba 16 s) | 422 sin la entrada y límite de 2 MB por petición |
+| Un alias del router con un emoji escapado tumbaba la identificación de todos los equipos | Los pares de sustitutos se juntan |
+| Guardar la interfaz enrutada podía dejar `config.ini` sin poder arrancar | Se comprueba el texto antes de escribir, y antes de aplicar la interfaz |
+| El detalle contaba solo los últimos 2000 eventos y el timeline perdía sesiones desde 5000 | Todo el historial retenido; el timeline corta por fecha |
+| En Excel, `22,80` (puertos) se leía como el decimal 22,8 y las IP como números | Puertos separados por ` / ` e IP como texto |
+| Olvidar otro equipo el mismo día sobrescribía la copia previa del anterior | Cada olvido tiene su copia |
+| Al marcar alertas, un campo mal escrito las marcaba **todas** como leídas | 422 con campos desconocidos |
+| La comprobación de los `?` de Excel en ANSI tenía vuelta atrás exponencial (lo encontró un revisor) | Recorrido lineal: el peor caso tarda 3 ms |
+| La caché de DNS alargaba entradas si el callback llegaba tarde (prueba intermitente) | La caducidad se cuenta desde que termina la consulta |
+| El inventario por consola escribía en `data\lanmanager.db` aunque `config.ini` dijera otra base | Usa la base de la aplicación |
+| El instalador de Npcap no se podía verificar con un apóstrofo en la carpeta temporal | La comilla se escapa como pide PowerShell |
+| El índice de Ajustes tapaba el contenido en ventanas de unos 1024 px | Pasa a una fila de enlaces cuando no caben las dos columnas |
+
+Y una veintena más de menor calado en la importación (columnas repetidas, líneas en blanco,
+mensajes que decían "coincide" sin coincidir, caracteres que Excel guarda como `?`), en los
+nombres de solo espacios, en IPv6 (lanzador y URL del router), en un `HEAD` que daba 404, en
+la exportación de presencia (ahora en streaming: 170 MB de memoria en vez de 1,9 GB con 2000
+equipos y 366 días) y en el delta del WebSocket tras arrancar.
+
+### Verificación de esta entrega
+- **Suite completa en verde:** 1289 pruebas (1086 → 1289).
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.315.899 bytes,
+  `AdministradorLAN-test.exe` 37.317.057) y autotest del recién compilado: OK. En ambos el
+  panel es byte a byte el del repositorio y el PYZ lleva 1953 módulos.
+- **Autotest del `.exe` sobre una copia recién tomada de la base real:** `RESULTADO SELFTEST:
+  OK`, sin errores en el registro; copia previa en v5 íntegra (98 equipos, 3197 eventos) y
+  migración a v6. La base real conserva su hash (SHA-256 `b5fe6434025be0e6…`).
+
+### Lo que queda fuera o es una contrapartida, dicho claramente
+- **Peticiones al router durante las pruebas.** Al abrir el panel, la aplicación pide en solo
+  lectura la página de inicio del router (un GET al puerto 80, guardado 5 minutos) para
+  identificarlo; lo hace siempre, también en uso normal. Por eso las pruebas en el navegador
+  contra la red real lo provocaron, entre ellas una de un corrector al que se le había pedido
+  no tocar el router: sin credenciales y sin cambiar nada.
+- **Contrapartidas aceptadas:** la lectura estricta del CSV rechaza archivos escritos a mano con
+  un espacio tras una comilla de cierre (con un 422 que dice la línea); la exportación de
+  presencia en streaming tarda algo más a cambio de memoria plana, y un fallo de la base a mitad
+  deja el archivo cortado; el detalle cuesta en proporción al historial retenido (despreciable
+  con 30 días); la marca "(estimado)" del timeline puede faltar en el tramo que cruza el inicio
+  de la ventana; cambiar la contraseña también corta un segundo el WebSocket de la propia
+  pestaña.
+- **Con el escaneo automático desactivado**, `/api/status` puede seguir yendo algo más lento.
+- Siguen pendientes los puntos de entregas anteriores: ancho de banda por equipo, evidencia
+  multicast en la red real y actualización de `data/oui.csv`.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 1086 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 1289 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
