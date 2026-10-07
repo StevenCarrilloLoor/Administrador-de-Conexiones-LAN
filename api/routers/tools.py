@@ -517,6 +517,43 @@ def backup_now(request: Request):
 
 
 # --------------------------------------------------------------------------- #
+# Estado de la base de datos
+# --------------------------------------------------------------------------- #
+@router.get("/api/maintenance/database")
+def database_status(request: Request):
+    """Tamano, version del esquema, filas por tabla y copias de seguridad."""
+    from pathlib import Path
+    st = request.app.state
+    ruta = Path(st.db.path)
+
+    def tamano(p: Path) -> int:
+        try:
+            return p.stat().st_size
+        except OSError:
+            return 0
+    return {
+        "path": str(ruta),
+        "size": tamano(ruta),
+        "wal_size": tamano(ruta.with_name(ruta.name + "-wal")),
+        "schema_version": st.db.schema_version(),
+        "tables": st.db.table_counts(),
+        "backup": st.backup.status(),
+    }
+
+
+@router.post("/api/maintenance/database/check")
+def database_check(request: Request):
+    """Comprobacion de integridad (`quick_check`) a demanda."""
+    import time
+    inicio = time.perf_counter()
+    mensajes = request.app.state.db.integrity_report()
+    segundos = round(time.perf_counter() - inicio, 3)
+    ok = mensajes == ["ok"]
+    audit("database_check", ok=ok, seconds=segundos)
+    return {"ok": ok, "messages": [] if ok else mensajes, "seconds": segundos}
+
+
+# --------------------------------------------------------------------------- #
 # Wake-on-LAN
 # --------------------------------------------------------------------------- #
 @router.post("/api/devices/{device_id}/wake")

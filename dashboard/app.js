@@ -681,7 +681,7 @@ function switchView(name) {
   document.title = `${$(`#view-${name}`).dataset.title} · Administrador LAN`;
   if (name === "reglas") loadRules();
   if (name === "analisis") loadInsights(false);
-  if (name === "ajustes") { loadDefense(); loadNotif(); loadRoutedInterface(); loadBackup(); }
+  if (name === "ajustes") { loadDefense(); loadNotif(); loadRoutedInterface(); loadBackup(); loadDb(); }
   if (name === "resumen" && state.overviewSupported !== false) loadOverview();
   renderView();
   syncUrl();
@@ -3331,6 +3331,136 @@ async function backupAhora() {
   } finally { b.classList.remove("is-busy"); b.disabled = false; }
 }
 
+/* ---------------------------- olvidar equipos ---------------------------- */
+function huellaTexto(t) {
+  const partes = [];
+  if (t.events) partes.push(plural(t.events, "evento de conexión", "eventos de conexión"));
+  if (t.presence_days) partes.push(plural(t.presence_days, "día de presencia", "días de presencia"));
+  if (t.metrics) partes.push(plural(t.metrics, "medición", "mediciones"));
+  return partes.length ? partes.join(", ") : "nada de historial";
+}
+async function forgetDevice(id) {
+  let r;
+  try {
+    r = await api("/api/devices/forget", { method: "POST", body: JSON.stringify({ device_ids: [id], apply: false }) });
+  } catch (e) { toast("No se pudo comprobar: " + e.message, "bad"); return; }
+  const it = (r.devices || [])[0];
+  if (!it) { toast("Ese equipo ya no existe.", "warn"); await loadDevices(); return; }
+  if (!it.forgettable) {
+    await dialogo({ titulo: `No se puede olvidar «${it.name}»`, texto: it.reason, confirmar: "Entendido" });
+    return;
+  }
+  const alertas = it.footprint.alerts
+    ? ` ${plural(it.footprint.alerts, "alerta suya se conserva", "alertas suyas se conservan")}, sin equipo.` : "";
+  const ok = await dialogo({
+    titulo: `¿Olvidar «${it.name}»?`,
+    texto: `Se borrará del inventario con su historial: ${huellaTexto(it.footprint)}.${alertas} ` +
+      "Si vuelve a conectarse aparecerá como equipo nuevo. Antes se hace una copia de seguridad de la base.",
+    confirmar: "Olvidar", peligro: true,
+  });
+  if (!ok) return;
+  try {
+    const hecho = await api("/api/devices/forget", { method: "POST", body: JSON.stringify({ device_ids: [id], apply: true }) });
+    if ((hecho.forgotten || []).includes(id)) {
+      if (state.drawerId === id) closeDrawer();
+      toast(`«${it.name}» olvidado`, "good");
+    } else {
+      toast(((hecho.devices || [])[0] || {}).reason || hecho.message, "warn");
+    }
+    await loadDevices();
+  } catch (e) { toast("No se pudo olvidar: " + e.message, "bad"); }
+}
+
+let staleIds = [];
+function staleInforme(r) {
+  if (!r.devices.length) return `<p class="status-line">Ningún equipo cumple esas condiciones.</p>`;
+  const n = r.forgettable;
+  const filas = r.devices.map((d) => `<tr>
+      <td>${esc(d.name)}<span class="dim mono"> ${esc(d.mac || "")}</span></td>
+      <td class="num">${esc(cuando(d.last_seen))}</td>
+      <td>${d.forgettable ? esc(huellaTexto(d.footprint)) : `<span class="dim">${esc(d.reason)}</span>`}</td></tr>`).join("");
+  return `<p class="imp-sum"><b>${plural(r.devices.length, "equipo", "equipos")}</b> sin verse desde hace más de ${esc(r.days)} días${
+    n < r.devices.length ? ` · ${plural(n, "se puede olvidar", "se pueden olvidar")}` : ""}</p>
+    <div class="table-scroll"><table class="htable imp-table"><thead><tr><th scope="col">Equipo</th>
+      <th scope="col" class="num">Visto por última vez</th><th scope="col">Se borraría</th></tr></thead><tbody>${filas}</tbody></table></div>
+    <div class="btn-row">${n ? `<button type="button" class="btn btn-danger" data-stale="forget"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-trash"/></svg><span>Olvidar ${
+      plural(Math.min(n, 500), "equipo", "equipos")}</span></button>` : ""}
+      <button type="button" class="btn" data-stale="close">Cerrar</button></div>`;
+}
+async function staleBuscar() {
+  const btn = $("#stale-btn");
+  btn.classList.add("is-busy"); btn.disabled = true;
+  const q = new URLSearchParams({ days: $("#stale-days").value,
+    random_only: $("#stale-random").checked, unlabeled: $("#stale-unlabeled").checked });
+  try {
+    const r = await api(`/api/devices/stale?${q}`);
+    staleIds = r.devices.filter((d) => d.forgettable).map((d) => d.id).slice(0, 500);
+    paint($("#stale-result"), staleInforme(r));
+  } catch (e) {
+    staleIds = [];
+    paint($("#stale-result"), `<p class="status-line bad">${esc(e.message)}</p>`);
+  } finally { btn.classList.remove("is-busy"); btn.disabled = false; }
+}
+async function staleOlvidar(btn) {
+  const ids = staleIds.slice();
+  if (!ids.length) return;
+  const ok = await dialogo({
+    titulo: `¿Olvidar ${plural(ids.length, "equipo", "equipos")}?`,
+    texto: "Se borrarán del inventario con su historial (conexiones, presencia y mediciones); sus alertas " +
+      "se conservan sin equipo. Antes se hace una copia de seguridad de la base. Si alguno vuelve a " +
+      "conectarse aparecerá como equipo nuevo.",
+    confirmar: "Olvidar", peligro: true,
+  });
+  if (!ok) return;
+  btn.classList.add("is-busy"); btn.disabled = true;
+  try {
+    const r = await api("/api/devices/forget", { method: "POST", body: JSON.stringify({ device_ids: ids, apply: true }) });
+    toast(r.message, (r.forgotten || []).length ? "good" : "warn");
+    await loadDevices();
+    loadDb();
+    await staleBuscar();
+    $("#stale-btn").focus();
+  } catch (e) {
+    toast("No se pudo olvidar: " + e.message, "bad");
+    btn.classList.remove("is-busy"); btn.disabled = false;
+  }
+}
+
+/* ---------------------------- estado de la base ---------------------------- */
+function mb(bytes) { return `${FMT_NUM1.format((Number(bytes) || 0) / 1048576)} MB`; }
+async function loadDb() {
+  const t = $("#db-text");
+  try {
+    const r = await api("/api/maintenance/database");
+    const n = r.tables || {};
+    const partes = [
+      `${mb(r.size)}${r.wal_size ? ` (+${mb(r.wal_size)} pendientes de volcar)` : ""}`,
+      `esquema v${r.schema_version}`,
+      plural(n.devices || 0, "equipo", "equipos"),
+      plural(n.connection_events || 0, "evento", "eventos"),
+      plural(n.device_daily || 0, "día-equipo de presencia", "días-equipo de presencia"),
+      plural(n.device_metrics || 0, "medición", "mediciones"),
+      plural(n.alerts || 0, "alerta", "alertas"),
+    ];
+    t.textContent = `${partes.join(" · ")} · en ${r.path}`;
+  } catch (e) { t.textContent = "No se pudo leer el estado de la base."; }
+}
+async function dbComprobar() {
+  const b = $("#db-check-btn");
+  const out = $("#db-check");
+  b.classList.add("is-busy"); b.disabled = true;
+  out.textContent = "Comprobando…"; out.className = "status-line";
+  try {
+    const r = await api("/api/maintenance/database/check", { method: "POST" });
+    const s = r.seconds < 0.1 ? "menos de 0,1 s" : `${FMT_NUM1.format(r.seconds)} s`;
+    out.textContent = r.ok ? `Íntegra: sin problemas (${s}).`
+      : `Problemas encontrados (${s}): ${(r.messages || []).join(" · ")}. Restaura una copia de seguridad (pasos arriba).`;
+    out.className = "status-line " + (r.ok ? "good" : "bad");
+  } catch (e) {
+    out.textContent = "No se pudo comprobar: " + e.message; out.className = "status-line bad";
+  } finally { b.classList.remove("is-busy"); b.disabled = false; }
+}
+
 async function runSpeedtest() {
   const b = $("#speed-btn");
   b.classList.add("is-busy"); b.disabled = true;
@@ -3758,6 +3888,7 @@ function comandosGlobales() {
     { ico: "download", texto: "Exportar dispositivos (Excel)", run: () => { location.href = "/api/export/devices.csv?excel=1"; } },
     { ico: "upload", texto: "Importar nombres, grupos y notas (CSV)", run: () => goToSetting("aj-datos") },
     { ico: "storage", texto: "Copias de seguridad de la base", run: () => goToSetting("aj-datos") },
+    { ico: "trash", texto: "Olvidar equipos que ya no se ven", run: () => goToSetting("aj-datos") },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
   ].concat(conCuenta ? [{ ico: "lock", texto: "Cambiar la contraseña del panel", run: () => goToSetting("aj-cuenta") }] : []);
@@ -4045,6 +4176,7 @@ function bindUI() {
     else if (a === "schedule") scheduleFor(d.id);
     else if (a === "copy-ip") copyToClipboard(d.ip);
     else if (a === "copy-mac") copyToClipboard(d.mac);
+    else if (a === "forget") forgetDevice(d.id);
   });
   $("#dw-menu").addEventListener("keydown", (e) => {
     const items = $$("[role=menuitem]", $("#dw-menu"));
@@ -4129,6 +4261,14 @@ function bindUI() {
   $("#ri-forget").addEventListener("click", forgetRouterIdentity);
   $("#speed-btn").addEventListener("click", runSpeedtest);
   $("#backup-btn").addEventListener("click", backupAhora);
+  $("#stale-btn").addEventListener("click", staleBuscar);
+  $("#stale-result").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-stale]");
+    if (!b) return;
+    if (b.dataset.stale === "forget") staleOlvidar(b);
+    else { staleIds = []; paint($("#stale-result"), ""); $("#stale-btn").focus(); }
+  });
+  $("#db-check-btn").addEventListener("click", dbComprobar);
   $("#import-btn").addEventListener("click", () => $("#import-file").click());
   $("#import-file").addEventListener("change", importElegir);
   $("#import-preview").addEventListener("click", (ev) => {

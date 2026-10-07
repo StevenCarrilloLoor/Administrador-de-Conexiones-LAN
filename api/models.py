@@ -143,6 +143,12 @@ class BulkActionIn(BaseModel):
     device_group: Optional[str] = Field(default=None, max_length=60)
 
 
+class ForgetIn(BaseModel):
+    """Equipos que olvidar; con apply=false solo se describe que pasaria."""
+    device_ids: list[DbId] = Field(min_length=1, max_length=500)
+    apply: bool = False
+
+
 class BulkResultOut(BaseModel):
     action: str
     requested: int

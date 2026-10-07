@@ -76,6 +76,43 @@ class DeviceRepository:
             rows = c.execute("SELECT * FROM devices ORDER BY last_seen DESC").fetchall()
             return [dict(r) for r in rows]
 
+    # Historial que se va con un equipo al olvidarlo (ON DELETE CASCADE), y sus
+    # alertas, que se conservan sin equipo (ON DELETE SET NULL).
+    _FOOTPRINT = (("connection_events", "events"), ("device_daily", "presence_days"),
+                  ("device_metrics", "metrics"), ("alerts", "alerts"))
+
+    def footprint(self, device_ids) -> dict[int, dict]:
+        """Filas de historial de cada equipo, por tabla."""
+        ids = sorted({int(i) for i in device_ids if storable_id(i)})
+        res = {i: {clave: 0 for _, clave in self._FOOTPRINT} for i in ids}
+        if not ids:
+            return res
+        marcas = ",".join("?" * len(ids))
+        with self.db.connect() as c:
+            for tabla, clave in self._FOOTPRINT:
+                for fila in c.execute(
+                        f"SELECT device_id, COUNT(*) FROM {tabla} "
+                        f"WHERE device_id IN ({marcas}) GROUP BY device_id", ids):
+                    res[int(fila[0])][clave] = int(fila[1])
+        return res
+
+    def delete_many(self, device_ids) -> list[int]:
+        """Borra equipos y, en cascada, su historial. Devuelve los borrados.
+
+        Usar a traves de ScannerService.forget_devices, que coordina el borrado
+        con el guardado de los ciclos y limpia lo que el escaner recuerda del
+        equipo en memoria.
+        """
+        ids = sorted({int(i) for i in device_ids if storable_id(i)})
+        if not ids:
+            return []
+        marcas = ",".join("?" * len(ids))
+        with self.db.connect() as c:
+            borrados = [int(r[0]) for r in c.execute(
+                f"SELECT id FROM devices WHERE id IN ({marcas})", ids)]
+            c.execute(f"DELETE FROM devices WHERE id IN ({marcas})", ids)
+        return borrados
+
     def get(self, device_id: int) -> Optional[dict]:
         if not storable_id(device_id):
             return None

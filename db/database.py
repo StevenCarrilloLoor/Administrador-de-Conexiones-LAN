@@ -285,6 +285,20 @@ class Database:
         self.vacuum()
         return True
 
+    def table_counts(self) -> dict[str, int]:
+        """Filas de cada tabla de la aplicacion (no las internas de SQLite)."""
+        with self.connect() as conn:
+            tablas = [str(r[0]) for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+            return {t: int(conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0])
+                    for t in tablas}
+
+    def integrity_report(self, limit: int = 20) -> list[str]:
+        """Mensajes de `quick_check` (["ok"] si la base esta sana)."""
+        with self.connect() as conn:
+            return [str(r[0]) for r in conn.execute(f"PRAGMA quick_check({int(limit)})")]
+
     def integrity_ok(self) -> bool:
         """Comprobacion rapida de integridad (util tras un corte de energia)."""
         with self.connect() as conn:

@@ -418,6 +418,40 @@ class ScannerService:
             scan_enabled, self.interval, self.retention_days,
         )
 
+    def forget_devices(self, device_ids) -> list[dict]:
+        """Borra equipos DESCONECTADOS del inventario. Devuelve las filas borradas.
+
+        Va con el candado del guardado de los ciclos (y el del resumen de salud),
+        asi que nunca borra en mitad de un guardado. Un ciclo que leyo la lista
+        de equipos antes del borrado no escribe nada del olvidado: sus
+        escrituras por equipo ya pasan por `INSERT ... SELECT FROM devices` y la
+        baja sale de la memoria que se limpia aqui (sesion, bajas pendientes,
+        ausencias retenidas). Dentro del candado se comprueba otra vez que cada
+        equipo sigue desconectado: pudo volver mientras el usuario confirmaba.
+        """
+        limite = datetime.now(timezone.utc) - timedelta(seconds=self.online_ttl)
+        with self._commit_lock, self._health_rollup_lock:
+            filas = []
+            for device_id in dict.fromkeys(int(i) for i in device_ids):
+                row = self.devices.get(device_id)
+                visto = parse_iso(row.get("last_seen")) if row else None
+                if row is None or (visto is not None and visto > limite):
+                    continue
+                filas.append(row)
+            borrados = set(self.devices.delete_many([row["id"] for row in filas]))
+            filas = [row for row in filas if int(row["id"]) in borrados]
+            for row in filas:
+                mac = str(row.get("mac") or "")
+                for memoria in (self._held, self._pending_down, self._down_alerted,
+                                self._unattributed, self._seen_monotonic):
+                    memoria.pop(mac, None)
+                self._online_macs.discard(mac)
+            with self._lock:
+                self._identity_pending.difference_update(borrados)
+        if filas:
+            log.info("Olvidados %d equipo(s) del inventario", len(filas))
+        return filas
+
     def backup_if_due(self) -> Optional[dict]:
         """Copia de seguridad diaria (ver db/backup.py). Nunca rompe el planificador."""
         if self._stopping or self.backup_service is None:
