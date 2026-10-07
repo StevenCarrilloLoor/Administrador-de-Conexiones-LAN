@@ -1,16 +1,22 @@
-"""Middlewares HTTP de transporte: compresion para la LAN y ETag en la API.
+"""Middlewares HTTP de transporte: compresion para la LAN, ETag en la API, HEAD,
+tope del cuerpo y rechazo de peticiones lanzadas desde otra web.
 
-Los dos son ASGI puros (no BaseHTTPMiddleware) para no añadir una tarea ni una
-cola por peticion, y no tocan el WebSocket.
+Son ASGI puros (no BaseHTTPMiddleware) para no añadir una tarea ni una cola por
+peticion. Solo la comprobacion de origen mira tambien el WebSocket.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
+from urllib.parse import urlsplit
 
+from starlette.exceptions import HTTPException
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+_log = logging.getLogger("lanmanager.api")
 
 
 class LanGZipMiddleware:
@@ -54,11 +60,15 @@ def _etag_values(header: str) -> set[str]:
 class ETagMiddleware:
     """ETag debil en las respuestas JSON 200 de GET /api/* y 304 si no cambiaron.
 
-    El navegador no reutiliza nada por su cuenta (la API responde `no-store` para
-    no dejar el inventario en disco): el panel guarda la etiqueta y la reenvia en
-    `If-None-Match`. Si la respuesta no cambio, recibe 304 sin cuerpo y puede
-    ahorrarse volver a interpretar y pintar. La exportacion queda fuera (son
-    descargas) y una respuesta mayor que `max_body` pasa sin etiqueta.
+    Sirve a los clientes que reenvian la etiqueta en `If-None-Match` (guiones,
+    monitores): si la respuesta no cambio, reciben 304 sin cuerpo. El panel NO
+    la reenvia y el navegador tampoco revalida por su cuenta (la API responde
+    `no-store` para no dejar el inventario en disco), asi que al panel no le
+    ahorra nada. Ademas la etiqueta cubre el cuerpo entero, campos que cambian con
+    el reloj incluidos: en cuanto hay un equipo en linea, `current_session_seconds`
+    hace que GET /api/devices cambie de etiqueta cada segundo y no de 304. La
+    exportacion queda fuera (son descargas) y una respuesta mayor que `max_body`
+    pasa sin etiqueta.
     """
 
     def __init__(self, app: ASGIApp, *, prefix: str = "/api/",
@@ -137,4 +147,180 @@ class ETagMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
-__all__ = ["LanGZipMiddleware", "ETagMiddleware"]
+class HeadAsGetMiddleware:
+    """HEAD sobre /api/* se atiende como el GET de la misma ruta, sin cuerpo.
+
+    Starlette añade HEAD a sus rutas GET, pero las de FastAPI solo declaran GET:
+    un HEAD no casaba con ninguna, caia en los estaticos montados en "/" y daba
+    404 en una ruta que funciona (un monitor veia "no existe"). Declarar HEAD en
+    cada ruta ensuciaria /openapi.json; aqui se cambia el metodo en una COPIA del
+    scope (el servidor sigue sabiendo que es HEAD) y se descarta el cuerpo, con
+    las mismas cabeceras que tendria el GET.
+    """
+
+    def __init__(self, app: ASGIApp, *, prefix: str = "/api/") -> None:
+        self.app = app
+        self.prefix = prefix
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (scope["type"] != "http" or scope.get("method") != "HEAD"
+                or not scope.get("path", "").startswith(self.prefix)):
+            await self.app(scope, receive, send)
+            return
+        scope = dict(scope)
+        scope["method"] = "GET"
+
+        async def send_without_body(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                if message.get("more_body", False):
+                    return
+                message = {"type": "http.response.body", "body": b"", "more_body": False}
+            await send(message)
+
+        await self.app(scope, receive, send_without_body)
+
+
+# Tope del cuerpo de una peticion. Lo mas grande que envia el panel es la
+# importacion de etiquetas: 1 MB de CSV en base64 dentro de un JSON (~1,4 MB).
+MAX_REQUEST_BODY = 2 * 1024 * 1024
+_TOO_LARGE_DETAIL = "La petición es demasiado grande (máximo 2 MB)."
+
+
+class BodySizeLimitMiddleware:
+    """413 para los cuerpos de peticion de mas de `max_body` bytes.
+
+    Sin tope, un cuerpo de 40 MB se leia, se analizaba en el bucle de eventos
+    (19 s con el servidor entero parado) y el 422 lo devolvia entero. Se mira el
+    Content-Length y, si no lo hay (chunked), se cuentan los trozos al leerlos.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_body: int = MAX_REQUEST_BODY) -> None:
+        self.app = app
+        self.max_body = max_body
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        for name, value in scope.get("headers") or []:
+            if name == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    declared = 0
+                if declared > self.max_body:
+                    response = JSONResponse({"detail": _TOO_LARGE_DETAIL}, status_code=413)
+                    await response(scope, receive, send)
+                    return
+                break
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_body:
+                    # La ruta esta leyendo el cuerpo: FastAPI deja pasar la
+                    # HTTPException y ExceptionMiddleware responde el 413.
+                    raise HTTPException(status_code=413, detail=_TOO_LARGE_DETAIL)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _host_port(netloc: str, scheme: str) -> tuple[str, int] | None:
+    """(host, puerto) de un `host[:puerto]`, con el puerto por defecto del esquema."""
+    try:
+        parts = urlsplit("//" + netloc)
+        host = (parts.hostname or "").rstrip(".")
+        port = parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    if port is None:
+        port = 443 if scheme in ("https", "wss") else 80
+    return host, port
+
+
+def origin_allowed(scope: Scope) -> bool:
+    """False si la peticion la lanza otra web desde el navegador.
+
+    Otra web es: `Sec-Fetch-Site: cross-site`, o un `Origin` cuyo host:puerto no
+    es el de `Host` (incluido `Origin: null`, el de un iframe aislado o un
+    archivo local). Sin `Origin` (curl, guiones, el propio lanzador) se permite:
+    los navegadores siempre lo mandan en estos metodos y en el WebSocket.
+    """
+    origin = host = fetch_site = None
+    for name, value in scope.get("headers") or []:
+        if name == b"origin" and origin is None:
+            origin = value.decode("latin-1").strip()
+        elif name == b"host" and host is None:
+            host = value.decode("latin-1").strip()
+        elif name == b"sec-fetch-site" and fetch_site is None:
+            fetch_site = value.decode("latin-1").strip().lower()
+    if fetch_site == "cross-site":
+        return False
+    if origin is None:
+        return True
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.netloc or not host:
+        return False
+    requested = _host_port(parts.netloc, parts.scheme)
+    served = _host_port(host, scope.get("scheme", "http"))
+    return requested is not None and requested == served
+
+
+class OriginCheckMiddleware:
+    """403 a lo que otra web abierta en el navegador lanza contra la aplicacion.
+
+    El JSON obligatorio solo protegia las rutas con cuerpo: un POST sin cuerpo
+    (bloquear, escanear, fijar la ARP...) se podia disparar con un formulario o
+    un fetch no-cors, y el WebSocket (que no pasa por CORS) entregaba el
+    inventario a cualquier pagina. Se comprueba en los metodos que cambian algo
+    y en el saludo del WebSocket, con y sin autenticacion.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        kind = scope["type"]
+        if kind == "websocket" and not origin_allowed(scope):
+            _log.warning("WebSocket rechazado: origen ajeno %r", _origin_of(scope))
+            # Cerrar antes de aceptar hace que el servidor responda 403.
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if (kind == "http" and scope.get("method") in _UNSAFE_METHODS
+                and not origin_allowed(scope)):
+            _log.warning("Peticion %s %s rechazada: origen ajeno %r",
+                         scope.get("method"), scope.get("path"), _origin_of(scope))
+            response = JSONResponse(
+                {"detail": "Petición rechazada: no viene de esta aplicación (Origin ajeno)."},
+                status_code=403,
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _origin_of(scope: Scope) -> str | None:
+    for name, value in scope.get("headers") or []:
+        if name == b"origin":
+            return value.decode("latin-1")[:200]
+    return None
+
+
+__all__ = [
+    "LanGZipMiddleware", "ETagMiddleware", "HeadAsGetMiddleware",
+    "BodySizeLimitMiddleware", "OriginCheckMiddleware", "origin_allowed",
+    "MAX_REQUEST_BODY",
+]
