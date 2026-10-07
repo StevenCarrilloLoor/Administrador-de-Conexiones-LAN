@@ -279,3 +279,91 @@ async def test_la_presencia_para_excel_tambien_lleva_la_ip_como_texto(client, ap
     assert excel["AA:00:00:00:63:06"]["ip"] == '="192.168.100.158"'
     estandar = _filas_csv(await client.get("/api/export/presence.csv?days=7"), ",")
     assert estandar["AA:00:00:00:63:06"]["ip"] == "192.168.100.158"
+
+
+# --------------------------------------------------------------------------- #
+# Importacion: exportar y reimportar sin tocar nada no propone cambios
+# --------------------------------------------------------------------------- #
+def _b64(datos: bytes) -> str:
+    import base64
+    return base64.b64encode(datos).decode("ascii")
+
+
+async def _importar_bytes(client, datos: bytes, **extra):
+    return await client.post("/api/import/labels", json={"content_b64": _b64(datos), **extra})
+
+
+@pytest.mark.parametrize("url", ["/api/export/devices.csv", "/api/export/devices.csv?excel=1"])
+async def test_exportar_y_reimportar_sin_tocar_nada_no_cambia_nada(client, app, url):
+    repo = app.state.device_repo
+    valores = {
+        "AA:00:00:00:64:01": {"custom_name": "'=x"},             # apostrofo + formula
+        "AA:00:00:00:64:02": {"custom_name": "'-"},
+        "AA:00:00:00:64:03": {"custom_name": "'hola"},           # apostrofo suelto
+        "AA:00:00:00:64:04": {"custom_name": "=SUMA(A1)"},
+        "AA:00:00:00:64:05": {"custom_name": "  Sala con espacios  ", "device_group": " grupo ",
+                              "notes": "linea1\r\nlinea2"},
+    }
+    for i, (mac, meta) in enumerate(valores.items()):
+        dev = repo.upsert_seen(mac, f"10.0.64.{i + 1}", None, None, None, False).device_id
+        assert (await client.patch(f"/api/devices/{dev}", json=meta)).status_code == 200
+    # Un valor viejo, guardado antes de que PATCH recortara, que empieza por tabulador.
+    viejo = repo.upsert_seen("AA:00:00:00:64:06", "10.0.64.6", None, None, None, False).device_id
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET custom_name = ? WHERE id = ?", ("\tempieza con tab", viejo))
+
+    r = (await _importar_bytes(client, (await client.get(url)).content)).json()
+    assert r["changes"] == [] and r["excel_altered"] == [] and r["errors"] == []
+    assert r["unchanged"] == r["rows"] == 6
+
+
+@pytest.mark.parametrize("en_archivo, queda", [
+    ("'=Raro", "=Raro"),            # la proteccion de la exportacion
+    ("''=x", "'=x"),                # solo se quita UN apostrofo
+    ("'hola", "'hola"),             # un apostrofo escrito a mano se respeta
+    ("'", "'"),
+])
+async def test_la_importacion_quita_solo_el_apostrofo_de_la_proteccion(client, app,
+                                                                      en_archivo, queda):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:64:07", "10.0.64.7",
+                                            None, None, None, False).device_id
+    texto = f"mac;custom_name\nAA:00:00:00:64:07;{en_archivo}\n"
+    r = (await _importar_bytes(client, texto.encode("utf-8"), apply=True)).json()
+    assert r["updated"] == 1 and app.state.device_repo.get(dev)["custom_name"] == queda
+
+
+# --------------------------------------------------------------------------- #
+# Importacion: lo que Excel cambia por '?' al guardar en ANSI no se aplica
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("guardado", ["Ñandú ? ?? ??", "Ñandú ? ?? ?"])
+async def test_los_caracteres_que_excel_cambia_por_interrogacion_no_se_importan(
+        client, app, guardado):
+    repo = app.state.device_repo
+    raro = repo.upsert_seen("AA:00:00:00:65:01", "10.0.65.1", None, None, None, False).device_id
+    cafe = repo.upsert_seen("AA:00:00:00:65:02", "10.0.65.2", None, None, None, False).device_id
+    repo.update_meta(raro, custom_name="Ñandú ☕ 日本 😀")
+    repo.update_meta(cafe, custom_name="Café — sala €")         # cabe entero en cp1252
+    texto = (f"mac;custom_name\nAA:00:00:00:65:01;{guardado}\n"
+             "AA:00:00:00:65:02;Café — sala €\n")
+    r = (await _importar_bytes(client, texto.encode("cp1252"), apply=True)).json()
+    assert r["encoding"] == "windows-1252"
+    assert r["changes"] == [] and r["updated"] == 0
+    assert r["excel_altered"] == [{"row": 2, "device_id": raro, "field": "custom_name",
+                                   "before": "Ñandú ☕ 日本 😀", "after": guardado}]
+    assert repo.get(raro)["custom_name"] == "Ñandú ☕ 日本 😀"
+
+
+@pytest.mark.parametrize("antes, despues, codificacion", [
+    ("Ñandú ☕", "Ñandú ?", "utf-8"),             # en UTF-8 el '?' lo escribio el usuario
+    ("Café", "Caf?", "cp1252"),                   # la é cabe en cp1252: no es Excel
+    ("Tele ☕", "Tele ? nueva", "cp1252"),         # ademas cambio el texto
+])
+async def test_un_interrogante_que_no_es_cosa_de_excel_si_se_importa(client, app, antes,
+                                                                      despues, codificacion):
+    dev = app.state.device_repo.upsert_seen("AA:00:00:00:65:03", "10.0.65.3",
+                                            None, None, None, False).device_id
+    app.state.device_repo.update_meta(dev, custom_name=antes)
+    texto = f"mac;custom_name\nAA:00:00:00:65:03;{despues}\n"
+    r = (await _importar_bytes(client, texto.encode(codificacion), apply=True)).json()
+    assert r["excel_altered"] == [] and r["updated"] == 1
+    assert app.state.device_repo.get(dev)["custom_name"] == despues
