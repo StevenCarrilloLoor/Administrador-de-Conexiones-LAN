@@ -36,6 +36,7 @@ from ..models import (
     DeviceDetailOut,
     DeviceOut,
     DeviceUpdateIn,
+    ForgetIn,
     RelatedDevicesOut,
     WatchIn,
 )
@@ -778,6 +779,160 @@ def presence_ranking(request: Request,
     ventana = last_days(today, days)
     return ranking_report(st.daily_repo.summaries(ventana[0], ventana[-1]),
                           days=days, today=today)
+
+
+# --- Olvidar equipos ----------------------------------------------------------
+# Un inventario de casa acumula equipos que no vuelven: sobre todo moviles que
+# estrenan MAC privada en cada red o cada cierto tiempo. Olvidar uno borra su
+# historial (conexiones, presencia diaria, mediciones) y deja sus alertas sin
+# equipo. Solo se puede con equipos desconectados y sin nada que dependa de ellos.
+_STALE_DAYS = Query(default=30, ge=1, le=3650)
+_FOOTPRINT_KEYS = ("events", "presence_days", "metrics", "alerts")
+
+
+def _forget_reasons(st: Any, rows: list[dict]) -> dict[int, str | None]:
+    """Por que NO se puede olvidar cada equipo (None = se puede)."""
+    ttl = st.config.online_ttl
+    propias = local_mac_addresses()
+    reglas = st.rule_repo.all()
+    con_regla = {int(r["device_id"]) for r in reglas if r.get("device_id") is not None}
+    grupos = {str(r["device_group"]).strip().lower() for r in reglas if r.get("device_group")}
+    motivos: dict[int, str | None] = {}
+    for row in rows:
+        grupo = str(row.get("device_group") or "").strip().lower()
+        if normalize_mac(row.get("mac")) in propias:
+            motivo = "Es esta PC."
+        elif compute_online(row.get("last_seen"), ttl):
+            motivo = ("Está conectado ahora: volvería a aparecer como equipo nuevo "
+                      "en el siguiente escaneo.")
+        elif row.get("is_watched"):
+            motivo = "Está vigilado: quita la vigilancia primero."
+        elif row.get("is_blocked") or int(row["id"]) in con_regla or (grupo and grupo in grupos):
+            # Borrar el equipo borraria sus reglas en cascada (o lo sacaria de
+            # las de su grupo) sin que el usuario lo haya decidido.
+            motivo = ("Tiene reglas de bloqueo u horarios, propias o de su grupo: "
+                      "bórralas primero en Reglas.")
+        else:
+            motivo = None
+        motivos[int(row["id"])] = motivo
+    return motivos
+
+
+def _forget_items(st: Any, rows: list[dict]) -> list[dict]:
+    motivos = _forget_reasons(st, rows)
+    huellas = st.device_repo.footprint([row["id"] for row in rows])
+    perfiles = st.profile_repo.map_all()
+    items = []
+    for row in rows:
+        device_id = int(row["id"])
+        items.append({
+            "id": device_id,
+            "name": visible_name(row, perfiles.get(device_id)),
+            "mac": row.get("mac"),
+            "ip": row.get("ip"),
+            "first_seen": row.get("first_seen"),
+            "last_seen": row.get("last_seen"),
+            "is_random_mac": bool(row.get("is_random_mac")),
+            "labeled": bool(row.get("custom_name") or row.get("device_group")
+                            or row.get("notes")),
+            "forgettable": motivos[device_id] is None,
+            "reason": motivos[device_id],
+            "footprint": huellas.get(device_id) or {k: 0 for k in _FOOTPRINT_KEYS},
+        })
+    return items
+
+
+def _totals(items: list[dict]) -> dict[str, int]:
+    return {k: sum(it["footprint"][k] for it in items if it["forgettable"])
+            for k in _FOOTPRINT_KEYS}
+
+
+def _broadcast_devices(st: Any) -> None:
+    """Avisa a los paneles abiertos de los equipos que ya no estan."""
+    try:
+        if getattr(st.ws, "client_count", 0):
+            delta = st.device_delta.diff(build_device_list(st))
+            if delta:
+                st.ws.broadcast_threadsafe({"type": "devices_delta", "data": delta})
+    except Exception:
+        log.exception("No se pudieron difundir los cambios de dispositivos")
+
+
+@router.get("/stale")
+def stale_devices(request: Request, days: int = _STALE_DAYS,
+                  random_only: bool = True, unlabeled: bool = True):
+    """Equipos que no se ven desde hace `days` dias: candidatos a olvidar.
+
+    Por defecto solo los de MAC privada y sin nombre, grupo ni notas: lo que
+    casi seguro no va a volver y nadie se molesto en etiquetar. Cada uno dice
+    si se puede olvidar y, si no, por que.
+    """
+    st = request.app.state
+    limite = datetime.now(timezone.utc) - timedelta(days=days)
+    filas = []
+    for row in st.device_repo.all():
+        visto = parse_iso(row.get("last_seen"))
+        if visto is None or visto > limite:
+            continue
+        if random_only and not row.get("is_random_mac"):
+            continue
+        if unlabeled and (row.get("custom_name") or row.get("device_group") or row.get("notes")):
+            continue
+        filas.append(row)
+    filas.sort(key=lambda row: str(row.get("last_seen") or ""))
+    items = _forget_items(st, filas)
+    return {"days": days, "random_only": random_only, "unlabeled": unlabeled,
+            "devices": items, "forgettable": sum(1 for it in items if it["forgettable"]),
+            "totals": _totals(items)}
+
+
+@router.post("/forget")
+def forget_devices(body: ForgetIn, request: Request):
+    """Olvida equipos: con `apply=false` dice que se borraria; con `true` lo borra.
+
+    Antes de borrar se rehace la copia de seguridad de hoy (si no se puede, no
+    se borra nada). Los que no se pueden olvidar se devuelven con su motivo.
+    """
+    st = request.app.state
+    ids = list(dict.fromkeys(int(value) for value in body.device_ids))
+    filas = [row for row in (st.device_repo.get(i) for i in ids) if row]
+    encontrados = {int(row["id"]) for row in filas}
+    items = _forget_items(st, filas)
+    se_pueden = [it for it in items if it["forgettable"]]
+    respuesta = {"devices": items, "missing": [i for i in ids if i not in encontrados],
+                 "forgettable": len(se_pueden), "totals": _totals(items)}
+    if not body.apply:
+        n = len(se_pueden)
+        respuesta.update(applied=False, forgotten=[], message=(
+            f"Se olvidarían {n} equipo(s)." if n else "Ninguno se puede olvidar."))
+        return respuesta
+    copia = None
+    if se_pueden and st.backup.enabled:
+        import sqlite3
+        try:
+            copia = (st.backup.backup_now().get("last") or {}).get("file")
+        except (sqlite3.Error, OSError) as exc:
+            raise HTTPException(status_code=500, detail=(
+                f"No se pudo hacer la copia de seguridad previa y no se ha borrado "
+                f"nada: {exc}"))
+    borrados = st.scanner.forget_devices([it["id"] for it in se_pueden]) if se_pueden else []
+    olvidados = [int(row["id"]) for row in borrados]
+    if olvidados:
+        audit("devices_forget", count=len(olvidados),
+              ids=",".join(str(i) for i in olvidados), backup=copia)
+        _broadcast_devices(st)
+    # Volvio a conectarse entre la vista previa y la confirmacion.
+    for it in se_pueden:
+        if it["id"] not in olvidados:
+            it.update(forgettable=False,
+                      reason="Se volvió a conectar: no se ha olvidado.")
+    n = len(olvidados)
+    respuesta.update(
+        applied=True, forgotten=olvidados, backup=copia,
+        forgettable=n, totals=_totals(items),
+        message=(f"{n} equipo(s) olvidado(s)." if n else "No se olvidó ningún equipo."),
+    )
+    return respuesta
 
 
 @router.get("/{device_id}", response_model=DeviceDetailOut)

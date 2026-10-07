@@ -54,6 +54,7 @@
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M12 8v5 M12 16h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11 M7 10l5 5 5-5 M4 20h16"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5 M7 10l5-5 5 5 M4 20h16"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
     <symbol id="i-route" viewBox="0 0 24 24"><path d="M6 17a2 2 0 1 1 0 4a2 2 0 1 1 0-4z M18 3a2 2 0 1 1 0 4a2 2 0 1 1 0-4z M8 19h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></symbol>
@@ -625,6 +626,32 @@
                     <p id="backup-text" class="status-line" role="status">Comprobando…</p>
                     <button type="button" class="btn" id="backup-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-storage"/></svg><span>Hacer copia ahora</span></button>
                   </div>
+                  <div class="import-box">
+                    <h3>Equipos que ya no se ven</h3>
+                    <p>Los móviles estrenan dirección MAC privada a menudo y el inventario se llena de equipos que no
+                      vuelven. Busca los que llevan tiempo sin verse y olvídalos: se borra su historial y antes se hace una
+                      copia de seguridad. Los conectados, vigilados o con reglas no se pueden olvidar.</p>
+                    <div class="stale-form">
+                      <label>Sin verse desde hace
+                        <select id="stale-days">
+                          <option value="7">7 días</option>
+                          <option value="30" selected>30 días</option>
+                          <option value="90">90 días</option>
+                          <option value="180">180 días</option>
+                          <option value="365">1 año</option>
+                        </select></label>
+                      <label class="check"><input type="checkbox" id="stale-random" checked /> Solo MAC privadas</label>
+                      <label class="check"><input type="checkbox" id="stale-unlabeled" checked /> Solo sin nombre, grupo ni notas</label>
+                      <button type="button" class="btn" id="stale-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg><span>Buscar</span></button>
+                    </div>
+                    <div id="stale-result" aria-live="polite"></div>
+                  </div>
+                  <div class="import-box">
+                    <h3>Estado de la base</h3>
+                    <p id="db-text" class="status-line" role="status">Comprobando…</p>
+                    <button type="button" class="btn" id="db-check-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-check"/></svg><span>Comprobar integridad</span></button>
+                    <p id="db-check" class="status-line" aria-live="polite"></p>
+                  </div>
                 </div>
               </section>
 
@@ -711,6 +738,7 @@
           <button type="button" role="menuitem" data-dw="schedule"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-calendar"/></svg>Crear un horario</button>
           <button type="button" role="menuitem" data-dw="copy-ip"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>Copiar IP</button>
           <button type="button" role="menuitem" data-dw="copy-mac"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>Copiar MAC</button>
+          <button type="button" role="menuitem" data-dw="forget" class="menu-danger"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-trash"/></svg>Olvidar este equipo…</button>
         </div>
       </div>
     </div>

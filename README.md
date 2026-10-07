@@ -247,7 +247,7 @@ sistema en ningún momento**.
 | **Alertas** | Bandeja agrupada por asunto, con filtros por estado y gravedad, detalle con explicación y "marcar como leídas" por asunto o todo. |
 | **Reglas y horarios** | Constructor de reglas en frase, vista previa en la semana y lista de reglas con su estado en vivo. |
 | **Análisis** | Identificación, salud de 24 h desglosada por fuente, presencia de 30 días por equipo (vigilados o todos, ordenados por horas de ausencia), tipos y fabricantes (clic para filtrar), ancho de banda y router. |
-| **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación (Excel, CSV y JSON) e importación de nombres, grupos y notas con vista previa, prueba de velocidad, atajos y límites. |
+| **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación (Excel, CSV y JSON) e importación de nombres, grupos y notas con vista previa, copias de seguridad, limpieza de equipos que ya no se ven, estado e integridad de la base, prueba de velocidad, atajos y límites. |
 
 Atajos de teclado (se pueden desactivar en Ajustes, salvo `Ctrl`+`K`): `Ctrl`+`K` paleta de
 comandos (equipos, filtros y acciones; empieza con `>` para ver solo acciones), `/` filtrar la
@@ -409,6 +409,8 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
 | GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
 | POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación |
+| GET | `/api/devices/stale?days=N` | ✅ equipos sin verse desde hace N días (1–3650, 30 por defecto); por defecto solo los de MAC privada y sin nombre, grupo ni notas (`random_only`, `unlabeled`). Cada uno dice si se puede olvidar, por qué no, y cuánto historial tiene |
+| POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` rehace antes la copia de seguridad de hoy (si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
 | GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas |
 | PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar y notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan) |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
@@ -441,6 +443,8 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/export/presence.csv?days=N` | ✅ presencia por día de todos los equipos (1–366 días, 30 por defecto): una fila por equipo y día conocido, con los mismos números que la tira del panel; `?excel=1` para Excel |
 | GET | `/api/export/presence.json?days=N` | ✅ lo mismo en JSON, con el resumen de la ventana de cada equipo |
 | POST | `/api/import/labels` | ✅ importa nombres (`custom_name`), grupos (`device_group`) y notas (`notes`) desde un CSV —el de la exportación editado, o uno a mano con `mac`/`id` y `nombre`/`grupo`/`notas`—. Cuerpo JSON `{content_b64, apply}`: con `apply=false` solo describe los cambios fila a fila; con `true` los guarda todos en una transacción. Cruza por MAC (el id solo si no hay MAC), toca solo las columnas que trae el archivo (celda vacía = quitar), acepta `;`, `,` o tabuladores en UTF-8, Windows-1252 o UTF-16, y explica cada fila que no usa. Máx. 1 MB y 5000 filas |
+| GET | `/api/maintenance/database` | ✅ estado de la base: ruta, tamaño (y del `-wal`), versión del esquema, filas por tabla y copias de seguridad |
+| POST | `/api/maintenance/database/check` | ✅ comprueba la integridad (`PRAGMA quick_check`) y dice cuánto tardó |
 | GET | `/api/backup` | ✅ estado de las copias de seguridad: activadas, cuántas se conservan, carpeta, la última (archivo, hora y tamaño) y el último fallo |
 | POST | `/api/backup` | ✅ rehace ahora la copia de hoy (409 si `backup_keep = 0`) |
 | GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
