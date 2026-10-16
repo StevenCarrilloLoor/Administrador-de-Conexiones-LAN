@@ -29,7 +29,7 @@ def _dev(mac, ip, random_mac=False):
 
 def _patch_scan(monkeypatch, devices):
     monkeypatch.setattr(ss, "list_active_subnets", lambda: [])
-    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0: devices)
+    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0, **_: devices)
 
 
 def test_una_mac_privada_no_dispara_notificacion(db, monkeypatch):

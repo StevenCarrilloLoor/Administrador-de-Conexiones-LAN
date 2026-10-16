@@ -187,7 +187,7 @@ def _equipo(mac, ip, random_mac=False):
 
 def _red(monkeypatch, devices, subnets=()):
     monkeypatch.setattr(ss, "list_active_subnets", lambda: list(subnets))
-    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0: list(devices))
+    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0, **_: list(devices))
 
 
 class _Notificador:

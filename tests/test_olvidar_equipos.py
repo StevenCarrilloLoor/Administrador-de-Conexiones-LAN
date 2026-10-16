@@ -178,7 +178,7 @@ def test_olvidar_durante_un_barrido_no_hace_fallar_el_ciclo(db, monkeypatch):
     svc.scan_once()
     _ciclos(svc, tiempo, 1)
 
-    def descubrir_y_olvidar(subnets=None, timeout=3.0):
+    def descubrir_y_olvidar(subnets=None, timeout=3.0, **_):
         assert [row["id"] for row in svc.forget_devices([movil])] == [movil]
         return [ROUTER, TV]
 
@@ -209,7 +209,7 @@ def test_olvidar_justo_cuando_tocaba_confirmar_su_baja(db, monkeypatch):
             "SELECT event_type FROM connection_events WHERE device_id = ?", (movil,))]
     assert tipos == ["connected"], "la baja todavia no esta escrita"
 
-    def descubrir_y_olvidar(subnets=None, timeout=3.0):
+    def descubrir_y_olvidar(subnets=None, timeout=3.0, **_):
         assert [row["id"] for row in svc.forget_devices([movil])] == [movil]
         return [ROUTER, TV]
 

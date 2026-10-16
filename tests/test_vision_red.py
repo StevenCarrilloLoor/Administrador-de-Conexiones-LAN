@@ -82,7 +82,7 @@ def test_sendarp_respeta_el_plazo_y_no_da_por_ausente_lo_no_preguntado(windows, 
                                             gateway="192.168.0.1", budget=0.5, workers=4)
     assert time.perf_counter() - inicio < 2.0, "el plazo corta la espera"
     assert filas == [{"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}]
-    assert "sin respuesta dentro del plazo" in caplog.text
+    assert "sin preguntar" in caplog.text and "no se dan bajas" in caplog.text
 
 
 def test_sendarp_con_subredes_grandes_avisa_del_tope(windows, monkeypatch, caplog):
@@ -138,7 +138,7 @@ def test_con_npcap_ciego_se_ve_la_red_por_sendarp(monkeypatch, caplog):
     assert llamadas == [("192.168.0.0/24", "192.168.0.1")]
     assert sorted(d.ip for d in devices) == ["192.168.0.1", "192.168.0.84"]
     assert next(d for d in devices if d.ip == "192.168.0.1").is_gateway
-    assert "directo=0, Windows=0, SendARP=2, total=2" in caplog.text
+    assert "directo=0, Windows=0, dudosos=0, SendARP=2, total=2" in caplog.text
 
 
 def test_si_npcap_oye_al_router_no_se_gasta_el_plan_b(monkeypatch):
