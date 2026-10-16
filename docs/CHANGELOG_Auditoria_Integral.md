@@ -6,15 +6,15 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **1401 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **1439 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
-§6.quinquies, §6.sexies, §6.septies, §6.octies, §6.nonies y §6.decies son las entregas posteriores
+§6.quinquies, §6.sexies, §6.septies, §6.octies, §6.nonies, §6.decies y §6.undecies son las entregas posteriores
 (capacidades, rediseño de interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función
 por función, presencia por día, verificación integral del sistema con su corrección, afinado con
 notas, Excel, importación y copias de seguridad, pruebas profundas de código y de funcionamiento, y
-ver la red entera aunque Npcap no oiga, con las redes virtuales de la PC).
+ver la red entera aunque Npcap no oiga, con las redes virtuales de la PC, y su panel).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -1056,10 +1056,8 @@ propósito.
   10.1.1.0/24 no estaba disponible, así que no se tocó ninguna ruta.
 
 ### Lo que queda fuera o es una contrapartida, dicho claramente
-- **El panel de redes virtuales y los avisos de visibilidad no tienen interfaz todavía.** La
-  regla de interfaces exige `/design`, y la herramienta no deja lanzarlo desde aquí. El material
-  está listo en `docs/ENCARGO_DISENO_redes_virtuales.md`, con la orden exacta para pegar. Hasta
-  entonces, los datos están en las dos rutas de la API.
+- **El panel de redes virtuales y los avisos de visibilidad no tenían interfaz** al cerrar esta
+  entrega. Resuelto en §6.undecies, con el diseño de `/design`.
 - **No se midió el caso Wi-Fi del 15-oct:** en esta sesión el Wi-Fi estaba desconectado. El
   plan B se midió anulando Npcap a propósito por cable.
 - **Tailscale no estaba conectado** (`NoState`): la lista de sus equipos solo se probó con datos
@@ -1082,9 +1080,93 @@ propósito.
 
 ---
 
+## 6.undecies Undécima entrega: el panel de redes virtuales y de visibilidad
+
+**Fecha:** 2026-10-16. Rama `auditoria-integral`, commit `1997c5e`. Suite: **1439 pruebas
+en verde** (1401 al empezar esta entrega).
+
+**Qué es.** La interfaz de §6.decies. Se diseñó con `/design` (lienzo «Redes virtuales y
+visibilidad», 9 tableros: datos reales en oscuro y claro, con equipos, comprobando, comprobado,
+errores y vacíos, caso denso, avisos y móvil) y se implementó en `dashboard/` siguiendo
+`diseno-de-interfaces.md`. Encargo y diferencias con el lienzo:
+`docs/ENCARGO_DISENO_redes_virtuales.md`.
+
+### Funciones nuevas
+- **Análisis › «Redes virtuales de esta PC».** Arriba, la respuesta a la pregunta de la vista:
+  «En línea ahora: Omega en Tailscale, …», por su nombre. Debajo, cada red:
+  - **Tailscale:** cada equipo con su estado, conexión directa o por relé, y cuándo se le vio.
+    Si no está conectado, dice qué hacer según su estado (detenida, sin sesión, en espera del
+    administrador, conectando).
+  - **ZeroTier, Radmin VPN y Hamachi:** cada equipo que recuerda Windows, con su significado.
+  - **«Comprobar ahora»** aparece solo si hay a quién preguntar. Mientras dura, el botón
+    conserva su texto y su ancho, y cada fila dice «Preguntando…».
+  - **Lo desconocido se distingue de lo negativo:** el punto medio lleno es «no se sabe» y el
+    hueco es «fuera de línea».
+  - **Las redes sin equipos** se agrupan y explican el porqué una vez.
+- **Análisis › «Qué vio el último barrido».** Cuántas direcciones encontró cada método, si
+  contestó el router, y los avisos con el texto del servidor.
+- **Tarjeta «Red actual».** Un aviso en una línea solo cuando el último barrido de ESA red lo
+  justifica: el más grave, con «y N avisos más». «Ver por qué» lleva el foco a la explicación,
+  por debajo de la barra fija.
+- **Servidor.** La red de Tailscale trae `backend`, su BackendState tal cual, para elegir el
+  consejo.
+
+### Cómo se probó
+- **Navegador real, sobre una copia recién tomada de la base** (escaneo automático apagado).
+  Se lanzó un escaneo manual y una comprobación de verdad. Todo es MEDIDO:
+  - **Datos de ese momento:** Tailscale conectado, con Omega en línea y Knee_Socks desconectado
+    hace 37 min. «Comprobar ahora» preguntó a los dos equipos ya conocidos y contestaron los
+    dos: 10.144.69.40 en ZeroTier y 25.1.90.115 en Hamachi.
+  - **Ningún desplazamiento horizontal** a 375, 768, 1280, 2560 y 640 px (zoom al 200 %). A 2560
+    px las cuatro columnas cuadran al píxel con su cabecera.
+  - **Contraste** de cada texto e icono nuevo, en los dos temas: texto entre 5,01:1 y 17,81:1,
+    iconos entre 5,32:1 y 8,67:1.
+  - **Teclado de principio a fin:** Tab hasta «Comprobar ahora» y Enter. «Ver por qué» deja el
+    foco en el panel, 10 px por debajo de la barra fija.
+  - **Consola** sin mensajes y **registro del servidor** sin errores.
+- **Fallos que salieron en el navegador y se corrigieron:**
+  - Las filas se partían mal con el panel estrecho. Ahora la rejilla depende del ancho del
+    panel, con una container query a 720 px.
+  - El lector de pantalla se quedaba en «Preguntando…».
+  - El foco quedaba bajo la barra fija.
+  - El punto hueco con `--off` medía 2,99:1 en claro. En estos paneles usa `--muted-2`; el del
+    resto de la app queda como tarea aparte.
+- **Revisor en contexto limpio** (Opus), con el diff, las capturas, el lienzo y los criterios:
+  7 fallos, 6 demostrados. Todos corregidos:
+  - repintar quitaba el foco de un grupo abierto y volvía a anunciar el error;
+  - el error de «Qué vio» mandaba a un botón que no lo arregla;
+  - tras cambiar de red, la tarjeta enseñaba el aviso de la anterior;
+  - se daba el mismo consejo en todos los estados de Tailscale;
+  - una lectura podía pisar el resultado de «Comprobar ahora»;
+  - con más de 64 equipos, las cuentas no cuadraban;
+  - dos redes ZeroTier repetían el `id` y se mezclaban en el resumen.
+- **Pruebas:** 38 nuevas en `tests/test_panel_redes_virtuales.py`. Ejecutan el `app.js` real con
+  el arnés de node, con las respuestas reales del 16-oct y las de las pruebas del servidor.
+  **Mutación dirigida:** 29 mutantes y ninguno vivo; 12 de ellos deshacen uno a uno los arreglos
+  del revisor.
+
+### Verificación de esta entrega
+- **Suite completa en verde:** 1439 pruebas (1401 → 1439).
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.353.213 bytes,
+  `AdministradorLAN-test.exe` 37.354.572) y autotest del recién compilado: OK. En ambos el panel
+  (6 archivos) es byte a byte el del repositorio, y `agent/virtual_networks.py` trae `backend`.
+- **Autotest del `.exe` sobre una copia recién tomada de la base real:** `RESULTADO SELFTEST:
+  OK`. La base real no cambió (SHA-256 `f942f04e567ef90b…` antes y después). El único aviso,
+  del entorno: la interfaz 29 de la red enrutada no estaba, así que no se tocó ninguna ruta.
+
+### Lo que queda fuera, dicho claramente
+- **En el móvil no hay aviso en la tarjeta**, porque la tarjeta «Red actual» ya se ocultaba por
+  debajo de 860 px. El aviso se ve en Análisis.
+- **El punto hueco del resto de la app** (lista de dispositivos) sigue con `--off`, a 2,99:1 en
+  claro. Queda como tarea aparte.
+- **Los estados de error, el caso denso y Tailscale en espera** se comprobaron en el navegador
+  con datos inyectados: no se pueden provocar sin romper algo de verdad.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 1401 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 1439 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
