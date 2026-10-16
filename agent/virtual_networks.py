@@ -26,9 +26,9 @@ import re
 import shutil
 import subprocess
 import sys
+import queue
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -285,35 +285,73 @@ class VirtualNetworks:
         if not pares:
             self._anotar_comprobacion(0)
             return
-        # Sin "with": al salir esperaria a los hilos que siguen preguntando (una IP
-        # que no contesta tiene ocupado el suyo unos 4 s mas alla del plazo).
-        pool = ThreadPoolExecutor(max_workers=min(32, len(pares)),
-                                  thread_name_prefix="lanmanager-virtual")
-        futuros = {pool.submit(preguntar, p["ip"]): p for p in pares}
-        hechos, pendientes = wait(futuros, timeout=CHECK_BUDGET)
-        pool.shutdown(wait=False, cancel_futures=True)
+        # Hilos propios daemon (no un ThreadPoolExecutor, cuyos hilos espera el
+        # interprete al salir): una IP que no contesta tiene ocupado el suyo unos
+        # 3 s mas alla del plazo, y ni el ciclo ni el cierre de la app lo esperan.
+        # Lo que contesta despues del corte no se escribe en nada ya devuelto.
+        cola: "queue.Queue[dict]" = queue.Queue()
+        for p in pares:
+            cola.put(p)
+        cerrojo = threading.Lock()
+        corte = threading.Event()
+        resultado: dict[int, tuple] = {}
+
+        def trabajador() -> None:
+            while not corte.is_set():
+                try:
+                    p = cola.get_nowait()
+                except queue.Empty:
+                    return
+                with cerrojo:
+                    if corte.is_set():
+                        return
+                    resultado[id(p)] = ("en curso",)
+                try:
+                    r = ("hecho", preguntar(p["ip"]))
+                except Exception:
+                    r = ("fallo",)
+                with cerrojo:
+                    # Tras el corte ya no cuenta: se trabaja con la foto de abajo.
+                    resultado[id(p)] = r
+
+        hilos: list[threading.Thread] = []
+        limite = time.monotonic() + CHECK_BUDGET
+        try:
+            for _ in range(min(32, len(pares))):
+                hilo = threading.Thread(target=trabajador, name="lanmanager-virtual", daemon=True)
+                hilo.start()
+                hilos.append(hilo)
+            for hilo in hilos:
+                while hilo.is_alive() and not discovery._PARAR.is_set():
+                    restante = limite - time.monotonic()
+                    if restante <= 0:
+                        break
+                    hilo.join(min(0.2, restante))
+                if discovery._PARAR.is_set() or time.monotonic() >= limite:
+                    break
+        finally:
+            with cerrojo:
+                corte.set()
+                foto = dict(resultado)
         # Cuentan como preguntados los que contestaron (si o no) y los que seguian
-        # esperando respuesta; no los cancelados ni aquellos cuya pregunta fallo.
+        # esperando respuesta; no aquellos a los que no se llego ni aquellos cuya
+        # pregunta fallo.
         preguntados: set[int] = set()
-        for futuro in hechos:
-            p = futuros[futuro]
-            try:
-                mac = futuro.result()
-            except Exception:
-                # No se llego a preguntar: no es lo mismo que "no contesta".
-                p["online"], p["state"] = None, "no se pudo comprobar"
-                continue
-            preguntados.add(id(p))
-            p["online"] = bool(mac)
-            p["state"] = "en línea" if mac else "no contesta"
-        for futuro in pendientes:
-            p = futuros[futuro]
+        for p in pares:
+            estado = foto.get(id(p))
             p["online"] = None
-            if futuro.cancelled():
+            if estado is None:
                 p["state"] = "sin comprobar: no dio tiempo"
-            else:
+            elif estado[0] == "fallo":
+                # No se llego a preguntar: no es lo mismo que "no contesta".
+                p["state"] = "no se pudo comprobar"
+            elif estado[0] == "en curso":
                 preguntados.add(id(p))
                 p["state"] = "sin respuesta a tiempo"
+            else:
+                preguntados.add(id(p))
+                p["online"] = bool(estado[1])
+                p["state"] = "en línea" if estado[1] else "no contesta"
         for red in redes:
             red["checked"] = True
             red["checked_count"] = sum(1 for p in red["peers"] if id(p) in preguntados)

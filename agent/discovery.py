@@ -346,7 +346,10 @@ def windows_neighbor_scan_subnet(
     def touch(address) -> None:
         if str(address) == local_ip:
             return
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        except OSError:
+            return
         try:
             sock.settimeout(0.05)
             sock.sendto(b"\0", (str(address), 9))
@@ -367,11 +370,32 @@ def windows_neighbor_scan_subnet(
     destino = gateway or next((str(h) for h in network.hosts() if str(h) != local_ip), None)
     interface_index = _best_interface_index(destino) or _windows_interface_index(iface)
     if interface_index is not None:
+        try:
+            result = subprocess.run(
+                [
+                    "netsh", "interface", "ipv4", "show", "neighbors",
+                    f"interface={interface_index}",
+                ],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=5,
+                check=False,
+                creationflags=creationflags,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            # netsh colgado o ausente: se sigue con `arp -a`.
+            log.debug("netsh no devolvio la tabla de vecinos de %s: %s", cidr, exc)
+            result = None
+        if result is not None and result.returncode == 0:
+            if dudosos is not None:
+                dudosos.extend(_parse_windows_neighbors(
+                    result.stdout, str(network), estados=_ESTADOS_DUDOSOS))
+            return _parse_windows_neighbors(result.stdout, str(network))
+
+    try:
         result = subprocess.run(
-            [
-                "netsh", "interface", "ipv4", "show", "neighbors",
-                f"interface={interface_index}",
-            ],
+            ["arp", "-a", "-N", local_ip],
             capture_output=True,
             text=True,
             errors="replace",
@@ -379,21 +403,9 @@ def windows_neighbor_scan_subnet(
             check=False,
             creationflags=creationflags,
         )
-        if result.returncode == 0:
-            if dudosos is not None:
-                dudosos.extend(_parse_windows_neighbors(
-                    result.stdout, str(network), estados=_ESTADOS_DUDOSOS))
-            return _parse_windows_neighbors(result.stdout, str(network))
-
-    result = subprocess.run(
-        ["arp", "-a", "-N", local_ip],
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=5,
-        check=False,
-        creationflags=creationflags,
-    )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("arp -a no devolvio la tabla de vecinos de %s: %s", cidr, exc)
+        return []
     # `arp -a` no publica el estado de cada entrada: nada de ahi esta confirmado.
     if dudosos is not None:
         dudosos.extend(_parse_windows_arp(result.stdout, str(network)))
@@ -401,8 +413,9 @@ def windows_neighbor_scan_subnet(
 
 
 # Confirmacion por la pila de Windows (SendARP). Una IP que no contesta tiene
-# ocupado su hilo unos 4 s; con 128 hilos una /24 entera cuesta unos 8 s (medido
-# por cable en la red del usuario: 51 equipos en 8,4 s). Hay plazo total y tope
+# ocupado su hilo unos 3-4 s (3,2 s medido el 2026-10-16); con 128 hilos una /24
+# entera cuesta unos 8 s (medido por cable en la red del usuario: 51 equipos en
+# 8,4 s). Hay plazo total y tope
 # de direcciones; si no da tiempo a preguntar a todas, la red no se da por
 # observada en ese barrido (ver cobertura_completa).
 SENDARP_WORKERS = 128
@@ -424,20 +437,34 @@ def reanudar_barridos() -> None:
     _PARAR.clear()
 
 
+# Codigos de SendARP que significan "nadie contesto". 67 (ERROR_BAD_NET_NAME):
+# medido el 2026-10-16 en Windows 11 con IP vacias de la red y de fuera de ella
+# (3,2 s). 31 (ERROR_GEN_FAILURE): asi lo documentan versiones antiguas de
+# Windows; no medido. Cualquier otro (p. ej. 1231, sin ruta: medido) es un fallo
+# de la pregunta, que no prueba ausencia.
+_SENDARP_SIN_RESPUESTA = {67, 31}
+
+
 def _sendarp(ip: str) -> Optional[str]:
     """MAC que contesta en `ip` segun SendARP de Windows (None si nadie).
 
     A diferencia de leer la tabla de vecinos, pregunta de verdad: con una IP
-    ausente tarda unos 4 s en rendirse, y en la medicion del 2026-10-16 no
+    ausente tarda unos 3 s en rendirse, y en la medicion del 2026-10-16 no
     devolvio la MAC que Windows tenia en cache como Stale de un movil que en ese
-    momento no contesto. Elige solo el adaptador por el que hay ruta.
+    momento no contesto. Elige solo el adaptador por el que hay ruta. Si la
+    pregunta falla (un codigo que no es "sin respuesta"), lanza OSError: quien
+    llama no lo cuenta como ausencia.
     """
     import ctypes
     destino = struct.unpack("<I", socket.inet_aton(ip))[0]
     buffer = (ctypes.c_ubyte * 8)()
     largo = ctypes.c_ulong(8)
     codigo = ctypes.windll.iphlpapi.SendARP(destino, 0, ctypes.byref(buffer), ctypes.byref(largo))
-    if codigo != 0 or largo.value < 6:
+    if codigo in _SENDARP_SIN_RESPUESTA:
+        return None
+    if codigo != 0:
+        raise OSError(codigo, f"SendARP devolvio el codigo {codigo}")
+    if largo.value < 6:
         return None
     return normalize_mac(":".join(f"{b:02X}" for b in buffer[:6]))
 
@@ -536,24 +563,30 @@ def windows_sendarp_scan_subnet(
                 if not corte.is_set() and mac and mac not in propias and mac not in invalidas:
                     encontrados.setdefault(ip, {"ip": ip, "mac": mac})
 
-    hilos = [threading.Thread(target=trabajador, name="lanmanager-sendarp", daemon=True)
-             for _ in range(min(max(1, int(workers)), len(hosts)))]
-    for hilo in hilos:
-        hilo.start()
+    hilos: list[threading.Thread] = []
     limite = time.monotonic() + max(0.0, float(budget))
-    for hilo in hilos:
-        while hilo.is_alive() and not _PARAR.is_set():
-            restante = limite - time.monotonic()
-            if restante <= 0:
+    try:
+        for _ in range(min(max(1, int(workers)), len(hosts))):
+            hilo = threading.Thread(target=trabajador, name="lanmanager-sendarp", daemon=True)
+            hilo.start()
+            hilos.append(hilo)
+        for hilo in hilos:
+            while hilo.is_alive() and not _PARAR.is_set():
+                restante = limite - time.monotonic()
+                if restante <= 0:
+                    break
+                hilo.join(min(0.2, restante))
+            if _PARAR.is_set() or time.monotonic() >= limite:
                 break
-            hilo.join(min(0.2, restante))
-        if _PARAR.is_set() or time.monotonic() >= limite:
-            break
-    corte.set()
-    with cerrojo:
-        preguntadas, terminadas = cuenta["preguntadas"], cuenta["terminadas"]
-        fallidas = cuenta["fallidas"]
-        filas = list(encontrados.values())
+    finally:
+        # Siempre, aunque falle arrancar un hilo: los ya arrancados paran. Y en
+        # el mismo cerrojo que las cuentas, para que una respuesta que llegue
+        # justo al cortar no cuente como terminada sin estar en la lista.
+        with cerrojo:
+            corte.set()
+            preguntadas, terminadas = cuenta["preguntadas"], cuenta["terminadas"]
+            fallidas = cuenta["fallidas"]
+            filas = list(encontrados.values())
     sin_preguntar = total - preguntadas
     sin_respuesta = preguntadas - terminadas
     completa = sin_preguntar == 0 and sin_respuesta == 0 and fallidas == 0
@@ -706,6 +739,14 @@ def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows
             destino[sub.cidr] = registro
 
 
+def _motivo_de_interrupcion(exc: BaseException) -> tuple[str, Optional[str]]:
+    """Un RuntimeError a mitad de barrido: "parada" si la aplicacion se esta
+    cerrando, "fallo" (con su texto) si no."""
+    if _PARAR.is_set() or sys.is_finalizing() or "interpreter shutdown" in str(exc):
+        return "parada", None
+    return "fallo", (str(exc) or type(exc).__name__)[:200]
+
+
 def _npcap_ciego(sub: ActiveSubnet, directos: list[dict]) -> bool:
     """Si el barrido directo no sirvio en esta subred: nadie contesto, o su
     router (que siempre contesta) no aparece."""
@@ -766,6 +807,7 @@ def discover(
                 # incompleta: si la tabla o SendARP fallaran, no se darian bajas
                 # a quien no se pregunto.
                 cobertura.update(completa=False, motivo="fallo")
+            interrumpido = None
             try:
                 neighbors = windows_neighbor_scan_subnet(
                     sub.cidr, sub.local_ip, iface=sub.iface, gateway=sub.gateway,
@@ -773,7 +815,15 @@ def discover(
                 )
                 for item in neighbors:
                     by_ip.setdefault(item["ip"], item)
-                if ciego:
+            except RuntimeError as exc:
+                interrumpido = exc
+            except Exception as exc:
+                # Con Npcap ciego se sigue con SendARP: es lo unico que queda.
+                log.warning("La tabla de vecinos de Windows fallo en %s: %s", sub.cidr, exc)
+            try:
+                if interrumpido is not None:
+                    pass
+                elif ciego:
                     # Npcap ciego en este adaptador (no oyo a nadie, o no oyo al
                     # router de la red): se pregunta IP a IP a toda la subred.
                     confirmados = windows_sendarp_scan_subnet(
@@ -793,11 +843,7 @@ def discover(
                 for item in confirmados:
                     by_ip.setdefault(item["ip"], item)
             except RuntimeError as exc:
-                # Al cerrar la aplicacion en mitad de un barrido, el interprete ya
-                # no admite hilos nuevos: no es un fallo de la red.
-                log.debug("Descubrimiento auxiliar interrumpido en %s: %s", sub.cidr, exc)
-                if ciego:
-                    cobertura.update(completa=False, motivo="parada")
+                interrumpido = exc
             except Exception as exc:
                 log.warning(
                     "Descubrimiento auxiliar de Windows fallo en %s: %s",
@@ -806,6 +852,15 @@ def discover(
                 if ciego:
                     cobertura.update(completa=False, motivo="fallo",
                                      detalle=(str(exc) or type(exc).__name__)[:200])
+            if interrumpido is not None:
+                # Al cerrar la aplicacion en mitad de un barrido, el interprete ya
+                # no admite hilos nuevos: no es un fallo de la red. Otro
+                # RuntimeError (no poder crear un hilo) si lo es.
+                motivo, detalle = _motivo_de_interrupcion(interrumpido)
+                (log.debug if motivo == "parada" else log.warning)(
+                    "Descubrimiento auxiliar interrumpido en %s: %s", sub.cidr, interrumpido)
+                if ciego:
+                    cobertura.update(completa=False, motivo=motivo, detalle=detalle)
             entries = list(by_ip.values())
             log.info(
                 "Descubrimiento combinado en %s: directo=%d, Windows=%d, dudosos=%d, "
