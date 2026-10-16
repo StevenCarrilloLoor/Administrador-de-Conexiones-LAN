@@ -94,6 +94,8 @@
         <span class="nc-name" id="nc-name">Detectando…</span>
         <span class="nc-gw" id="nc-gw"></span>
         <span class="nc-scan"><i class="dot" id="nc-dot"></i><span id="nc-scan-text">Esperando el primer escaneo</span></span>
+        <!-- Aviso breve cuando el último barrido lo justifica; nada si todo va bien. -->
+        <p class="nc-notice" id="nc-notice" hidden></p>
       </div>
 
       <nav class="nav" aria-label="Secciones">
@@ -395,6 +397,32 @@
             <div class="kpi"><span class="kpi-k">Confianza alta</span><span class="kpi-v"><b id="ins-high">–</b><small>85 o más</small></span></div>
             <div class="kpi"><span class="kpi-k">Latencia mediana en la LAN</span><span class="kpi-v"><b id="ins-latency">–</b><small id="ins-latency-note"></small></span></div>
             <div class="kpi"><span class="kpi-k">Por identificar</span><span class="kpi-v"><b id="ins-unknown">–</b></span></div>
+          </div>
+          <!-- Redes virtuales (dónde se juega con otros PCs) y lo que vio el último
+               barrido de cada red física: GET /api/network/virtual y /visibility. -->
+          <div class="row">
+            <section class="panel grow-3" id="vn-panel" aria-labelledby="vn-title">
+              <header class="panel-head vn-head">
+                <div class="vn-head-text">
+                  <h2 id="vn-title">Redes virtuales de esta PC</h2>
+                  <p>Quién está conectado ahora en las redes donde jugáis o compartís</p>
+                </div>
+                <span class="vn-meta" id="vn-meta"></span>
+                <span class="sr-only" id="vn-live" aria-live="polite"></span>
+                <button type="button" class="link-btn" id="vn-refresh-btn">Volver a leer</button>
+                <button type="button" class="btn btn-sm" id="vn-check-btn" hidden>
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg><span>Comprobar ahora</span></button>
+              </header>
+              <div id="vn-body"><div class="vn-skel" aria-hidden="true"><i></i><i></i><i></i></div></div>
+              <p class="panel-foot">Leer no envía nada a la red: es lo que esta PC ya sabe. «Comprobar ahora» aparece
+                cuando hay equipos de ZeroTier, Radmin VPN o Hamachi a los que preguntar: les pregunta con Windows, solo a
+                ellos, y tarda hasta 6 s.</p>
+            </section>
+            <section class="panel grow-2" id="que-vio" tabindex="-1" aria-labelledby="qv-title">
+              <header class="panel-head"><h2 id="qv-title">Qué vio el último barrido</h2><span class="panel-note" id="qv-meta"></span></header>
+              <div id="qv-body"><div class="vn-skel" aria-hidden="true"><i></i><i></i></div></div>
+              <p class="panel-foot">Cada método cuenta direcciones IP, y un equipo puede tener varias. Dispositivos los junta por equipo.</p>
+            </section>
           </div>
           <div class="row">
             <section class="panel grow-3" aria-labelledby="hl-title">

@@ -710,6 +710,118 @@ button.bar:hover>span{color:var(--text)}
 .truth a{display:inline-block;margin-top:8px;font-size:var(--fs-sm)}
 .rank{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:var(--fs-sm)}
 
+/* ------------------- redes virtuales y visibilidad de la red ------------- */
+/* Lo que manda en el panel es QUIÉN está en línea: su línea de resumen y el
+   número verde de cada red. El estado de cada red va en gris (etiqueta neutra),
+   para no competir con él. Tercer punto de estado: medio lleno = no se sabe
+   (visto antes, sin respuesta a tiempo, no se pudo comprobar), distinto del
+   lleno (en línea) y del hueco (fuera de línea) que ya usa .st. */
+.st.unk{color:var(--text)}
+/* --off sobre blanco mide 2,99:1 (un icono pide 3:1): aquí el hueco usa --muted-2. */
+.vn-st .st.off i,.vn-online .st.off i,.qv-gw .st.off i,.vn-more .st.off i{border-color:var(--muted-2)}
+.st.unk i{border:2px solid var(--muted-2);background:linear-gradient(90deg,var(--muted-2) 50%,transparent 50%)}
+.vn-head{flex-wrap:wrap;gap:6px 12px}
+.vn-head-text{flex:1 1 260px;min-width:0}
+.vn-head-text p{font-size:var(--fs-sm);color:var(--muted)}
+.vn-meta{font-size:var(--fs-xs);color:var(--muted-2);font-variant-numeric:tabular-nums}
+.vn-online{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;padding:12px 18px;border-bottom:1px solid var(--line);
+  overflow-wrap:anywhere}
+.vn-online-k{display:inline-flex;align-items:center;gap:8px;font-weight:var(--fw-semi);color:var(--ok);white-space:nowrap}
+.vn-online-k.none{color:var(--muted)}
+.vn-online b{font-weight:var(--fw-semi)}
+.vn-online .where{color:var(--muted)}
+.vn-net+.vn-net{border-top:1px solid var(--line)}
+.vn-net-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:14px 18px 8px}
+.vn-net-head h3{font-size:var(--fs-md)}
+.vn-net-head .mono{color:var(--muted-2)}
+.vn-count{margin-left:auto;font-size:var(--fs-sm);color:var(--muted-2);font-variant-numeric:tabular-nums}
+.vn-count b{color:var(--ok);font-weight:var(--fw-semi)}
+.vn-note{padding:0 18px 10px;font-size:var(--fs-sm);color:var(--muted);max-width:80ch}
+.vn-note b{color:var(--text);font-weight:var(--fw-semi)}
+/* Cada equipo es una rejilla que se adapta al ancho DEL PANEL (no de la ventana):
+   estrecho, dos líneas (nombre y estado; IP y cuándo) y la conexión debajo si la
+   hay; ancho, cuatro columnas alineadas con su cabecera. */
+#vn-body{container-type:inline-size}
+.vn-cols{display:none}
+.vn-list{list-style:none;margin:0;padding:0}
+.vn-peer{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:16px;row-gap:2px;align-items:center;
+  padding:9px 18px;border-top:1px solid var(--line)}
+.vn-name{grid-column:1;grid-row:1;min-width:0;font-weight:var(--fw-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vn-name.mono{font-size:var(--fs-sm)}
+.vn-sub{grid-column:1;grid-row:2;min-width:0;color:var(--muted-2);overflow-wrap:anywhere}
+.vn-peer.off .vn-name{color:var(--muted)}
+.vn-st{grid-column:2;grid-row:1;justify-self:end}
+.vn-st .st{white-space:normal}
+.vn-st .st.on{color:var(--ok);font-weight:var(--fw-semi)}
+.vn-st .ico{width:14px;height:14px;color:var(--warn)}
+.vn-vi{grid-column:2;grid-row:2;justify-self:end;font-size:var(--fs-sm);color:var(--muted);font-variant-numeric:tabular-nums}
+/* La conexión: en estrecho va en la línea de la IP; en ancho, en su columna. */
+.vn-cx{display:none;font-size:var(--fs-sm);color:var(--muted)}
+.vn-sub-cx{font-family:var(--font);font-size:var(--fs-xs)}
+.vn-why{grid-column:1 / -1;grid-row:3;font-size:var(--fs-sm);color:var(--muted)}
+@container (min-width:720px){
+  .vn-cols,.vn-peer{display:grid;grid-template-columns:minmax(0,1fr) 210px 170px 140px;column-gap:16px}
+  .vn-cols{padding:6px 18px;font-size:var(--fs-xs);font-weight:var(--fw-semi);color:var(--muted)}
+  .vn-cols .r{text-align:right}
+  .vn-st,.vn-cx,.vn-vi{grid-row:1 / 3;align-self:center}
+  .vn-st{grid-column:2;justify-self:start}
+  .vn-cx{display:block;grid-column:3}
+  .vn-cx:empty::before{content:"—"}
+  .vn-sub-cx{display:none}
+  .vn-vi{grid-column:4}
+  .vn-why{grid-column:3 / 5;grid-row:1 / 3;align-self:center}
+}
+.vn-more{border-top:1px solid var(--line)}
+.vn-more>summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-height:44px;padding:4px 18px;cursor:pointer;
+  list-style:none;font-size:var(--fs-sm);color:var(--muted)}
+.vn-more>summary::-webkit-details-marker{display:none}
+.vn-more>summary:hover{background:var(--hover)}
+.vn-more>summary .vn-toggle{color:var(--accent)}
+.vn-more[open]>summary .vn-toggle .when-closed,.vn-more:not([open])>summary .vn-toggle .when-open{display:none}
+.vn-quiet{list-style:none;margin:0;padding:6px 0 4px}
+.vn-quiet li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:8px 18px}
+.vn-quiet .name{font-weight:var(--fw-semi);min-width:96px}
+.vn-quiet .mono{color:var(--muted-2)}
+.vn-quiet .right{margin-left:auto;font-size:var(--fs-sm);color:var(--muted-2)}
+.vn-quiet .right.warn{color:var(--warn)}
+.vn-quiet+.vn-note{padding-top:2px}
+.vn-error{display:flex;align-items:flex-start;gap:10px;margin:14px 18px;padding:12px 14px;border-radius:var(--r-md);
+  background:var(--crit-soft);font-size:var(--fs-sm)}
+.vn-error .ico{color:var(--crit);margin-top:1px}
+.vn-error p+p{margin-top:4px;color:var(--muted)}
+.vn-empty{margin:18px}
+.vn-skel{display:flex;flex-direction:column;gap:10px;padding:16px 18px}
+.vn-skel i{display:block;height:14px;border-radius:var(--r-xs);background:var(--surface-3)}
+.vn-skel i:nth-child(2){width:72%}
+.vn-skel i:nth-child(3){width:48%}
+/* Qué vio el último barrido */
+.qv-net{display:flex;flex-direction:column;gap:12px;padding:14px 18px 16px}
+.qv-net+.qv-net{border-top:1px solid var(--line)}
+.qv-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.qv-title h3{font-size:var(--fs-md)}
+.qv-gw{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--muted)}
+.qv-notes{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.qv-notes li{display:flex;align-items:flex-start;gap:8px;font-size:var(--fs-sm);max-width:80ch}
+.qv-notes .ico{width:14px;height:14px;margin-top:2px}
+.qv-notes .crit .ico{color:var(--crit)}
+.qv-notes .warn .ico{color:var(--warn)}
+.qv-notes .info .ico{color:var(--accent)}
+.qv-ok{display:flex;align-items:flex-start;gap:8px;font-size:var(--fs-sm);color:var(--ok)}
+.qv-ok .ico{width:16px;height:16px;margin-top:1px}
+.qv-kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px;margin:0;font-size:var(--fs-sm)}
+.qv-kv dt{color:var(--muted)}
+.qv-kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.qv-kv .total{color:var(--text);font-weight:var(--fw-semi)}
+/* Aviso breve en la tarjeta "Red actual" */
+.nc-notice{display:flex;align-items:flex-start;gap:6px;margin:8px 0 0;padding-top:8px;border-top:1px solid var(--line);
+  font-size:var(--fs-xs);line-height:1.4}
+.nc-notice .ico{width:14px;height:14px;margin-top:1px}
+.nc-notice a{display:inline-flex;align-items:center;min-height:24px}
+.nc-notice .more{color:var(--muted-2)}
+.nc-notice.crit{color:var(--crit)}
+.nc-notice.warn{color:var(--warn)}
+.nc-notice.info{color:var(--muted)}
+.nc-notice.info .ico{color:var(--accent)}
 /* --------------------------------- ajustes ------------------------------ */
 .settings{display:flex;flex-wrap:wrap;gap:var(--s7);align-items:flex-start;container-type:inline-size}
 .subnav{flex:1 1 190px;max-width:220px;position:sticky;top:84px;display:flex;flex-direction:column;gap:2px;font-size:var(--fs-sm)}

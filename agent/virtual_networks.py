@@ -374,7 +374,8 @@ class VirtualNetworks:
             log.warning("No se pudo leer el estado de Tailscale: %s", exc)
             return {"kind": "tailscale", "name": "Tailscale", "adapter": "Tailscale",
                     "local_ip": None, "cidr": "100.64.0.0/10", "source": "tailscale",
-                    "state": "No se pudo leer el estado de Tailscale", "connected": None,
+                    "state": "No se pudo leer el estado de Tailscale", "backend": None,
+                    "connected": None,
                     "peers": [], "checked": False,
                     "note": ("Tailscale está instalado pero no contestó a tiempo; vuelve a "
                              "intentarlo en un momento.")}
@@ -382,10 +383,13 @@ class VirtualNetworks:
             return None             # Tailscale no esta instalado
         datos = parse_tailscale(texto)
         conectada = datos["state"] == "Running"
+        # `backend` es el BackendState de Tailscale tal cual (Running, Stopped,
+        # NeedsLogin...): el panel elige con él qué aconsejar; `state`, la frase.
         red = {"kind": "tailscale", "name": "Tailscale", "adapter": "Tailscale",
                "local_ip": (datos["self"] or {}).get("ip"), "cidr": "100.64.0.0/10",
                "source": "tailscale", "state": _TAILSCALE_ESTADOS.get(datos["state"],
                                                                       datos["state"]),
+               "backend": datos["state"],
                "connected": conectada, "peers": datos["peers"] if conectada else [],
                "checked": False}
         if not conectada:

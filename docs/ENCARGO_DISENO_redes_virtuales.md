@@ -1,10 +1,23 @@
 # Encargo de diseño: redes virtuales y visibilidad de la red
 
 **Qué es:** el material para `/design` del panel que falta tras la entrega del 2026-10-16.
-**Cuándo leerlo:** antes de diseñar o implementar la tarjeta «Redes virtuales de esta PC» o los
-avisos de visibilidad. **Estado:** pendiente de diseño. El servidor ya está hecho y probado
-(`GET /api/network/virtual`, `GET /api/network/visibility`; commits fcea36a y b2bce76).
+**Cuándo leerlo:** antes de tocar el panel «Redes virtuales de esta PC», «Qué vio el último
+barrido» o el aviso de la tarjeta «Red actual». **Estado:** diseñado con `/design` (lienzo
+«Redes virtuales y visibilidad», 9 tableros, 2026-10-16) e implementado el mismo día en
+`dashboard/app.js` (bloque «redes virtuales y visibilidad de la red»), `dashboard/index.html`
+(vista Análisis y `#nc-notice`) y `dashboard/styles.css` (sección del mismo nombre). Pruebas:
+`tests/test_panel_redes_virtuales.py`. El servidor: `GET /api/network/virtual` y `GET
+/api/network/visibility`.
 **Guía que se sigue:** `C:\Users\steve\.claude\prompts\diseno-de-interfaces.md` entera.
+
+**Diferencias con el lienzo, a propósito:**
+
+| En el lienzo | En la app | Por qué |
+|---|---|---|
+| «No se sabe» con punto hueco | Punto medio lleno (`.st.unk`) | La app ya usaba el hueco para «fuera de línea» (`styles.css`, `.st.off`) |
+| Conexión de Tailscale en su columna | En la línea de la IP si el panel es estrecho; en columna desde 720 px de panel | Con el panel junto a «Qué vio el último barrido», las cuatro columnas no caben (container query) |
+| Punto hueco con `--off` | Con `--muted-2` en estos paneles | `--off` sobre blanco mide 2,99:1 y un icono pide 3:1 |
+| Aviso de la tarjeta visible en el móvil | Solo en Análisis | La tarjeta «Red actual» ya se ocultaba por debajo de 860 px |
 
 ## 0. El encargo
 
@@ -140,7 +153,7 @@ redes que sí se pudieron leer (Tailscale tiene su propia lista).
     `npcap_sin_router` e `incompleto` (que puede sumarse a otro). Breves, con enlace a la
     explicación larga, y sin alarmar cuando todo va bien.
 
-## 5. Para lanzar
+## 5. Para lanzar (ya hecho)
 
-Pegar en el chat:
+Se lanzó el 2026-10-16 con:
 `/design Lee docs/ENCARGO_DISENO_redes_virtuales.md y C:\Users\steve\.claude\prompts\diseno-de-interfaces.md y diseña el panel «Redes virtuales de esta PC» de Análisis y los avisos de visibilidad de la tarjeta de red del Administrador LAN`
