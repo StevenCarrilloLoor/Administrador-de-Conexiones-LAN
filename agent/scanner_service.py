@@ -31,7 +31,7 @@ from db.repositories import (
     parse_iso,
 )
 
-from .discovery import (DiscoveredDevice, cobertura_completa, discover,
+from .discovery import (DiscoveredDevice, cobertura_completa, discover, motivo_incompleto,
                         interrumpir_barridos, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .presence_daily import (
@@ -1339,7 +1339,7 @@ class ScannerService:
             elif not answered:
                 blind[cidr] = {"cidr": cidr, "reason": "ningun equipo contesto al barrido"}
             elif not completa:
-                blind[cidr] = {"cidr": cidr, "reason": (
+                blind[cidr] = {"cidr": cidr, "reason": motivo_incompleto(cidr) or (
                     "no dio tiempo a preguntar a todas las direcciones del barrido")}
             else:
                 blind[cidr] = {"cidr": cidr,

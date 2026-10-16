@@ -171,7 +171,7 @@ def network_visibility():
     adaptador, solo contesta el router (red que aisla a los clientes) o no
     contesta nadie.
     """
-    from agent.discovery import ultimos_barridos
+    from agent.discovery import explicar_incompleto, ultimos_barridos
     redes = []
     for b in ultimos_barridos():
         avisos = []
@@ -189,16 +189,25 @@ def network_visibility():
                 "Npcap no recibió respuestas en este adaptador (pasa con algunos Wi-Fi); "
                 "los equipos se confirmaron uno a uno con Windows.")})
         elif b["npcap_blind"] and b["direct"] > 0:
+            # "Se completo" solo si de verdad se pregunto a todas; si no, el aviso
+            # "incompleto" dice por que.
             como = ("la lista se completó preguntando uno a uno con Windows."
-                    if b["sendarp"] or b["complete"] else
-                    "no se pudo completar preguntando uno a uno con Windows.")
+                    if b["complete"] else
+                    "la lista no se pudo completar preguntando uno a uno con Windows.")
             avisos.append({"kind": "npcap_sin_router", "text": (
                 f"Npcap oyó {b['direct']} equipos pero no al router de esta red; {como}")})
         if not b["complete"]:
+            motivo = explicar_incompleto(b)
+            if b.get("incomplete_reason") == "fallo":
+                cifras = (f" ({b['failed']} preguntas fallaron)" if b.get("failed") else "")
+            elif b.get("incomplete_reason") == "parada":
+                cifras = ""
+            else:
+                cifras = (f" ({b['not_asked']} sin preguntar y {b['unanswered']} sin "
+                          "respuesta a tiempo)")
             avisos.append({"kind": "incompleto", "text": (
-                f"No dio tiempo a preguntar a todas las direcciones ({b['not_asked']} sin "
-                f"preguntar y {b['unanswered']} sin respuesta a tiempo): en este barrido no se "
-                "dan bajas en esta red.")})
+                f"{motivo[:1].upper()}{motivo[1:]}{cifras}: en este barrido no se dan bajas "
+                "en esta red.")})
         redes.append({**b, "notices": avisos})
     return {"networks": redes}
 

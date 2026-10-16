@@ -109,7 +109,7 @@ def test_una_cobertura_completa_lo_dice(windows, monkeypatch):
     discovery.windows_sendarp_scan_subnet("192.168.0.0/30", "192.168.0.1", resumen=resumen,
                                           workers=2)
     assert resumen == {"total": 1, "preguntadas": 1, "sin_preguntar": 0, "sin_respuesta": 0,
-                       "completa": True}
+                       "fallidas": 0, "completa": True, "motivo": None}
 
 
 # --------------------------------------------------------------------------- #

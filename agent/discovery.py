@@ -477,7 +477,7 @@ def windows_sendarp_scan_subnet(
         # La aplicacion se esta cerrando: ni una pregunta.
         if resumen is not None:
             resumen.update(total=0, preguntadas=0, sin_preguntar=0, sin_respuesta=0,
-                           completa=False)
+                           fallidas=0, completa=False, motivo="parada")
         return []
     network = ipaddress.ip_network(cidr, strict=False)
     if ips is None:
@@ -509,7 +509,7 @@ def windows_sendarp_scan_subnet(
     cola: "queue.Queue[str]" = queue.Queue()
     for ip in hosts:
         cola.put(ip)
-    cuenta = {"preguntadas": 0, "terminadas": 0}
+    cuenta = {"preguntadas": 0, "terminadas": 0, "fallidas": 0}
     encontrados: dict[str, dict] = {}
     cerrojo = threading.Lock()
     corte = threading.Event()
@@ -526,10 +526,13 @@ def windows_sendarp_scan_subnet(
                 cuenta["preguntadas"] += 1
             try:
                 mac = _sendarp(ip)
+                fallo = False
             except Exception:
-                mac = None
+                # Una pregunta que falla no es "no contesta": no prueba ausencia.
+                mac, fallo = None, True
             with cerrojo:
                 cuenta["terminadas"] += 1
+                cuenta["fallidas"] += fallo
                 if not corte.is_set() and mac and mac not in propias and mac not in invalidas:
                     encontrados.setdefault(ip, {"ip": ip, "mac": mac})
 
@@ -549,17 +552,29 @@ def windows_sendarp_scan_subnet(
     corte.set()
     with cerrojo:
         preguntadas, terminadas = cuenta["preguntadas"], cuenta["terminadas"]
+        fallidas = cuenta["fallidas"]
         filas = list(encontrados.values())
     sin_preguntar = total - preguntadas
     sin_respuesta = preguntadas - terminadas
-    completa = sin_preguntar == 0 and sin_respuesta == 0
+    completa = sin_preguntar == 0 and sin_respuesta == 0 and fallidas == 0
+    if completa:
+        motivo = None
+    elif _PARAR.is_set():
+        motivo = "parada"
+    elif fallidas:
+        motivo = "fallo"
+    elif sin_respuesta or preguntadas < len(hosts):
+        motivo = "plazo"
+    else:
+        motivo = "limite"
     if not completa:
-        log.info("SendARP en %s: de %d direcciones, %d sin preguntar y %d sin respuesta a "
-                 "tiempo; en este barrido no se dan bajas en esa red",
-                 cidr, total, sin_preguntar, sin_respuesta)
+        log.info("SendARP en %s: de %d direcciones, %d sin preguntar, %d sin respuesta a "
+                 "tiempo y %d con fallo (%s); en este barrido no se dan bajas en esa red",
+                 cidr, total, sin_preguntar, sin_respuesta, fallidas, motivo)
     if resumen is not None:
         resumen.update(total=total, preguntadas=preguntadas, sin_preguntar=sin_preguntar,
-                       sin_respuesta=sin_respuesta, completa=completa)
+                       sin_respuesta=sin_respuesta, fallidas=fallidas, completa=completa,
+                       motivo=motivo)
     return filas
 
 
@@ -597,6 +612,12 @@ def _nuevo_barrido() -> int:
         return _GENERACION[0]
 
 
+def _descartar_barrido(gen: int) -> None:
+    """Olvida lo que anoto un barrido que fallo antes de terminar."""
+    with _ULTIMOS_LOCK:
+        _EN_CURSO.pop(gen, None)
+
+
 def _terminar_barrido(gen: int) -> None:
     """Publica lo que anoto el barrido `gen`. Uno mas viejo que el ya publicado
     (dos barridos a la vez) se descarta, igual que lo que dejo a medias un
@@ -619,6 +640,36 @@ def ultimos_barridos() -> list[dict]:
         return [dict(v) for v in _ULTIMOS.values()]
 
 
+# Por que un barrido no llego a todas las direcciones, en palabras (el escaner lo
+# usa como motivo de la red "ciega" y el panel como aviso).
+_MOTIVOS_INCOMPLETO = {
+    "plazo": "no dio tiempo a preguntar a todas las direcciones del barrido",
+    "limite": (f"la red es demasiado grande: solo se pregunta a las {SENDARP_MAX_HOSTS} "
+               "primeras direcciones"),
+    "parada": "el barrido se cortó al cerrar la aplicación",
+    "fallo": "falló la consulta a Windows",
+}
+
+
+def explicar_incompleto(registro: dict) -> str:
+    """Motivo en palabras (en minuscula) de un barrido incompleto."""
+    motivo = registro.get("incomplete_reason") or "plazo"
+    texto = _MOTIVOS_INCOMPLETO.get(motivo, _MOTIVOS_INCOMPLETO["plazo"])
+    if motivo == "fallo" and registro.get("incomplete_detail"):
+        texto += f" ({registro['incomplete_detail']})"
+    return texto
+
+
+def motivo_incompleto(cidr: str) -> Optional[str]:
+    """Por que el ultimo barrido terminado de `cidr` quedo a medias (None si no)."""
+    with _ULTIMOS_LOCK:
+        v = _ULTIMOS.get(str(cidr))
+        v = dict(v) if v is not None else None
+    if v is None or v.get("complete", True):
+        return None
+    return explicar_incompleto(v)
+
+
 def cobertura_completa(cidr: str) -> bool:
     """Si el ultimo barrido terminado de `cidr` llego a preguntar a todas sus
     direcciones. Sin registro de esa red (un descubrimiento simulado en las
@@ -631,7 +682,8 @@ def cobertura_completa(cidr: str) -> bool:
 def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows: int,
                     sendarp: int, ciego: bool, *, completa: bool = True,
                     sin_preguntar: int = 0, sin_respuesta: int = 0, dudosos: int = 0,
-                    gen: Optional[int] = None) -> None:
+                    fallidas: int = 0, motivo: Optional[str] = None,
+                    detalle: Optional[str] = None, gen: Optional[int] = None) -> None:
     """Anota lo que vio un barrido de `sub`. Con `gen`, queda en espera hasta que
     ese barrido termine; sin el, se publica al momento."""
     ips = {item.get("ip") for item in entries}
@@ -643,7 +695,9 @@ def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows
         "direct": direct, "windows": windows, "doubtful": dudosos, "sendarp": sendarp,
         "total": len(ips), "gateway_seen": bool(gateway) and gateway in ips,
         "others": otros, "npcap_blind": ciego, "complete": completa,
-        "not_asked": sin_preguntar, "unanswered": sin_respuesta,
+        "not_asked": sin_preguntar, "unanswered": sin_respuesta, "failed": fallidas,
+        "incomplete_reason": None if completa else (motivo or "plazo"),
+        "incomplete_detail": None if completa else detalle,
         "at": datetime.now(timezone.utc).isoformat(),
     }
     with _ULTIMOS_LOCK:
@@ -711,7 +765,7 @@ def discover(
                 # Con Npcap ciego, hasta que SendARP de su informe la cobertura es
                 # incompleta: si la tabla o SendARP fallaran, no se darian bajas
                 # a quien no se pregunto.
-                cobertura["completa"] = False
+                cobertura.update(completa=False, motivo="fallo")
             try:
                 neighbors = windows_neighbor_scan_subnet(
                     sub.cidr, sub.local_ip, iface=sub.iface, gateway=sub.gateway,
@@ -742,11 +796,16 @@ def discover(
                 # Al cerrar la aplicacion en mitad de un barrido, el interprete ya
                 # no admite hilos nuevos: no es un fallo de la red.
                 log.debug("Descubrimiento auxiliar interrumpido en %s: %s", sub.cidr, exc)
+                if ciego:
+                    cobertura.update(completa=False, motivo="parada")
             except Exception as exc:
                 log.warning(
                     "Descubrimiento auxiliar de Windows fallo en %s: %s",
                     sub.cidr, exc,
                 )
+                if ciego:
+                    cobertura.update(completa=False, motivo="fallo",
+                                     detalle=(str(exc) or type(exc).__name__)[:200])
             entries = list(by_ip.values())
             log.info(
                 "Descubrimiento combinado en %s: directo=%d, Windows=%d, dudosos=%d, "
@@ -758,6 +817,8 @@ def discover(
                         completa=bool(cobertura.get("completa", True)),
                         sin_preguntar=int(cobertura.get("sin_preguntar", 0)),
                         sin_respuesta=int(cobertura.get("sin_respuesta", 0)),
+                        fallidas=int(cobertura.get("fallidas", 0)),
+                        motivo=cobertura.get("motivo"), detalle=cobertura.get("detalle"),
                         dudosos=len(dudosos), gen=generacion)
         return sub, entries
 
@@ -766,11 +827,15 @@ def discover(
     # que un equipo con Ethernet y Wi-Fi activos tardaba el doble en cada ciclo.
     # El limite es bajo: son pocas interfaces fisicas y cada barrido ya satura su
     # propio adaptador. Con una sola subred se evita crear el pool. [rendimiento]
-    if len(subnets) > 1:
-        with ThreadPoolExecutor(max_workers=min(4, len(subnets))) as pool:
-            resultados = list(pool.map(escanear, subnets))
-    else:
-        resultados = [escanear(sub) for sub in subnets]
+    try:
+        if len(subnets) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(subnets))) as pool:
+                resultados = list(pool.map(escanear, subnets))
+        else:
+            resultados = [escanear(sub) for sub in subnets]
+    except BaseException:
+        _descartar_barrido(generacion)
+        raise
     _terminar_barrido(generacion)
 
     for sub, entries in resultados:

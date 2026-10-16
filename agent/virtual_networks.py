@@ -227,11 +227,14 @@ class VirtualNetworks:
     # -- construccion ---------------------------------------------------------
     def _build(self, *, check: bool) -> dict:
         redes: list[dict] = []
+        error = None
         try:
             subredes = list(self._subnets())
-        except Exception:
+        except Exception as exc:
             log.warning("No se pudieron enumerar los adaptadores virtuales", exc_info=True)
             subredes = []
+            # Sin adaptadores no se sabe si hay redes: se dice, no se calla.
+            error = f"No se pudieron leer los adaptadores de red de esta PC: {exc}"
         try:
             indices = self._ifindex()
         except Exception:
@@ -264,8 +267,11 @@ class VirtualNetworks:
         ts = self._tailscale_red()
         if ts is not None:
             redes.insert(0, ts)
-        return {"networks": redes, "generated_at": datetime.now(timezone.utc).isoformat(),
-                "checked": check}
+        datos = {"networks": redes, "generated_at": datetime.now(timezone.utc).isoformat(),
+                 "checked": check}
+        if error:
+            datos["error"] = error
+        return datos
 
     def _comprobar(self, redes: list[dict]) -> None:
         """Pregunta con SendARP solo a los equipos ya conocidos de esas redes.
@@ -286,8 +292,9 @@ class VirtualNetworks:
         futuros = {pool.submit(preguntar, p["ip"]): p for p in pares}
         hechos, pendientes = wait(futuros, timeout=CHECK_BUDGET)
         pool.shutdown(wait=False, cancel_futures=True)
-        # A los cancelados no se les llego a preguntar.
-        preguntados = {id(futuros[f]) for f in futuros if not f.cancelled()}
+        # Cuentan como preguntados los que contestaron (si o no) y los que seguian
+        # esperando respuesta; no los cancelados ni aquellos cuya pregunta fallo.
+        preguntados: set[int] = set()
         for futuro in hechos:
             p = futuros[futuro]
             try:
@@ -296,12 +303,17 @@ class VirtualNetworks:
                 # No se llego a preguntar: no es lo mismo que "no contesta".
                 p["online"], p["state"] = None, "no se pudo comprobar"
                 continue
+            preguntados.add(id(p))
             p["online"] = bool(mac)
             p["state"] = "en línea" if mac else "no contesta"
         for futuro in pendientes:
-            futuros[futuro]["online"] = None
-            futuros[futuro]["state"] = ("sin respuesta a tiempo" if not futuro.cancelled()
-                                        else "sin comprobar: no dio tiempo")
+            p = futuros[futuro]
+            p["online"] = None
+            if futuro.cancelled():
+                p["state"] = "sin comprobar: no dio tiempo"
+            else:
+                preguntados.add(id(p))
+                p["state"] = "sin respuesta a tiempo"
         for red in redes:
             red["checked"] = True
             red["checked_count"] = sum(1 for p in red["peers"] if id(p) in preguntados)
