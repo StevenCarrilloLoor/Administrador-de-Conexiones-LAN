@@ -140,26 +140,51 @@ def test_con_la_parada_puesta_no_se_pregunta_a_nadie(windows, monkeypatch):
 # --------------------------------------------------------------------------- #
 # 4. Quien espera una lectura que falla recibe el error, no "no hay redes"
 # --------------------------------------------------------------------------- #
+class _CandadoQueAnota:
+    """El candado del servicio, anotando que hilos lo tomaron: quien lo toma
+    mientras el lider sigue leyendo ya ha decidido unirse."""
+
+    def __init__(self, real):
+        self.real, self.hilos = real, []
+
+    def __enter__(self):
+        self.real.acquire()
+        self.hilos.append(threading.current_thread().name)
+        return self
+
+    def __exit__(self, *exc):
+        self.real.release()
+
+
 def test_quien_se_une_a_una_lectura_que_falla_recibe_el_error(monkeypatch):
     dentro = threading.Event()
     soltar = threading.Event()
     svc = _servicio_virtual(lambda ip: None, redes=1)
+    candado = svc._lock = _CandadoQueAnota(svc._lock)
+    lecturas = []
 
     def construir(*, check):
+        lecturas.append(threading.current_thread().name)
         dentro.set()
         soltar.wait(5)
         raise OSError("netsh no responde")
     monkeypatch.setattr(svc, "_build", construir)
     resultados = []
-    lider = threading.Thread(target=lambda: resultados.append(svc.status(check=True)))
+    lider = threading.Thread(target=lambda: resultados.append(svc.status(check=True)),
+                             name="lider")
     lider.start()
     assert dentro.wait(5)
-    unido = threading.Thread(target=lambda: resultados.append(svc.status(check=True)))
+    unido = threading.Thread(target=lambda: resultados.append(svc.status(check=True)),
+                             name="unido")
     unido.start()
-    time.sleep(0.1)
+    limite = time.monotonic() + 5
+    while "unido" not in candado.hilos and time.monotonic() < limite:
+        time.sleep(0.01)
+    assert "unido" in candado.hilos, "el segundo hilo llego mientras el lider leia"
     soltar.set()
     lider.join(5)
     unido.join(5)
+    assert lecturas == ["lider"], "una sola lectura: el segundo se unio a ella"
     assert len(resultados) == 2
     for r in resultados:
         assert r["networks"] == [] and "netsh no responde" in r["error"]

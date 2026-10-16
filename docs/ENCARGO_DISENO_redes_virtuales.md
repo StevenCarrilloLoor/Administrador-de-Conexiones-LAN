@@ -74,11 +74,15 @@ El caso real que motivó todo, del registro del 2026-10-15: «directo=0, Windows
 Forma de cada red en `/api/network/visibility` (siempre la del último barrido TERMINADO: mientras
 se barre se sigue viendo el anterior):
 `{cidr, description, local_ip, gateway, direct, windows, doubtful, sendarp, total, gateway_seen,
-others, npcap_blind, complete, not_asked, unanswered, at, notices:[{kind, text}]}`.
-`doubtful` son las MAC que Windows recordaba sin confirmar; `complete` es `false` cuando no dio
-tiempo a preguntar a todas las direcciones (`not_asked` sin preguntar, `unanswered` sin respuesta a
-tiempo). Los `kind` posibles son `nadie`, `solo_router`, `npcap_ciego`, `npcap_sin_router` e
-`incompleto` (este último puede ir junto a otro); sus textos están en `api/routers/network.py`.
+others, npcap_blind, complete, not_asked, unanswered, failed, incomplete_reason,
+incomplete_detail, at, notices:[{kind, text}]}`.
+`doubtful` son las MAC que Windows recordaba sin confirmar. `complete` es `false` cuando no se
+llegó a preguntar a todas las direcciones: `not_asked` sin preguntar, `unanswered` sin respuesta a
+tiempo y `failed` preguntas que fallaron. `incomplete_reason` dice por qué (`plazo`, `limite` si la
+red pasa de 1024 direcciones, `parada` al cerrar la app, `fallo`), con `incomplete_detail` para el
+error; los dos son `null` si se completó. Los `kind` posibles son `nadie`, `solo_router`,
+`npcap_ciego`, `npcap_sin_router` e `incompleto` (este último puede ir junto a otro, y su texto
+cambia según el motivo); sus textos están en `api/routers/network.py`.
 
 ### 2.3 Estado CON equipos: ejemplo de las pruebas (no son datos reales)
 
@@ -89,7 +93,7 @@ En `tests/test_redes_virtuales.py`:
 - **Tras «Comprobar ahora»:** «en línea» / «no contesta» / «sin respuesta a tiempo» / «no se
   pudo comprobar» (falló la pregunta) / «sin comprobar: no dio tiempo» (más de 32 equipos y el
   plazo de 6 s se acabó antes de llegar a ellos). Cada red trae `checked_count`: a cuántos se
-  llegó a preguntar.
+  llegó a preguntar (sin contar aquellos cuya pregunta falló).
 - **Tailscale:** además de «en línea» y «desconectado», «en línea, sin tráfico ahora» (sin
   directa ni relé, porque no hay conexión abierta), y la red entera con `connected: null` y
   `state` «No se pudo leer el estado de Tailscale» cuando el programa no contesta.
@@ -101,7 +105,8 @@ Campos de cada equipo:
   sabe» y se pinta distinto de «no».
 
 Si la lectura entera falla, la respuesta es `{"networks": [], "error": "<frase>", ...}`: hay que
-enseñar la frase, no «no hay redes».
+enseñar la frase, no «no hay redes». Si solo falla leer los adaptadores, `error` viene junto a las
+redes que sí se pudieron leer (Tailscale tiene su propia lista).
 
 ## 3. Sistema visual existente
 
