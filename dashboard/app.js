@@ -46,6 +46,14 @@ const state = {
   alertState: "unread",
   alertSev: new Set(),
   alertSel: null,
+  virtual: null,               // GET /api/network/virtual (null = aún sin leer)
+  vnError: null,               // por qué falló la última lectura de las redes virtuales
+  vnBusy: false,               // «Comprobar ahora» en curso
+  vnTurno: 0,                  // última lectura pedida y última aplicada: una
+  vnAplicado: 0,               // respuesta vieja no pisa a una nueva
+  vnOpen: new Set(),           // grupos plegables abiertos (sobreviven a los repintados)
+  visibility: null,            // GET /api/network/visibility: networks
+  qvError: null,
   rendered: {},                // última versión pintada de cada contenedor
 };
 
@@ -592,6 +600,437 @@ async function loadInsights(refreshRouter) {
 async function loadSubnets() {
   try { state.subnets = await api("/api/network/subnets"); renderNetCard(); } catch (_) {}
 }
+
+/* ====================== redes virtuales y visibilidad de la red ======================
+   GET /api/network/virtual: lo que esta PC sabe de sus redes virtuales (Tailscale,
+   ZeroTier, Radmin VPN, Hamachi). Leer no envía nada a la red; ?check=true pregunta
+   con SendARP solo a los equipos ya conocidos (hasta 6 s). GET /api/network/visibility:
+   lo que vio el último barrido terminado de cada red física, con sus avisos. */
+
+// La nota que pone el servidor a una red sin equipos (agent/virtual_networks.py,
+// _nota_vecinos): si varias redes la comparten, se dice una vez en plural.
+const VN_NOTA_SIN_EQUIPOS = "Esta PC no ha hablado todavía con ningún otro equipo de esta red. Cuando juguéis o compartáis algo, aparecerá aquí.";
+const VN_NUMEROS = { 2: "dos", 3: "tres", 4: "cuatro" };
+// Qué significa cada estado de un equipo de ZeroTier, Radmin o Hamachi.
+const VN_EXPLICA = {
+  "activo ahora": "Windows lo confirmó hace un momento",
+  "visto antes": "Sin confirmar ahora: puede estar o no",
+  "en línea": "Contestó a la pregunta",
+  "no contesta": "Se le preguntó y nadie contestó: no está conectado ahora",
+  "sin respuesta a tiempo": "Se le preguntó y no contestó dentro de los 6 s: no se sabe si está",
+  "no se pudo comprobar": "Windows no pudo hacer la pregunta. No significa que esté desconectado",
+  "sin comprobar: no dio tiempo": "No dio tiempo a preguntarle: se pregunta a 32 a la vez y el plazo es de 6 s",
+};
+const VN_SISTEMAS = { windows: "Windows", linux: "Linux", android: "Android", macos: "macOS", ios: "iOS" };
+// Por encima de esto, los que no están en línea se pliegan en un resumen.
+const VN_PLIEGUE = 8;
+
+function capitalizar(s) { s = String(s || ""); return s ? s[0].toUpperCase() + s.slice(1) : s; }
+function medioRed(desc) {
+  desc = String(desc || "");
+  return /wi-?fi|wireless|wlan|802\.11/i.test(desc) ? "Wi‑Fi · " : /ethernet|gbe|gigabit/i.test(desc) ? "Ethernet · " : "";
+}
+/* Equipos a los que «Comprobar ahora» preguntaría (el servidor, como mucho 64 por red). */
+function vnPreguntables(r) {
+  return ((r && r.networks) || []).filter((n) => n.kind !== "tailscale")
+    .reduce((s, n) => s + Math.min((n.peers || []).length, 64), 0);
+}
+
+async function loadVirtual(modo) {
+  const check = modo === "check";
+  // Mientras se comprueba no se lee aparte: la comprobación lo trae todo, y una
+  // lectura que llegara después la pisaría.
+  if (state.vnBusy) return;
+  const turno = ++state.vnTurno;
+  if (check) {
+    state.vnBusy = true;
+    $("#vn-live").textContent = `Preguntando a ${plural(vnPreguntables(state.virtual), "equipo", "equipos")}, hasta 6 s…`;
+    renderVirtual();
+  }
+  const errorAntes = state.vnError;
+  let r = null, fallo = null;
+  try {
+    r = await api(`/api/network/virtual${check ? "?check=true" : modo === "refresh" ? "?refresh=true" : ""}`);
+  } catch (e) {
+    fallo = e.message || "No se pudo leer el estado de las redes virtuales.";
+  } finally {
+    if (check) state.vnBusy = false;
+  }
+  // Una respuesta más vieja que la última aplicada no pisa a la nueva.
+  if (turno < state.vnAplicado) { renderVirtual(); return; }
+  state.vnAplicado = turno;
+  if (fallo) state.vnError = fallo;
+  else { state.virtual = r && Array.isArray(r.networks) ? r : { networks: [] }; state.vnError = null; }
+  // El lector de pantalla oye el resultado de comprobar (ya terminada: si no,
+  // oía "Preguntando...") y cada error nuevo, una vez; el recuadro de error no
+  // lleva role="alert", que se volvería a anunciar con cada repintado.
+  if (check) $("#vn-live").textContent = state.vnError || vnMetaTexto();
+  else if (state.vnError && state.vnError !== errorAntes) $("#vn-live").textContent = state.vnError;
+  renderVirtual();
+}
+
+async function loadVisibility() {
+  try {
+    const r = await api("/api/network/visibility");
+    state.visibility = r && Array.isArray(r.networks) ? r.networks : [];
+    state.qvError = null;
+  } catch (e) {
+    state.qvError = e.message || "No se pudo leer lo que vio el último barrido.";
+  }
+  renderNetNotice();
+  renderQueVio();
+}
+
+function vnMetaTexto() {
+  const r = state.virtual;
+  if (state.vnBusy) return `Preguntando a ${plural(vnPreguntables(r), "equipo", "equipos")}, hasta 6 s…`;
+  if (!r || !r.generated_at) return "";
+  if (r.checked) {
+    const preguntados = r.networks.reduce((s, n) => s + Number(n.checked_count || 0), 0);
+    // De TODOS los conocidos (no solo los 64 por red a los que llega): así cuadra
+    // con el "comprobados X de N" de cada red.
+    const total = r.networks.filter((n) => n.kind !== "tailscale").reduce((s, n) => s + (n.peers || []).length, 0);
+    return `Comprobado ${relTime(r.generated_at)}: se preguntó a ${preguntados} de ${plural(total, "equipo", "equipos")}`;
+  }
+  return `Leído ${relTime(r.generated_at)}`;
+}
+
+function renderVirtualHead() {
+  const meta = $("#vn-meta");
+  if (!meta) return;
+  meta.textContent = vnMetaTexto();
+  const btn = $("#vn-check-btn");
+  // Solo se ofrece cuando hay a quién preguntar (Tailscale ya trae su propia lista).
+  btn.hidden = vnPreguntables(state.virtual) === 0 && !state.vnBusy;
+  btn.classList.toggle("is-busy", !!state.vnBusy);
+  if (state.vnBusy) btn.setAttribute("aria-busy", "true"); else btn.removeAttribute("aria-busy");
+  // Mientras se comprueba, leer aparte no serviría (la comprobación lo trae todo).
+  $("#vn-refresh-btn").disabled = !!state.vnBusy;
+}
+
+function renderVirtual() {
+  if (state.view !== "analisis") return;
+  renderVirtualHead();
+  const body = $("#vn-body");
+  // Repintar destruye lo que tenía el foco (el resumen de un grupo plegable): se
+  // devuelve al mismo grupo para que el teclado no se pierda.
+  const activo = document.activeElement;
+  const grupo = activo && activo.closest ? activo.closest("[data-vn-open]") : null;
+  const clave = grupo && body.contains(grupo) ? grupo.dataset.vnOpen : null;
+  if (paint(body, vnBodyHtml(state.virtual, state.vnError)) && clave) {
+    const nuevo = $$("[data-vn-open]", body).find((d) => d.dataset.vnOpen === clave);
+    if (nuevo && nuevo.querySelector("summary")) nuevo.querySelector("summary").focus();
+  }
+}
+
+/* Abrir o cerrar un grupo no debe forzar el siguiente repintado: lo pintado ya
+   coincide con lo que se pintaría. */
+function vnRecordarAbierto(clave, abierto) {
+  if (abierto) state.vnOpen.add(clave); else state.vnOpen.delete(clave);
+  state.rendered["vn-body"] = vnBodyHtml(state.virtual, state.vnError);
+}
+
+function vnBodyHtml(r, error) {
+  if (!r && !error) return `<div class="vn-skel" aria-hidden="true"><i></i><i></i><i></i></div>`;
+  const redes = (r && r.networks) || [];
+  const fallo = error || (r && r.error) || "";
+  const partes = [];
+  if (fallo) partes.push(vnErrorHtml(fallo, redes.length > 0));
+  if (!redes.length) {
+    if (!fallo) {
+      partes.push(`<div class="empty vn-empty"><b>Esta PC no tiene redes virtuales</b><p>No se encontró Tailscale ni adaptadores
+        de ZeroTier, Radmin VPN o Hamachi. Si jugáis por una de ellas, instálala y conéctate en esta PC: aparecerá aquí sola.</p>
+        <button type="button" class="btn btn-sm" data-vn-refresh>Volver a leer</button></div>`);
+    }
+    return partes.join("");
+  }
+  partes.push(vnOnlineHtml(redes));
+  const vacias = redes.filter((n) => n.kind !== "tailscale" && !(n.peers || []).length);
+  // El índice da a cada red su propio id: puede haber dos de la misma clase
+  // (un adaptador de ZeroTier por cada red unida).
+  redes.forEach((n, i) => {
+    if (n.kind === "tailscale") partes.push(vnTailscaleHtml(n, i));
+    else if ((n.peers || []).length) partes.push(vnVecinosHtml(n, i));
+  });
+  if (vacias.length) partes.push(vnVaciasHtml(vacias));
+  return partes.join("");
+}
+
+function vnErrorHtml(texto, hayRedes) {
+  const ayuda = hayRedes ? "Lo de abajo es lo que sí se pudo leer."
+    : "No se sabe qué redes hay ni quién está en ellas. Pulsa «Volver a leer»; si se repite, el motivo queda en el registro de la aplicación.";
+  return `<div class="vn-error">${icon("alert")}<div><p><b>${esc(texto)}</b></p><p>${ayuda}</p></div></div>`;
+}
+
+/* Nombre de cada red para el resumen: si hay dos con el mismo nombre, con su rango. */
+function vnNombresDeRed(redes) {
+  const cuenta = new Map();
+  redes.forEach((n) => cuenta.set(n.name, (cuenta.get(n.name) || 0) + 1));
+  return new Map(redes.map((n) => [n, cuenta.get(n.name) > 1 && n.cidr ? `${n.name} (${n.cidr})` : n.name]));
+}
+
+/* La respuesta a la pregunta de la vista: quién está en línea ahora, por su nombre. */
+function vnOnlineHtml(redes) {
+  const nombres = vnNombresDeRed(redes);
+  const porRed = new Map();
+  let desconocidos = 0;
+  redes.forEach((n) => (n.peers || []).forEach((p) => {
+    if (p.online === true) {
+      if (!porRed.has(n)) porRed.set(n, []);
+      porRed.get(n).push(p);
+    } else if (p.online == null) desconocidos += 1;
+  }));
+  const total = [...porRed.values()].reduce((s, l) => s + l.length, 0);
+  const sabe = redes.some((n) => (n.kind === "tailscale" ? n.connected === true : (n.peers || []).length > 0));
+  if (!total) {
+    if (!sabe) return "";
+    return `<p class="vn-online"><span class="vn-online-k none"><span class="st ${desconocidos ? "unk" : "off"}"><i></i></span>${
+      desconocidos ? "Nadie confirmado en línea ahora" : "Nadie en línea ahora"}</span></p>`;
+  }
+  const MAX = 4;
+  let mostrados = 0;
+  const trozos = [];
+  porRed.forEach((lista, red) => {
+    const visibles = lista.slice(0, Math.max(0, MAX - mostrados));
+    mostrados += visibles.length;
+    if (!visibles.length) return;
+    const equipos = visibles.map((p) => (p.name ? `<b>${esc(p.name)}</b>` : `<b class="mono">${esc(p.ip)}</b>`));
+    const unidos = equipos.length > 1 ? `${equipos.slice(0, -1).join(", ")} y ${equipos[equipos.length - 1]}` : equipos[0];
+    trozos.push(`${unidos} <span class="where">en ${esc(nombres.get(red))}</span>`);
+  });
+  const resto = total - mostrados;
+  return `<p class="vn-online"><span class="vn-online-k"><span class="st on"><i></i></span>En línea ahora:</span><span>${
+    trozos.join(", ")}${resto > 0 ? ` y ${resto} más` : ""}</span></p>`;
+}
+
+function vnMasHtml(clave, resumen, filas) {
+  const abierto = state.vnOpen.has(clave);
+  return `<details class="vn-more" data-vn-open="${esc(clave)}"${abierto ? " open" : ""}><summary>${resumen}` +
+    `<span class="vn-toggle"><span class="when-closed">Ver los ${filas.length}</span><span class="when-open">Ocultar</span></span>` +
+    `</summary><ul class="vn-list">${filas.join("")}</ul></details>`;
+}
+
+function vnTailscalePeerHtml(p) {
+  const on = p.online === true;
+  const nombre = p.name || p.ip || "";
+  const estado = capitalizar(p.state || (on ? "en línea" : "desconectado"));
+  // Sin conexión abierta no hay "directa" ni "por relé": la celda queda vacía
+  // (en columnas pinta "—"; en el móvil no ocupa línea).
+  const conexion = on && p.direct === true ? "Directa" : on && p.relay ? `Por relé «${esc(p.relay)}»` : "";
+  const visto = on ? "ahora" : p.last_seen ? `${diaCorto(p.last_seen)} · ${relTime(p.last_seen)}` : "—";
+  const so = p.os ? (VN_SISTEMAS[String(p.os).toLowerCase()] || capitalizar(p.os)) : "";
+  const sub = [p.ip, so].filter(Boolean).join(" · ");
+  // La conexión va dos veces: en la línea de la IP (estrecho) y en su columna
+  // (ancho); el CSS enseña una sola, y la oculta no se lee.
+  return `<li class="vn-peer${on ? "" : " off"}"><b class="vn-name" title="${esc(nombre)}">${esc(nombre)}</b>` +
+    `<span class="vn-sub mono">${esc(sub)}${conexion ? `<span class="vn-sub-cx"> · ${conexion}</span>` : ""}</span>` +
+    `<span class="vn-st"><span class="st ${on ? "on" : "off"}"><i></i>${esc(estado)}</span></span>` +
+    `<span class="vn-cx">${conexion}</span><span class="vn-vi">${esc(visto)}</span></li>`;
+}
+
+/* Tailscale sin conectar: etiqueta y qué hacer según su BackendState (`backend`). */
+const TS_ABRIR = "Conéctalo desde el icono de Tailscale en la barra de tareas de Windows y pulsa «Volver a leer».";
+const TS_SIN_CONECTAR = {
+  Stopped: ["Detenida", TS_ABRIR],
+  NoState: ["No conectada", TS_ABRIR],
+  NeedsLogin: ["Sin sesión", "Inicia sesión desde el icono de Tailscale en la barra de tareas de Windows y pulsa «Volver a leer»."],
+  NeedsMachineAuth: ["En espera", "Pide al administrador de vuestra red de Tailscale que apruebe esta PC; después pulsa «Volver a leer»."],
+  Starting: ["Conectando…", "Espera unos segundos y pulsa «Volver a leer»."],
+};
+
+function vnTailscaleHtml(n, i) {
+  const peers = n.peers || [];
+  const on = peers.filter((p) => p.online === true);
+  let tag, cuenta, nota = "";
+  if (n.connected === true) {
+    tag = `<span class="tag">Conectada</span>`;
+    cuenta = peers.length ? `<span class="vn-count"><b>${on.length} en línea</b> de ${peers.length}</span>` : "";
+    if (!peers.length && n.note) nota = `<p class="vn-note">${esc(n.note)}</p>`;
+  } else if (n.connected === false) {
+    // Un estado que no conocemos (o un servidor sin `backend`): el consejo general.
+    const [etiqueta, consejo] = TS_SIN_CONECTAR[n.backend] || [n.backend ? "Sin datos" : "No conectada", TS_ABRIR];
+    tag = `<span class="tag${n.backend === "Starting" ? "" : " warn"}">${esc(etiqueta)}</span>`;
+    cuenta = `<span class="vn-count">No se sabe quién está en línea</span>`;
+    const estado = capitalizar(n.state);
+    nota = `<p class="vn-note">${esc(estado)}${estado && !/[.…]$/.test(estado) ? "." : ""} ${esc(n.note || "")}</p>` +
+      `<p class="vn-note">${esc(consejo)}</p>`;
+  } else {
+    tag = `<span class="tag warn">Sin respuesta</span>`;
+    cuenta = `<span class="vn-count"><span class="st unk"><i></i>No se sabe quién está en línea</span></span>`;
+    nota = `<p class="vn-note"><b>${esc(n.state || "No se pudo leer el estado de Tailscale")}.</b> ${esc(n.note || "")}</p>`;
+  }
+  let lista = "";
+  if (peers.length) {
+    const fuera = peers.filter((p) => p.online !== true);
+    const cabecera = `<div class="vn-cols" aria-hidden="true"><span>Equipo</span><span>Estado</span>` +
+      `<span>Conexión</span><span class="r">Visto</span></div>`;
+    const filasOn = on.map(vnTailscalePeerHtml).join("");
+    const filasFuera = fuera.length > VN_PLIEGUE
+      ? vnMasHtml("tailscale-fuera", `<span class="st off"><i></i>${plural(fuera.length, "desconectado", "desconectados")}</span>`,
+        fuera.map(vnTailscalePeerHtml))
+      : `<ul class="vn-list">${fuera.map(vnTailscalePeerHtml).join("")}</ul>`;
+    lista = `${cabecera}<ul class="vn-list">${filasOn}</ul>${filasFuera}`;
+  }
+  return `<section class="vn-net" aria-labelledby="vn-h-${i}"><div class="vn-net-head"><h3 id="vn-h-${i}">Tailscale</h3>${tag}` +
+    `${n.local_ip ? `<span class="mono">${esc(n.local_ip)}</span>` : ""}${cuenta}</div>${nota}${lista}</section>`;
+}
+
+function vnVecinoHtml(p, preguntando) {
+  const estado = String(p.state || "");
+  const cls = p.online === true ? "on" : p.online === false ? "off" : "unk";
+  const aviso = estado === "no se pudo comprobar"
+    ? `<svg class="ico" role="img" aria-label="Aviso"><use href="#i-alert"/></svg>` : "";
+  // Mientras se comprueba sigue a la vista el estado anterior, con "Preguntando…".
+  const porque = preguntando ? "Preguntando…" : VN_EXPLICA[estado] || "";
+  return `<li class="vn-peer${p.online === false ? " off" : ""}"><b class="vn-name mono">${esc(p.ip)}</b>` +
+    `<span class="vn-sub mono">${esc(p.mac || "")}</span><span class="vn-st"><span class="st ${cls}"><i></i>${aviso}${
+      esc(capitalizar(estado) || "Sin datos de su estado")}</span></span>` +
+    `<span class="vn-why">${esc(porque)}</span></li>`;
+}
+
+function vnVecinosHtml(n, i) {
+  const peers = n.peers || [];
+  const on = peers.filter((p) => p.online === true);
+  const resto = peers.filter((p) => p.online !== true);
+  const desconocidos = resto.some((p) => p.online == null);
+  // A cuáles preguntará la comprobación en curso: como mucho 64 por red.
+  const preguntados = new Set(state.vnBusy ? peers.slice(0, 64) : []);
+  const fila = (p) => vnVecinoHtml(p, preguntados.has(p));
+  let cuenta;
+  if (state.vnBusy) {
+    cuenta = "Comprobando…";
+  } else if (n.checked) {
+    const comprobados = Number(n.checked_count || 0);
+    cuenta = (on.length ? `<b>${on.length} en línea</b> de ${peers.length}` : desconocidos ? "Nadie confirmado" : "Nadie en línea") +
+      ` · comprobados ${comprobados === peers.length ? comprobados : `${comprobados} de ${peers.length}`}`;
+  } else {
+    cuenta = on.length ? `<b>${on.length} ${on.length === 1 ? "activo" : "activos"} ahora</b> de ${peers.length}` : "Nadie activo ahora";
+  }
+  let filasResto;
+  if (resto.length > VN_PLIEGUE) {
+    const porEstado = new Map();
+    resto.forEach((p) => porEstado.set(p.state, (porEstado.get(p.state) || 0) + 1));
+    const resumen = [...porEstado].map(([e, c]) => `${c} ${esc(e)}`).join(" · ");
+    filasResto = vnMasHtml(`${n.kind}-${n.cidr}`, `<span class="st ${desconocidos ? "unk" : "off"}"><i></i>${resumen}</span>`,
+      resto.map(fila));
+  } else {
+    filasResto = `<ul class="vn-list">${resto.map(fila).join("")}</ul>`;
+  }
+  const id = `vn-h-${i}`;
+  return `<section class="vn-net" aria-labelledby="${id}"><div class="vn-net-head"><h3 id="${id}">${esc(n.name)}</h3>` +
+    `<span class="tag">${esc(n.state || "Conectada")}</span>${n.local_ip ? `<span class="mono">${esc(n.local_ip)}</span>` : ""}` +
+    `<span class="vn-count">${cuenta}</span></div>${n.note ? `<p class="vn-note">${esc(n.note)}</p>` : ""}` +
+    `<ul class="vn-list">${on.map(fila).join("")}</ul>${filasResto}</section>`;
+}
+
+/* Las redes sin equipos van juntas, en una línea cada una, con su explicación una vez. */
+function vnVaciasHtml(vacias) {
+  const normal = (n) => !n.note || n.note === VN_NOTA_SIN_EQUIPOS;
+  const filas = vacias.map((n) => {
+    const ips = [n.local_ip, n.cidr].filter(Boolean).join(" · ");
+    const derecha = normal(n) ? `<span class="right">Sin equipos todavía</span>` : `<span class="right warn">${esc(n.note)}</span>`;
+    return `<li><span class="name">${esc(n.name)}</span><span class="tag">${esc(n.state || "Conectada")}</span>` +
+      `<span class="mono">${esc(ips)}</span>${derecha}</li>`;
+  }).join("");
+  const normales = vacias.filter(normal).length;
+  const nota = normales === 0 ? "" : normales === 1 && vacias.length === 1 ? VN_NOTA_SIN_EQUIPOS
+    : `En ${normales === 1 ? "esta red" : `estas ${VN_NUMEROS[normales] || normales} redes`}, esta PC no ha hablado todavía con ningún otro equipo. ` +
+      "Cuando juguéis o compartáis algo, aparecerán aquí.";
+  return `<section class="vn-net" aria-label="Redes sin equipos"><ul class="vn-quiet">${filas}</ul>` +
+    `${nota ? `<p class="vn-note">${esc(nota)}</p>` : ""}</section>`;
+}
+
+/* ---------------------------- qué vio el último barrido ---------------------------- */
+const AVISO_TONO = { nadie: "crit", incompleto: "warn", solo_router: "warn", npcap_sin_router: "info", npcap_ciego: "info" };
+const AVISO_ORDEN = ["nadie", "incompleto", "solo_router", "npcap_sin_router", "npcap_ciego"];
+function avisoCorto(kind, red) {
+  if (kind === "nadie") return "No contestó nadie, ni el router.";
+  if (kind === "incompleto") return "Barrido a medias: no se dan bajas.";
+  if (kind === "solo_router") return "Solo contesta el router.";
+  if (kind === "npcap_sin_router") return red.complete ? "Npcap no oyó al router; se completó preguntando uno a uno." : "Npcap no oyó al router.";
+  if (kind === "npcap_ciego") return "Npcap no oye en este adaptador; los equipos se preguntaron uno a uno.";
+  return null;
+}
+
+/* El barrido de la red de la tarjeta (la de ESTA PC ahora). Si esa red aún no
+   tiene barrido (se acaba de cambiar de red), nada: el aviso de la anterior no
+   vale para esta. Solo sin datos de subred se usa el único barrido que haya. */
+function visibilidadActual() {
+  const redes = state.visibility || [];
+  const subredes = state.subnets || [];
+  if (subredes.length) {
+    const subnet = subredes.find((s) => s.installed) || subredes[0];
+    return redes.find((b) => b.cidr === subnet.cidr) || null;
+  }
+  return redes.length === 1 ? redes[0] : null;
+}
+
+function renderNetNotice() {
+  const el = $("#nc-notice");
+  if (!el) return;
+  const red = visibilidadActual();
+  const avisos = (red && red.notices) || [];
+  if (!avisos.length) { el.hidden = true; paint(el, ""); return; }
+  const orden = (a) => { const i = AVISO_ORDEN.indexOf(a.kind); return i < 0 ? AVISO_ORDEN.length : i; };
+  const principal = [...avisos].sort((a, b) => orden(a) - orden(b))[0];
+  const tono = AVISO_TONO[principal.kind] || "info";
+  const texto = avisoCorto(principal.kind, red) || principal.text;
+  const mas = avisos.length - 1;
+  el.className = `nc-notice ${tono}`;
+  el.hidden = false;
+  paint(el, `${icon(tono === "info" ? "info" : "alert")}<span>${esc(texto)} <a href="#analisis" data-go="que-vio">Ver por qué</a>` +
+    `${mas > 0 ? ` <span class="more">y ${plural(mas, "aviso más", "avisos más")}</span>` : ""}</span>`);
+}
+
+function qvRedHtml(b) {
+  const avisos = b.notices || [];
+  let router = "";
+  if (b.gateway) {
+    router = b.gateway_seen
+      ? `<span class="qv-gw"><span class="st on"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> contestó</span>`
+      : `<span class="qv-gw"><span class="st off"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> no contestó</span>`;
+  }
+  const notas = avisos.length
+    ? `<ul class="qv-notes">${avisos.map((a) => {
+        const tono = AVISO_TONO[a.kind] || "info";
+        return `<li class="${tono}">${icon(tono === "info" ? "info" : "alert")}<span>${esc(a.text)}</span></li>`;
+      }).join("")}</ul>`
+    : `<p class="qv-ok">${icon("check")}<span>${b.gateway_seen && !b.npcap_blind && b.complete
+      ? "Sin avisos: Npcap oyó al router y se preguntó a todas las direcciones." : "Sin avisos."}</span></p>`;
+  const fila = (k, v, total) => `<dt${total ? ' class="total"' : ""}>${k}</dt><dd${total ? ' class="total"' : ""}>${Number(v || 0)}</dd>`;
+  return `<section class="qv-net" aria-label="${esc(b.cidr)}"><div class="qv-title"><h3>${esc(medioRed(b.description) + b.cidr)}</h3>${router}</div>` +
+    `${notas}<dl class="qv-kv">${fila("Captura directa (Npcap)", b.direct)}${fila("Tabla de Windows, confirmados ahora", b.windows)}` +
+    `${fila("Recordados sin confirmar", b.doubtful)}${fila("Preguntados uno a uno (SendARP)", b.sendarp)}` +
+    `${fila("Direcciones que contestaron", b.total, true)}</dl></section>`;
+}
+
+function renderQueVio() {
+  if (state.view !== "analisis") return;
+  const body = $("#qv-body");
+  const meta = $("#qv-meta");
+  if (!body) return;
+  const redes = state.visibility;
+  if (redes == null) {
+    if (state.qvError) paint(body, qvErrorHtml(state.qvError, false));
+    return;
+  }
+  // Si la última lectura falló, se dice, y debajo queda lo último que se leyó.
+  const aviso = state.qvError ? qvErrorHtml(state.qvError, redes.length > 0) : "";
+  if (!redes.length) {
+    meta.textContent = "";
+    paint(body, `${aviso}<div class="empty vn-empty"><b>Aún no hay ningún barrido terminado</b><p>Aparecerá aquí en cuanto termine el próximo escaneo.</p></div>`);
+    return;
+  }
+  const ultimo = redes.map((b) => b.at).filter(Boolean).sort().pop();
+  meta.textContent = ultimo ? relTime(ultimo) : "";
+  paint(body, aviso + redes.map(qvRedHtml).join(""));
+}
+
+/* "Volver a leer" es de las redes virtuales: aquí se reintenta solo. */
+function qvErrorHtml(texto, hayDatos) {
+  const ayuda = hayDatos ? "Lo de abajo es lo último que se pudo leer." : "Se volverá a intentar tras el próximo escaneo.";
+  return `<div class="vn-error">${icon("alert")}<div><p><b>${esc(texto)}</b></p><p>${ayuda}</p></div></div>`;
+}
 /* Portada en un solo viaje cuando el servidor lo ofrece; si no, se calcula aquí
    con lo que ya está cargado (sin inventar nada: solo se omite lo que falta). */
 let criticalSyncKey = "";
@@ -642,8 +1081,9 @@ function scheduleRefresh() {
     refreshTimer = null;
     // Las subredes también: tras un cambio de red la tarjeta "Red actual" se
     // quedaba con la foto del arranque hasta recargar la página.
-    const loads = [loadStatus(), loadAlerts(), loadOverview(), loadSubnets()];
+    const loads = [loadStatus(), loadAlerts(), loadOverview(), loadSubnets(), loadVisibility()];
     if (!state.deltaSeen) loads.push(loadDevices());
+    if (state.view === "analisis") loads.push(loadVirtual());
     Promise.all(loads).catch(() => {});
   }, 400);
 }
@@ -680,7 +1120,7 @@ function switchView(name) {
   $("#page-title").textContent = $(`#view-${name}`).dataset.title;
   document.title = `${$(`#view-${name}`).dataset.title} · Administrador LAN`;
   if (name === "reglas") loadRules();
-  if (name === "analisis") loadInsights(false);
+  if (name === "analisis") { loadInsights(false); loadVirtual(); loadVisibility(); }
   if (name === "ajustes") { loadDefense(); loadNotif(); loadRoutedInterface(); loadBackup(); loadDb(); }
   if (name === "resumen" && state.overviewSupported !== false) loadOverview();
   renderView();
@@ -848,11 +1288,7 @@ function renderNetCard() {
   }
   let name = "Sin red detectada";
   if (active) name = active.network_label.replace(/\.x$/, ".0/24");
-  else if (subnet) {
-    const desc = String(subnet.description || "");
-    const medio = /wi-?fi|wireless|wlan|802\.11/i.test(desc) ? "Wi‑Fi · " : /ethernet|gbe|gigabit/i.test(desc) ? "Ethernet · " : "";
-    name = medio + subnet.cidr;
-  }
+  else if (subnet) name = medioRed(subnet.description) + subnet.cidr;
   $("#nc-name").textContent = name;
   const gwIp = (subnet && subnet.gateway) || (state.router && state.router.router_ip) || null;
   paint($("#nc-gw"), netCardGatewayHtml(gwIp, subnet));
@@ -876,6 +1312,7 @@ function renderNetCard() {
     }
   }
   $("#nc-scan-text").textContent = text;
+  renderNetNotice();
 }
 
 /* ===================================== RESUMEN ===================================== */
@@ -2982,6 +3419,8 @@ async function deleteRule(id) {
 /* ===================================== ANÁLISIS ===================================== */
 function renderInsights() {
   if (state.view !== "analisis") return;
+  renderVirtual();
+  renderQueVio();
   const devs = state.devices;
   const useful = devs.filter((d) => d.detected_name || d.detected_type || d.detected_model || d.custom_name).length;
   $("#ins-identified").textContent = useful;
@@ -4013,6 +4452,20 @@ function handleGo(go) {
   else if (kind === "dev") { navigate("dispositivos"); openDrawer(Number(val)); }
   else if (kind === "alert") { state.alertSel = go.slice(6); state.alertState = "unread"; navigate("alertas"); }
   else if (kind === "settings") goToSetting(val);
+  else if (kind === "que-vio") {
+    // Desde el aviso de la tarjeta: a la explicación larga, con el foco en ella.
+    navigate("analisis");
+    setTimeout(() => {
+      const panel = $("#que-vio");
+      if (!panel) return;
+      // Por debajo de la barra superior fija (en el móvil es mucho más alta),
+      // para que ni el panel ni su anillo de foco queden tapados.
+      const barra = $(".topbar");
+      const y = panel.getBoundingClientRect().top + window.scrollY - (barra ? barra.offsetHeight : 0) - 12;
+      window.scrollTo({ top: Math.max(0, y) });
+      panel.focus({ preventScroll: true });
+    }, 0);
+  }
 }
 function onGlobalClick(ev) {
   const t = ev.target;
@@ -4267,6 +4720,16 @@ function bindUI() {
   $("#identify-all-btn").addEventListener("click", identifyAll);
   $("#health-all-btn").addEventListener("click", refreshHealth);
   $("#router-refresh-btn").addEventListener("click", () => loadInsights(true));
+  $("#vn-refresh-btn").addEventListener("click", () => loadVirtual("refresh"));
+  $("#vn-check-btn").addEventListener("click", () => loadVirtual("check"));
+  // "toggle" no burbujea: se escucha en captura para recordar qué grupo está abierto.
+  $("#vn-body").addEventListener("toggle", (e) => {
+    const d = e.target;
+    if (d && d.dataset && d.dataset.vnOpen) vnRecordarAbierto(d.dataset.vnOpen, d.open);
+  }, true);
+  $("#vn-body").addEventListener("click", (e) => {
+    if (e.target.closest("[data-vn-refresh]")) loadVirtual("refresh");
+  });
 
   // Ajustes
   $("#routed-interface-form").addEventListener("submit", saveRoutedInterface);
@@ -4333,6 +4796,7 @@ function init() {
   });
   loadRules();
   loadSubnets();
+  loadVisibility();   // el aviso de la tarjeta "Red actual" se ve en todas las vistas
   connectWS();
   setInterval(loadStatus, 15000);
   // Tiempos relativos ("hace 3 min") al día; paint() evita repintar si nada cambió.
