@@ -86,17 +86,20 @@ def test_discover_publica_lo_que_vio_al_terminar(windows, monkeypatch):
 # --------------------------------------------------------------------------- #
 # 2. Si la tabla o SendARP fallan con Npcap ciego, la cobertura no es completa
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("falla", ["tabla", "sendarp"])
+@pytest.mark.parametrize("falla", ["sendarp", "las dos"])
 def test_con_npcap_ciego_un_fallo_deja_la_cobertura_incompleta(windows, monkeypatch, falla):
+    """Si SendARP falla, la cobertura no es completa. (Antes habia un caso "solo
+    la tabla": desde la verificacion final, con la tabla rota SendARP se intenta
+    igual y, si pregunta a todas, la cobertura SI es completa; lo prueba
+    test_revision_vision_4.)"""
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: [])
 
     def roto(*a, **k):
         raise OSError("iphlpapi no responde")
-    if falla == "tabla":
+    if falla == "las dos":
         monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", roto)
-    else:
-        monkeypatch.setattr(discovery, "windows_sendarp_scan_subnet", roto)
+    monkeypatch.setattr(discovery, "windows_sendarp_scan_subnet", roto)
     discovery.discover(subnets=[CASA], resolve_hostnames=False)
     assert discovery.cobertura_completa(CASA.cidr) is False, "no se dan bajas a ciegas"
 

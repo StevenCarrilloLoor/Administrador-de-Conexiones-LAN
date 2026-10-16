@@ -56,14 +56,20 @@ async def test_control_si_se_completo_lo_dice(client):
 # H2. Un fallo no se explica como "no dio tiempo", ni con cifras 0/0
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("directos", [[], [{"ip": "192.168.0.6", "mac": "AA:BB:CC:00:00:06"}]])
-async def test_un_fallo_de_la_tabla_se_explica_como_fallo(client, windows, monkeypatch, directos):
+async def test_un_fallo_de_windows_se_explica_como_fallo(client, windows, monkeypatch, directos):
+    """Con la tabla y SendARP rotos. (Antes bastaba la tabla: desde la
+    verificacion final, con la tabla rota SendARP se intenta igual.)"""
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet",
                         lambda cidr, iface=None, timeout=3.0: list(directos))
 
+    def tabla_rota(*a, **k):
+        raise OSError("netsh colgado")
+
     def roto(*a, **k):
         raise OSError("iphlpapi no responde")
-    monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", roto)
+    monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", tabla_rota)
+    monkeypatch.setattr(discovery, "windows_sendarp_scan_subnet", roto)
     discovery.discover(subnets=[CASA], resolve_hostnames=False)
     red = (await client.get("/api/network/visibility")).json()["networks"][0]
     texto = _avisos_de(red)["incompleto"]
