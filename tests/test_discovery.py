@@ -18,7 +18,11 @@ Interface: 192.168.100.106 --- 0x5
     ]
 
 
-def test_parse_windows_neighbors_rejects_unreachable_and_non_unicast():
+def test_parse_windows_neighbors_solo_acepta_los_confirmados_ahora():
+    """Solo Reachable. Antes tambien Stale, Delay y Probe: una MAC de cache sin
+    confirmar contaba como "en linea" (el 2026-10-15 el panel mostro como
+    conectadas solo las dos impresoras a las que la PC habia impreso, con Npcap
+    ciego); el plan B real es SendARP (ver test_vision_red.py)."""
     output = """
 Interface 29: Ethernet
 
@@ -36,9 +40,6 @@ Internet Address                              Physical Address   Type
 """
     assert _parse_windows_neighbors(output, "192.168.100.0/24") == [
         {"ip": "192.168.100.1", "mac": "28:DE:E5:D0:08:91"},
-        {"ip": "192.168.100.80", "mac": "38:A5:C9:D0:4A:67"},
-        {"ip": "192.168.100.81", "mac": "4C:A9:19:D0:4C:D6"},
-        {"ip": "192.168.100.82", "mac": "4C:A9:19:D0:5E:B9"},
     ]
 
 

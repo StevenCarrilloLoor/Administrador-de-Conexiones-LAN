@@ -13,6 +13,7 @@ import ipaddress
 import logging
 import re
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -244,10 +245,13 @@ def _parse_windows_neighbors(output: str, cidr: str) -> list[dict]:
     """Extrae vecinos IPv4 utilizables de ``netsh ... show neighbors``.
 
     A diferencia de ``arp -a``, ``netsh`` publica el estado NUD de cada entrada.
-    Windows conserva durante un tiempo la MAC de equipos ausentes, pero los marca
-    ``Unreachable``. Contarlos como conectados hacía reaparecer falsos positivos
-    después de un barrido. Solo se aceptan estados que todavía representan un
-    vecino válido en la interfaz consultada.
+    Solo cuenta ``Reachable``: Windows lo acaba de confirmar. ``Stale`` es una MAC
+    de antes SIN confirmar ahora, y ``Delay``/``Probe`` son comprobaciones a
+    medias (un ``Stale`` al que se le envia algo pasa a ``Delay`` 5 s antes de
+    volver a preguntar). Aceptarlos contaba como "en linea" a cualquiera que
+    estuviera en la cache: el 2026-10-15, con Npcap ciego, el panel mostro como
+    conectadas solo las dos impresoras a las que la PC habia impreso. Tampoco
+    ``Permanent``: una entrada fijada a mano no prueba que el equipo este.
     """
     network = ipaddress.ip_network(cidr, strict=False)
     pattern = re.compile(
@@ -255,7 +259,7 @@ def _parse_windows_neighbors(output: str, cidr: str) -> list[dict]:
         r"([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+"
         r"(\S+)\s*$"
     )
-    valid_states = {"reachable", "stale", "delay", "probe", "permanent"}
+    valid_states = {"reachable"}
     found: dict[str, dict] = {}
     for line in output.splitlines():
         match = pattern.match(line)
@@ -291,12 +295,28 @@ def _windows_interface_index(iface: Optional[str]) -> Optional[int]:
         return None
 
 
+def _best_interface_index(ip: Optional[str]) -> Optional[int]:
+    """Indice de la interfaz por la que Windows enviaria a `ip` (GetBestInterface)."""
+    if sys.platform != "win32" or not ip:
+        return None
+    try:
+        import ctypes
+        destino = struct.unpack("<I", socket.inet_aton(str(ip)))[0]
+        indice = ctypes.c_ulong(0)
+        if ctypes.windll.iphlpapi.GetBestInterface(destino, ctypes.byref(indice)) != 0:
+            return None
+        return int(indice.value) or None
+    except Exception:
+        return None
+
+
 def windows_neighbor_scan_subnet(
     cidr: str,
     local_ip: str,
     *,
     iface: Optional[str] = None,
     settle_seconds: float = 0.8,
+    gateway: Optional[str] = None,
 ) -> list[dict]:
     """Descubrimiento auxiliar mediante la pila de red de Windows.
 
@@ -328,7 +348,12 @@ def windows_neighbor_scan_subnet(
     time.sleep(max(0.0, min(float(settle_seconds), 2.0)))
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    interface_index = _windows_interface_index(iface)
+    # La tabla que se lee es la del adaptador por el que Windows ha enviado los
+    # datagramas de arriba, que no tiene por que ser el que barre Npcap: con el
+    # cable y el Wi-Fi en la misma red, los paquetes salian por uno y se leia la
+    # tabla del otro (solo quedaban MAC antiguas).
+    destino = gateway or next((str(h) for h in network.hosts() if str(h) != local_ip), None)
+    interface_index = _best_interface_index(destino) or _windows_interface_index(iface)
     if interface_index is not None:
         result = subprocess.run(
             [
@@ -360,6 +385,93 @@ def windows_neighbor_scan_subnet(
     return _parse_windows_arp(result.stdout, str(network))
 
 
+# Confirmacion por la pila de Windows (SendARP). Una IP que no contesta tiene
+# ocupado su hilo unos 4 s; con 128 hilos una /24 entera cuesta unos 8 s (medido
+# por cable en la red del usuario: 51 equipos en 8,4 s). Hay plazo total y tope
+# de direcciones: lo que no se llegue a preguntar no se da por ausente.
+SENDARP_WORKERS = 128
+SENDARP_BUDGET = 15.0
+SENDARP_MAX_HOSTS = 1024
+
+
+def _sendarp(ip: str) -> Optional[str]:
+    """MAC que contesta en `ip` segun SendARP de Windows (None si nadie).
+
+    A diferencia de leer la tabla de vecinos, pregunta de verdad: con una IP
+    ausente tarda unos 4 s en rendirse, y en la medicion del 2026-10-16 no
+    devolvio la MAC que Windows tenia en cache como Stale de un movil que en ese
+    momento no contesto. Elige solo el adaptador por el que hay ruta.
+    """
+    import ctypes
+    destino = struct.unpack("<I", socket.inet_aton(ip))[0]
+    buffer = (ctypes.c_ubyte * 8)()
+    largo = ctypes.c_ulong(8)
+    codigo = ctypes.windll.iphlpapi.SendARP(destino, 0, ctypes.byref(buffer), ctypes.byref(largo))
+    if codigo != 0 or largo.value < 6:
+        return None
+    return normalize_mac(":".join(f"{b:02X}" for b in buffer[:6]))
+
+
+def windows_sendarp_scan_subnet(
+    cidr: str,
+    local_ip: str,
+    *,
+    gateway: Optional[str] = None,
+    own_macs: Optional[set] = None,
+    budget: float = SENDARP_BUDGET,
+    workers: int = SENDARP_WORKERS,
+    max_hosts: int = SENDARP_MAX_HOSTS,
+) -> list[dict]:
+    """Pregunta a cada IP de la subred con SendARP. Devuelve [{ip, mac}].
+
+    Es el recurso cuando Npcap no recibe respuestas (pasa con algunos Wi-Fi): no
+    depende de la captura, sino de la pila de red de Windows. Se pregunta primero
+    al router. Las MAC de esta PC se descartan (con el cable y el Wi-Fi en la
+    misma red, Windows contesta por la IP del otro adaptador aunque este
+    desconectado).
+    """
+    if sys.platform != "win32":
+        return []
+    network = ipaddress.ip_network(cidr, strict=False)
+    hosts = [str(h) for h in network.hosts() if str(h) != str(local_ip)]
+    if gateway and gateway in hosts:
+        hosts.remove(gateway)
+        hosts.insert(0, gateway)
+    if len(hosts) > max_hosts:
+        log.info("SendARP en %s: se preguntan las %d primeras de %d direcciones",
+                 cidr, max_hosts, len(hosts))
+        hosts = hosts[:max_hosts]
+    propias = {normalize_mac(m) for m in (own_macs or set())}
+
+    def preguntar(ip: str) -> Optional[dict]:
+        try:
+            mac = _sendarp(ip)
+        except Exception:
+            return None
+        if not mac or mac in propias or mac in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}:
+            return None
+        return {"ip": ip, "mac": mac}
+
+    pool = ThreadPoolExecutor(max_workers=max(1, int(workers)),
+                              thread_name_prefix="lanmanager-sendarp")
+    futuros = [pool.submit(preguntar, ip) for ip in hosts]
+    hechos, pendientes = wait(futuros, timeout=max(0.0, float(budget)))
+    # Lo que no empezo se cancela; lo que esta preguntando termina solo (<= 4 s).
+    pool.shutdown(wait=False, cancel_futures=True)
+    if pendientes:
+        log.info("SendARP en %s: %d direcciones sin respuesta dentro del plazo",
+                 cidr, len(pendientes))
+    encontrados = {}
+    for futuro in hechos:
+        try:
+            fila = futuro.result()
+        except Exception:
+            fila = None
+        if fila:
+            encontrados.setdefault(fila["ip"], fila)
+    return list(encontrados.values())
+
+
 def _local_macs() -> set[str]:
     """MACs de las propias interfaces, para marcar el equipo que corre el agente."""
     macs: set[str] = set()
@@ -373,6 +485,21 @@ def _local_macs() -> set[str]:
     except Exception:
         pass
     return {m for m in macs if m and m != "00:00:00:00:00:00"}
+
+
+def _npcap_ciego(sub: ActiveSubnet, directos: list[dict]) -> bool:
+    """Si el barrido directo no sirvio en esta subred: nadie contesto, o su
+    router (que siempre contesta) no aparece."""
+    if not directos:
+        return True
+    gateway = getattr(sub, "gateway", None)
+    if not gateway:
+        return False
+    try:
+        dentro = ipaddress.ip_address(str(gateway)) in ipaddress.ip_network(sub.cidr, strict=False)
+    except ValueError:
+        return False
+    return dentro and all(item.get("ip") != str(gateway) for item in directos)
 
 
 def discover(
@@ -407,23 +534,37 @@ def discover(
             entries = []
         direct_count = len(entries)
         if sys.platform == "win32":
+            by_ip = {item["ip"]: item for item in entries}
+            neighbors: list[dict] = []
+            confirmados: list[dict] = []
             try:
                 neighbors = windows_neighbor_scan_subnet(
-                    sub.cidr, sub.local_ip, iface=sub.iface,
+                    sub.cidr, sub.local_ip, iface=sub.iface, gateway=sub.gateway,
                 )
-                by_ip = {item["ip"]: item for item in entries}
                 for item in neighbors:
                     by_ip.setdefault(item["ip"], item)
-                entries = list(by_ip.values())
-                log.info(
-                    "Descubrimiento combinado en %s: directo=%d, Windows=%d, total=%d",
-                    sub.cidr, direct_count, len(neighbors), len(entries),
-                )
+                # Npcap ciego en este adaptador (no oyo a nadie, o no oyo al
+                # router de la red): se confirma IP a IP por la pila de Windows.
+                if _npcap_ciego(sub, entries):
+                    confirmados = windows_sendarp_scan_subnet(
+                        sub.cidr, sub.local_ip, gateway=sub.gateway, own_macs=self_macs,
+                    )
+                    for item in confirmados:
+                        by_ip.setdefault(item["ip"], item)
+            except RuntimeError as exc:
+                # Al cerrar la aplicacion en mitad de un barrido, el interprete ya
+                # no admite hilos nuevos: no es un fallo de la red.
+                log.debug("Descubrimiento auxiliar interrumpido en %s: %s", sub.cidr, exc)
             except Exception as exc:
                 log.warning(
                     "Descubrimiento auxiliar de Windows fallo en %s: %s",
                     sub.cidr, exc,
                 )
+            entries = list(by_ip.values())
+            log.info(
+                "Descubrimiento combinado en %s: directo=%d, Windows=%d, SendARP=%d, total=%d",
+                sub.cidr, direct_count, len(neighbors), len(confirmados), len(entries),
+            )
         return sub, entries
 
     # Las subredes se barren EN PARALELO. En serie, cada interfaz sumaba su propio
