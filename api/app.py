@@ -44,7 +44,7 @@ from db.repositories import (
 
 from .auth import COOKIE_NAME, AuthService, LoginThrottle
 from .config import Config
-from .logging_setup import setup_logging
+from .logging_setup import audit, setup_logging
 from .middleware import (
     BodySizeLimitMiddleware,
     ETagMiddleware,
@@ -239,7 +239,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         fallback_probe=st.routed_presence.probe_ip,
     )
     st.router_monitor = RouterMonitor()
-    st.virtual_networks = VirtualNetworks()
+    # Solo la peticion que hace la comprobacion la anota (no las que se unen),
+    # con los equipos a los que de verdad se llego a preguntar.
+    st.virtual_networks = VirtualNetworks(
+        on_check=lambda preguntados: audit("virtual_networks_check", peers=preguntados))
     def _active_gateway():
         try:
             from agent.interfaces import list_active_subnets

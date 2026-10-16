@@ -71,10 +71,14 @@ La tabla de vecinos de Tailscale recordaba tres IP con las que la PC había habl
 El caso real que motivó todo, del registro del 2026-10-15: «directo=0, Windows=2». El panel mostró
 2 equipos en línea, que eran las dos impresoras en caché.
 
-Forma de cada red en `/api/network/visibility`:
-`{cidr, description, local_ip, gateway, direct, windows, sendarp, total, gateway_seen, others,
-npcap_blind, at, notices:[{kind, text}]}`. Los `kind` posibles son `solo_router`, `npcap_ciego` y
-`nadie`; sus textos están en `api/routers/network.py`.
+Forma de cada red en `/api/network/visibility` (siempre la del último barrido TERMINADO: mientras
+se barre se sigue viendo el anterior):
+`{cidr, description, local_ip, gateway, direct, windows, doubtful, sendarp, total, gateway_seen,
+others, npcap_blind, complete, not_asked, unanswered, at, notices:[{kind, text}]}`.
+`doubtful` son las MAC que Windows recordaba sin confirmar; `complete` es `false` cuando no dio
+tiempo a preguntar a todas las direcciones (`not_asked` sin preguntar, `unanswered` sin respuesta a
+tiempo). Los `kind` posibles son `nadie`, `solo_router`, `npcap_ciego`, `npcap_sin_router` e
+`incompleto` (este último puede ir junto a otro); sus textos están en `api/routers/network.py`.
 
 ### 2.3 Estado CON equipos: ejemplo de las pruebas (no son datos reales)
 
@@ -82,12 +86,22 @@ En `tests/test_redes_virtuales.py`:
 - **Tailscale conectado:** «knee-socks», Windows, en línea, conexión directa; «servidor», Linux,
   en línea, por relé «mia»; «movil-viejo», Android, desconectado, visto el 1-oct.
 - **Radmin:** 26.10.20.30 «activo ahora»; 26.40.50.60 «visto antes».
-- **Tras «Comprobar ahora»:** «en línea» / «no contesta» / «sin respuesta a tiempo».
+- **Tras «Comprobar ahora»:** «en línea» / «no contesta» / «sin respuesta a tiempo» / «no se
+  pudo comprobar» (falló la pregunta) / «sin comprobar: no dio tiempo» (más de 32 equipos y el
+  plazo de 6 s se acabó antes de llegar a ellos). Cada red trae `checked_count`: a cuántos se
+  llegó a preguntar.
+- **Tailscale:** además de «en línea» y «desconectado», «en línea, sin tráfico ahora» (sin
+  directa ni relé, porque no hay conexión abierta), y la red entera con `connected: null` y
+  `state` «No se pudo leer el estado de Tailscale» cuando el programa no contesta.
 
 Campos de cada equipo:
-- **Tailscale:** `{name, ip, os, online, state, last_seen, direct, relay}`.
-- **Las demás redes:** `{ip, mac, online (true | null), state}`. `null` significa «no se sabe»
-  y se pinta distinto de «no».
+- **Tailscale:** `{name, ip, os, online, active, state, last_seen, direct, relay}`. `last_seen`
+  puede ser `null` (nunca visto).
+- **Las demás redes:** `{ip, mac, online (true | false | null), state}`. `null` significa «no se
+  sabe» y se pinta distinto de «no».
+
+Si la lectura entera falla, la respuesta es `{"networks": [], "error": "<frase>", ...}`: hay que
+enseñar la frase, no «no hay redes».
 
 ## 3. Sistema visual existente
 
@@ -111,12 +125,15 @@ Campos de cada equipo:
 5. Red de nivel 2 sin equipos: estado vacío con su explicación.
 6. Red de nivel 2 con «activo ahora» y «visto antes».
 7. «Comprobar ahora» en curso: botón ocupado, sin que salte el diseño.
-8. Comprobación terminada: «en línea», «no contesta» y «sin respuesta a tiempo».
-9. Error de lectura: texto de `note`.
+8. Comprobación terminada: «en línea», «no contesta», «sin respuesta a tiempo», «no se pudo
+   comprobar» y «sin comprobar: no dio tiempo», con cuántos se comprobaron.
+9. Error de lectura: el `error` de la respuesta (lectura entera) o el `state`/`note` de una red
+   (Tailscale que no contesta).
 10. Ninguna red virtual en la PC: estado vacío con el porqué.
 11. Caso denso: 30 equipos, nombres de 40 caracteres, IPv4 largas.
-12. Avisos de visibilidad en la tarjeta de red: `solo_router`, `npcap_ciego` y `nadie`. Breves,
-    con enlace a la explicación larga, y sin alarmar cuando todo va bien.
+12. Avisos de visibilidad en la tarjeta de red: `nadie`, `solo_router`, `npcap_ciego`,
+    `npcap_sin_router` e `incompleto` (que puede sumarse a otro). Breves, con enlace a la
+    explicación larga, y sin alarmar cuando todo va bien.
 
 ## 5. Para lanzar
 

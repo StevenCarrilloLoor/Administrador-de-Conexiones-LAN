@@ -48,6 +48,8 @@ _NODOS_DE_SERVICIO = {"radmin": {"26.0.0.1"}, "hamachi": {"25.0.0.1"}}
 TAILSCALE_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
 CACHE_SECONDS = 15.0
 CHECK_BUDGET = 6.0
+# Lo que espera una peticion que se une a una lectura ya en marcha.
+JOIN_TIMEOUT = 60.0
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _NEIGHBOR_RE = re.compile(
@@ -153,13 +155,17 @@ class VirtualNetworks:
 
     def __init__(self, *, tailscale_exe: Optional[str] = None,
                  subnets_provider=None, ifindex_provider=None, neighbors_runner=None,
-                 tailscale_runner=None, sendarp=None):
+                 tailscale_runner=None, sendarp=None, on_check=None):
         self._lock = threading.Lock()
         self._cache: Optional[dict] = None
         self._cache_at = 0.0
         # Lectura en curso de cada clase (False = leer, True = comprobar): las
         # peticiones que llegan mientras tanto esperan esa misma, no lanzan otra.
         self._en_curso: dict[bool, threading.Event] = {}
+        # Resultado (o error) de la ultima lectura de cada clase, para quien la
+        # esperaba: si fallo, recibe el error y no "no hay redes".
+        self._ultimo: dict[bool, dict] = {}
+        self._on_check = on_check
         self._tailscale_exe = tailscale_exe
         self._subnets = subnets_provider or _subredes_virtuales
         self._ifindex = ifindex_provider or _indices_por_ip
@@ -186,13 +192,24 @@ class VirtualNetworks:
             if propio:
                 evento = self._en_curso[check] = threading.Event()
         if not propio:
-            evento.wait(timeout=60)
+            if not evento.wait(timeout=JOIN_TIMEOUT):
+                return self._vacio(error="La lectura de las redes virtuales tardó demasiado; "
+                                         "vuelve a intentarlo.")
             with self._lock:
-                return self._cache if self._cache is not None else self._vacio()
+                return self._ultimo.get(check) or self._cache or self._vacio()
         try:
-            resultado = self._build(check=check)
+            try:
+                resultado = self._build(check=check)
+            except Exception as exc:
+                log.warning("No se pudo leer el estado de las redes virtuales", exc_info=True)
+                resultado = self._vacio(
+                    error=f"No se pudo leer el estado de las redes virtuales: {exc}")
+                with self._lock:
+                    self._ultimo[check] = resultado
+                return resultado
             with self._lock:
                 self._cache, self._cache_at = resultado, time.monotonic()
+                self._ultimo[check] = resultado
             return resultado
         finally:
             with self._lock:
@@ -200,9 +217,12 @@ class VirtualNetworks:
             evento.set()
 
     @staticmethod
-    def _vacio() -> dict:
-        return {"networks": [], "generated_at": datetime.now(timezone.utc).isoformat(),
-                "checked": False}
+    def _vacio(error: Optional[str] = None) -> dict:
+        datos = {"networks": [], "generated_at": datetime.now(timezone.utc).isoformat(),
+                 "checked": False}
+        if error:
+            datos["error"] = error
+        return datos
 
     # -- construccion ---------------------------------------------------------
     def _build(self, *, check: bool) -> dict:
@@ -257,6 +277,7 @@ class VirtualNetworks:
         preguntar = self._sendarp or discovery._sendarp
         pares = [p for red in redes for p in red["peers"][:64]]
         if not pares:
+            self._anotar_comprobacion(0)
             return
         # Sin "with": al salir esperaria a los hilos que siguen preguntando (una IP
         # que no contesta tiene ocupado el suyo unos 4 s mas alla del plazo).
@@ -265,6 +286,8 @@ class VirtualNetworks:
         futuros = {pool.submit(preguntar, p["ip"]): p for p in pares}
         hechos, pendientes = wait(futuros, timeout=CHECK_BUDGET)
         pool.shutdown(wait=False, cancel_futures=True)
+        # A los cancelados no se les llego a preguntar.
+        preguntados = {id(futuros[f]) for f in futuros if not f.cancelled()}
         for futuro in hechos:
             p = futuros[futuro]
             try:
@@ -277,10 +300,20 @@ class VirtualNetworks:
             p["state"] = "en línea" if mac else "no contesta"
         for futuro in pendientes:
             futuros[futuro]["online"] = None
-            futuros[futuro]["state"] = "sin respuesta a tiempo"
+            futuros[futuro]["state"] = ("sin respuesta a tiempo" if not futuro.cancelled()
+                                        else "sin comprobar: no dio tiempo")
         for red in redes:
             red["checked"] = True
-            red["checked_count"] = min(len(red["peers"]), 64)
+            red["checked_count"] = sum(1 for p in red["peers"] if id(p) in preguntados)
+        self._anotar_comprobacion(len(preguntados))
+
+    def _anotar_comprobacion(self, preguntados: int) -> None:
+        if self._on_check is None:
+            return
+        try:
+            self._on_check(preguntados)
+        except Exception:
+            log.debug("No se pudo anotar la comprobacion", exc_info=True)
 
     def _tailscale_red(self) -> Optional[dict]:
         try:

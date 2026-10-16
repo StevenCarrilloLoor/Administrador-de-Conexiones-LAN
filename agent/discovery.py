@@ -473,6 +473,12 @@ def windows_sendarp_scan_subnet(
     """
     if sys.platform != "win32":
         return []
+    if _PARAR.is_set():
+        # La aplicacion se esta cerrando: ni una pregunta.
+        if resumen is not None:
+            resumen.update(total=0, preguntadas=0, sin_preguntar=0, sin_respuesta=0,
+                           completa=False)
+        return []
     network = ipaddress.ip_network(cidr, strict=False)
     if ips is None:
         hosts = [str(h) for h in network.hosts() if str(h) != str(local_ip)]
@@ -572,50 +578,78 @@ def _local_macs() -> set[str]:
     return {m for m in macs if m and m != "00:00:00:00:00:00"}
 
 
-# Lo que vio el ultimo barrido de cada red (para explicarlo en el panel y para
-# que el escaner no de bajas en una red barrida a medias).
+# Lo que vio el ultimo barrido TERMINADO de cada red (para explicarlo en el panel
+# y para que el escaner no de bajas en una red barrida a medias). Lo que va
+# anotando un barrido en curso se guarda aparte y sustituye entero a lo anterior
+# al terminar: mientras se barre (hasta ~25 s con Npcap ciego) se sigue viendo el
+# barrido anterior completo, y no una red si y otra no.
 _ULTIMOS: dict[str, dict] = {}
+_EN_CURSO: dict[int, dict[str, dict]] = {}
 _ULTIMOS_LOCK = threading.Lock()
-_GENERACION = [0]
+# [ultimo barrido empezado, ultimo terminado]
+_GENERACION = [0, 0]
 
 
 def _nuevo_barrido() -> int:
     with _ULTIMOS_LOCK:
         _GENERACION[0] += 1
+        _EN_CURSO[_GENERACION[0]] = {}
         return _GENERACION[0]
 
 
-def ultimos_barridos() -> list[dict]:
-    """Lo que vio el ULTIMO barrido de cada red fisica (las de otros sitios, no)."""
+def _terminar_barrido(gen: int) -> None:
+    """Publica lo que anoto el barrido `gen`. Uno mas viejo que el ya publicado
+    (dos barridos a la vez) se descarta, igual que lo que dejo a medias un
+    barrido que fallo antes de terminar."""
     with _ULTIMOS_LOCK:
-        return [dict(v) for v in _ULTIMOS.values() if v["gen"] == _GENERACION[0]]
+        registros = _EN_CURSO.pop(gen, {})
+        if gen < _GENERACION[1]:
+            return
+        _GENERACION[1] = gen
+        for viejo in [g for g in _EN_CURSO if g < gen]:
+            _EN_CURSO.pop(viejo)
+        _ULTIMOS.clear()
+        _ULTIMOS.update(registros)
+
+
+def ultimos_barridos() -> list[dict]:
+    """Lo que vio el ultimo barrido terminado de cada red fisica (las de otros
+    sitios, no)."""
+    with _ULTIMOS_LOCK:
+        return [dict(v) for v in _ULTIMOS.values()]
 
 
 def cobertura_completa(cidr: str) -> bool:
-    """Si el ultimo barrido de `cidr` llego a preguntar a todas sus direcciones."""
+    """Si el ultimo barrido terminado de `cidr` llego a preguntar a todas sus
+    direcciones. Sin registro de esa red (un descubrimiento simulado en las
+    pruebas) se da por completa; discover() siempre anota cada red que barre."""
     with _ULTIMOS_LOCK:
         v = _ULTIMOS.get(str(cidr))
-        return v is None or v["gen"] != _GENERACION[0] or bool(v.get("complete", True))
+        return v is None or bool(v.get("complete", True))
 
 
 def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows: int,
                     sendarp: int, ciego: bool, *, completa: bool = True,
                     sin_preguntar: int = 0, sin_respuesta: int = 0, dudosos: int = 0,
                     gen: Optional[int] = None) -> None:
+    """Anota lo que vio un barrido de `sub`. Con `gen`, queda en espera hasta que
+    ese barrido termine; sin el, se publica al momento."""
     ips = {item.get("ip") for item in entries}
     gateway = getattr(sub, "gateway", None)
     otros = len(ips - {gateway, sub.local_ip})
+    registro = {
+        "cidr": sub.cidr, "description": getattr(sub, "description", "") or "",
+        "local_ip": sub.local_ip, "gateway": gateway,
+        "direct": direct, "windows": windows, "doubtful": dudosos, "sendarp": sendarp,
+        "total": len(ips), "gateway_seen": bool(gateway) and gateway in ips,
+        "others": otros, "npcap_blind": ciego, "complete": completa,
+        "not_asked": sin_preguntar, "unanswered": sin_respuesta,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
     with _ULTIMOS_LOCK:
-        _ULTIMOS[sub.cidr] = {
-            "cidr": sub.cidr, "description": getattr(sub, "description", "") or "",
-            "local_ip": sub.local_ip, "gateway": gateway,
-            "direct": direct, "windows": windows, "doubtful": dudosos, "sendarp": sendarp,
-            "total": len(ips), "gateway_seen": bool(gateway) and gateway in ips,
-            "others": otros, "npcap_blind": ciego, "complete": completa,
-            "not_asked": sin_preguntar, "unanswered": sin_respuesta,
-            "at": datetime.now(timezone.utc).isoformat(),
-            "gen": _GENERACION[0] if gen is None else gen,
-        }
+        destino = _ULTIMOS if gen is None else _EN_CURSO.get(gen)
+        if destino is not None:
+            destino[sub.cidr] = registro
 
 
 def _npcap_ciego(sub: ActiveSubnet, directos: list[dict]) -> bool:
@@ -673,6 +707,11 @@ def discover(
         cobertura: dict = {}
         if sys.platform == "win32":
             by_ip = {item["ip"]: item for item in entries}
+            if ciego:
+                # Con Npcap ciego, hasta que SendARP de su informe la cobertura es
+                # incompleta: si la tabla o SendARP fallaran, no se darian bajas
+                # a quien no se pregunto.
+                cobertura["completa"] = False
             try:
                 neighbors = windows_neighbor_scan_subnet(
                     sub.cidr, sub.local_ip, iface=sub.iface, gateway=sub.gateway,
@@ -732,6 +771,7 @@ def discover(
             resultados = list(pool.map(escanear, subnets))
     else:
         resultados = [escanear(sub) for sub in subnets]
+    _terminar_barrido(generacion)
 
     for sub, entries in resultados:
         for e in entries:
