@@ -24,6 +24,18 @@ def _sin_reloj_despierto(monkeypatch):
     monkeypatch.setattr(scanner_service, "awake_clock", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _sin_red_de_windows(monkeypatch):
+    """Nada de la suite sale a la red real. El descubrimiento auxiliar de Windows
+    envia datagramas a toda la subred y SendARP pregunta IP a IP: una prueba que
+    no los simulara (p. ej. un barrido falso sin el router, que activa el plan B)
+    lanzaba ARP reales desde la maquina. Las pruebas de esos caminos ponen su
+    propio doble encima de este."""
+    import agent.discovery as discovery
+    monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", lambda *a, **k: [])
+    monkeypatch.setattr(discovery, "_sendarp", lambda ip: None)
+
+
 @pytest.fixture
 def db(tmp_path):
     from db.database import Database

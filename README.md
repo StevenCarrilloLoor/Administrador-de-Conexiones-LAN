@@ -17,9 +17,11 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
 
 ## 1. Qué hace la aplicación
 
-- **Escaneo ARP periódico** de todas las interfaces/subredes IPv4 activas, con
-  respaldo de la tabla de vecinos de Windows cuando Npcap no recibe respuestas
-  en determinados adaptadores Wi-Fi.
+- **Escaneo ARP periódico** de todas las interfaces/subredes IPv4 activas, combinado con
+  la tabla de vecinos de Windows (solo entradas confirmadas en ese momento, nunca las
+  antiguas de la caché). Si Npcap no oye ni al router (pasa con algunos adaptadores
+  Wi-Fi), cada IP se confirma con `SendARP` de Windows: el router primero, con plazo
+  total, y por el adaptador por el que Windows enruta de verdad.
 - **Inventario de dispositivos**: IP, MAC, hostname (DNS inverso), **fabricante por
   OUI** (base IEEE real, offline, 35.084 prefijos) y **tipo inferido** (heurística).
 - **Identificación avanzada por capas** mediante DNS-SD/mDNS (incluidos metadatos TXT),
@@ -565,7 +567,7 @@ Estas limitaciones también se muestran dentro del propio dashboard.
 |---|---|
 | "Npcap NO detectado" | Instala Npcap (§4.2) en modo compatible con WinPcap. |
 | "NO tiene privilegios de administrador" | Ejecuta `run_server.bat` con clic derecho → *Ejecutar como administrador*. |
-| El escaneo no encuentra nada | Confirma que estás conectado a la LAN correcta. El respaldo de vecinos de Windows cubre adaptadores Wi-Fi donde Npcap no recibe respuestas; un aislamiento de clientes aplicado por el router todavía puede limitar lo visible. |
+| El escaneo no encuentra nada, o solo unos pocos equipos | Confirma que estás conectado a la LAN correcta. Si Npcap no oye al router (algunos adaptadores Wi-Fi), la aplicación confirma cada IP con `SendARP` de Windows; en `logs\app.log` la línea "Descubrimiento combinado" dice cuántos vio cada método (directo, Windows, SendARP). Si ni así aparece nadie más que el router, la red aísla a los clientes entre sí (habitual en Wi-Fi de invitados u hoteles): desde ese equipo no se pueden ver. |
 | La regla queda pendiente con "No se pudo resolver la MAC" | La aplicación consulta también la tabla de vecinos de Windows cuando Npcap no recibe respuestas ARP en Wi-Fi. Confirma que el dispositivo siga conectado y ejecuta el `.exe` como administrador. |
 | No entro desde el celular | Usa `run_server_lan.bat` y abre el puerto 18765 en el Firewall (redes privadas). |
 | "La cuenta debe crearse desde la propia computadora" | Es intencional: sin cuenta creada, cualquiera en la red podría quedarse con el panel. Abre `http://localhost:18765/` en esta PC, crea el administrador y luego entra desde el resto de la red. |
