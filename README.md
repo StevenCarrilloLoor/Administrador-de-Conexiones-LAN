@@ -438,6 +438,8 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo |
 | POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |
 | GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
+| GET | `/api/network/visibility` | ✅ lo que vio el último barrido de cada red física: cuántos equipos encontró cada método (captura directa, tabla de Windows, SendARP), si contestó el router y avisos en palabras: Npcap ciego en ese adaptador, solo contesta el router (la red aísla a los clientes) o no contesta nadie |
+| GET | `/api/network/virtual` | ✅ redes virtuales de esta PC: Tailscale (su lista de equipos, con sistema, en línea y conexión directa o por relé) y ZeroTier, Radmin VPN y Hamachi (equipos con los que esta PC habló hace poco, según la tabla de vecinos de Windows; sin las puertas virtuales). Leer no envía nada a la red; `?check=true` pregunta con SendARP solo a esos equipos ya conocidos, con plazo. No se guarda ni genera alertas |
 | GET / PUT / DELETE | `/api/network/router/integration` | ✅ configuración no secreta del conector. La URL lleva la IPv4 privada del router; una IPv6 se rechaza con 400 ("solo admite IPv4 por ahora") |
 | POST | `/api/network/router/integration/sync` | ✅ clientes DHCP por MAC exacta, un intento |
 | GET / PUT | `/api/network/routed-interface` | ✅ interfaz elegida para las redes enrutadas (§5.5). `PUT` la guarda en `config.ini` cambiando solo su línea; si con el cambio el archivo ya no se pudiera leer, no lo toca y responde 400 diciendo qué corregir |

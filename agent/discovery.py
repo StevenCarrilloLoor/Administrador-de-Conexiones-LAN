@@ -487,6 +487,32 @@ def _local_macs() -> set[str]:
     return {m for m in macs if m and m != "00:00:00:00:00:00"}
 
 
+# Lo que vio el ultimo barrido de cada red (para explicarlo en el panel).
+_ULTIMOS: dict[str, dict] = {}
+_ULTIMOS_LOCK = threading.Lock()
+
+
+def ultimos_barridos() -> list[dict]:
+    """Copia de lo que vio el ultimo barrido de cada red fisica."""
+    with _ULTIMOS_LOCK:
+        return [dict(v) for v in _ULTIMOS.values()]
+
+
+def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows: int,
+                    sendarp: int, ciego: bool) -> None:
+    ips = {item.get("ip") for item in entries}
+    gateway = getattr(sub, "gateway", None)
+    otros = len(ips - {gateway, sub.local_ip})
+    with _ULTIMOS_LOCK:
+        _ULTIMOS[sub.cidr] = {
+            "cidr": sub.cidr, "description": getattr(sub, "description", "") or "",
+            "local_ip": sub.local_ip, "gateway": gateway,
+            "direct": direct, "windows": windows, "sendarp": sendarp, "total": len(ips),
+            "gateway_seen": bool(gateway) and gateway in ips, "others": otros,
+            "npcap_blind": ciego, "at": datetime.now(timezone.utc).isoformat(),
+        }
+
+
 def _npcap_ciego(sub: ActiveSubnet, directos: list[dict]) -> bool:
     """Si el barrido directo no sirvio en esta subred: nadie contesto, o su
     router (que siempre contesta) no aparece."""
@@ -533,10 +559,11 @@ def discover(
             log.warning("Escaneo ARP directo fallo en %s: %s", sub.cidr, exc)
             entries = []
         direct_count = len(entries)
+        ciego = _npcap_ciego(sub, entries)
+        neighbors: list[dict] = []
+        confirmados: list[dict] = []
         if sys.platform == "win32":
             by_ip = {item["ip"]: item for item in entries}
-            neighbors: list[dict] = []
-            confirmados: list[dict] = []
             try:
                 neighbors = windows_neighbor_scan_subnet(
                     sub.cidr, sub.local_ip, iface=sub.iface, gateway=sub.gateway,
@@ -545,7 +572,7 @@ def discover(
                     by_ip.setdefault(item["ip"], item)
                 # Npcap ciego en este adaptador (no oyo a nadie, o no oyo al
                 # router de la red): se confirma IP a IP por la pila de Windows.
-                if _npcap_ciego(sub, entries):
+                if ciego:
                     confirmados = windows_sendarp_scan_subnet(
                         sub.cidr, sub.local_ip, gateway=sub.gateway, own_macs=self_macs,
                     )
@@ -565,6 +592,7 @@ def discover(
                 "Descubrimiento combinado en %s: directo=%d, Windows=%d, SendARP=%d, total=%d",
                 sub.cidr, direct_count, len(neighbors), len(confirmados), len(entries),
             )
+        _anotar_barrido(sub, entries, direct_count, len(neighbors), len(confirmados), ciego)
         return sub, entries
 
     # Las subredes se barren EN PARALELO. En serie, cada interfaz sumaba su propio
