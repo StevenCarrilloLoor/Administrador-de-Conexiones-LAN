@@ -6,14 +6,15 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **1289 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **1401 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
-§6.quinquies, §6.sexies, §6.septies, §6.octies y §6.nonies son las entregas posteriores (capacidades,
-rediseño de interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función por
-función, presencia por día, verificación integral del sistema con su corrección, afinado con
-notas, Excel, importación y copias de seguridad, y pruebas profundas de código y de funcionamiento).
+§6.quinquies, §6.sexies, §6.septies, §6.octies, §6.nonies y §6.decies son las entregas posteriores
+(capacidades, rediseño de interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función
+por función, presencia por día, verificación integral del sistema con su corrección, afinado con
+notas, Excel, importación y copias de seguridad, pruebas profundas de código y de funcionamiento, y
+ver la red entera aunque Npcap no oiga, con las redes virtuales de la PC).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -948,9 +949,142 @@ equipos y 366 días) y en el delta del WebSocket tras arrancar.
 
 ---
 
+## 6.decies Décima entrega: ver la red entera y las redes virtuales
+
+**Fecha:** 2026-10-16. Rama `auditoria-integral`. Suite: **1401 pruebas en verde** (1289 al
+empezar esta entrega).
+
+**El síntoma.** El usuario y un amigo estaban en la misma red, cada uno en su PC, y el panel decía
+«2 en línea». El registro del 15-oct lo explica: `directo=0, Windows=2` en 192.168.0.0/24. Npcap
+no recibió ni la respuesta del router, y la tabla de vecinos de Windows devolvió dos MAC de su
+caché (las dos impresoras a las que la PC había imprimido). Además, «la misma red» puede ser
+virtual: en esta PC hay ZeroTier, Radmin VPN, Hamachi y Tailscale, y el escáner las descarta a
+propósito.
+
+### Funciones nuevas
+- **Plan B cuando Npcap no oye** (`agent/discovery.py`). Si Npcap no oye a nadie, o no oye al
+  router de la red, cada IP se pregunta con SendARP de Windows, que pregunta de verdad. Va
+  primero el router, luego los equipos ya conocidos y después el resto. Usa 128 hilos daemon,
+  15 s de plazo total y como mucho 1024 direcciones. Se descartan las MAC de esta PC.
+- **La tabla de vecinos solo cuenta lo confirmado ahora** (Reachable). Stale, Delay y Probe son
+  «dudosos»: si Npcap no los oyó, se confirman con SendARP (6 s). La tabla se lee del adaptador
+  por el que Windows enruta de verdad (`GetBestInterface`), no del que barre Npcap.
+- **Cobertura de cada barrido.** El barrido dice a cuántas direcciones preguntó, cuántas quedaron
+  sin preguntar, sin respuesta a tiempo o con la pregunta fallida, y, si quedó a medias, por qué
+  (no dio tiempo, red de más de 1024 direcciones, cierre de la app o fallo de Windows, con el
+  error). Para el escáner, una red barrida a medias es
+  «ciega» (su contrato de siempre): la sesión se cierra como inferida, sin aviso de caída ni
+  ausencia contada.
+- **`GET /api/network/visibility`.** Dice qué vio el último barrido terminado de cada red física,
+  con avisos en palabras: no contestó nadie, solo contesta el router (red que aísla a los
+  clientes), Npcap ciego, Npcap sin el router y barrido incompleto.
+- **`GET /api/network/virtual`** (`agent/virtual_networks.py`). Tailscale se lee de su propia
+  lista: nombre, sistema, en línea, directa o por relé, y última vez visto. Si no está
+  conectado, lo dice. ZeroTier, Radmin y Hamachi se leen de la tabla de vecinos de su adaptador,
+  sin la puerta virtual ni el nodo 25.0.0.1 de Hamachi (excluido por dirección: supuesto anotado
+  en el código). Leer no envía nada a la red. `?check=true` pregunta con SendARP solo a los
+  equipos ya conocidos, como mucho 64 por red, con 6 s de plazo total y 15 s de caché. No se
+  guarda en la base ni genera alertas.
+- **Al cerrar la aplicación** se cortan los barridos en curso (señal de parada). Ya no se espera
+  al plazo ni aparece «cannot schedule new futures after interpreter shutdown».
+
+### Cómo se probó
+- **Tres revisiones independientes** (Opus, contexto limpio, solo el diff y los criterios). La
+  primera demostró 10 fallos con pruebas propias y razonó 3 sospechas. La segunda encontró 1
+  fallo medio y 4 leves. La tercera demostró 4 y razonó 1 (una prueba que podía pasar sin probar
+  lo que decía). Todos están corregidos y cada uno tiene su prueba. Cada corrección se barrió en
+  su familia: el fallo «una pregunta que falla cuenta como comprobada», visto en las redes
+  virtuales, estaba también en el SendARP del descubrimiento, y allí acababa en baja.
+- **Verificación final del frente entero** (`517bf59^..17c6ddc`) con un Workflow de cuatro
+  lentes, cada una con su refutador en contexto limpio:
+  - Presencia de extremo a extremo y concurrencia, con Opus.
+  - Coherencia de los documentos con el código y solidez de las pruebas, con Sonnet.
+  - Resultado: 9 hallazgos y 4 sobreviven a la refutación (1 medio y 3 leves). Los 4 están
+    corregidos. La lente de pruebas pasó cinco veces seguidas las siete suites de visión sin
+    un fallo.
+  - De los refutados queda un endurecimiento: SendARP contaba cualquier código de error como
+    «no contesta». Se midió en esta PC antes de cambiarlo: una IP vacía devuelve 67 en 3,2 s,
+    con la red o fuera de ella; una sin ruta devuelve 1231 al instante. Ahora 67 y 31 son
+    «no contesta» (el 31 no se midió: es lo que documentan las versiones antiguas de Windows),
+    y cualquier otro código es una pregunta fallida, que no da bajas.
+- **Mutación dirigida.** Se deshizo cada regla o arreglo por separado: 50 mutantes y
+  ninguno vivo. En la primera tanda sobrevivieron dos y se les añadió su prueba. Dos eran
+  equivalentes: de uno se quitó su código redundante; el otro (la foto que se toma al cortar la
+  comprobación virtual) se descartó, porque los hilos nunca tocan lo que se devuelve. Las
+  pruebas nuevas de cada revisión se pasaron también contra el código anterior: en la última
+  fallan 14 de 19 (las otras 5 guardan conducta que ya era correcta).
+- **Red real, por cable** (192.168.0.0/24, sin tocar la configuración): 46 equipos en 7,3 s.
+  Con Npcap anulado a propósito, 45 por SendARP en 9,4 s, router incluido (la diferencia es
+  esta misma PC). Lectura de las redes virtuales en 0,87 s. Tras la segunda revisión se
+  repitió: 51 equipos en 7,2 s, y con Npcap anulado 50 en 9,5 s con la cobertura completa (0
+  sin preguntar, 0 sin respuesta). Durante esos 9,5 s el diagnóstico se leyó 19 veces y nunca
+  salió vacío: enseñaba el barrido anterior. Con el código final: 53 equipos en 7,4 s (dos
+  pasadas, sin dudosos), y con Npcap anulado 51 en 9,5 s con la cobertura completa y 0
+  preguntas fallidas. Una pasada intermedia tardó 10,6 s. SUPUESTO, porque su registro no se
+  guardó: confirmó dudosos que habían dejado las mediciones anteriores, a 3,2 s cada IP vacía.
+- La suite entera neutraliza ahora la tabla de Windows y SendARP (`tests/conftest.py`): un
+  barrido falso sin el router activaba el plan B y lanzaba ARP reales desde la máquina.
+
+### Defectos corregidos (los de más peso)
+| Hallazgo | Corrección |
+|---|---|
+| Cualquier MAC de la caché de Windows (Stale) salía «en línea»: así salían las dos impresoras del 15-oct | Solo cuenta Reachable. Los dudosos se confirman preguntando |
+| Con Npcap ciego, la app solo veía lo que Windows recordaba | SendARP pregunta IP a IP a toda la subred |
+| Con el cable y el Wi-Fi en la misma red, se leía la tabla del adaptador equivocado | `GetBestInterface` |
+| Un barrido SendARP sin tiempo para todas las direcciones daba bajas reales, con aviso de vigilado caído, a equipos a los que no se preguntó | La red queda «ciega» para ese barrido |
+| Si la tabla o SendARP fallaban con Npcap ciego, la cobertura se daba por completa | Es incompleta hasta que SendARP da su informe |
+| Una pregunta de SendARP que lanzaba una excepción, o que devolvía un código de fallo, contaba como «no contesta» y podía dar una baja | Cuenta como fallida y deja la cobertura incompleta |
+| Con Npcap ciego, si la tabla de vecinos fallaba (netsh colgado más de 5 s, `arp -a` igual o sin sockets), no se intentaba SendARP, que era lo único que quedaba: el síntoma de partida | Cada paso tiene su propio control de errores: netsh pasa a `arp -a` y, con la tabla rota, SendARP pregunta igual |
+| Una respuesta que llegaba justo al vencer el plazo podía dar la cobertura por completa sin ese equipo; si fallaba arrancar un hilo, los ya arrancados seguían preguntando sin plazo y el fallo se explicaba como «cierre de la aplicación» | El corte y las cuentas van en el mismo cerrojo, y el corte se da siempre. «Cierre» solo si la app se está cerrando |
+| Los hilos de «Comprobar ahora» no eran daemon: el cierre de la app esperaba unos 3 s por cada IP sin respuesta | Hilos propios daemon, que también cortan al cerrar la app |
+| Un barrido incompleto siempre decía «no dio tiempo», aunque fuera un fallo (con «0 sin preguntar y 0 sin respuesta»), el cierre de la app o una red de más de 1024 direcciones. El aviso «Npcap sin el router» decía «se completó» con que SendARP encontrara a uno | Cada barrido guarda su motivo (`plazo`, `limite`, `parada`, `fallo` con su error) y el aviso y el escáner lo dicen con sus cifras. «Se completó» solo si se completó |
+| Mientras duraba un barrido (hasta ~25 s), el diagnóstico salía vacío. Con dos redes, la que acababa primero borraba lo que se veía de la otra | Lo que se anota se publica entero al terminar el barrido |
+| «Comprobar ahora» sumaba 6 s por red, una tras otra, y bloqueaba las lecturas | Un plazo total para todas. Las lecturas salen de la caché y las comprobaciones simultáneas se unen |
+| Quien esperaba una lectura que fallaba recibía «no hay redes», y un fallo al enumerar los adaptadores daba una lista vacía sin explicación | Recibe el error en palabras, también cuando solo fallan los adaptadores |
+| La auditoría contaba como comprobados a equipos a los que no dio tiempo a preguntar o cuya pregunta falló | Cuenta solo a los que se preguntó de verdad, y la anota quien comprueba |
+| Tailscale: un equipo sin tráfico salía «por relé», la fecha cero de Go llegaba como «año 1» y un Tailscale que no contestaba desaparecía | Corregidos. El tercero se muestra con su error |
+
+### Verificación de esta entrega
+- **Suite completa en verde:** 1401 pruebas (1289 → 1401).
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.344.136 bytes,
+  `AdministradorLAN-test.exe` 37.342.603) y autotest del recién compilado: OK. En ambos el
+  panel es byte a byte el del repositorio, el PYZ lleva 1954 módulos y `agent/discovery.py` y
+  `agent/virtual_networks.py` son los de esta entrega.
+- **Autotest del `.exe` sobre una copia recién tomada de la base real:** `RESULTADO SELFTEST:
+  OK`. La base real no cambió durante la prueba (SHA-256 `f942f04e567ef90b…` antes y después).
+  El único aviso del registro viene del entorno: la interfaz 29 de la red enrutada
+  10.1.1.0/24 no estaba disponible, así que no se tocó ninguna ruta.
+
+### Lo que queda fuera o es una contrapartida, dicho claramente
+- **El panel de redes virtuales y los avisos de visibilidad no tienen interfaz todavía.** La
+  regla de interfaces exige `/design`, y la herramienta no deja lanzarlo desde aquí. El material
+  está listo en `docs/ENCARGO_DISENO_redes_virtuales.md`, con la orden exacta para pegar. Hasta
+  entonces, los datos están en las dos rutas de la API.
+- **No se midió el caso Wi-Fi del 15-oct:** en esta sesión el Wi-Fi estaba desconectado. El
+  plan B se midió anulando Npcap a propósito por cable.
+- **Tailscale no estaba conectado** (`NoState`): la lista de sus equipos solo se probó con datos
+  de las pruebas. ZeroTier, Radmin y Hamachi no tenían equipos con los que se hubiera hablado.
+- **Si la red aísla a los clientes** (Wi-Fi de invitados), ni SendARP ve a los demás. La app lo
+  dice, pero no puede evitarlo.
+- **Contrapartidas:** con Npcap ciego, el barrido tarda unos 2 s más (9,4 s frente a 7,3 s). Una
+  IP que no contesta tiene ocupado su hilo unos 3 s más allá del plazo (3,2 s medido; es un hilo
+  daemon).
+- **Redes grandes con Npcap ciego.** En 15 s y con 128 hilos caben unas 600 direcciones vacías, a
+  3,2 s cada una. Por eso una /23 o mayor con Npcap ciego queda siempre a medias y nunca da bajas
+  ni avisos de caída: solo cierres inferidos, y el panel dice «no dio tiempo». Es una decisión
+  conservadora (sin cobertura no se prueba ninguna ausencia), no un dato falso. En una /24
+  (lo habitual en casa) da tiempo de sobra.
+- **No medido: un router con su entrada fijada.** La defensa ARP de la app puede fijar la MAC
+  del router con `arp -s`. No se midió si SendARP pregunta de verdad a una IP con entrada fija o
+  devuelve la fijada. Si devolviera la fijada, con Npcap ciego el router saldría «en línea» aunque
+  no contestara. Medirlo exige un adaptador de laboratorio aislado, porque en la red real del
+  usuario no se tocan entradas ARP para probar.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 1289 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 1401 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
