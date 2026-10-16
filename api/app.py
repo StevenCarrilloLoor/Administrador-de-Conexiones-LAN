@@ -28,6 +28,7 @@ from agent.identity_service import IdentityService
 from agent.network_insights import DeviceHealthService, RouterMonitor
 from agent.router_integration import RouterIdentityService
 from agent.routed_presence import RoutedPresenceService, parse_routed_subnets
+from agent.virtual_networks import VirtualNetworks
 from db.backup import BackupService
 from db.database import Database
 from db.repositories import (
@@ -238,6 +239,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         fallback_probe=st.routed_presence.probe_ip,
     )
     st.router_monitor = RouterMonitor()
+    st.virtual_networks = VirtualNetworks()
     def _active_gateway():
         try:
             from agent.interfaces import list_active_subnets

@@ -162,6 +162,51 @@ async def router_status(request: Request, refresh: bool = False):
     return result
 
 
+@router.get("/visibility")
+def network_visibility():
+    """Que vio el ultimo barrido de cada red fisica y como interpretarlo.
+
+    Cuenta lo que encontro cada metodo (captura directa, tabla de Windows,
+    SendARP) y explica en palabras los casos que confunden: Npcap ciego en ese
+    adaptador, solo contesta el router (red que aisla a los clientes) o no
+    contesta nadie.
+    """
+    from agent.discovery import ultimos_barridos
+    redes = []
+    for b in ultimos_barridos():
+        avisos = []
+        if b["total"] == 0:
+            avisos.append({"kind": "nadie", "text": (
+                "No contestó nadie, ni el router: el adaptador puede estar desconectado "
+                "o la red no responde.")})
+        elif b["gateway"] and b["gateway_seen"] and b["others"] == 0:
+            avisos.append({"kind": "solo_router", "text": (
+                "Solo contesta el router. Si sabes que hay más equipos conectados, esta red "
+                "aísla a los clientes entre sí (habitual en el Wi-Fi de invitados o de "
+                "hoteles) y desde esta PC no se pueden ver.")})
+        if b["npcap_blind"] and b["sendarp"]:
+            avisos.append({"kind": "npcap_ciego", "text": (
+                "Npcap no recibió respuestas en este adaptador (pasa con algunos Wi-Fi); "
+                "los equipos se confirmaron uno a uno con Windows.")})
+        redes.append({**b, "notices": avisos})
+    return {"networks": redes}
+
+
+@router.get("/virtual")
+async def virtual_networks(request: Request, refresh: bool = False, check: bool = False):
+    """Redes virtuales de esta PC (Tailscale, ZeroTier, Radmin VPN, Hamachi).
+
+    Leer no envia nada a la red. `check=true` pregunta con SendARP solo a los
+    equipos ya conocidos de ZeroTier, Radmin VPN y Hamachi.
+    """
+    servicio = request.app.state.virtual_networks
+    resultado = await run_in_threadpool(servicio.status, force=refresh, check=check)
+    if check:
+        audit("virtual_networks_check",
+              peers=sum(len(r["peers"]) for r in resultado["networks"] if r.get("checked")))
+    return resultado
+
+
 @router.get("/router/integration")
 def router_integration_status(request: Request):
     return request.app.state.router_identity.status
