@@ -175,19 +175,28 @@ def network_visibility():
     redes = []
     for b in ultimos_barridos():
         avisos = []
-        if b["total"] == 0:
+        if b["total"] == 0 and b["complete"]:
             avisos.append({"kind": "nadie", "text": (
                 "No contestó nadie, ni el router: el adaptador puede estar desconectado "
                 "o la red no responde.")})
-        elif b["gateway"] and b["gateway_seen"] and b["others"] == 0:
+        elif b["gateway"] and b["gateway_seen"] and b["others"] == 0 and b["complete"]:
             avisos.append({"kind": "solo_router", "text": (
                 "Solo contesta el router. Si sabes que hay más equipos conectados, esta red "
                 "aísla a los clientes entre sí (habitual en el Wi-Fi de invitados o de "
                 "hoteles) y desde esta PC no se pueden ver.")})
-        if b["npcap_blind"] and b["sendarp"]:
+        if b["npcap_blind"] and b["direct"] == 0 and b["sendarp"]:
             avisos.append({"kind": "npcap_ciego", "text": (
                 "Npcap no recibió respuestas en este adaptador (pasa con algunos Wi-Fi); "
                 "los equipos se confirmaron uno a uno con Windows.")})
+        elif b["npcap_blind"] and b["direct"] > 0:
+            avisos.append({"kind": "npcap_sin_router", "text": (
+                f"Npcap oyó {b['direct']} equipos pero no al router de esta red; la lista se "
+                "completó preguntando uno a uno con Windows.")})
+        if not b["complete"]:
+            avisos.append({"kind": "incompleto", "text": (
+                f"No dio tiempo a preguntar a todas las direcciones ({b['not_asked']} sin "
+                f"preguntar y {b['unanswered']} sin respuesta a tiempo): en este barrido no se "
+                "dan bajas en esta red.")})
         redes.append({**b, "notices": avisos})
     return {"networks": redes}
 
@@ -203,7 +212,7 @@ async def virtual_networks(request: Request, refresh: bool = False, check: bool 
     resultado = await run_in_threadpool(servicio.status, force=refresh, check=check)
     if check:
         audit("virtual_networks_check",
-              peers=sum(len(r["peers"]) for r in resultado["networks"] if r.get("checked")))
+              peers=sum(r.get("checked_count", 0) for r in resultado["networks"]))
     return resultado
 
 

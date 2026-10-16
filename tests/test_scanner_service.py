@@ -13,7 +13,7 @@ def _dev(mac, ip, vendor="Cisco Systems, Inc", dtype="Red (Cisco)"):
 
 def _patch_scan(monkeypatch, devices):
     monkeypatch.setattr(ss, "list_active_subnets", lambda: [])
-    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0: devices)
+    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0, **_: devices)
 
 
 def test_new_device_creates_event_and_alert(db, monkeypatch):

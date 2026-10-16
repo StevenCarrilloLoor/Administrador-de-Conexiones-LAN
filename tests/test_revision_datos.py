@@ -97,7 +97,7 @@ RED_CASA = "192.168.100.0/24@28:DE:E5:D0:08:91"
 
 def _red(monkeypatch, presentes, subnets=(CASA,)):
     monkeypatch.setattr(ss, "list_active_subnets", lambda: list(subnets))
-    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0: list(presentes))
+    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0, **_: list(presentes))
 
 
 def _servicio(db, **kwargs):
@@ -790,7 +790,7 @@ def _ciclo_en_vuelo(monkeypatch, svc, presentes):
     """Lanza scan_once en otro hilo y lo deja parado DENTRO del descubrimiento."""
     dentro, soltar, salida = threading.Event(), threading.Event(), {}
 
-    def descubrir(subnets=None, timeout=3.0):
+    def descubrir(subnets=None, timeout=3.0, **_):
         dentro.set()
         assert soltar.wait(10), "la prueba no solto el ciclo"
         return list(presentes)

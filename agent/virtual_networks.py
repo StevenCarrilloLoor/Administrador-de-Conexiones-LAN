@@ -109,16 +109,27 @@ def parse_tailscale(texto: str) -> dict:
     pares = []
     for p in (datos.get("Peer") or {}).values():
         ips = [ip for ip in (p.get("TailscaleIPs") or []) if ":" not in str(ip)]
+        en_linea = bool(p.get("Online"))
+        # Solo con trafico reciente (Active) se sabe por donde va la conexion:
+        # directa si hay CurAddr, por rele si no. Un equipo en linea sin trafico
+        # trae Relay (su region DERP de origen) y CurAddr vacio, y eso no
+        # significa que la conexion vaya por rele.
+        activo = en_linea and bool(p.get("Active"))
         directa = bool(p.get("CurAddr"))
+        visto = p.get("LastSeen")
+        if not visto or str(visto).startswith("0001-01-01"):
+            visto = None                      # valor cero de Go: no se sabe
         pares.append({
             "name": p.get("HostName") or (p.get("DNSName") or "").split(".", 1)[0] or None,
             "ip": ips[0] if ips else None,
             "os": p.get("OS") or None,
-            "online": bool(p.get("Online")),
-            "state": "en línea" if p.get("Online") else "desconectado",
-            "last_seen": p.get("LastSeen") if not p.get("Online") else None,
-            "direct": directa if p.get("Online") else None,
-            "relay": (p.get("Relay") or None) if p.get("Online") and not directa else None,
+            "online": en_linea,
+            "active": activo,
+            "state": ("en línea" if activo else "en línea, sin tráfico ahora") if en_linea
+                     else "desconectado",
+            "last_seen": None if en_linea else visto,
+            "direct": directa if activo else None,
+            "relay": (p.get("Relay") or None) if activo and not directa else None,
         })
     pares.sort(key=lambda f: (not f["online"], (f["name"] or "").lower()))
     yo_ips = [ip for ip in (yo.get("TailscaleIPs") or []) if ":" not in str(ip)]
@@ -146,6 +157,9 @@ class VirtualNetworks:
         self._lock = threading.Lock()
         self._cache: Optional[dict] = None
         self._cache_at = 0.0
+        # Lectura en curso de cada clase (False = leer, True = comprobar): las
+        # peticiones que llegan mientras tanto esperan esa misma, no lanzan otra.
+        self._en_curso: dict[bool, threading.Event] = {}
         self._tailscale_exe = tailscale_exe
         self._subnets = subnets_provider or _subredes_virtuales
         self._ifindex = ifindex_provider or _indices_por_ip
@@ -154,13 +168,41 @@ class VirtualNetworks:
         self._sendarp = sendarp
 
     def status(self, *, force: bool = False, check: bool = False) -> dict:
+        """Estado de las redes virtuales.
+
+        El candado solo protege la cache y el reparto: la lectura y la
+        comprobacion (segundos) van fuera. Mientras se comprueba, una lectura
+        normal recibe la ultima conocida al momento; varias comprobaciones a la
+        vez se unen a la que ya esta en marcha.
+        """
         with self._lock:
-            if (not force and not check and self._cache is not None
-                    and time.monotonic() - self._cache_at < CACHE_SECONDS):
+            fresca = (self._cache is not None
+                      and time.monotonic() - self._cache_at < CACHE_SECONDS)
+            if not force and not check and (fresca or (self._cache is not None
+                                                       and self._en_curso)):
                 return self._cache
+            evento = self._en_curso.get(check)
+            propio = evento is None
+            if propio:
+                evento = self._en_curso[check] = threading.Event()
+        if not propio:
+            evento.wait(timeout=60)
+            with self._lock:
+                return self._cache if self._cache is not None else self._vacio()
+        try:
             resultado = self._build(check=check)
-            self._cache, self._cache_at = resultado, time.monotonic()
+            with self._lock:
+                self._cache, self._cache_at = resultado, time.monotonic()
             return resultado
+        finally:
+            with self._lock:
+                self._en_curso.pop(check, None)
+            evento.set()
+
+    @staticmethod
+    def _vacio() -> dict:
+        return {"networks": [], "generated_at": datetime.now(timezone.utc).isoformat(),
+                "checked": False}
 
     # -- construccion ---------------------------------------------------------
     def _build(self, *, check: bool) -> dict:
@@ -194,24 +236,31 @@ class VirtualNetworks:
                     log.warning("No se pudo leer la tabla de vecinos de %s", sub.description,
                                 exc_info=True)
                     red["note"] = "No se pudo leer la tabla de vecinos de este adaptador."
-            if check and red["peers"]:
-                self._comprobar(red)
-            red["note"] = red.get("note") or _nota_vecinos(red)
             redes.append(red)
+        if check:
+            self._comprobar([r for r in redes if r["peers"]])
+        for red in redes:
+            red["note"] = red.get("note") or _nota_vecinos(red)
         ts = self._tailscale_red()
         if ts is not None:
             redes.insert(0, ts)
         return {"networks": redes, "generated_at": datetime.now(timezone.utc).isoformat(),
                 "checked": check}
 
-    def _comprobar(self, red: dict) -> None:
-        """Pregunta con SendARP solo a los equipos ya conocidos de la red."""
+    def _comprobar(self, redes: list[dict]) -> None:
+        """Pregunta con SendARP solo a los equipos ya conocidos de esas redes.
+
+        Todas las redes a la vez y con UN plazo total (antes eran 6 s por red,
+        una tras otra). Como mucho 64 equipos por red.
+        """
         from . import discovery
         preguntar = self._sendarp or discovery._sendarp
-        pares = red["peers"][:64]
+        pares = [p for red in redes for p in red["peers"][:64]]
+        if not pares:
+            return
         # Sin "with": al salir esperaria a los hilos que siguen preguntando (una IP
         # que no contesta tiene ocupado el suyo unos 4 s mas alla del plazo).
-        pool = ThreadPoolExecutor(max_workers=min(16, len(pares)),
+        pool = ThreadPoolExecutor(max_workers=min(32, len(pares)),
                                   thread_name_prefix="lanmanager-virtual")
         futuros = {pool.submit(preguntar, p["ip"]): p for p in pares}
         hechos, pendientes = wait(futuros, timeout=CHECK_BUDGET)
@@ -221,20 +270,31 @@ class VirtualNetworks:
             try:
                 mac = futuro.result()
             except Exception:
-                mac = None
+                # No se llego a preguntar: no es lo mismo que "no contesta".
+                p["online"], p["state"] = None, "no se pudo comprobar"
+                continue
             p["online"] = bool(mac)
             p["state"] = "en línea" if mac else "no contesta"
         for futuro in pendientes:
             futuros[futuro]["online"] = None
             futuros[futuro]["state"] = "sin respuesta a tiempo"
-        red["checked"] = True
+        for red in redes:
+            red["checked"] = True
+            red["checked_count"] = min(len(red["peers"]), 64)
 
     def _tailscale_red(self) -> Optional[dict]:
         try:
             texto = self._tailscale()
-        except Exception:
-            log.warning("No se pudo leer el estado de Tailscale", exc_info=True)
-            return None
+        except Exception as exc:
+            # Instalado pero sin respuesta (se colgo o no arranca): se dice, en
+            # vez de esconderlo como si no estuviera instalado.
+            log.warning("No se pudo leer el estado de Tailscale: %s", exc)
+            return {"kind": "tailscale", "name": "Tailscale", "adapter": "Tailscale",
+                    "local_ip": None, "cidr": "100.64.0.0/10", "source": "tailscale",
+                    "state": "No se pudo leer el estado de Tailscale", "connected": None,
+                    "peers": [], "checked": False,
+                    "note": ("Tailscale está instalado pero no contestó a tiempo; vuelve a "
+                             "intentarlo en un momento.")}
         if texto is None:
             return None             # Tailscale no esta instalado
         datos = parse_tailscale(texto)

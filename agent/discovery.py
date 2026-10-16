@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import queue
 import re
 import socket
 import struct
@@ -241,7 +242,13 @@ def _parse_windows_arp(output: str, cidr: str) -> list[dict]:
     return list(found.values())
 
 
-def _parse_windows_neighbors(output: str, cidr: str) -> list[dict]:
+# Estados de la tabla de vecinos que Windows recuerda sin haberlos confirmado
+# ahora: pueden estar o no, y se confirman con SendARP (ver discover).
+_ESTADOS_DUDOSOS = ("stale", "delay", "probe")
+
+
+def _parse_windows_neighbors(output: str, cidr: str,
+                             estados: tuple = ("reachable",)) -> list[dict]:
     """Extrae vecinos IPv4 utilizables de ``netsh ... show neighbors``.
 
     A diferencia de ``arp -a``, ``netsh`` publica el estado NUD de cada entrada.
@@ -259,7 +266,7 @@ def _parse_windows_neighbors(output: str, cidr: str) -> list[dict]:
         r"([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+"
         r"(\S+)\s*$"
     )
-    valid_states = {"reachable"}
+    valid_states = set(estados)
     found: dict[str, dict] = {}
     for line in output.splitlines():
         match = pattern.match(line)
@@ -317,13 +324,18 @@ def windows_neighbor_scan_subnet(
     iface: Optional[str] = None,
     settle_seconds: float = 0.8,
     gateway: Optional[str] = None,
+    dudosos: Optional[list] = None,
 ) -> list[dict]:
     """Descubrimiento auxiliar mediante la pila de red de Windows.
 
     Algunas combinaciones de Wi-Fi y Npcap transmiten el ARP de Scapy pero no
-    entregan sus respuestas al capturador. En ese caso se envía un datagrama
-    mínimo a cada host para que Windows resuelva ARP y luego se consulta
-    exclusivamente la tabla de vecinos de la interfaz local indicada.
+    entregan sus respuestas al capturador. Se envia un datagrama minimo a cada
+    host para que Windows resuelva ARP y luego se lee la tabla de vecinos.
+
+    Devuelve SOLO los vecinos confirmados ahora (Reachable). Si se pasa la lista
+    `dudosos`, se le anaden los que Windows recuerda sin haberlos confirmado
+    (Stale, Delay, Probe; o todo `arp -a` si netsh no contesta, porque `arp -a`
+    no dice el estado): pueden estar o no, y discover() los confirma con SendARP.
     """
     if sys.platform != "win32":
         return []
@@ -367,10 +379,10 @@ def windows_neighbor_scan_subnet(
             check=False,
             creationflags=creationflags,
         )
-        # Incluso una lista vacía es un resultado válido: puede significar que
-        # todos los vecinos quedaron ``Unreachable``. Volver entonces a ``arp -a``
-        # reintroduciría precisamente las MAC obsoletas que acabamos de filtrar.
         if result.returncode == 0:
+            if dudosos is not None:
+                dudosos.extend(_parse_windows_neighbors(
+                    result.stdout, str(network), estados=_ESTADOS_DUDOSOS))
             return _parse_windows_neighbors(result.stdout, str(network))
 
     result = subprocess.run(
@@ -382,16 +394,34 @@ def windows_neighbor_scan_subnet(
         check=False,
         creationflags=creationflags,
     )
-    return _parse_windows_arp(result.stdout, str(network))
+    # `arp -a` no publica el estado de cada entrada: nada de ahi esta confirmado.
+    if dudosos is not None:
+        dudosos.extend(_parse_windows_arp(result.stdout, str(network)))
+    return []
 
 
 # Confirmacion por la pila de Windows (SendARP). Una IP que no contesta tiene
 # ocupado su hilo unos 4 s; con 128 hilos una /24 entera cuesta unos 8 s (medido
 # por cable en la red del usuario: 51 equipos en 8,4 s). Hay plazo total y tope
-# de direcciones: lo que no se llegue a preguntar no se da por ausente.
+# de direcciones; si no da tiempo a preguntar a todas, la red no se da por
+# observada en ese barrido (ver cobertura_completa).
 SENDARP_WORKERS = 128
 SENDARP_BUDGET = 15.0
 SENDARP_MAX_HOSTS = 1024
+# Para confirmar solo los dudosos de la tabla de Windows (pocos, en paralelo).
+SENDARP_DOUBTFUL_BUDGET = 6.0
+
+# Senal para cortar los barridos SendARP en curso al cerrar la aplicacion.
+_PARAR = threading.Event()
+
+
+def interrumpir_barridos() -> None:
+    """Corta los barridos SendARP en curso (al cerrar la aplicacion)."""
+    _PARAR.set()
+
+
+def reanudar_barridos() -> None:
+    _PARAR.clear()
 
 
 def _sendarp(ip: str) -> Optional[str]:
@@ -421,55 +451,110 @@ def windows_sendarp_scan_subnet(
     budget: float = SENDARP_BUDGET,
     workers: int = SENDARP_WORKERS,
     max_hosts: int = SENDARP_MAX_HOSTS,
+    ips: Optional[list] = None,
+    resumen: Optional[dict] = None,
+    prioridad: Optional[list] = None,
 ) -> list[dict]:
-    """Pregunta a cada IP de la subred con SendARP. Devuelve [{ip, mac}].
+    """Pregunta con SendARP a cada IP de la subred (o solo a `ips`).
 
     Es el recurso cuando Npcap no recibe respuestas (pasa con algunos Wi-Fi): no
     depende de la captura, sino de la pila de red de Windows. Se pregunta primero
-    al router. Las MAC de esta PC se descartan (con el cable y el Wi-Fi en la
+    al router y despues a las IP de `prioridad` (los equipos ya conocidos): en una
+    red grande en la que no da tiempo a todas, al menos a ellos se les pregunta
+    siempre. Las MAC de esta PC se descartan (con el cable y el Wi-Fi en la
     misma red, Windows contesta por la IP del otro adaptador aunque este
     desconectado).
+
+    Los hilos son daemon y dejan de tomar direcciones al vencer el plazo o al
+    cerrar la aplicacion: ni el ciclo ni el cierre esperan a las que siguen
+    preguntando. `resumen`, si se pasa, recibe cuantas se preguntaron, cuantas
+    quedaron sin preguntar o sin respuesta a tiempo y si la cobertura fue
+    completa: con la cobertura a medias, no contestar no prueba ausencia.
     """
     if sys.platform != "win32":
         return []
     network = ipaddress.ip_network(cidr, strict=False)
-    hosts = [str(h) for h in network.hosts() if str(h) != str(local_ip)]
+    if ips is None:
+        hosts = [str(h) for h in network.hosts() if str(h) != str(local_ip)]
+    else:
+        hosts = []
+        for ip in ips:
+            try:
+                dentro = ipaddress.ip_address(str(ip)) in network
+            except ValueError:
+                continue
+            if dentro and str(ip) != str(local_ip) and str(ip) not in hosts:
+                hosts.append(str(ip))
+    if prioridad:
+        primero = [ip for ip in dict.fromkeys(str(p) for p in prioridad if p) if ip in set(hosts)]
+        resto = set(primero)
+        hosts = primero + [ip for ip in hosts if ip not in resto]
     if gateway and gateway in hosts:
         hosts.remove(gateway)
         hosts.insert(0, gateway)
-    if len(hosts) > max_hosts:
+    total = len(hosts)
+    if total > max_hosts:
         log.info("SendARP en %s: se preguntan las %d primeras de %d direcciones",
-                 cidr, max_hosts, len(hosts))
+                 cidr, max_hosts, total)
         hosts = hosts[:max_hosts]
     propias = {normalize_mac(m) for m in (own_macs or set())}
+    invalidas = {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}
 
-    def preguntar(ip: str) -> Optional[dict]:
-        try:
-            mac = _sendarp(ip)
-        except Exception:
-            return None
-        if not mac or mac in propias or mac in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}:
-            return None
-        return {"ip": ip, "mac": mac}
+    cola: "queue.Queue[str]" = queue.Queue()
+    for ip in hosts:
+        cola.put(ip)
+    cuenta = {"preguntadas": 0, "terminadas": 0}
+    encontrados: dict[str, dict] = {}
+    cerrojo = threading.Lock()
+    corte = threading.Event()
 
-    pool = ThreadPoolExecutor(max_workers=max(1, int(workers)),
-                              thread_name_prefix="lanmanager-sendarp")
-    futuros = [pool.submit(preguntar, ip) for ip in hosts]
-    hechos, pendientes = wait(futuros, timeout=max(0.0, float(budget)))
-    # Lo que no empezo se cancela; lo que esta preguntando termina solo (<= 4 s).
-    pool.shutdown(wait=False, cancel_futures=True)
-    if pendientes:
-        log.info("SendARP en %s: %d direcciones sin respuesta dentro del plazo",
-                 cidr, len(pendientes))
-    encontrados = {}
-    for futuro in hechos:
-        try:
-            fila = futuro.result()
-        except Exception:
-            fila = None
-        if fila:
-            encontrados.setdefault(fila["ip"], fila)
-    return list(encontrados.values())
+    def trabajador() -> None:
+        # Paran con `corte`, que se levanta al vencer el plazo o al cerrar la
+        # aplicacion (el bucle de abajo vigila _PARAR).
+        while not corte.is_set():
+            try:
+                ip = cola.get_nowait()
+            except queue.Empty:
+                return
+            with cerrojo:
+                cuenta["preguntadas"] += 1
+            try:
+                mac = _sendarp(ip)
+            except Exception:
+                mac = None
+            with cerrojo:
+                cuenta["terminadas"] += 1
+                if not corte.is_set() and mac and mac not in propias and mac not in invalidas:
+                    encontrados.setdefault(ip, {"ip": ip, "mac": mac})
+
+    hilos = [threading.Thread(target=trabajador, name="lanmanager-sendarp", daemon=True)
+             for _ in range(min(max(1, int(workers)), len(hosts)))]
+    for hilo in hilos:
+        hilo.start()
+    limite = time.monotonic() + max(0.0, float(budget))
+    for hilo in hilos:
+        while hilo.is_alive() and not _PARAR.is_set():
+            restante = limite - time.monotonic()
+            if restante <= 0:
+                break
+            hilo.join(min(0.2, restante))
+        if _PARAR.is_set() or time.monotonic() >= limite:
+            break
+    corte.set()
+    with cerrojo:
+        preguntadas, terminadas = cuenta["preguntadas"], cuenta["terminadas"]
+        filas = list(encontrados.values())
+    sin_preguntar = total - preguntadas
+    sin_respuesta = preguntadas - terminadas
+    completa = sin_preguntar == 0 and sin_respuesta == 0
+    if not completa:
+        log.info("SendARP en %s: de %d direcciones, %d sin preguntar y %d sin respuesta a "
+                 "tiempo; en este barrido no se dan bajas en esa red",
+                 cidr, total, sin_preguntar, sin_respuesta)
+    if resumen is not None:
+        resumen.update(total=total, preguntadas=preguntadas, sin_preguntar=sin_preguntar,
+                       sin_respuesta=sin_respuesta, completa=completa)
+    return filas
 
 
 def _local_macs() -> set[str]:
@@ -487,19 +572,36 @@ def _local_macs() -> set[str]:
     return {m for m in macs if m and m != "00:00:00:00:00:00"}
 
 
-# Lo que vio el ultimo barrido de cada red (para explicarlo en el panel).
+# Lo que vio el ultimo barrido de cada red (para explicarlo en el panel y para
+# que el escaner no de bajas en una red barrida a medias).
 _ULTIMOS: dict[str, dict] = {}
 _ULTIMOS_LOCK = threading.Lock()
+_GENERACION = [0]
+
+
+def _nuevo_barrido() -> int:
+    with _ULTIMOS_LOCK:
+        _GENERACION[0] += 1
+        return _GENERACION[0]
 
 
 def ultimos_barridos() -> list[dict]:
-    """Copia de lo que vio el ultimo barrido de cada red fisica."""
+    """Lo que vio el ULTIMO barrido de cada red fisica (las de otros sitios, no)."""
     with _ULTIMOS_LOCK:
-        return [dict(v) for v in _ULTIMOS.values()]
+        return [dict(v) for v in _ULTIMOS.values() if v["gen"] == _GENERACION[0]]
+
+
+def cobertura_completa(cidr: str) -> bool:
+    """Si el ultimo barrido de `cidr` llego a preguntar a todas sus direcciones."""
+    with _ULTIMOS_LOCK:
+        v = _ULTIMOS.get(str(cidr))
+        return v is None or v["gen"] != _GENERACION[0] or bool(v.get("complete", True))
 
 
 def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows: int,
-                    sendarp: int, ciego: bool) -> None:
+                    sendarp: int, ciego: bool, *, completa: bool = True,
+                    sin_preguntar: int = 0, sin_respuesta: int = 0, dudosos: int = 0,
+                    gen: Optional[int] = None) -> None:
     ips = {item.get("ip") for item in entries}
     gateway = getattr(sub, "gateway", None)
     otros = len(ips - {gateway, sub.local_ip})
@@ -507,9 +609,12 @@ def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows
         _ULTIMOS[sub.cidr] = {
             "cidr": sub.cidr, "description": getattr(sub, "description", "") or "",
             "local_ip": sub.local_ip, "gateway": gateway,
-            "direct": direct, "windows": windows, "sendarp": sendarp, "total": len(ips),
-            "gateway_seen": bool(gateway) and gateway in ips, "others": otros,
-            "npcap_blind": ciego, "at": datetime.now(timezone.utc).isoformat(),
+            "direct": direct, "windows": windows, "doubtful": dudosos, "sendarp": sendarp,
+            "total": len(ips), "gateway_seen": bool(gateway) and gateway in ips,
+            "others": otros, "npcap_blind": ciego, "complete": completa,
+            "not_asked": sin_preguntar, "unanswered": sin_respuesta,
+            "at": datetime.now(timezone.utc).isoformat(),
+            "gen": _GENERACION[0] if gen is None else gen,
         }
 
 
@@ -533,6 +638,7 @@ def discover(
     resolve_hostnames: bool = True,
     timeout: float = 3.0,
     hostname_deadline: float = 4.0,
+    prioridad: Optional[list] = None,
 ) -> list[DiscoveredDevice]:
     """Descubre dispositivos en todas las subredes activas y los enriquece."""
     if subnets is None:
@@ -540,6 +646,7 @@ def discover(
 
     oui = shared_lookup()
     self_macs = _local_macs()
+    generacion = _nuevo_barrido()
 
     # Escaneo ARP por subred, deduplicando por MAC (una MAC puede verse en varias)
     by_mac: dict[str, DiscoveredDevice] = {}
@@ -562,22 +669,36 @@ def discover(
         ciego = _npcap_ciego(sub, entries)
         neighbors: list[dict] = []
         confirmados: list[dict] = []
+        dudosos: list[dict] = []
+        cobertura: dict = {}
         if sys.platform == "win32":
             by_ip = {item["ip"]: item for item in entries}
             try:
                 neighbors = windows_neighbor_scan_subnet(
                     sub.cidr, sub.local_ip, iface=sub.iface, gateway=sub.gateway,
+                    dudosos=dudosos,
                 )
                 for item in neighbors:
                     by_ip.setdefault(item["ip"], item)
-                # Npcap ciego en este adaptador (no oyo a nadie, o no oyo al
-                # router de la red): se confirma IP a IP por la pila de Windows.
                 if ciego:
+                    # Npcap ciego en este adaptador (no oyo a nadie, o no oyo al
+                    # router de la red): se pregunta IP a IP a toda la subred.
                     confirmados = windows_sendarp_scan_subnet(
                         sub.cidr, sub.local_ip, gateway=sub.gateway, own_macs=self_macs,
+                        resumen=cobertura, prioridad=prioridad,
                     )
-                    for item in confirmados:
-                        by_ip.setdefault(item["ip"], item)
+                else:
+                    # Npcap funciona, pero puede perder algun equipo: se confirman
+                    # solo los que Windows recuerda sin confirmar y Npcap no oyo
+                    # (antes contaban como presentes sin preguntar).
+                    pendientes = [d["ip"] for d in dudosos if d["ip"] not in by_ip]
+                    if pendientes:
+                        confirmados = windows_sendarp_scan_subnet(
+                            sub.cidr, sub.local_ip, own_macs=self_macs, ips=pendientes,
+                            budget=SENDARP_DOUBTFUL_BUDGET,
+                        )
+                for item in confirmados:
+                    by_ip.setdefault(item["ip"], item)
             except RuntimeError as exc:
                 # Al cerrar la aplicacion en mitad de un barrido, el interprete ya
                 # no admite hilos nuevos: no es un fallo de la red.
@@ -589,10 +710,16 @@ def discover(
                 )
             entries = list(by_ip.values())
             log.info(
-                "Descubrimiento combinado en %s: directo=%d, Windows=%d, SendARP=%d, total=%d",
-                sub.cidr, direct_count, len(neighbors), len(confirmados), len(entries),
+                "Descubrimiento combinado en %s: directo=%d, Windows=%d, dudosos=%d, "
+                "SendARP=%d, total=%d",
+                sub.cidr, direct_count, len(neighbors), len(dudosos), len(confirmados),
+                len(entries),
             )
-        _anotar_barrido(sub, entries, direct_count, len(neighbors), len(confirmados), ciego)
+        _anotar_barrido(sub, entries, direct_count, len(neighbors), len(confirmados), ciego,
+                        completa=bool(cobertura.get("completa", True)),
+                        sin_preguntar=int(cobertura.get("sin_preguntar", 0)),
+                        sin_respuesta=int(cobertura.get("sin_respuesta", 0)),
+                        dudosos=len(dudosos), gen=generacion)
         return sub, entries
 
     # Las subredes se barren EN PARALELO. En serie, cada interfaz sumaba su propio

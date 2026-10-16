@@ -99,7 +99,7 @@ VECINO = _equipo("9C:9C:1F:00:00:44", "192.168.100.50")
 
 def _red(monkeypatch, presentes, subnets=(CASA,)):
     monkeypatch.setattr(ss, "list_active_subnets", lambda: list(subnets))
-    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0: list(presentes))
+    monkeypatch.setattr(ss, "discover", lambda subnets=None, timeout=3.0, **_: list(presentes))
 
 
 def _servicio(db, **kwargs):

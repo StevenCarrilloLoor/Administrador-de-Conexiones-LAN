@@ -29,13 +29,13 @@ TAILSCALE_JSON = json.dumps({
     "Self": {"HostName": "MARINA_LEGION", "TailscaleIPs": ["100.111.247.38", "fd7a::1"]},
     "Peer": {
         "a": {"HostName": "knee-socks", "OS": "windows", "TailscaleIPs": ["100.104.178.38"],
-              "Online": True, "CurAddr": "190.1.2.3:41641", "Relay": "mia",
+              "Online": True, "Active": True, "CurAddr": "190.1.2.3:41641", "Relay": "mia",
               "LastSeen": "0001-01-01T00:00:00Z"},
         "b": {"HostName": "movil-viejo", "OS": "android", "TailscaleIPs": ["100.117.64.14"],
               "Online": False, "CurAddr": "", "Relay": "mia",
               "LastSeen": "2026-10-01T20:00:00Z"},
         "c": {"HostName": "servidor", "OS": "linux", "TailscaleIPs": ["100.110.144.9"],
-              "Online": True, "CurAddr": "", "Relay": "mia"},
+              "Online": True, "Active": True, "CurAddr": "", "Relay": "mia"},
     },
 })
 
@@ -95,7 +95,7 @@ def test_tailscale_conectado_lista_a_todos_con_su_estado():
     assert nombres == ["knee-socks", "servidor", "movil-viejo"], "en linea primero"
     amigo = datos["peers"][0]
     assert amigo == {"name": "knee-socks", "ip": "100.104.178.38", "os": "windows",
-                     "online": True, "state": "en línea", "last_seen": None,
+                     "online": True, "active": True, "state": "en línea", "last_seen": None,
                      "direct": True, "relay": None}
     assert datos["peers"][1]["direct"] is False and datos["peers"][1]["relay"] == "mia"
     assert datos["peers"][2]["last_seen"] == "2026-10-01T20:00:00Z"

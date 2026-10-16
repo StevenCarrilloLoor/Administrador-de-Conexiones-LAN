@@ -31,7 +31,8 @@ from db.repositories import (
     parse_iso,
 )
 
-from .discovery import DiscoveredDevice, discover
+from .discovery import (DiscoveredDevice, cobertura_completa, discover,
+                        interrumpir_barridos, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .presence_daily import (
     absence_provable,
@@ -345,6 +346,7 @@ class ScannerService:
         if self._scheduler is not None:
             return
         self._stopping = False
+        reanudar_barridos()
         self._start_notify_worker()
         self._load_online_baseline()
         if self.routed_presence is not None:
@@ -741,6 +743,9 @@ class ScannerService:
         guardar nada (una escritura ya empezada se completa entera).
         """
         self._stopping = True
+        # Un barrido SendARP en curso deja de preguntar: sus hilos son daemon y
+        # el cierre no los espera.
+        interrumpir_barridos()
         scheduler, self._scheduler = self._scheduler, None
         if scheduler is not None:
             scheduler.shutdown(wait=False)
@@ -880,8 +885,12 @@ class ScannerService:
         mientras se descubria (el ciclo se descarta sin guardar nada)."""
         subnets = list_active_subnets()
         known_rows = self.devices.all()
+        # Si hay que preguntar IP a IP (Npcap ciego), los equipos ya conocidos
+        # van justo despues del router: en una red grande, a ellos se les
+        # pregunta siempre dentro del plazo.
         discovered: list[DiscoveredDevice] = discover(
-            subnets=subnets, timeout=self.scan_timeout
+            subnets=subnets, timeout=self.scan_timeout,
+            prioridad=[row["ip"] for row in known_rows if row.get("ip")],
         )
         local_ips = {item.ip for item in discovered}
         routed_ok = True
@@ -1321,11 +1330,17 @@ class ScannerService:
             canary_seen = not canary or str(gateway) in local_ips
             misses = self._canary_misses.get(cidr, 0)
             self._canary_misses[cidr] = misses + 1 if answered and not canary_seen else 0
-            if answered and (canary_seen or misses >= CANARY_MISS_LIMIT):
+            # Con el barrido a medias (SendARP sin tiempo para todas las
+            # direcciones), no contestar no prueba ausencia: no se dan bajas.
+            completa = cobertura_completa(cidr)
+            if answered and completa and (canary_seen or misses >= CANARY_MISS_LIMIT):
                 observed.append(network)
                 observed_local.append(network)
             elif not answered:
                 blind[cidr] = {"cidr": cidr, "reason": "ningun equipo contesto al barrido"}
+            elif not completa:
+                blind[cidr] = {"cidr": cidr, "reason": (
+                    "no dio tiempo a preguntar a todas las direcciones del barrido")}
             else:
                 blind[cidr] = {"cidr": cidr,
                                "reason": f"el gateway {gateway} no contesto al barrido"}
