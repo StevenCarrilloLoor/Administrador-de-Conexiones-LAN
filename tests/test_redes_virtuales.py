@@ -69,6 +69,24 @@ def test_los_vecinos_distinguen_activo_ahora_de_visto_antes():
     ]
 
 
+def test_un_vecino_inalcanzable_con_mac_no_cuenta():
+    # Windows conserva la MAC de algunos ausentes y los marca Unreachable.
+    salida = NETSH_RADMIN + "26.11.22.33   02-50-c3-77-88-99  Unreachable\n"
+    filas = parse_neighbors(salida, "26.0.0.0/8", excluir={"26.227.22.43", "26.0.0.1"})
+    assert "26.11.22.33" not in [f["ip"] for f in filas]
+
+
+def test_tailscale_detenido_no_ensena_la_lista_vieja():
+    # Con Tailscale detenido, `status --json` sigue trayendo los equipos conocidos
+    # (con Online=false): ensenarlos haria creer que se sabe quien esta.
+    detenido = json.loads(TAILSCALE_JSON)
+    detenido["BackendState"] = "Stopped"
+    svc, _ = _servicio(tailscale=json.dumps(detenido))
+    ts = svc.status()["networks"][0]
+    assert ts["connected"] is False and ts["peers"] == []
+    assert ts["state"] == "Detenida: Tailscale está desconectado en esta PC"
+
+
 def test_tailscale_conectado_lista_a_todos_con_su_estado():
     datos = parse_tailscale(TAILSCALE_JSON)
     assert datos["state"] == "Running" and datos["self"] == {"name": "MARINA_LEGION",
