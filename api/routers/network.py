@@ -189,9 +189,11 @@ def network_visibility():
                 "Npcap no recibió respuestas en este adaptador (pasa con algunos Wi-Fi); "
                 "los equipos se confirmaron uno a uno con Windows.")})
         elif b["npcap_blind"] and b["direct"] > 0:
+            como = ("la lista se completó preguntando uno a uno con Windows."
+                    if b["sendarp"] or b["complete"] else
+                    "no se pudo completar preguntando uno a uno con Windows.")
             avisos.append({"kind": "npcap_sin_router", "text": (
-                f"Npcap oyó {b['direct']} equipos pero no al router de esta red; la lista se "
-                "completó preguntando uno a uno con Windows.")})
+                f"Npcap oyó {b['direct']} equipos pero no al router de esta red; {como}")})
         if not b["complete"]:
             avisos.append({"kind": "incompleto", "text": (
                 f"No dio tiempo a preguntar a todas las direcciones ({b['not_asked']} sin "
@@ -209,11 +211,7 @@ async def virtual_networks(request: Request, refresh: bool = False, check: bool 
     equipos ya conocidos de ZeroTier, Radmin VPN y Hamachi.
     """
     servicio = request.app.state.virtual_networks
-    resultado = await run_in_threadpool(servicio.status, force=refresh, check=check)
-    if check:
-        audit("virtual_networks_check",
-              peers=sum(r.get("checked_count", 0) for r in resultado["networks"]))
-    return resultado
+    return await run_in_threadpool(servicio.status, force=refresh, check=check)
 
 
 @router.get("/router/integration")

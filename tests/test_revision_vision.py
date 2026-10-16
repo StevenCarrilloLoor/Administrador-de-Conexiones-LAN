@@ -34,6 +34,7 @@ def _escaner_con_cobertura(db, monkeypatch, *, completa_despues: bool):
         discovery._anotar_barrido(CASA, entradas, 0, 0, len(entradas), True,
                                   completa=fase["completa"], sin_preguntar=0 if fase["completa"] else 200,
                                   gen=gen)
+        discovery._terminar_barrido(gen)
         return list(fase["lista"])
     monkeypatch.setattr(ss, "list_active_subnets", lambda: [CASA])
     monkeypatch.setattr(ss, "discover", descubrir)
@@ -215,6 +216,7 @@ async def test_la_visibilidad_solo_ensena_las_redes_del_ultimo_barrido(client):
     gen = discovery._nuevo_barrido()
     discovery._anotar_barrido(actual, [{"ip": "192.168.0.1"}, {"ip": "192.168.0.6"}], 2, 2, 0,
                               False, gen=gen)
+    discovery._terminar_barrido(gen)
     redes = (await client.get("/api/network/visibility")).json()["networks"]
     assert [r["cidr"] for r in redes] == ["192.168.0.0/24"]
 
@@ -224,6 +226,7 @@ async def test_npcap_que_oye_a_otros_pero_no_al_router_no_se_llama_ciego(client)
     discovery._anotar_barrido(_sub("10.0.0.0/24", "10.0.0.5", "10.0.0.1"),
                               [{"ip": f"10.0.0.{i}"} for i in range(1, 22)], 20, 20, 1, True,
                               gen=gen)
+    discovery._terminar_barrido(gen)
     red = (await client.get("/api/network/visibility")).json()["networks"][0]
     assert [a["kind"] for a in red["notices"]] == ["npcap_sin_router"]
     assert red["notices"][0]["text"].startswith("Npcap oyó 20 equipos pero no al router")
@@ -234,6 +237,7 @@ async def test_un_barrido_a_medias_lo_dice_y_no_concluye_aislamiento(client):
     discovery._anotar_barrido(_sub("10.20.0.0/22", "10.20.0.5", "10.20.3.254"),
                               [{"ip": "10.20.3.254"}], 0, 0, 1, True, completa=False,
                               sin_preguntar=640, sin_respuesta=128, gen=gen)
+    discovery._terminar_barrido(gen)
     red = (await client.get("/api/network/visibility")).json()["networks"][0]
     tipos = [a["kind"] for a in red["notices"]]
     assert "solo_router" not in tipos, "con medio barrido no se sabe si hay mas"
@@ -245,7 +249,7 @@ async def test_un_barrido_a_medias_lo_dice_y_no_concluye_aislamiento(client):
 # --------------------------------------------------------------------------- #
 # 2, 3, 4, 5, 6 y 10. Redes virtuales
 # --------------------------------------------------------------------------- #
-def _servicio_virtual(sendarp, *, redes=3, pares=2):
+def _servicio_virtual(sendarp, *, redes=3, pares=2, on_check=None):
     subredes = [types.SimpleNamespace(description=d, cidr=c, local_ip=ip, gateway=None, iface="x")
                 for d, c, ip in [("ZeroTier Virtual Port", "10.144.0.0/16", "10.144.147.210"),
                                  ("Famatech Radmin VPN Ethernet Adapter", "26.0.0.0/8", "26.227.22.43"),
@@ -259,7 +263,8 @@ def _servicio_virtual(sendarp, *, redes=3, pares=2):
         return "".join(f"{tablas[ip].format(n + 10)}  02-00-00-00-00-{n + 10:02x}  Reachable\n"
                        for n in range(pares))
     return VirtualNetworks(subnets_provider=lambda: subredes, ifindex_provider=lambda: indices,
-                           neighbors_runner=netsh, tailscale_runner=lambda: None, sendarp=sendarp)
+                           neighbors_runner=netsh, tailscale_runner=lambda: None, sendarp=sendarp,
+                           on_check=on_check)
 
 
 def test_comprobar_tiene_un_plazo_total_para_todas_las_redes(monkeypatch):
@@ -343,10 +348,16 @@ def test_tailscale_instalado_que_no_contesta_se_ve(monkeypatch):
     assert red["state"] == "No se pudo leer el estado de Tailscale"
 
 
-async def test_la_auditoria_cuenta_solo_los_comprobados(client, app, monkeypatch):
-    import api.routers.network as network
+def test_la_auditoria_cuenta_solo_los_comprobados():
+    anotado = []
+    svc = _servicio_virtual(lambda ip: None, redes=1, pares=70, on_check=anotado.append)
+    svc.status(check=True)
+    assert anotado == [64], "como mucho 64 por red"
+
+
+async def test_la_aplicacion_anota_la_comprobacion_en_la_auditoria(client, app, monkeypatch):
+    import api.app as modulo_app
     auditado = []
-    monkeypatch.setattr(network, "audit", lambda accion, **c: auditado.append((accion, c)))
-    app.state.virtual_networks = _servicio_virtual(lambda ip: None, redes=1, pares=70)
-    await client.get("/api/network/virtual?check=true")
-    assert auditado == [("virtual_networks_check", {"peers": 64})]
+    monkeypatch.setattr(modulo_app, "audit", lambda accion, **c: auditado.append((accion, c)))
+    app.state.virtual_networks._anotar_comprobacion(5)
+    assert auditado == [("virtual_networks_check", {"peers": 5})]

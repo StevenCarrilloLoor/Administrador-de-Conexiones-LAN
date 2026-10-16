@@ -37,6 +37,7 @@ def _sin_red_de_windows(monkeypatch):
     # Lo que vio cada barrido vive en el modulo: una prueba no puede dejarle a
     # otra una red "barrida a medias" (el escaner no daria bajas en ella).
     monkeypatch.setattr(discovery, "_ULTIMOS", {})
+    monkeypatch.setattr(discovery, "_EN_CURSO", {})
     discovery.reanudar_barridos()
 
 
