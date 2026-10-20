@@ -6,7 +6,7 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **1550 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **1551 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
@@ -1253,7 +1253,7 @@ de una copia de la base, ambos solo leídos.
 ## 6.terdecies Decimotercera entrega: H1/H2 corregidos y la identificación a fondo
 
 **Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `5204796` (H1/H2) …`573c764`.
-Suite: **1550 pruebas en verde** (1446 → 1550). Guía: el plan en
+Suite: **1551 pruebas en verde** (1446 → 1551). Guía: el plan en
 `scratchpad/ident/informes/05-plan.md` (entendimiento, medida e investigación por agentes).
 
 **Qué es.** El dueño pidió «arregla todo lo que debas arreglar y mejora de manera enfermiza la
@@ -1306,7 +1306,7 @@ rehízo la identificación de equipos función por función, midiendo sobre una 
   privada.
 
 ### Verificación
-- **Suite completa:** 1550 pruebas en verde (`pytest --co`: 1550). Primero la prueba que falla,
+- **Suite completa:** 1551 pruebas en verde (`pytest --co`: 1551). Primero la prueba que falla,
   después el arreglo; mutación dirigida en cada frente (OUI, reglas, motor, API, escucha pasiva).
   Se hizo **determinista** la prueba de paralelismo SSDP (medía por reloj y fallaba bajo carga;
   ahora comprueba el solapamiento real de las descargas).
@@ -1314,7 +1314,7 @@ rehízo la identificación de equipos función por función, midiendo sobre una 
   los 41 recientes): ids 20/39/135 = «Esta PC», id 101 = «Router / Gateway», id 114 = etiqueta
   Amazon honesta, id 122 = tarjeta Intel honesta. Las demás ganancias (nombres por texto, mDNS,
   DHCP) aparecen al escanear en vivo.
-- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.385.161 bytes) y autotest
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.384.761 bytes) y autotest
   del recién compilado: OK. En ambos, el panel es byte a byte el del repositorio y están dentro
   `agent/passive_listener`, `agent/identity_explain` y `db/anchors`.
 - **Autotest del `.exe` sobre una copia recién tomada de la base real:** `RESULTADO SELFTEST: OK`.
@@ -1335,7 +1335,7 @@ rehízo la identificación de equipos función por función, midiendo sobre una 
 
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 1550 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 1551 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
