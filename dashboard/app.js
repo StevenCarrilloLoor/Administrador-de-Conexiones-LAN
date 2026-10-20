@@ -35,6 +35,10 @@ const state = {
   shownLimit: PAGE_SIZE,
   shortcutsEnabled: true,
   networkFromUrl: null,
+  ownerFromUrl: null,
+  trustEditing: null,          // id del equipo cuya confianza se está cambiando
+  trustAqui: new Set(),        // equipos marcados desde Alertas en esta visita (para «Deshacer»)
+  adopt: null,                 // {id, from, status: "busy"|"done"|"error", msg, previo}
   drawerId: null,
   drawerTab: "resumen",
   drawerDetail: null,
@@ -359,7 +363,8 @@ async function copyToClipboard(text) {
 }
 
 /* ============================= modelo de equipos ============================= */
-function effectiveType(d) { return d.detected_type || d.device_type || ""; }
+/* El tipo que eligió el usuario manda sobre el detectado. */
+function effectiveType(d) { return d.custom_type || d.detected_type || d.device_type || ""; }
 
 /* Categoría e icono a partir de TODA la evidencia, para que una cámara Dahua no
    acabe como "equipo de red" ni una consola dentro de un IoT genérico. */
@@ -383,6 +388,9 @@ const BUCKET_LABEL = {
 };
 
 function classify(d) {
+  // Con un tipo elegido por el usuario, el icono sale SOLO de ese tipo: si no,
+  // el título deducido ("Hikvision · Camara IP · .10") seguiría mandando.
+  if (d.custom_type) return classify({ detected_type: d.custom_type });
   const services = (d.services || []).map((s) => `${s.name || ""} ${s.instance || ""}`).join(" ").toLowerCase();
   const identity = [effectiveType(d), d.detected_model, d.display_name, d.detected_name, d.hostname,
     d.vendor, d.detected_manufacturer].filter(Boolean).join(" ").toLowerCase();
@@ -409,9 +417,50 @@ function makerOf(d) {
   return d.vendor_short || d.detected_manufacturer || "";
 }
 function subLine(d) {
+  if (isSelf(d)) return ["Esta PC", d.network_label ? `adaptador ${d.network_label}` : ""].filter(Boolean).join(" · ");
   const maker = makerOf(d);
-  const kind = d._kind === "unknown" ? (maker ? "sin identificar" : "Sin identificar") : visualOf(d).label;
-  return [maker, kind].filter(Boolean).join(" · ");
+  // «No anuncia nada» solo si el servidor lo dice; uno anterior que no manda el
+  // motivo cae en la deducción del panel.
+  const callado = "unknown_reason" in d ? d.unknown_reason === "mac_privada_sin_senales" : maker === "MAC privada";
+  const kind = d._kind === "unknown"
+    ? (callado ? "no anuncia nada" : maker ? "sin identificar" : "Sin identificar")
+    : visualOf(d).label;
+  return [maker, kind, d.owner ? `de ${d.owner}` : ""].filter(Boolean).join(" · ");
+}
+const MAC_PRIVADA_TIP = "Este equipo oculta su fabricante a propósito y puede cambiar de dirección cada cierto " +
+  "tiempo. Por eso no sabemos su marca, y al cambiar puede aparecer como un equipo nuevo.";
+/* Subtítulo de la tabla: igual que subLine, con «MAC privada» explicado al pasar
+   el ratón o al enfocar (un botón, para que el teclado también llegue). */
+function subLineHtml(d) {
+  const txt = esc(subLine(d));
+  if (isSelf(d) || makerOf(d) !== "MAC privada") return txt;
+  return txt.replace("MAC privada", `<button type="button" class="tip-btn" data-tip="${esc(MAC_PRIVADA_TIP)}">MAC privada</button>`);
+}
+
+/* ===================== identidad: de dónde sale el nombre ===================== */
+const NOMBRE_ORIGEN = {
+  tuyo: { icono: "edit", texto: "Nombre que le pusiste tú" },
+  anunciado: { icono: "signal", texto: "Nombre que anuncia el propio equipo" },
+  dns: { icono: "signal", texto: "Nombre que da el DNS de la red" },
+};
+/* Marca pequeña tras el nombre: lo que la app vio, lo que escribió el usuario o
+   lo que solo supone. Un equipo sin nada que suponer ("Sin identificar") no la
+   lleva, ni esta PC, que ya tiene su etiqueta. */
+function nameSourceMark(d) {
+  if (isSelf(d)) return "";
+  const s = d.name_source;
+  if (s === "deducido") {
+    return d._kind === "unknown" ? ""
+      : '<span class="tag sup" title="No anuncia nombre: este título se arma con su fabricante y su tipo">deducido</span>';
+  }
+  const o = NOMBRE_ORIGEN[s];
+  return o ? `<span class="src" title="${esc(o.texto)}">${icon(o.icono, "ico-sm")}<span class="sr-only">${esc(o.texto)}</span></span>` : "";
+}
+const TRUST_FRASE = { mio: "tuyo", casa: "de casa", visita: "una visita", desconocido: "un equipo que no conoces" };
+function trustTag(d) {
+  if (d.trust === "visita") return '<span class="tag">Visita</span>';
+  if (d.trust === "desconocido") return '<span class="tag crit">No lo conozco</span>';
+  return "";
 }
 function isSelf(d) {
   if (d.is_self === true) return true;
@@ -426,6 +475,7 @@ function prepareDevices(list) {
     d._kind = classify(d);
     d._seen = d.online ? 8.64e15 : (toDate(d.last_seen) || new Date(0)).getTime();
     d._hay = [d.ip, d.mac, d.custom_name, d.hostname, d.vendor, d.vendor_short, d.device_group, d.notes,
+      d.owner, d.custom_type,
       d.network_label, d.network_cidr, d.device_type, d.display_name, d.detected_name, d.detected_model,
       d.detected_type, d.detected_manufacturer, visualOf(d).label, makerOf(d),
       ...(d.services || []).map((s) => s.name)]
@@ -1182,7 +1232,12 @@ function renderChrome() {
   badge.classList.toggle("quiet", !crit);
   badge.title = crit ? "Hay alertas críticas sin leer" : "Alertas sin leer";
   const counts = segmentCounts();
-  Object.entries(counts).forEach(([k, n]) => { const el = $(`#seg-n-${k}`); if (el) el.textContent = n; });
+  Object.entries(counts).forEach(([k, n]) => {
+    const el = $(`#seg-n-${k}`);
+    if (!el) return;
+    el.textContent = n;
+    el.classList.toggle("is-zero", !n);   // «Por revisar 0» no se pinta como aviso
+  });
 }
 
 /* ===================================== estado ===================================== */
@@ -1472,7 +1527,7 @@ function relatedOnline(d) {
   return mismos.length === 1 && mismos[0].online ? mismos[0] : null;
 }
 
-function devIcon(d) { return `<span class="dev-ico">${icon(visualOf(d).icon)}</span>`; }
+function devIcon(d) { return `<span class="dev-ico${d._kind === "unknown" ? " unk" : ""}">${icon(visualOf(d).icon)}</span>`; }
 /* La latencia es un dato de AHORA. La de un equipo sin conexión es la última
    que tuvo (de hace días o semanas): junto a "Sin conexión" se leía como si
    siguiera respondiendo. Sin conexión no hay latencia actual que enseñar. */
@@ -1583,12 +1638,24 @@ function renderNetworks() {
 }
 
 /* =================================== DISPOSITIVOS =================================== */
+const REVISAR_DIAS = 30;
+/* «Por revisar»: equipos vistos en los últimos 30 días a los que el dueño aún no
+   ha dicho si son suyos, de casa o una visita. Los de hace meses no piden nada,
+   y esta PC tampoco. */
+function porRevisar(d) {
+  if (d.trust || isSelf(d)) return false;
+  const visto = toDate(d.last_seen);
+  return !!d.online || (!!visto && Date.now() - visto.getTime() <= REVISAR_DIAS * 86400e3);
+}
 const SEGMENTS = {
   all: () => true,
   online: (d) => !!d.online,
   new: (d) => !!d.is_new_device,
+  revisar: porRevisar,
   watched: (d) => !!d.is_watched,
-  unknown: (d) => d._kind === "unknown",
+  // El servidor dice por qué no se sabe qué es (unknown_reason); con uno anterior
+  // que no lo manda, se usa la categoría del panel.
+  unknown: (d) => ("unknown_reason" in d ? !!d.unknown_reason : d._kind === "unknown"),
   blocked: (d) => !!d.is_blocked,
 };
 function segmentCounts() {
@@ -1614,6 +1681,8 @@ function deviceMatches(d, tokens) {
   if (nf && d.network_key !== nf) return false;
   const gf = $("#group-filter").value;
   if (gf && (gf === "__none" ? !!d.device_group : (d.device_group || "") !== gf)) return false;
+  const of = $("#owner-filter").value;
+  if (of && (of === "__none" ? !!d.owner : (d.owner || "") !== of)) return false;
   const pf = $("#presence-filter").value;
   if (pf === "recent" && !(d.online && d.recently_connected)) return false;
   if (pf === "long" && !(d.online && d.long_connection)) return false;
@@ -1673,8 +1742,9 @@ function connCell(d) {
   return `<span class="cell-dim" title="${esc(absTime(d.last_seen))}">${esc(relTime(d.last_seen))}</span>`;
 }
 function nameTags(d) {
-  const tags = [];
+  const tags = [nameSourceMark(d)];
   if (isSelf(d)) tags.push('<span class="tag accent">Este equipo</span>');
+  tags.push(trustTag(d));
   if (d.is_new_device) tags.push('<span class="tag warn">Nuevo</span>');
   if (d.is_watched) tags.push(`<span class="ico-inline" title="Vigilado">${icon("eye")}<span class="sr-only">Vigilado</span></span>`);
   const c = state.related.get(d.id);
@@ -1726,7 +1796,7 @@ function renderTable(page, shown) {
         aria-label="Seleccionar ${esc(d.display_name)}" /></td>
       <td class="c-name"><div class="cell-dev">${devIcon(d)}<div class="cell-id">
         <div class="cell-name"><b>${esc(d.display_name)}</b>${nameTags(d)}</div>
-        <span class="cell-sub"><span class="m-ip mono">${esc(d.ip || "sin IP")} · </span>${esc(subLine(d))}</span></div></div></td>
+        <span class="cell-sub"><span class="m-ip mono">${esc(d.ip || "sin IP")} · </span>${subLineHtml(d)}</span></div></div></td>
       <td class="c-state">${statusCell(d)}</td>
       <td class="c-ip"><button type="button" class="copy-btn" data-copy="${esc(d.ip || "")}" title="Copiar IP">${esc(d.ip || "—")}</button></td>
       <td class="c-mac"><button type="button" class="copy-btn" data-copy="${esc(d.mac)}" title="Copiar MAC">${esc(d.mac)}</button></td>
@@ -1777,6 +1847,7 @@ const FILTROS = [
   { id: "network-filter", label: (el) => el.options[el.selectedIndex].text.split(" · ")[0] },
   { id: "type-filter", label: (el) => `Tipo: ${el.options[el.selectedIndex].text}` },
   { id: "group-filter", label: (el) => `Grupo: ${el.options[el.selectedIndex].text}` },
+  { id: "owner-filter", label: (el) => `De quién: ${el.options[el.selectedIndex].text}` },
   { id: "presence-filter", label: (el) => el.options[el.selectedIndex].text },
 ];
 function activeFilterCount() {
@@ -1830,6 +1901,18 @@ function populateFilters() {
     (groups.length ? `<option value="__none">Sin grupo</option>` : ""));
   gs.value = curG === "__none" || groups.includes(curG) ? curG : "";
   paint($("#group-suggestions"), groups.map((g) => `<option value="${esc(g)}">`).join(""));
+  // Dueños
+  const duenos = new Map();
+  state.devices.forEach((d) => { if (d.owner) duenos.set(d.owner, (duenos.get(d.owner) || 0) + 1); });
+  const owners = [...duenos.keys()].sort((a, b) => a.localeCompare(b, "es"));
+  const os = $("#owner-filter");
+  const curO = state.ownerFromUrl || os.value;
+  paint(os, `<option value="">De quién: todos</option>` + owners.map((o) =>
+    `<option value="${esc(o)}">${esc(o)} (${duenos.get(o)})</option>`).join("") +
+    `<option value="__none">Sin dueño</option>`);
+  os.value = curO === "__none" || owners.includes(curO) ? curO : "";
+  state.ownerFromUrl = null;
+  paint($("#owner-suggestions"), owners.map((o) => `<option value="${esc(o)}">`).join(""));
 }
 
 /* ------------------------------ selección y lote ------------------------------ */
@@ -1897,8 +1980,9 @@ async function ejecutarDeshacer() {
   const accion = deshacer;
   cerrarDeshacer();
   try {
-    await accion();
-    toast("Acción deshecha", "good");
+    // Una acción puede decir qué pasó de verdad (p. ej. «no había nada que deshacer»).
+    const r = await accion();
+    toast((r && r.mensaje) || "Acción deshecha", "good");
     await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
   } catch (e) {
     toast("No se pudo deshacer: " + e.message, "bad");
@@ -2037,6 +2121,7 @@ function syncUrl() {
   if (state.segment !== "all") p.set("seg", state.segment);
   if (state.layout === "cards") p.set("vista", "tarjetas");
   if ($("#group-filter").value) p.set("grupo", $("#group-filter").value);
+  if ($("#owner-filter").value) p.set("dueno", $("#owner-filter").value);
   if ($("#network-filter").value) p.set("red", $("#network-filter").value);
   if ($("#type-filter").value) p.set("tipo", $("#type-filter").value);
   if ($("#presence-filter").value) p.set("presencia", $("#presence-filter").value);
@@ -2048,6 +2133,7 @@ function restoreFromUrl() {
   const p = new URLSearchParams(location.search);
   if (p.get("q")) $("#search").value = p.get("q");
   state.networkFromUrl = p.get("red");
+  state.ownerFromUrl = p.get("dueno");
   if (p.get("tipo")) $("#type-filter").value = p.get("tipo");
   if (p.get("presencia")) $("#presence-filter").value = p.get("presencia");
   if (p.get("grupo")) {
@@ -2088,6 +2174,8 @@ function openDrawer(id, tab) {
   selectDrawerTab(state.drawerTab, false);
   if (changed) {
     state.drawerDetail = null;
+    state.adopt = null;
+    state.trustEditing = null;
     renderDrawerPanels();
     fetchDrawerDetail(id);
   }
@@ -2160,6 +2248,7 @@ function renderDrawerHead() {
   paint($("#dw-icon"), icon(visualOf(d).icon));
   const title = $("#dw-title");
   if (title.textContent !== String(d.display_name)) title.textContent = d.display_name;
+  paint($("#dw-src"), nameSourceMark(d));   // de dónde sale el nombre, como en la lista
   const model = d.detected_model && !String(d.display_name).includes(d.detected_model) ? d.detected_model : "";
   $("#dw-sub").textContent = [makerOf(d), model || visualOf(d).label].filter(Boolean).join(" · ");
   const parts = [statusCell(d)];
@@ -2181,6 +2270,62 @@ function renderDrawerHead() {
   const watch = $("#dw-watch");
   watch.setAttribute("aria-pressed", String(!!d.is_watched));
   watch.querySelector("span").textContent = d.is_watched ? "Vigilado" : "Vigilar";
+  renderDrawerTrust(d);
+}
+
+/* «¿Conoces este equipo?»: revisar un equipo es UN clic. Con la confianza ya
+   puesta queda una línea con «Cambiar». «No lo conozco» ofrece vigilar o
+   bloquear con las acciones de siempre. Esta PC no pregunta nada. */
+const TRUST_OPCIONES = [
+  ["mio", "user", "Es mío"], ["casa", "home", "Es de casa"],
+  ["visita", "user-plus", "Es una visita"], ["desconocido", "alert", "No lo conozco"],
+];
+function trustQuestionHtml(id, conAyuda) {
+  return `<section class="trust-q" aria-labelledby="trust-q-${id}">
+      <div class="trust-q-head"><h3 id="trust-q-${id}">¿Conoces este equipo?</h3><span class="trust-pend">Por revisar</span></div>
+      <div class="trust-grid" role="group" aria-labelledby="trust-q-${id}">
+        ${TRUST_OPCIONES.map(([v, ico, txt]) => `<button type="button" class="trust-btn${v === "desconocido" ? " no" : ""}" data-trust="${v}" data-trust-id="${id}">${icon(ico, "ico-sm")}${txt}</button>`).join("")}
+      </div>
+      ${conAyuda ? '<p class="dw-note">«No lo conozco» te ofrece vigilarlo o bloquearlo. Puedes cambiarlo cuando quieras.</p>' : ""}
+    </section>`;
+}
+function renderDrawerTrust(d) {
+  const box = $("#dw-trust");
+  if (!box) return;
+  if (isSelf(d)) { paint(box, ""); box.hidden = true; return; }
+  box.hidden = false;
+  if (!d.trust || state.trustEditing === d.id) {
+    paint(box, trustQuestionHtml(d.id, true));
+    return;
+  }
+  const ico = { mio: "user", casa: "home", visita: "user-plus", desconocido: "alert" }[d.trust] || "info";
+  const extra = d.trust === "desconocido"
+    ? `<div class="btn-row">${d.is_watched ? "" : '<button type="button" class="btn btn-sm" data-trust-watch>Vigilarlo</button>'}
+        ${d.is_blocked ? "" : '<button type="button" class="btn btn-sm btn-danger-ghost" data-act="block">Bloquear internet</button>'}</div>` : "";
+  paint(box, `<div class="trust-line${d.trust === "desconocido" ? " no" : ""}">${icon(ico, "ico-sm")}
+      <span>Lo marcaste como <b>${esc(TRUST_FRASE[d.trust] || d.trust)}</b></span>
+      <button type="button" class="inline-link" data-trust-change="${d.id}">Cambiar</button></div>${extra}`);
+}
+async function setTrust(id, value, opciones) {
+  const d = state.byId.get(id);
+  if (!d) return;
+  const antes = d.trust || "";
+  try {
+    const fila = await api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify({ trust: value }) });
+    if (fila && typeof fila === "object") aplicarFila(id, fila);
+    else Object.assign(d, { trust: value || null });
+    state.trustEditing = null;
+    if (state.view === "alertas") { if (value) state.trustAqui.add(id); else state.trustAqui.delete(id); }
+    const nombre = d.display_name;
+    if (opciones && opciones.abrir) { navigate("dispositivos"); openDrawer(id); }
+    if (!(opciones && opciones.silencioso)) {
+      ofrecerDeshacer(value ? `${nombre}: marcado como ${TRUST_FRASE[value] || value}` : `${nombre}: sin revisar`,
+        () => api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify({ trust: antes }) }));
+    }
+    renderDevices(); renderChrome();
+    if (state.drawerId === id) renderDrawerHead();
+    if (state.view === "alertas") renderAlertsView();
+  } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
 
 function selectDrawerTab(tab, focus) {
@@ -2203,18 +2348,205 @@ function renderDrawerPanels() {
   renderDrawerRules();
 }
 
+/* «Parece el mismo equipo»: un móvil que rota su MAC privada vuelve como una fila
+   nueva sin etiqueta. Con coincidencia alta (la misma que exige el servidor) se
+   ofrece copiar la etiqueta del otro registro de un clic; con media solo se
+   enseña. Copiar es siempre una acción del dueño y se puede deshacer. */
+const ADOPT_MIN = 85;
+/* Solo se ofrece copiar de un registro con nombre puesto por el dueño: el botón
+   dice «Usar su nombre». El servidor copia únicamente lo que el origen tiene. */
+function tieneEtiqueta(o) { return !!String(o.custom_name || "").trim(); }
+function otroRegistroHtml(o) {
+  const sub = [o.ip ? `<span class="mono">${esc(o.ip)}</span>` : "sin IP",
+    o.online ? "en línea" : `visto ${esc(relTime(o.last_seen))}`,
+    o.device_group ? `grupo ${esc(o.device_group)}` : "", o.owner ? `de ${esc(o.owner)}` : ""].filter(Boolean).join(" · ");
+  return `<button type="button" class="otro" data-dev="${o.id}"><span class="dev-ico">${icon(visualOf(o).icon)}</span>
+    <span class="otro-txt"><b>${esc(o.display_name)}</b><span class="sub">${sub}</span></span></button>`;
+}
+/* «Mismo nombre anunciado: …» → «mismo nombre anunciado» en negrita y el resto aparte. */
+function motivoRelacion(reason) {
+  const txt = String(reason || "");
+  const i = txt.indexOf(":");
+  const cabeza = (i > 0 ? txt.slice(0, i) : txt).trim();
+  return { cabeza: cabeza ? cabeza[0].toLowerCase() + cabeza.slice(1) : "", resto: i > 0 ? txt.slice(i + 1).trim() : "" };
+}
+function unirFrases(partes) {
+  return partes.length < 2 ? partes.join("") : `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}`;
+}
 function relatedBox(d) {
-  const c = state.related.get(d.id);
-  let otros = [];
-  let reason = "";
-  if (c) {
-    otros = (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x)).filter(Boolean);
-    reason = c.reason || "";
+  const ad = state.adopt && state.adopt.id === d.id ? state.adopt : null;
+  if (ad && ad.status === "done") {
+    return `<section class="related rel-ok" aria-labelledby="rel-h-${d.id}">
+      <span class="rel-cab" id="rel-h-${d.id}">${icon("check", "ico-sm")}Etiqueta copiada</span>
+      <p role="status">${ad.msg}</p>
+      <div><button type="button" class="btn btn-sm" data-adopt-undo="${d.id}">${icon("undo", "ico-sm")}Deshacer</button></div></section>`;
   }
+  const c = state.related.get(d.id);
+  const otros = c ? (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x)).filter(Boolean) : [];
   if (!otros.length) return "";
-  return `<div class="related"><span><b>Parece el mismo equipo</b> que ${plural(otros.length, "otro registro", "otros registros")}${reason ? ` · ${esc(reason)}` : ""}:</span>
-    ${otros.map((o) => `<button type="button" class="inline-link" data-dev="${o.id}">${esc(o.display_name)} · ${esc(o.ip || "sin IP")} · ${o.online ? "en línea" : "visto " + relTime(o.last_seen)}</button>`).join("")}
-  </div>`;
+  const conf = Number(c.confidence || 0);
+  const alta = conf >= ADOPT_MIN;
+  // De dónde copiar: el registro con nombre puesto por el dueño visto más recientemente.
+  const fuente = otros.filter(tieneEtiqueta).sort((a, b) => b._seen - a._seen)[0] || null;
+  // Ya tiene todo lo que el origen podría darle: no hay nada que copiar.
+  const CAMPOS = ["custom_name", "device_group", "owner", "trust", "custom_type", "notes"];
+  const yaIgual = fuente && CAMPOS.every((k) => !fuente[k] || (fuente[k] || "") === (d[k] || ""));
+  const m = motivoRelacion(c.reason);
+  const fuerza = `<p class="rel-fuerza">${m.cabeza ? `<span>Por qué: <b>${esc(m.cabeza)}</b></span>` : ""}<span>Coincidencia: <b>${esc(confidenceLabel(conf))}</b></span></p>
+    ${m.resto ? `<p class="sub">${esc(m.resto)}</p>` : ""}`;
+  const lista = otros.slice(0, 4).map(otroRegistroHtml).join("") +
+    (otros.length > 4 ? `<p class="sub">y ${plural(otros.length - 4, "registro más", "registros más")}</p>` : "");
+  if (!alta) {
+    return `<section class="related rel-media" aria-labelledby="rel-h-${d.id}">
+      <span class="rel-cab" id="rel-h-${d.id}">${icon("link", "ico-sm")}Podría ser el mismo que</span>
+      ${lista}${fuerza}
+      <p class="rel-txt">Con una coincidencia ${esc(confidenceLabel(conf))} no se ofrece copiar la etiqueta. Compáralos y, si es el mismo, ponle el nombre tú.</p></section>`;
+  }
+  const ocupado = ad && ad.status === "busy";
+  const boton = fuente ? `<div class="btn-row">
+        <button type="button" class="btn btn-sm btn-primary${ocupado ? " is-busy" : ""}" data-adopt="${d.id}" data-adopt-from="${fuente.id}"${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}Usar su nombre y grupo</button>
+        ${ocupado ? '<span class="sub" role="status">Copiando la etiqueta…</span>' : ""}
+      </div>` : "";
+  let pie = "";
+  if (ad && ad.status === "nada") {
+    pie = `<p class="rel-txt" role="status">${esc(ad.msg)}</p>`;
+  } else if (ad && ad.status === "error") {
+    // 409 = el servidor dice que no se parecen: reintentar no cambia nada. Un fallo
+    // pasajero (sin conexión, servidor ocupado) sí deja volver a intentarlo.
+    pie = `<div class="rel-err" role="alert">${icon("alert", "ico-sm")}<span><b>No se copió la etiqueta</b>${esc(ad.msg)}</span></div>
+      ${ad.code === 409 ? '<p class="rel-txt">Si sabes que es el mismo, ponle el nombre tú desde «Editar».</p>' : boton}`;
+  } else if (fuente && !yaIgual) {
+    const copia = isMobileLike(fuente) ? "Parece que este teléfono cambió su MAC privada." : "Parecen el mismo equipo con otra dirección.";
+    const propio = String(d.custom_name || "").trim();
+    const sustituye = propio && propio !== fuente.custom_name ? ` Sustituye su nombre actual, «${esc(propio)}».` : "";
+    pie = `<p class="rel-txt">${copia} Puedes darle la misma etiqueta: se copian el nombre, el grupo, el dueño, la confianza, el tipo y las notas que tenga ${esc(fuente.display_name)}, que no cambia.${sustituye}</p>
+      ${boton}`;
+  }
+  return `<section class="related" aria-labelledby="rel-h-${d.id}"${ad && ad.status === "busy" ? ' aria-busy="true"' : ""}>
+    <span class="rel-cab" id="rel-h-${d.id}">${icon("link", "ico-sm")}Parece el mismo equipo que</span>
+    ${lista}${fuerza}${pie}</section>`;
+}
+function isMobileLike(o) { return o._kind === "mobile" || !!o.is_random_mac; }
+
+/* Tras un PATCH o una adopción: el equipo y su detalle abierto se ponen al día
+   sin esperar al siguiente sondeo. */
+function aplicarFila(id, fila) {
+  if (!fila || typeof fila !== "object") return;
+  const d = state.byId.get(id);
+  if (d) { Object.assign(d, fila); prepareDevices([d]); }
+  if (state.drawerId === id && state.drawerDetail && state.drawerDetail.detail) Object.assign(state.drawerDetail.detail, fila);
+}
+function repintarEquipo(id) {
+  renderDevices(); renderChrome();
+  if (state.drawerId === id) { renderDrawerHead(); renderDrawerPanels(); }
+}
+const CAMPOS_ETIQUETA = ["custom_name", "device_group", "notes", "custom_type", "owner", "trust"];
+async function adoptarEtiqueta(id, fromId) {
+  const d = state.byId.get(id);
+  if (!d || (state.adopt && state.adopt.status === "busy")) return;
+  state.adopt = { id, from: fromId, status: "busy" };
+  repintarEquipo(id);
+  try {
+    // El estado de AHORA en el servidor, no el de la caché: otra pestaña pudo
+    // cambiarlo, y de «antes» sale qué se puede deshacer. Si no se puede leer,
+    // la caché.
+    const actual = (await api(`/api/devices/${id}`).catch(() => null)) || d;
+    const antes = Object.fromEntries(CAMPOS_ETIQUETA.map((k) => [k, actual[k] || ""]));
+    const fila = await api(`/api/devices/${id}/adopt?from_id=${encodeURIComponent(fromId)}`, { method: "POST" });
+    aplicarFila(id, fila);
+    const f = fila || {};
+    // Lo que la adopción cambió de verdad: solo eso se puede deshacer.
+    const cambios = CAMPOS_ETIQUETA.filter((k) => (f[k] || "") !== antes[k]);
+    if (!cambios.length) {
+      state.adopt = { id, from: fromId, status: "nada", msg: "No había nada que copiar: ya tenía esa etiqueta." };
+    } else {
+      const partes = [f.custom_name ? `se llama <b>${esc(f.custom_name)}</b>` : "",
+        f.device_group ? `está en el grupo <b>${esc(f.device_group)}</b>` : "",
+        f.owner ? `es <b>de ${esc(f.owner)}</b>` : ""].filter(Boolean);
+      const adopcion = { id, from: fromId, status: "done", cambios, antes,
+        despues: Object.fromEntries(cambios.map((k) => [k, f[k] || ""])),
+        msg: partes.length ? `Ahora ${unirFrases(partes)}.` : "Se copió su etiqueta." };
+      adopcion.revertir = () => revertirAdopcion(adopcion);
+      adopcion.textoBarra = `${f.custom_name || d.display_name}: etiqueta copiada`;
+      state.adopt = adopcion;
+      // También en la barra de deshacer: sobrevive a cambiar de equipo en el detalle.
+      // La caja y la barra llaman a la MISMA función, que solo actúa una vez.
+      ofrecerDeshacer(adopcion.textoBarra, adopcion.revertir);
+    }
+    loadRelated();
+  } catch (e) {
+    state.adopt = { id, from: fromId, status: "error", msg: e.message, code: e.status };
+  }
+  repintarEquipo(id);
+}
+/* Deshace una adopción una sola vez: devuelve a como estaban solo los campos que
+   cambió y que siguen con el valor copiado. Lo que el dueño tocó después (marcar
+   «Es mío», poner dueño) se queda: antes se mandaban los seis campos y se borraba. */
+/* Devuelve {mensaje} para el aviso: «devuelta» solo si de verdad se devolvió algo.
+   Dos llamadas a la vez (caja y barra) esperan la MISMA respuesta del servidor. */
+function revertirAdopcion(ad) {
+  if (ad.enCurso) return ad.enCurso;
+  ad.enCurso = (async () => {
+    const d = state.byId.get(ad.id) || {};
+    const cuerpo = {};
+    ad.cambios.forEach((k) => { if ((d[k] || "") === ad.despues[k]) cuerpo[k] = ad.antes[k]; });
+    if (state.adopt === ad) state.adopt = null;
+    try {
+      if (!Object.keys(cuerpo).length) {
+        return { mensaje: "No había nada que deshacer: ya cambiaste esos datos después." };
+      }
+      const fila = await api(`/api/devices/${ad.id}`, { method: "PATCH", body: JSON.stringify(cuerpo) });
+      aplicarFila(ad.id, fila);
+      return { mensaje: "Etiqueta devuelta a como estaba" };
+    } catch (e) {
+      // No se deshizo: se puede volver a intentar desde la caja y desde la barra,
+      // aunque el detalle ya muestre otro equipo.
+      ad.enCurso = null;
+      if (!state.adopt) state.adopt = ad;
+      if (deshacer !== ad.revertir) ofrecerDeshacer(ad.textoBarra, ad.revertir);
+      throw e;
+    } finally {
+      repintarEquipo(ad.id);           // la caja deja de decir «copiada» (también desde la barra)
+    }
+  })();
+  return ad.enCurso;
+}
+async function deshacerAdopcion(id) {
+  const ad = state.adopt;
+  if (!ad || ad.id !== id || ad.status !== "done") return;
+  try {
+    const r = await revertirAdopcion(ad);
+    if (deshacer === ad.revertir) cerrarDeshacer();   // la barra ofrecía lo mismo: ya está hecho
+    toast(r.mensaje, "good");
+    loadRelated();
+  } catch (e) { toast("No se pudo deshacer: " + e.message, "bad"); }
+  repintarEquipo(id);
+}
+
+/* --------------------- explicación breve (MAC privada, etc.) --------------------- */
+/* Al pasar el ratón, al enfocar con el teclado o al tocar: el mismo texto. */
+let tipAncla = null;
+function mostrarTip(btn) {
+  const tip = $("#tip");
+  if (!tip || !btn || !btn.dataset.tip) return;
+  tip.textContent = btn.dataset.tip;
+  tip.hidden = false;
+  tipAncla = btn;
+  btn.setAttribute("aria-describedby", "tip");
+  const r = btn.getBoundingClientRect();
+  const w = tip.offsetWidth;
+  const h = tip.offsetHeight;
+  const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
+  let top = r.bottom + 6;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+function ocultarTip() {
+  const tip = $("#tip");
+  if (tip) tip.hidden = true;
+  if (tipAncla) tipAncla.removeAttribute("aria-describedby");
+  tipAncla = null;
 }
 
 function renderDrawerResumen() {
@@ -2623,46 +2955,179 @@ function renderDrawerActividad() {
     </section>`);
 }
 
+/* Pestaña Identidad: qué es (lo sabe / lo supone / no se sabe), por qué y qué
+   hacer, y cómo lo sabemos en palabras del dueño. Las frases y la traducción de
+   cada fuente las manda el servidor (agent/identity_explain.py). */
+const EV_CAMPO = { name: "Nombre", manufacturer: "Fabricante", model: "Modelo", type: "Tipo",
+  system: "Sistema", location: "Ubicación", connection: "Conexión" };
+const EV_GRUPOS = [["vio", "Lo vio en la red"], ["deduce", "Lo deduce"], ["tuyo", "Lo escribiste tú"]];
+function mejorEvidencia(evidence, kind) {
+  return evidence.filter((e) => e.kind === kind)
+    .sort((a, b) => Number(b.confidence || 0) - Number(a.confidence || 0))[0] || null;
+}
+/* «el DNS de la red» → «del DNS de la red»; «ser la puerta…» → «por ser la puerta…». */
+function deFuente(e) {
+  if (!e) return "";
+  if (e.grupo === "deduce") return "supuesto por su fabricante";
+  const t = String(e.source_llana || e.source || "");
+  if (!t) return "";
+  if (/^ser /.test(t)) return `por ${t}`;
+  if (/^el /.test(t)) return `del ${t.slice(3)}`;
+  return `de ${t}`;
+}
+function evFuente(e) {
+  return [e.source_llana || e.source, e.observed_at ? relTime(e.observed_at) : ""].filter(Boolean).join(" · ");
+}
+function campoIdentidad(valor, detalle) {
+  return `<b>${esc(valor)}</b>${detalle ? `<span class="sub">${esc(detalle)}</span>` : ""}`;
+}
+function campoDesconocido(texto) { return `<span class="unk">${esc(texto)}</span>`; }
+function esConjetura(resumen) { return /^Podría ser/.test(resumen || ""); }
+
+/* Cuatro estados, decididos por el servidor (unknown_reason): lo eligió el dueño,
+   lo vio en la red, solo lo supone, o no se sabe. */
+function identidadCabecera(det, evidence) {
+  const resumen = det.identity_summary || "";
+  const motivo = det.unknown_reason || null;
+  if (det.custom_type) {
+    const nombre = det.custom_name ? ` y le pusiste el nombre «${esc(det.custom_name)}»` : "";
+    return `<section class="id-sum ok" aria-label="Qué es">${icon("edit")}
+      <div><span class="id-sum-k">Identificado por ti</span>
+      <p>Lo marcaste como «${esc(det.custom_type)}»${nombre}. Tu tipo manda sobre lo detectado.</p>
+      ${resumen ? `<span class="sub">Lo que detectó la app: ${esc(resumen)}</span>` : ""}</div></section>`;
+  }
+  if (motivo && resumen) {
+    return `<section class="id-sum conj" aria-label="Qué podría ser">${icon("unknown")}
+      <div><span class="id-sum-k">${esConjetura(resumen) ? "Conjetura: solo lo supone" : "Aún no está claro"}</span><p>${esc(resumen)}</p></div></section>`;
+  }
+  if (motivo) {
+    return `<section class="id-sum nada" aria-labelledby="id-nosabe">
+      <div class="id-sum-row">${icon("unknown")}<h3 id="id-nosabe">No sabemos qué es</h3></div>
+      <p>${esc(det.next_step || "")}</p>${identidadAcciones(motivo)}</section>`;
+  }
+  const vio = evidence.some((e) => (e.grupo || "vio") === "vio");
+  let frase = resumen;
+  if (!frase && det.custom_name) frase = `Le pusiste el nombre «${det.custom_name}».`;
+  else if (!frase && (det.detected_name || det.hostname)) {
+    frase = det.detected_name ? `Se presenta en la red como «${det.detected_name}».` : `El DNS de la red lo llama «${det.hostname}».`;
+  }
+  if (!frase) return "";
+  const porTi = !vio && !!det.custom_name;
+  return `<section class="id-sum ok" aria-label="Qué es">${icon(porTi ? "edit" : "shield-check")}
+    <div><span class="id-sum-k">${porTi ? "Identificado por ti" : "Identificado: lo vio en la red"}</span>
+    <p>${esc(frase)}</p></div></section>`;
+}
+/* Lo primero que conviene hacer va como botón principal: con solo el fabricante,
+   volver a identificar; en el resto, ponerle nombre. Fuera de línea no se
+   puede identificar: no se ofrece. */
+function identidadAcciones(motivo) {
+  const primeroIdentificar = motivo === "solo_fabricante";
+  // Fuera de línea no hay nada urgente que hacer: ningún botón principal.
+  const nombrarPrincipal = !primeroIdentificar && motivo !== "fuera_de_linea";
+  const nombrar = `<button type="button" class="btn btn-sm${nombrarPrincipal ? " btn-primary" : ""}" data-act="edit">${icon("edit", "ico-sm")}Ponerle nombre y tipo</button>`;
+  const otra = motivo === "fuera_de_linea" ? ""
+    : `<button type="button" class="btn btn-sm${primeroIdentificar ? " btn-primary" : ""}" data-act="identify">${icon("search", "ico-sm")}Identificar de nuevo</button>`;
+  return `<div class="btn-row">${primeroIdentificar ? otra + nombrar : nombrar + otra}</div>`;
+}
+function identidadAveriguar(det) {
+  const config = (state.status && state.status.config) || {};
+  const vias = [
+    [icon("phone", "ico-sm"), "Apaga un momento el Wi-Fi de cada móvil de casa y mira cuál de estos equipos pasa a «Sin conexión»."],
+    [icon("router", "ico-sm"), `Busca su IP${det.ip ? ` <span class="mono">${esc(det.ip)}</span>` : ""} en la lista de clientes del router: suele mostrar el nombre con que se conectó.`],
+  ];
+  // Con la escucha ya en marcha no se propone: solo falta que el equipo se reconecte.
+  if (!config.passive_dhcp_running) {
+    vias.push([icon("signal", "ico-sm"), "Activa la escucha de DHCP: la app oirá el nombre que da el equipo al conectarse, sin enviar nada. " +
+      'Se activa con <span class="mono">passive_dhcp = true</span> en la sección <span class="mono">[scan]</span> de config.ini, reiniciando la aplicación.']);
+  }
+  return `<section class="dw-sec" aria-labelledby="id-averiguar"><div class="dw-sec-head"><h3 id="id-averiguar">Cómo averiguarlo</h3></div>
+    <ul class="vias">${vias.map(([ico, txt]) => `<li>${ico}<span>${txt}</span></li>`).join("")}</ul></section>`;
+}
+function identidadServicioDetalle(s) {
+  const x = s.details || {};
+  return [s.instance, x.title && `título: ${x.title}`, x.server && `servidor: ${x.server}`,
+    x.auth_realm && `acceso: ${x.auth_realm}`, x.tls && x.tls.version].filter(Boolean).join(" · ");
+}
 function renderDrawerIdentidad() {
   const d = state.byId.get(state.drawerId);
   if (!d) return;
   const det = (state.drawerDetail && state.drawerDetail.detail) || d;
-  const field = (f) => {
-    const v = Number((det.identity_confidence_by_field || {})[f] || 0);
-    return v ? `<span class="sub">${v} · confianza ${esc(confidenceLabel(v))}</span>` : "";
-  };
-  const evidence = det.identity_evidence || [];
-  const services = det.services || [];
-  const KIND = { name: "Nombre", manufacturer: "Fabricante", model: "Modelo", type: "Tipo", hostname: "Hostname", os: "Sistema" };
-  const serviceDetail = (s) => {
-    const x = s.details || {};
-    return [x.title && `título: ${x.title}`, x.server && `servidor: ${x.server}`, x.auth_realm && `acceso: ${x.auth_realm}`,
-      x.tls && x.tls.version].filter(Boolean).join(" · ");
-  };
+  const evidence = (det.identity_evidence || []).filter((e) => e && e.value != null && e.value !== "");
+  const motivo = det.unknown_reason || null;
+  const resumen = det.identity_summary || "";
+  const mejor = (k) => mejorEvidencia(evidence, k);
+  const services = uniqueServices(det.services || []);
+
+  const ev = { name: mejor("name"), type: mejor("type"), manufacturer: mejor("manufacturer"),
+    model: mejor("model"), system: mejor("system") };
+  const nombre = det.custom_name ? campoIdentidad(det.custom_name, "lo escribiste tú")
+    : ev.name ? campoIdentidad(ev.name.value, deFuente(ev.name))
+      : det.detected_name ? campoIdentidad(det.detected_name, "")
+        : det.hostname ? campoIdentidad(det.hostname, "del DNS de la red") : campoDesconocido("No anuncia ninguno");
+  const tipo = det.custom_type ? campoIdentidad(det.custom_type, "lo elegiste tú")
+    : ev.type ? campoIdentidad(ev.type.value, deFuente(ev.type)) : campoDesconocido("No se sabe");
+  const marca = det.detected_manufacturer || (d.vendor && !/aleatoria/i.test(d.vendor) ? d.vendor : "");
+  const fabricante = ev.manufacturer ? campoIdentidad(ev.manufacturer.value, deFuente(ev.manufacturer))
+    : marca ? campoIdentidad(marca, "del prefijo de su MAC")
+      : campoDesconocido(det.is_random_mac ? "Oculto (MAC privada)" : "No lo dice");
+  const modelo = ev.model ? campoIdentidad(ev.model.value, deFuente(ev.model))
+    : det.detected_model ? campoIdentidad(det.detected_model, "") : campoDesconocido("No lo dice");
+  const sistema = ev.system ? campoIdentidad(ev.system.value, deFuente(ev.system)) : campoDesconocido("No lo dice");
+
+  // Con conjetura, el «qué hacer» va aparte del resumen; sin nada, ya está dentro.
+  const porQue = motivo && resumen
+    ? `<section class="dw-sec" aria-labelledby="id-porque"><div class="dw-sec-head"><h3 id="id-porque">Por qué no está claro y qué hacer</h3></div>
+        <p class="id-next">${esc(det.next_step || "")}</p>${identidadAcciones(motivo)}</section>` : "";
+  const averiguar = motivo === "mac_privada_sin_senales" ? identidadAveriguar(det) : "";
+
+  const grupos = EV_GRUPOS.map(([g, titulo]) => {
+    const items = evidence.filter((e) => (e.grupo || "vio") === g && EV_CAMPO[e.kind])
+      .sort((a, b) => Number(b.confidence || 0) - Number(a.confidence || 0));
+    // Vacíos: «lo deduce» no se enseña; «lo escribiste tú» solo cuando ya está
+    // identificado (si no, la llamada a ponerle nombre ya está arriba).
+    if (!items.length && (g === "deduce" || (g === "tuyo" && (motivo || det.custom_type || det.custom_name)))) return "";
+    let cuerpo;
+    if (items.length) {
+      cuerpo = `<ul class="evidence">${items.map((e) => `<li>
+        <span class="ev-k">${esc(EV_CAMPO[e.kind])}</span>
+        <span class="ev-v">${esc(e.value)}<span class="sub small muted">${esc(evFuente(e))}</span></span>
+        <span class="ev-s">${esc(confidenceLabel(e.confidence))}</span></li>`).join("")}</ul>`;
+    } else if (g === "vio") {
+      const puertos = services.filter((s) => s.port).map((s) => s.port).slice(0, 4);
+      cuerpo = `<p class="dw-note">${services.length
+        ? `Ofrece servicios en la red${puertos.length ? ` (${puertos.length === 1 ? "puerto" : "puertos"} ${esc(puertos.join(", "))})` : ""}, pero no dice qué equipo es.`
+        : "Solo contesta cuando se pregunta quién está en la red. No ofrece ningún servicio ni anuncia su nombre."}</p>`;
+    } else {
+      cuerpo = '<p class="dw-note">Aún no le has puesto nombre ni tipo. Si algo no cuadra, corrígelo y tu dato manda sobre lo detectado.</p>';
+    }
+    return `<div class="ev-grp">${g === "deduce" ? '<span class="tag sup">deducido</span>' : icon(g === "tuyo" ? "edit" : "signal", "ico-sm")}${esc(titulo)}<span class="n">${items.length}</span></div>${cuerpo}`;
+  }).join("");
+
   paint($("#dwp-identidad"), `
+    ${identidadCabecera(det, evidence)}
+    ${porQue}
+    ${averiguar}
     <dl class="kv">
-      <dt>Nombre anunciado</dt><dd>${esc(det.detected_name || "No anunciado")}${field("name")}</dd>
-      <dt>Tipo probable</dt><dd>${esc(effectiveType(det) || "Sin identificar")}${field("type")}</dd>
-      <dt>Fabricante</dt><dd>${esc(det.detected_manufacturer || det.vendor || "Desconocido")}${field("manufacturer")}</dd>
-      <dt>Modelo</dt><dd>${esc(det.detected_model || "No publicado")}${field("model")}</dd>
-      <dt>Hostname</dt><dd>${esc(det.hostname || "No anunciado")}</dd>
+      <dt>Nombre</dt><dd>${nombre}</dd>
+      <dt>Tipo</dt><dd>${tipo}</dd>
+      <dt>Fabricante</dt><dd>${fabricante}</dd>
+      <dt>Modelo</dt><dd>${modelo}</dd>
+      ${ev.system || !motivo ? `<dt>Sistema</dt><dd>${sistema}</dd>` : ""}
     </dl>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Confianza global</h3><span class="aside">${esc(det.identity_confidence || 0)} · ${esc(confidenceLabel(det.identity_confidence))}</span></div>
-      <div class="conf-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, Number(det.identity_confidence || 0)))}%"></i></div></section>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Evidencias</h3><span class="aside">${evidence.length ? plural(evidence.length, "evidencia", "evidencias") : ""}</span></div>
-      ${evidence.length ? `<ul class="evidence">${evidence.map((e) => `<li>
-        <span class="ev-k">${esc(KIND[e.kind] || e.kind || "")}</span>
-        <span class="ev-v">${esc(e.value)}<span class="sub small muted">${esc(e.source)}${e.observed_at ? ` · ${esc(relTime(e.observed_at))}` : ""}</span></span>
-        <span class="ev-s">${esc(e.confidence)}</span></li>`).join("")}</ul>`
-        : '<p class="dw-note">Todavía no hay evidencias. Pulsa “Identificar de nuevo”.</p>'}
-    </section>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Servicios observados</h3></div>
-      ${services.length ? `<ul class="evidence">${services.map((s) => `<li>
-        <span class="ev-k">${s.port ? `${esc(String(s.protocol || "tcp").toUpperCase())} ${esc(s.port)}` : "Anuncio"}</span>
-        <span class="ev-v">${esc(s.name)}${s.instance ? `<span class="sub small muted">${esc(s.instance)}</span>` : ""}${serviceDetail(s) ? `<span class="sub small muted">${esc(serviceDetail(s))}</span>` : ""}</span>
-        <span></span></li>`).join("")}</ul>` : '<p class="dw-note">No publicó servicios conocidos.</p>'}
-    </section>
-    <button type="button" class="btn btn-sm" data-act="identify" style="align-self:flex-start">${icon("search", "ico-sm")}Identificar de nuevo</button>`);
+    <section class="dw-sec" aria-labelledby="id-como"><div class="dw-sec-head"><h3 id="id-como">Cómo lo sabemos</h3>
+      <span class="aside">${evidence.length ? plural(evidence.length, "evidencia", "evidencias") : "sin evidencias"}</span></div>
+      ${grupos}</section>
+    ${services.length ? `<section class="dw-sec" aria-labelledby="id-ofrece"><div class="dw-sec-head"><h3 id="id-ofrece">Lo que ofrece en la red</h3>
+      <span class="aside">${plural(services.length, "servicio", "servicios")}</span></div>
+      <ul class="evidence">${services.map((s) => `<li>
+        <span class="ev-k mono">${s.port ? `${esc(String(s.protocol || "tcp").toUpperCase())} ${esc(s.port)}` : "Anuncio"}</span>
+        <span class="ev-v">${esc(String(s.name || "").replace(/^_/, "").replace(/\._(tcp|udp)\.local\.?$/, ""))}${identidadServicioDetalle(s) ? `<span class="sub small muted">${esc(identidadServicioDetalle(s))}</span>` : ""}</span>
+        <span></span></li>`).join("")}</ul></section>` : ""}
+    ${motivo ? "" : `<div class="btn-row">
+      <button type="button" class="btn btn-sm" data-act="edit">${icon("edit", "ico-sm")}Corregir identidad</button>
+      ${d.online ? `<button type="button" class="btn btn-sm" data-act="identify">${icon("search", "ico-sm")}Identificar de nuevo</button>` : ""}
+    </div>`}
+    ${det.last_identified ? `<p class="dw-note">Última identificación: ${esc(cuando(det.last_identified))}.</p>` : ""}`);
 }
 
 function rulesForDevice(d) {
@@ -2802,18 +3267,79 @@ function closeMenu() {
 
 /* ------------------------------------ edición ------------------------------------ */
 let editingId = null;
+const TIPO_AUTOMATICO = "Automático";
 function openEdit(id) {
   const d = state.byId.get(id);
   if (!d) return;
   editingId = id;
-  $("#edit-meta").textContent = `${d.ip || "sin IP"} · ${d.mac} · ${makerOf(d) || "fabricante desconocido"}`;
+  $("#edit-meta").textContent = [d.display_name, d.ip || "sin IP", d.mac, makerOf(d) || "fabricante desconocido"].join(" · ");
   $("#edit-name").value = d.custom_name || "";
   $("#edit-name").placeholder = d.display_name;
+  // Tipo: «Automático» dice qué detectó la app; un tipo propio que no esté en la
+  // lista (copiado de otro registro) se añade para no perderlo al guardar.
+  const sel = $("#edit-type");
+  $$("option[data-extra]", sel).forEach((o) => o.remove());
+  const auto = d.detected_type || d.device_type || "";
+  if (sel.options && sel.options[0]) sel.options[0].textContent = auto ? `${TIPO_AUTOMATICO}: ${auto}` : TIPO_AUTOMATICO;
+  if (d.custom_type && ![...sel.options].some((o) => o.value === d.custom_type)) {
+    const extra = document.createElement("option");
+    extra.value = d.custom_type; extra.textContent = d.custom_type; extra.dataset.extra = "1";
+    sel.appendChild(extra);
+  }
+  sel.value = d.custom_type || "";
+  $("#edit-owner").value = d.owner || "";
+  // Esta PC no pregunta si la conoces.
+  $("#edit-trust-set").hidden = isSelf(d);
+  $$('input[name="edit-trust"]').forEach((r) => { r.checked = r.value === (d.trust || ""); });
   $("#edit-group").value = d.device_group || "";
   $("#edit-notes").value = d.notes || "";
   notesCount();
   $("#edit-watched").checked = !!d.is_watched;
+  pintarSugerencias(d);
+  avisoNombre();
   openModal("#edit-modal", "#edit-name");
+}
+/* Un nombre que ya llevan otros equipos no distingue nada: se avisa con el número real. */
+function nombreRepetido(id, nombre) {
+  const n = String(nombre || "").trim().toLowerCase();
+  if (!n) return 0;
+  // Sus registros gemelos («parece el mismo equipo») son el mismo equipo: no cuentan.
+  const c = state.related.get(id);
+  const mismos = new Set([id, ...((c && c.device_ids) || [])]);
+  return state.devices.filter((o) => !mismos.has(o.id) && String(o.display_name || "").trim().toLowerCase() === n).length;
+}
+function avisoNombre() {
+  const warn = $("#edit-name-warn");
+  const nombre = $("#edit-name").value.trim();
+  const n = editingId == null ? 0 : nombreRepetido(editingId, nombre);
+  warn.hidden = !n;
+  paint(warn, n ? `${icon("alert", "ico-sm")}<span>${n === 1 ? "Otro equipo ya se llama" : `${n} equipos ya se llaman`} «${esc(nombre)}». Ponle uno que lo distinga, por ejemplo de quién es.</span>` : "");
+}
+/* Sugerencias de nombre: el de un registro que parece el mismo equipo, lo que
+   anuncia el propio equipo, su nombre en el DNS y su modelo. Nada inventado. */
+function sugerenciasNombre(d) {
+  const out = [];
+  const add = (valor, motivo, ico) => {
+    const v = String(valor || "").trim();
+    if (!v || v === (d.custom_name || "") || out.some((s) => s.valor.toLowerCase() === v.toLowerCase())) return;
+    out.push({ valor: v, motivo, ico });
+  };
+  const c = state.related.get(d.id);
+  if (c && Number(c.confidence || 0) >= 65) {
+    (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x))
+      .filter((o) => o && o.custom_name).forEach((o) => add(o.custom_name, "parece el mismo equipo", "link"));
+  }
+  add(d.detected_name, "lo anuncia el equipo", "signal");
+  add(d.hostname, "su nombre en el DNS de la red", "signal");
+  if (d.detected_model) add(d.owner ? `${d.detected_model} de ${d.owner}` : d.detected_model, "su modelo", "tag");
+  return out.slice(0, 4);
+}
+function pintarSugerencias(d) {
+  const box = $("#edit-suggest");
+  const sug = sugerenciasNombre(d);
+  box.hidden = !sug.length;
+  paint(box, sug.length ? `<span class="hint" id="edit-suggest-h">Sugerencias</span>
+    <div class="sug-chips" role="group" aria-labelledby="edit-suggest-h">${sug.map((s) => `<button type="button" class="sug-chip" data-suggest="${esc(s.valor)}">${icon(s.ico, "ico-sm")}${esc(s.valor)}<small>${esc(s.motivo)}</small></button>`).join("")}</div>` : "");
 }
 /* Contador discreto de las notas: solo aparece cerca del límite. */
 function notesCount() {
@@ -2827,17 +3353,24 @@ async function saveEdit(ev) {
   const id = editingId;
   const d = state.byId.get(id);
   const body = { custom_name: $("#edit-name").value.trim(), device_group: $("#edit-group").value.trim(),
-    notes: $("#edit-notes").value.trim() };
+    notes: $("#edit-notes").value.trim(), custom_type: $("#edit-type").value, owner: $("#edit-owner").value.trim() };
+  if (!$("#edit-trust-set").hidden) {
+    const marcado = $$('input[name="edit-trust"]').find((r) => r.checked);
+    if (marcado) body.trust = marcado.value;
+  }
   const wantWatch = $("#edit-watched").checked;
   try {
-    await api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+    const fila = await api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+    aplicarFila(id, fila);
     if (d && !!d.is_watched !== wantWatch) {
       await api(`/api/devices/${id}/watch`, { method: "POST", body: JSON.stringify({ watched: wantWatch }) });
     }
+    if (state.adopt && state.adopt.id === id) state.adopt = null;
     closeEdit();
     toast("Equipo actualizado", "good");
     await loadDevices();
     if (state.drawerId === id) renderDrawerResumen();
+    if (state.drawerId === id) renderDrawerIdentidad();   // el tipo y el nombre nuevos
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
 
@@ -3044,14 +3577,30 @@ function renderAlertDetail(g) {
   const SEVTXT = { critical: "Crítica", warning: "Aviso", info: "Información" };
   const items = [...g.items].sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
   const multi = g.tipo === "new_device" && !info.inventory;
-  const occ = items.slice(0, 80).map((a) => {
+  // Equipos nuevos: un equipo que avisó varias veces sale una sola vez (su aviso
+  // más reciente), y el «y N más» cuenta equipos, no avisos.
+  const vistos = new Set();
+  // Por el id del aviso, no del equipo cargado: así deduplica aunque el inventario
+  // aún no haya llegado.
+  const visibles = !multi ? items : items.filter((a) => {
+    const clave = a.device_id != null ? a.device_id : `aviso-${a.id}`;
+    if (vistos.has(clave)) return false;
+    vistos.add(clave);
+    return true;
+  });
+  const occ = visibles.slice(0, 80).map((a) => {
     const dev = state.byId.get(a.device_id);
+    if (multi && dev) {
+      // «Nueva» si CUALQUIERA de sus avisos de este asunto está sin leer.
+      return filaEquipoNuevo(a, dev, g.items.some((x) => x.device_id === dev.id && !x.acknowledged));
+    }
     // El resumen de inventario es un único aviso cuyo texto ES el contenido: va entero.
     const label = multi && dev ? `<button type="button" class="inline-link" data-dev="${dev.id}">${esc(dev.display_name)}</button> <span class="mono">${esc(dev.ip || "")}</span>`
       : esc(g.tipo === "device_down" ? "Desconexión" : g.tipo === "arp_spoof_detected" ? "Cambio detectado"
         : info.inventory ? (a.message || "") : (a.message || "").slice(0, 80));
     return `<li><span>${label}${a.acknowledged ? "" : ' <span class="tag accent">Nueva</span>'}</span><span class="t">${esc(cuando(a.timestamp))}</span></li>`;
-  }).join("") + (items.length > 80 ? `<li><span class="muted">y ${items.length - 80} más</span><span></span></li>` : "");
+  }).join("") + (visibles.length > 80
+    ? `<li><span class="muted">y ${multi ? plural(visibles.length - 80, "equipo más", "equipos más") : `${visibles.length - 80} más`}</span><span></span></li>` : "");
   const actions = [];
   if (g.unreadIds.length) actions.push(`<button type="button" class="btn btn-primary" data-ack="${esc(g.key)}">Marcar ${plural(g.unreadIds.length, "como leída", "como leídas")}</button>`);
   if (info.device) actions.push(`<button type="button" class="btn" data-dev="${info.device.id}">Ver ${esc(info.device.display_name)}</button>`);
@@ -3066,9 +3615,41 @@ function renderAlertDetail(g) {
     <div class="ad-body">
       ${info.lead ? `<p>${esc(info.lead)}</p>` : ""}
       ${info.explain ? `<div class="explain">${icon("info")}<p>${esc(info.explain)}</p></div>` : ""}
-      <section class="dw-sec"><div class="dw-sec-head"><h3>${multi ? "Equipos" : "Avisos de este asunto"}</h3></div><ol class="occ">${occ}</ol></section>
+      <section class="dw-sec"><div class="dw-sec-head"><h3>${multi ? "Equipos" : "Avisos de este asunto"}</h3></div><ol class="occ${multi ? " al-devs" : ""}">${occ}</ol>
+        ${multi ? '<p class="dw-note">«No lo conozco» abre el equipo para vigilarlo o bloquearlo. Puedes cambiarlo cuando quieras.</p>' : ""}</section>
       <div class="btn-row">${actions.join("")}</div>
     </div>`);
+}
+
+/* Un equipo nuevo en el detalle de la alerta: quién es, si parece otro que ya
+   conoces y la pregunta de confianza en un clic (como en el detalle). */
+const TRUST_MARCADO = { mio: "es tuyo", casa: "es de casa", visita: "es una visita", desconocido: "no lo conoces" };
+function gemeloConocido(dev) {
+  const c = state.related.get(dev.id);
+  if (!c) return null;
+  const otros = (c.device_ids || []).filter((x) => x !== dev.id).map((x) => state.byId.get(x)).filter(Boolean);
+  return otros.find((o) => o.custom_name) || otros[0] || null;
+}
+function filaEquipoNuevo(a, dev, sinLeer) {
+  const twin = gemeloConocido(dev);
+  let acciones = "";
+  if (dev.trust) {
+    acciones = `<div class="al-acc"><span class="al-marcado${dev.trust === "desconocido" ? " no" : ""}">${icon(dev.trust === "desconocido" ? "alert" : "check", "ico-sm")}Marcado: ${esc(TRUST_MARCADO[dev.trust] || dev.trust)}</span>
+      ${state.trustAqui.has(dev.id) ? `<button type="button" class="inline-link" data-trust="" data-trust-id="${dev.id}">Deshacer</button>` : ""}</div>`;
+  } else if (!isSelf(dev)) {
+    acciones = `<div class="al-acc" role="group" aria-label="¿Conoces ${esc(dev.display_name)}?">
+      <button type="button" class="btn btn-sm" data-trust="mio" data-trust-id="${dev.id}">Es mío</button>
+      <button type="button" class="btn btn-sm" data-trust="visita" data-trust-id="${dev.id}">Es una visita</button>
+      <button type="button" class="btn btn-sm trust-no" data-trust="desconocido" data-trust-id="${dev.id}" data-trust-open>No lo conozco</button></div>`;
+  }
+  const recien = state.trustAqui.has(dev.id) && dev.trust && dev.trust !== "desconocido";
+  return `<li class="al-dev${recien ? " is-ok" : ""}">
+    <div class="al-quien">${devIcon(dev)}<div class="al-txt">
+      <div class="al-t"><button type="button" class="inline-link al-nombre" data-dev="${dev.id}">${esc(dev.display_name)}</button>${nameSourceMark(dev)}${sinLeer ? '<span class="tag accent">Nueva</span>' : ""}<span class="sub">· ${esc(subLine(dev))}</span></div>
+      <div class="sub">${dev.ip ? `<span class="mono">${esc(dev.ip)}</span>` : "sin IP"}${twin ? ` · parece el mismo que <button type="button" class="inline-link" data-dev="${twin.id}">${esc(twin.display_name)}</button>` : ""}</div>
+    </div></div>
+    <span class="al-cuando">${esc(cuando(a.timestamp))}</span>
+    ${acciones}</li>`;
 }
 
 async function ackGroup(key) {
@@ -4477,6 +5058,29 @@ function onGlobalClick(ev) {
   if (run) { if (run.dataset.run === "identify") identifyAll(); return; }
   const copy = t.closest(".copy-btn");
   if (copy) { ev.stopPropagation(); copyToClipboard(copy.dataset.copy); return; }
+  const tipB = t.closest(".tip-btn");
+  if (tipB) { ev.preventDefault(); mostrarTip(tipB); return; }
+  const trustB = t.closest("[data-trust]");
+  if (trustB) {
+    const v = trustB.dataset.trust;
+    // «Deshacer» de una fila de Alertas (valor vacío) no ofrece otro deshacer.
+    setTrust(Number(trustB.dataset.trustId), v, { silencioso: v === "", abrir: trustB.hasAttribute("data-trust-open") });
+    return;
+  }
+  const trustCh = t.closest("[data-trust-change]");
+  if (trustCh) {
+    state.trustEditing = Number(trustCh.dataset.trustChange);
+    const td = state.byId.get(state.trustEditing);
+    if (td) renderDrawerTrust(td);
+    const primero = $("#dw-trust [data-trust]");
+    if (primero) primero.focus();
+    return;
+  }
+  if (t.closest("[data-trust-watch]")) { if (state.drawerId != null) toggleWatch(state.drawerId); return; }
+  const adoptB = t.closest("[data-adopt]");
+  if (adoptB) { adoptarEtiqueta(Number(adoptB.dataset.adopt), Number(adoptB.dataset.adoptFrom)); return; }
+  const adoptU = t.closest("[data-adopt-undo]");
+  if (adoptU) { deshacerAdopcion(Number(adoptU.dataset.adoptUndo)); return; }
   const dev = t.closest("[data-dev]");
   if (dev && !t.closest("#device-list")) { navigate("dispositivos"); openDrawer(Number(dev.dataset.dev)); return; }
   const act = t.closest("[data-act]");
@@ -4510,7 +5114,7 @@ function onGlobalClick(ev) {
 function onTableClick(ev) {
   const t = ev.target;
   if (t.classList.contains("row-sel")) { onRowCheck(ev, Number(t.dataset.id)); return; }
-  if (t.closest(".copy-btn") || t.closest(".c-sel")) return;
+  if (t.closest(".copy-btn") || t.closest(".c-sel") || t.closest(".tip-btn")) return;
   const tr = t.closest("tr[data-id]");
   if (!tr) return;
   const id = Number(tr.dataset.id);
@@ -4528,6 +5132,7 @@ function onTableKey(ev) {
 }
 
 function onKeydown(e) {
+  if (e.key === "Escape" && tipAncla) { ocultarTip(); return; }
   trapFocus(e);
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
@@ -4589,7 +5194,7 @@ function bindUI() {
   });
   const onFilter = () => { state.shownLimit = PAGE_SIZE; renderDevices(); syncUrl(); };
   $("#search").addEventListener("input", debounce(onFilter, 120));
-  ["network-filter", "type-filter", "group-filter", "presence-filter"].forEach((id) => $(`#${id}`).addEventListener("change", onFilter));
+  ["network-filter", "type-filter", "group-filter", "owner-filter", "presence-filter"].forEach((id) => $(`#${id}`).addEventListener("change", onFilter));
   $("#sort-devices").addEventListener("change", (e) => setSort(e.target.value, SORT_DEFAULT_DIR[e.target.value] || "asc"));
   $("#active-filters").addEventListener("click", (e) => {
     const b = e.target.closest("[data-clear]");
@@ -4688,6 +5293,24 @@ function bindUI() {
   // Edición y diálogo
   $("#edit-form").addEventListener("submit", saveEdit);
   $("#edit-notes").addEventListener("input", notesCount);
+  $("#edit-name").addEventListener("input", avisoNombre);
+  $("#edit-suggest").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-suggest]");
+    if (!b) return;
+    $("#edit-name").value = b.dataset.suggest;
+    avisoNombre();
+    $("#edit-name").focus();
+  });
+  // Explicaciones breves («MAC privada»): ratón, teclado y toque.
+  const tipDe = (el) => (el && el.closest ? el.closest(".tip-btn") : null);
+  document.addEventListener("mouseover", (e) => { const b = tipDe(e.target); if (b && b !== tipAncla) mostrarTip(b); });
+  document.addEventListener("mouseout", (e) => {
+    const b = tipDe(e.target);
+    if (b && b === tipAncla && !b.contains(e.relatedTarget) && document.activeElement !== b) ocultarTip();
+  });
+  document.addEventListener("focusin", (e) => { const b = tipDe(e.target); if (b) mostrarTip(b); else if (tipAncla) ocultarTip(); });
+  document.addEventListener("focusout", (e) => { if (tipAncla && e.target === tipAncla) ocultarTip(); });
+  window.addEventListener("scroll", () => { if (tipAncla) ocultarTip(); }, true);
   $("#edit-cancel").addEventListener("click", closeEdit);
   $("#edit-close-x").addEventListener("click", closeEdit);
   $("#dlg-form").addEventListener("submit", (e) => {
