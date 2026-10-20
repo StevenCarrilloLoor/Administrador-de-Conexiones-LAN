@@ -480,6 +480,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 # Configurado en config.ini; si el equipo no puede escanear (falta
                 # Npcap o privilegios) lo dice capabilities.can_scan.
                 "auto_scan": bool(cfg.auto_scan),
+                # Escucha pasiva de DHCP (scan.passive_dhcp, apagada por defecto) y
+                # si de verdad esta escuchando: el panel la propone cuando no lo esta.
+                "passive_dhcp": bool(cfg.passive_dhcp),
+                "passive_dhcp_running": bool(st.passive_listener.status.get("running")),
                 "auth_enabled": bool(cfg.auth_required),
                 "auth_configured": st.auth.is_configured(),
             },

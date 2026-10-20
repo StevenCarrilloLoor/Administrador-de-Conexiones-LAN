@@ -56,6 +56,17 @@ def test_un_equipo_identificado_no_tiene_motivo():
     assert unknown_reason({"custom_name": "Timbre"}, _perfil(), online=True) is None
 
 
+def test_un_tipo_elegido_por_el_dueno_ya_identifica():
+    # Elegir «Cámara» en el editor sin ponerle nombre: el equipo deja de estar
+    # «Sin identificar» (su tipo manda sobre el detectado).
+    fila = {"is_random_mac": 1, "custom_type": "Cámara"}
+    assert unknown_reason(fila, _perfil(), online=True) is None
+    assert unknown_reason(fila, _perfil(), online=False) is None
+    # Un tipo vacío o con espacios no cuenta.
+    assert unknown_reason({"is_random_mac": 1, "custom_type": "  "}, _perfil(),
+                          online=True) == "mac_privada_sin_senales"
+
+
 def test_esta_pc_no_cuenta_como_desconocido_pero_tampoco_pide_accion():
     # "Esta PC" se explica sola: no es un tipo que pida identificar, pero su
     # unknown_reason depende de si tiene nombre; sin nombre, no es util tampoco.
@@ -78,3 +89,15 @@ def test_esta_pc_se_explica_bien_construido():
     perfil = _perfil(detected_type="Esta PC",
                      evidence=[_ev("type", "Adaptador de esta PC", "Esta PC", 99)])
     assert summary({}, perfil) == "Creemos que es «Esta PC» por ser un adaptador de esta computadora."
+
+
+def test_fuente_llana_y_grupo_de_cada_evidencia():
+    from agent.identity_explain import fuente_llana, grupo_evidencia
+    assert fuente_llana("HTTP 80") == "su página web"
+    assert fuente_llana("DNS-SD TXT (_hap._tcp.local)") == "lo que anuncia en la red (Bonjour)"
+    assert fuente_llana("Algo raro") == "Algo raro"          # lo desconocido, tal cual
+    assert grupo_evidencia("OUI MAC") == "deduce"
+    assert grupo_evidencia("Heuristica OUI") == "deduce"
+    assert grupo_evidencia("Nombre asignado por el usuario") == "tuyo"
+    assert grupo_evidencia("HTTP 80") == "vio"
+    assert grupo_evidencia("Puerta de enlace de la red") == "vio"

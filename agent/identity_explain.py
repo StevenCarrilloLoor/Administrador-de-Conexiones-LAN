@@ -8,6 +8,7 @@ por dentro, asi que "HTTP 80" se traduce a "su pagina web".
 """
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 # Traduccion de la fuente tecnica de cada evidencia a algo que entienda el dueno.
@@ -58,6 +59,35 @@ _SIGUIENTE_PASO = {
         "intentará identificar de nuevo."
     ),
 }
+
+
+_FUENTES_DEDUCIDAS = frozenset({"OUI MAC", "Heuristica OUI"})
+_FUENTES_DEL_USUARIO = frozenset({"Nombre asignado por el usuario",
+                                  "Heuristica OUI confirmada por el nombre del usuario"})
+
+
+def fuente_llana(source: object) -> str:
+    """La fuente de una evidencia en palabras del dueño («su página web»)."""
+    texto = str(source or "")
+    if texto in _FUENTE_LLANA:
+        return _FUENTE_LLANA[texto]
+    if texto.startswith("DNS-SD"):
+        return "lo que anuncia en la red (Bonjour)"
+    if texto.startswith("Fabricante ("):
+        return "el fabricante que anuncia"
+    if texto.startswith("Tipo declarado en el router"):
+        return "lo que dice el router de él"
+    return texto
+
+
+def grupo_evidencia(source: object) -> str:
+    """'tuyo' (lo escribió el usuario), 'deduce' (solo del fabricante) o 'vio'."""
+    texto = str(source or "")
+    if texto in _FUENTES_DEL_USUARIO:
+        return "tuyo"
+    if texto in _FUENTES_DEDUCIDAS:
+        return "deduce"
+    return "vio"
 
 
 def _real_name(row: dict, profile: dict) -> Optional[str]:
@@ -139,11 +169,13 @@ def _unir(partes: list[str]) -> str:
 def unknown_reason(row: dict, profile: dict, *, online: bool = True) -> Optional[str]:
     """Por que no se sabe que es; None si SI se tiene una identidad util.
 
-    'Util' = nombre propio (manual/anunciado/DNS), modelo, o un tipo concreto
-    (no la mera etiqueta del fabricante ni 'Esta PC', que ya se explican solos).
+    'Util' = nombre propio (manual/anunciado/DNS), modelo, un tipo elegido por
+    el dueno, o un tipo concreto detectado (no la mera etiqueta del fabricante
+    ni 'Esta PC', que ya se explican solos).
     """
     profile = profile or {}
-    if _real_name(row, profile) or profile.get("model"):
+    if (_real_name(row, profile) or profile.get("model")
+            or str(row.get("custom_type") or "").strip()):
         return None
     tipo = str(profile.get("detected_type") or "")
     if tipo and tipo not in ("", "Esta PC"):
@@ -172,3 +204,31 @@ def unknown_reason(row: dict, profile: dict, *, online: bool = True) -> Optional
 
 def next_step(reason: Optional[str]) -> Optional[str]:
     return _SIGUIENTE_PASO.get(reason or "")
+
+
+# Categoria corta de un tipo, con los MISMOS patrones y en el MISMO orden que
+# `classify` del panel (dashboard/app.js): asi el titulo y el icono dicen lo
+# mismo. Lo fija tests/test_panel_identidad.py comparando ambos sobre todas las
+# etiquetas de tipo del motor; antes «Game console», «TP-Link AP» o «AirTunes»
+# caian en categorias distintas.
+_CATEGORIAS = (
+    (re.compile(r"c[aá]mara|camera|hikvision|dahua|rtsp|onvif|nvr|dvr|timbre|doorbell"), "Cámara"),
+    (re.compile(r"playstation|\bps[345]\b|xbox|nintendo|steam deck|consola|game console"), "Consola"),
+    (re.compile(r"impresora|printer|laserjet|deskjet|officejet|epson|brother"), "Impresora"),
+    (re.compile(r"router|gateway|access point|\bap\b|switch|mesh|repetidor|extender|red \(|tp-link|cudy"), "Router"),
+    (re.compile(r"smart tv|\btv\b|televisor|roku|chromecast|fire ?tv|apple ?tv|streaming|airplay|airtunes"
+                r"|google ?cast"), "TV"),
+    (re.compile(r"altavoz|speaker|homepod|echo|sonos"), "Altavoz"),
+    (re.compile(r"iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet"), "Teléfono"),
+    (re.compile(r"laptop|notebook|desktop|comput|windows|\bpc\b|macbook|imac|servidor|raspberry"), "Computadora"),
+    (re.compile(r"\bnas\b|synology|qnap|storage|almacenamiento|servidor de archivos"), "NAS"),
+    (re.compile(r"iot|smart home|tuya|enchufe|sensor|bombilla|termostato|hogar"), "Dispositivo IoT"),
+)
+
+
+def categoria(texto: Optional[str]) -> Optional[str]:
+    """«Teléfono», «Cámara»… a partir del tipo detectado; None si no encaja."""
+    bajo = str(texto or "").lower()
+    if not bajo:
+        return None
+    return next((nombre for patron, nombre in _CATEGORIAS if patron.search(bajo)), None)
