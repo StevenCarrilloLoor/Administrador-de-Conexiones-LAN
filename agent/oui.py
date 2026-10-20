@@ -39,6 +39,21 @@ def oui_prefix(mac: str) -> str:
     return hexchars[:6]
 
 
+def _mac_hex(mac: str) -> str:
+    return "".join(_HEX_RE.findall(mac or "")).upper()
+
+
+# Texto que la IEEE pone en un bloque de 24 bits que luego cede en trozos de 28
+# o 36 bits (MA-M / MA-S): por si solo no nombra a ningun fabricante. Si no hay
+# un prefijo mas largo que lo concrete, vale como "sin fabricante".
+_AUTORIDAD_IEEE = ("ieee registration authority", "ieee registration")
+
+
+def _es_autoridad(vendor: Optional[str]) -> bool:
+    bajo = (vendor or "").strip().lower()
+    return any(bajo.startswith(m) for m in _AUTORIDAD_IEEE)
+
+
 def is_locally_administered(mac: str) -> bool:
     """True si el bit 'localmente administrado' (U/L) esta activo.
 
@@ -74,12 +89,55 @@ def contains_word(text: str, token: str) -> bool:
     return False
 
 
-class OUILookup:
-    """Carga perezosa del CSV a un diccionario prefijo->fabricante."""
+def _cargar_manuf() -> tuple[dict[str, str], dict[str, str]]:
+    """Prefijos de 28 y 36 bits (MA-M / MA-S) de la base que ya trae scapy.
 
-    def __init__(self, csv_path: Path = _OUI_CSV):
+    La app guarda `data/oui.csv` con los 24 bits (MA-L), pero la IEEE cede
+    muchos bloques en trozos de 28 y 36 bits a sub-fabricantes, y sin ellos un
+    equipo sale como "IEEE Registration Authority". scapy incluye esos trozos
+    (`scapy.libs.manuf`), ya es dependencia y viaja dentro del .exe, asi que se
+    aprovecha sin descargar nada. Devuelve ({7 hex: fabricante}, {9 hex: ...}).
+    """
+    mam: dict[str, str] = {}
+    mas: dict[str, str] = {}
+    try:
+        from scapy.libs.manuf import DATA  # import diferido: solo al cargar OUI
+    except Exception:
+        return mam, mas
+    for linea in DATA.splitlines():
+        if not linea or linea.startswith("#"):
+            continue
+        campos = linea.split("\t")
+        # Solo las filas con mascara (28/36 bits); el "/" debe ir en el prefijo,
+        # no en el nombre del fabricante (que puede llevar "/").
+        if len(campos) < 2 or "/" not in campos[0]:
+            continue
+        prefijo, mascara = campos[0].split("/", 1)
+        try:
+            bits = int(mascara.strip())
+        except ValueError:
+            continue
+        clave = _mac_hex(prefijo)[: bits // 4]
+        # El nombre completo (3er campo) es mas util que el corto (2o campo).
+        vendor = (campos[2] if len(campos) >= 3 else campos[1]).strip()
+        if not vendor:
+            continue
+        if bits == 28 and len(clave) == 7:
+            mam.setdefault(clave, vendor)
+        elif bits == 36 and len(clave) == 9:
+            mas.setdefault(clave, vendor)
+    return mam, mas
+
+
+class OUILookup:
+    """Carga perezosa del CSV (24 bits) y de los prefijos largos (28/36 bits)."""
+
+    def __init__(self, csv_path: Path = _OUI_CSV, usar_prefijos_largos: bool = True):
         self.csv_path = csv_path
-        self._table: dict[str, str] = {}
+        self._usar_largos = usar_prefijos_largos
+        self._table: dict[str, str] = {}       # 24 bits (MA-L), 6 hex
+        self._mam: dict[str, str] = {}          # 28 bits (MA-M), 7 hex
+        self._mas: dict[str, str] = {}          # 36 bits (MA-S), 9 hex
         self._loaded = False
         self._load_lock = threading.Lock()
 
@@ -100,23 +158,33 @@ class OUILookup:
                         if len(row) >= 2 and row[0]:
                             table[row[0].strip().upper()] = row[1].strip()
             self._table = table
+            if self._usar_largos:
+                self._mam, self._mas = _cargar_manuf()
             self._loaded = True
         return self
 
     @property
     def size(self) -> int:
+        """Numero de prefijos de 24 bits (MA-L); la cifra que conoce la gente."""
         return len(self._table)
 
     def lookup(self, mac: str) -> Optional[str]:
         if not self._loaded:
             self.load()
-        prefix = oui_prefix(mac)
-        vendor = self._table.get(prefix)
+        hexa = _mac_hex(mac)
+        # Prefijo mas largo primero: 36 -> 28 -> 24 bits. Un fabricante de un
+        # sub-bloque concreto manda sobre la etiqueta generica del bloque padre.
+        vendor = self._mas.get(hexa[:9]) or self._mam.get(hexa[:7])
         if vendor:
+            return vendor
+        vendor = self._table.get(hexa[:6])
+        if vendor and not _es_autoridad(vendor):
             return vendor
         if is_locally_administered(mac):
             return "MAC aleatoria / localmente administrada"
-        return None
+        # Un bloque que la IEEE aun no ha cedido a nadie concreto: se devuelve su
+        # etiqueta tal cual (es cierta), pero no cuenta como fabricante util.
+        return vendor or None
 
 
 # --------------------------------------------------------------------------- #
