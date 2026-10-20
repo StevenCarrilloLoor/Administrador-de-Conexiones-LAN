@@ -6,16 +6,17 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **1446 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **1550 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
-§6.quinquies, §6.sexies, §6.septies, §6.octies, §6.nonies, §6.decies, §6.undecies y §6.duodecies son las entregas posteriores
+§6.quinquies, §6.sexies, §6.septies, §6.octies, §6.nonies, §6.decies, §6.undecies, §6.duodecies y §6.terdecies son las entregas posteriores
 (capacidades, rediseño de interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función
 por función, presencia por día, verificación integral del sistema con su corrección, afinado con
 notas, Excel, importación y copias de seguridad, pruebas profundas de código y de funcionamiento, y
 ver la red entera aunque Npcap no oiga, con las redes virtuales de la PC, y su panel, y el
-contraste de «fuera de línea» con los hallazgos del uso real).
+contraste de «fuera de línea» con los hallazgos del uso real, y la corrección de esos hallazgos
+con la identificación de equipos rehecha a fondo).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -1242,17 +1243,96 @@ de una copia de la base, ambos solo leídos.
   pero se registra como `ERROR` con traza (`agent/arp_cutter.py:457` y `:486`).
 
 ### Lo que queda fuera, dicho claramente
-- H1 y H2 están diagnosticados, no arreglados: esperan la decisión del dueño.
-- **El proyecto no tiene `AGENTS.md`.** La orden de compilar vive en `README.md` (§12.ter,
-  `build.bat`), no donde la piden las instrucciones globales.
+- H1 y H2 están diagnosticados, no arreglados: esperan la decisión del dueño. (Se arreglaron
+  en la §6.terdecies.)
 - **Sin medir todavía:** un router con la tabla ARP fija frente a SendARP, Tailscale con
   comprobación real de sus equipos, y redes /23 o mayores con Npcap ciego.
 
 ---
 
+## 6.terdecies Decimotercera entrega: H1/H2 corregidos y la identificación a fondo
+
+**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `5204796` (H1/H2) …`573c764`.
+Suite: **1550 pruebas en verde** (1446 → 1550). Guía: el plan en
+`scratchpad/ident/informes/05-plan.md` (entendimiento, medida e investigación por agentes).
+
+**Qué es.** El dueño pidió «arregla todo lo que debas arreglar y mejora de manera enfermiza la
+identificación y su utilidad». Se arreglaron los dos hallazgos del uso real (§6.duodecies) y se
+rehízo la identificación de equipos función por función, midiendo sobre una copia de la base real.
+
+### Arreglos
+- **H1 (alto) · los ecos del propio bloqueo (`5204796`).** Mientras un bloqueo está activo, esta
+  PC envía paquetes con la IP del router y la del equipo bloqueado, firmados con su MAC; el barrido
+  los leía como respuestas. Uso real del 17-oct: la red quedó 98 veces «sin observar» y el bloqueo
+  de los cuatro móviles se quitó y puso ~165 veces en 6,2 h. `discovery.macs_propias()` une las
+  MAC de los adaptadores y las de un bloqueo activo; `_sin_ecos_propios()` las descarta del barrido
+  (directo y vecinos) salvo en la propia IP; el escáner nunca toma a esta PC como gateway ni como
+  canario, y una red anotada con una MAC propia se lee como «sin anotar».
+- **H2 (bajo) · ruido de registro (`5204796`).** Al irse la Wi-Fi, negarse a bloquear fuera de la
+  LAN se registraba como `ERROR` con traza. `_red_presente()` distingue «la red se fue» (INFO sin
+  traza) de un fallo real (sigue `ERROR`).
+
+### Identificación (plan de 17 mejoras; aquí lo offline y probado)
+- **Fabricante por prefijo de longitud variable (`d9e8f29`).** `oui.py` busca 36→28→24 bits con la
+  base que ya trae scapy (sin descargar nada); la etiqueta genérica «IEEE Registration Authority»
+  deja de mostrarse como fabricante. MEDIDO: en esta base real gana 0 equipos (los 10 OUI que
+  faltan tampoco están en scapy); queda listo para cuando aparezca un bloque MA-M/MA-S.
+- **Reglas de tipo honestas y más amplias (`243ba5d`).** D1: «epson»/«brother» como palabra
+  («Brothers-Laptop» ya no es impresora). D6: etiquetas de fabricante que no afirman un tipo
+  («Google (móvil/Chromecast/Nest)», «Amazon…», «Microsoft…», Intel/Realtek = «tarjeta de red»).
+  Reglas nuevas: móviles por modelo, TV por marca, Mac mini/Studio, Chromebook, Linux, consolas,
+  NAS, mesh, impresoras y cámaras. D8: la regla de cámara deja de mirar un puerto que no se sondea.
+- **Motor: «Esta PC» y el router (`65f6b19`).** Una MAC propia (o su variante de bit local) se
+  reconoce como «Esta PC» (99) y no se sondea; el router aporta «Puerta de enlace de la red» (80),
+  que gana al fabricante de su web (60). MEDIDO en la copia: ids 20/39/135 → «Esta PC» (antes «PC /
+  Servidor Windows»; id 39 cargaba el Huawei V175 del router por compartir IP), id 101 → «Router /
+  Gateway».
+- **Esquema v7 (`3821a10`):** `devices.custom_type/owner/trust` y la tabla `device_anchors`.
+  Aditivo, idempotente, con copia previa.
+- **API que explica, corrige y adopta (`58af567`).** `PATCH` acepta tipo, dueño y confianza;
+  `DeviceOut` trae `effective_type`, `name_source`, `identity_summary`, `unknown_reason` y
+  `next_step`; `agent/identity_explain.py` los calcula en lenguaje llano. `POST …/adopt?from_id=`
+  copia la etiqueta de otro registro solo si «mismo equipo» los une con confianza ≥ 85 (si no,
+  409): resuelve el dolor medido de reescribir «IPHONE \<persona\>» en cada rotación de MAC.
+- **Avisos con nombre entendible (`f67aae0`).** El aviso de equipo nuevo usa marca corta y tipo, no
+  la razón social entera ni «MAC aleatoria / localmente administrada».
+- **mDNS ampliado y escucha pasiva de DHCP (`573c764`).** 11 tipos mDNS nuevos y claves TXT en
+  minúsculas (misma pregunta multicast). `agent/passive_listener.py`: oye sin enviar nada lo que
+  cada equipo dice al pedir IP (nombre de Windows, versión de Android, Xbox); **nace apagada**
+  (`scan.passive_dhcp`) y guarda anclas por MAC. Es lo que más puede recuperar en móviles de MAC
+  privada.
+
+### Verificación
+- **Suite completa:** 1550 pruebas en verde (`pytest --co`: 1550). Primero la prueba que falla,
+  después el arreglo; mutación dirigida en cada frente (OUI, reglas, motor, API, escucha pasiva).
+  Se hizo **determinista** la prueba de paralelismo SSDP (medía por reloj y fallaba bajo carga;
+  ahora comprueba el solapamiento real de las descargas).
+- **MEDIDO sobre una copia de la base real** (reclasificación sin red): 6 tipos se corrigen (5 de
+  los 41 recientes): ids 20/39/135 = «Esta PC», id 101 = «Router / Gateway», id 114 = etiqueta
+  Amazon honesta, id 122 = tarjeta Intel honesta. Las demás ganancias (nombres por texto, mDNS,
+  DHCP) aparecen al escanear en vivo.
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.385.161 bytes) y autotest
+  del recién compilado: OK. En ambos, el panel es byte a byte el del repositorio y están dentro
+  `agent/passive_listener`, `agent/identity_explain` y `db/anchors`.
+- **Autotest del `.exe` sobre una copia recién tomada de la base real:** `RESULTADO SELFTEST: OK`.
+  La base real no cambió (SHA-256 `b41ff3968060ef43…` antes y después).
+
+### Lo que queda fuera, dicho claramente
+- **Interfaz (frente U):** toda interfaz pasa por `/design`, que solo lanza el dueño. El material
+  está en `docs/ENCARGO_DISENO_identificacion.md` con la orden exacta para pegar. El servidor ya
+  entrega los campos nuevos; el panel aún no los enseña.
+- **Descarga del IEEE (M8), PENDIENTE DE PERMISO:** refrescar `data/oui.csv` desde la IEEE
+  (MA-L/MA-M/MA-S) recuperaría hasta 8 de los 10 OUI sin fabricante. Sale a internet, así que no se
+  hace sin que el dueño lo autorice.
+- **SUPUESTO hasta medir en la red real:** cuántos móviles mandan opción 12/60 de DHCP y cuánto
+  gana la identificación con 24 h de escucha pasiva; si los iPhone contestan al PTR inverso mDNS.
+  El código de red está probado por parseo, no con tráfico real.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 1446 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 1550 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.

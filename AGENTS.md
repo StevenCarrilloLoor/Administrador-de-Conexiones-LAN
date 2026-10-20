@@ -1,0 +1,75 @@
+# Guía para IAs — Administrador de Conexiones LAN
+
+**Qué es:** la app que descubre, identifica y vigila los equipos de la red local del dueño
+(Steven), con bloqueo por ARP, reglas/horarios, salud y un panel web. Windows 11, Python 3.13,
+FastAPI + SQLite, panel JS puro, empaquetada como `.exe` con PyInstaller.
+**Cuándo leer esto:** antes de tocar el proyecto. **Estado:** vivo; se actualiza al trabajar.
+**Fuente de verdad:** el código; el porqué de cada cambio está en `docs/CHANGELOG_Auditoria_Integral.md`
+por entregas (no hay `CAMBIOS.md`).
+
+## Operar (comandos exactos)
+
+| Para | Comando |
+|---|---|
+| Python del proyecto | `.venv\Scripts\python.exe` (crear el entorno: doble clic en `setup.bat`) |
+| Pruebas (todo) | `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` |
+| Contar pruebas | `.venv\Scripts\python.exe -m pytest --co -q -p no:cacheprovider` |
+| Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log` |
+| Arrancar en local | `run_server.bat` (o `.venv\Scripts\python.exe main.py --host 127.0.0.1 --port 8777`) |
+
+**El `.exe` va al día:** cada cambio que llegue al usuario se recompila con `build.bat` y se
+comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`.
+
+## Reglas que no se rompen (con su porqué)
+
+- **La base real `dist\data\lanmanager.db` NO se abre para escribir ni se toca en pruebas.** Para
+  medir sobre datos reales se trabaja sobre una COPIA de archivo en modo solo lectura
+  (`sqlite3.connect("file:...?mode=ro", uri=True)`), copiando también `-wal` y `-shm`. Se comprueba
+  el hash SHA-256 de la real antes y después.
+- **Nada de red real en pruebas ni en agentes:** sin escaneos, ARP, bloqueos, ping ni
+  notificaciones. Las pruebas construyen los paquetes con scapy en memoria. La red es la de casa y
+  puede tener bloqueos activos.
+- **No se reproducen técnicas de ARP spoofing/bloqueo**: sobre `agent/arp_cutter.py` solo se
+  reportan hechos y errores, no se explica el mecanismo.
+- **Secretos jamás al repo ni a un log.** No se leen ni imprimen `auth_password_hash`,
+  `auth_secret`, tokens ni la clave del router. La clave de la API de Anthropic va en el
+  Administrador de credenciales de Windows (ver `Aplicaciones propias\Claves API\AGENTS.md`).
+- **`git add` por ruta** (nunca `git add -A`); un commit por frente, mensaje en español con el
+  porqué y la línea `Co-Authored-By`. No tocar lo que el dueño no pidió.
+- **Toda interfaz pasa por `/design`** (la lanza el dueño, no la IA). El material y la orden exacta
+  para pegar quedan en un `docs/ENCARGO_DISENO_*.md`.
+
+## Mapa del código
+
+- `agent/` — motor. `discovery.py` (barrido ARP + Npcap + tabla de Windows + SendARP),
+  `scanner_service.py` (ciclo de escaneo, presencia por día, avisos), `arp_cutter.py` /
+  `arp_defense.py` (bloqueo y defensa), `identity_service.py` (identificación rica: mDNS, SSDP,
+  ONVIF, NetBIOS, SNMP, HTTP), `identity_rules`→`device_type.py` (tipo por fabricante/hostname),
+  `identity_explain.py` (explicar en lenguaje llano), `identity_links.py` (mismo equipo),
+  `passive_listener.py` (escucha pasiva de DHCP, apagada por defecto), `oui.py` (fabricante por MAC,
+  prefijo 36→28→24 bits), `routed_presence.py`, `virtual_networks.py`, `router_integration.py`.
+- `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
+  tools, alerts, auth), `models.py`, `config.py`, `auth.py`.
+- `db/` — `database.py` (esquema y migraciones versionadas, v7), `schema.sql`, `repositories.py`,
+  `anchors.py` (anclas por MAC), `backup.py`.
+- `dashboard/` — panel (JS puro, CSP estricta; `app.js`, `index.html`, `styles.css`).
+- `tests/` — pytest, sin Npcap ni red real.
+
+## Identificación de equipos (dónde mirar)
+
+- El tipo/nombre que ve el usuario sale del PERFIL (`device_profiles.detected_type`, no de
+  `devices.device_type`): la UI ya prefiere el perfil (`dashboard/app.js` `effectiveType`).
+- La señal rica corre en una ronda aparte cada 15 min (`IdentityService.refresh`), no en el ciclo
+  de 30 s. «Esta PC» y el router se resuelven sin red (`reclassify_profile`).
+- Mejoras nuevas y su porqué: §6.terdecies del CHANGELOG. Plan completo (17 mejoras, aún con
+  frentes abiertos: interfaz por `/design`, descarga del IEEE pendiente de permiso):
+  `scratchpad/ident/informes/05-plan.md` del árbol de trabajo.
+
+## Trampas ya pisadas
+
+- **Heredoc de Git Bash se come las barras** (`\n`, rutas de Windows): los parches con escapes van
+  en un fichero hecho con la herramienta Write, no incrustados en la línea de órdenes.
+- **Pruebas con reloj real son frágiles bajo la suite entera.** El paralelismo se comprueba por
+  concurrencia observada, no por `time.monotonic() < X`.
+- **El exe debe llevar los módulos nuevos:** tras añadir uno, `verify_bundle` comprueba que está en
+  el PYZ y que el panel es byte a byte el del repo.
