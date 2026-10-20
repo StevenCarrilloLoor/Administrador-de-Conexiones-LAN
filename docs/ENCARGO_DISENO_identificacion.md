@@ -3,7 +3,14 @@
 **Qué es:** el material para `/design` de la interfaz de identificación (frente U del plan de
 identificación, 20-oct-2026). **Cuándo leerlo:** antes de tocar la lista de equipos, la pestaña
 «Identidad» del detalle, el editor, la caja «parece el mismo equipo» o las alertas de equipo nuevo.
-**Estado:** PENDIENTE de `/design`. El servidor ya está hecho y probado (ver §1); falta la interfaz.
+**Estado:** LIENZO HECHO con `/design` el 20-oct-2026 («Identidad de cada equipo», 11 tableros:
+lista en oscuro y claro, detalle «lo sabe / lo supone / no se sabe», los cuatro motivos, «parece el
+mismo equipo» en sus cinco estados, editor, alertas, móvil y caso denso), PENDIENTE de que el dueño
+lo apruebe para implementarlo. El servidor ya está hecho y probado (ver §1).
+**Decisiones del lienzo que piden un cambio pequeño en el servidor:** el título deducido de un equipo
+con MAC privada no lleva «MAC aleatoria» como marca (hoy «MAC aleatoria · Apple · .35»; propuesto
+«Teléfono · .35» y, sin nada, «Sin identificar · .26»); y «Por revisar» = confianza vacía y visto en
+30 días (41 en la base real), no los 136 del inventario.
 **Guía que se sigue:** `C:\Users\steve\.claude\prompts\diseno-de-interfaces.md` entera.
 
 ## 0. El encargo
