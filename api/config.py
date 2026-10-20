@@ -371,6 +371,9 @@ class Config:
     online_ttl: int = 90
     scan_timeout: float = 3.0
     auto_scan: bool = True
+    # Escucha PASIVA de DHCP (lo que cada equipo dice de si mismo al conectarse).
+    # No envia nada, pero escucha la red de forma continua: nace apagada.
+    passive_dhcp: bool = False
     retention_days: int = 30
     metrics_retention_days: int = 7
     # Presencia y salud agregadas por dia (barra de 30/90 dias): una fila por
@@ -424,6 +427,8 @@ class Config:
                                    key="scan.timeout", minimum=0.5, maximum=60.0),
             auto_scan=_as_bool(_get(cfg, "scan", "auto_scan", "true"),
                                key="scan.auto_scan"),
+            passive_dhcp=_as_bool(_get(cfg, "scan", "passive_dhcp", "false"),
+                                  key="scan.passive_dhcp"),
             retention_days=_as_int(_get(cfg, "scan", "retention_days", 30),
                                    key="scan.retention_days", default=30, minimum=1, maximum=3650),
             metrics_retention_days=_as_int(

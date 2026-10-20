@@ -33,6 +33,7 @@ from db.repositories import (
 )
 from .http_fingerprint import HardDeadline, fingerprint_web_services, read_bounded
 from .device_type import infer_device_type
+from .passive_listener import nombre_generico, sistema_por_vendor_class
 from .oui import brand_of, contains_word, normalize_mac, short_vendor
 
 log = logging.getLogger("lanmanager.identity")
@@ -70,6 +71,20 @@ MDNS_SERVICE_TYPES = (
     "_hap._tcp.local",
     "_smb._tcp.local",
     "_ssh._tcp.local",
+    # M10: la MISMA pregunta de cada ronda, con mas tipos. Apple TV/HomePod/Mac
+    # (rpMd = modelo), Google/Android TV, Fire TV, Spotify, ESPHome, Hue,
+    # Shelly, Sonos, Matter y escaneres/impresoras seguras.
+    "_companion-link._tcp.local",
+    "_androidtvremote2._tcp.local",
+    "_amzn-wplay._tcp.local",
+    "_spotify-connect._tcp.local",
+    "_esphomelib._tcp.local",
+    "_hue._tcp.local",
+    "_shelly._tcp.local",
+    "_sonos._tcp.local",
+    "_matter._tcp.local",
+    "_ipps._tcp.local",
+    "_scanner._tcp.local",
 )
 
 # Solo conservamos claves DNS-SD que describen al equipo. Se excluyen IDs,
@@ -77,6 +92,11 @@ MDNS_SERVICE_TYPES = (
 DNS_SD_IDENTITY_KEYS = {
     "fn", "name", "hostname", "model", "md", "am", "ty", "product",
     "manufacturer", "mfg", "usb_mfg", "usb_mdl",
+    # M10: rpmd (modelo Apple en _companion-link), mdl (modelo de escaner),
+    # friendly_name (ESPHome) y dn (nombre de un equipo Matter). Los ids que
+    # rotan a proposito (rphn, rpha) y los ids estables (id, deviceid) NO entran
+    # aqui: no son nombres y los segundos seran anclas, no evidencia de nombre.
+    "rpmd", "mdl", "friendly_name", "dn",
 }
 
 COMMON_PORTS = {
@@ -1089,18 +1109,38 @@ def probe_open_ports(ip: str, ports: Iterable[int] = COMMON_PORTS,
 def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optional[str], int]:
     names = " ".join(str(item.get("name", "")).lower() for item in services)
     port_set = set(ports)
-    if any(token in names for token in ("_ipp.", "_printer.")) or port_set & {515, 631}:
+    if (any(token in names for token in ("_ipp.", "_printer.", "_ipps.", "_scanner."))
+            or port_set & {515, 631}):
         return "Impresora", 88
     if "_googlecast." in names:
         return "TV / Streaming (Google Cast)", 90
+    if "_androidtvremote2." in names:
+        return "TV / Streaming (Android/Google TV)", 90
+    if "_amzn-wplay." in names:
+        return "TV / Streaming (Fire TV)", 90
+    # Anuncios de una marca y un tipo concretos (M10).
+    if "_esphomelib." in names:
+        return "IoT (ESPHome)", 92
+    if "_hue." in names:
+        return "IoT (puente Philips Hue)", 92
+    if "_shelly." in names:
+        return "IoT (Shelly)", 92
+    if "_sonos." in names:
+        return "Altavoz / Audio (Sonos)", 92
     if "_airplay." in names or "_raop." in names:
         return "Apple / AirPlay", 82
     if "_apple-mobdev2." in names:
         return "Apple (iPhone/iPad)", 94
+    # Mac, Apple TV, HomePod y a veces iPhone/iPad: Apple seguro, el modelo
+    # concreto lo dice su clave rpMd (va al modelo y de ahi a "Familia/Nombre").
+    if "_companion-link." in names:
+        return "Apple (iPhone/iPad/Mac)", 84
     if 62078 in port_set:
         return "Apple (iPhone/iPad probable)", 76
     if "_hap." in names:
         return "IoT / Hogar inteligente", 84
+    if "_matter." in names:
+        return "IoT (Matter)", 84
     if 554 in port_set and port_set & {80, 443, 8080}:
         return "Camara IP", 86
     # RDP, o NetBIOS + SMB juntos, son de Windows. SMB solo (445) lo abren
@@ -1116,6 +1156,9 @@ def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optiona
     # modelo o anuncio explicito (Synology/QNAP/DiskStation, etc.).
     if 445 in port_set or "_workstation." in names or "_smb." in names:
         return "Computadora / Servidor", 72
+    # Spotify Connect lo anuncian altavoces, TV, barras y consolas: pista floja.
+    if "_spotify-connect." in names:
+        return "Altavoz / Audio", 70
     return None, 0
 
 
@@ -1180,7 +1223,7 @@ def _mdns_identity_candidates(mdns: dict) -> tuple[list[tuple[int, str, str]],
     for service in mdns.get("services", []):
         properties = service.get("properties") or {}
         source = f"DNS-SD TXT ({service.get('name', 'mDNS')})"
-        for key in ("fn", "name", "hostname"):
+        for key in ("fn", "name", "hostname", "friendly_name", "dn"):
             value = _clean(properties.get(key))
             if value and not _generic_name(value):
                 names.append((90, value, source))
@@ -1188,7 +1231,7 @@ def _mdns_identity_candidates(mdns: dict) -> tuple[list[tuple[int, str, str]],
             value = _clean(properties.get(key))
             if value:
                 manufacturers.append((88, value, source))
-        for key in ("model", "md", "am", "ty", "product", "usb_mdl"):
+        for key in ("model", "md", "am", "ty", "product", "usb_mdl", "rpmd", "mdl"):
             value = _clean(properties.get(key))
             if value:
                 models.append((91, value, source))
@@ -1772,7 +1815,8 @@ def store_profiles(db: Database, items: Iterable[tuple],
 
 class IdentityService:
     def __init__(self, db: Database, online_ttl: int = 90,
-                 router_clients_provider=None, local_macs_provider=None):
+                 router_clients_provider=None, local_macs_provider=None,
+                 anchors_provider=None):
         self.devices = DeviceRepository(db)
         self.profiles = DeviceProfileRepository(db)
         self.online_ttl = max(15, int(online_ttl))
@@ -1780,6 +1824,8 @@ class IdentityService:
         # MACs de esta PC (y sus variantes con bit local): no se sondea a si
         # misma ni se deja contaminar por otra MAC que comparta su IP. [M1/M2]
         self.local_macs_provider = local_macs_provider
+        # Anclas que la escucha pasiva guardo por equipo ({device_id: [...]}).
+        self.anchors_provider = anchors_provider
         self._last_refresh: Optional[str] = None
         self._last_error: Optional[str] = None
         self._running = False
@@ -1820,7 +1866,8 @@ class IdentityService:
     def _profile(self, device: dict, mdns: dict, ssdp: list[dict],
                  wsd: list[dict], nb_name: Optional[str], ports: list[int],
                  snmp: dict, web: Optional[dict] = None,
-                 router_client: Optional[dict] = None) -> dict:
+                 router_client: Optional[dict] = None,
+                 passive: Optional[list[dict]] = None) -> dict:
         if _es_propia(device.get("mac"), self._own_macs()):
             return self_profile(device)
         web = web or {}
@@ -1904,6 +1951,15 @@ class IdentityService:
         names.append((88, nb_name, "NetBIOS"))
         names.append((95, router_client.get("user_alias"), "Alias del router (MAC exacta)"))
         names.append((88, router_client.get("hostname"), "DHCP del router (MAC exacta)"))
+        # Escucha pasiva (frente P): el nombre que el propio equipo da al pedir IP.
+        # Un generico ("iPhone", "android-...") no es un nombre: no entra.
+        for anchor in passive or ():
+            if anchor.get("kind") == "dhcp_hostname" and not nombre_generico(anchor.get("value")):
+                names.append((88, anchor.get("value"), "DHCP (nombre que da el equipo)"))
+            elif anchor.get("kind") == "dhcp_fqdn":
+                corto = str(anchor.get("value") or "").split(".")[0]
+                if corto and not nombre_generico(corto):
+                    names.append((86, corto, "DHCP (nombre que da el equipo)"))
         for item in web.get("observations") or []:
             if item.get("kind") == "name":
                 names.append((
@@ -1966,6 +2022,14 @@ class IdentityService:
                         int(item.get("confidence") or 0), value,
                         str(item.get("source") or "Huella web"),
                     ))
+        sistema_dhcp = None
+        for anchor in passive or ():
+            if anchor.get("kind") != "dhcp_vendor_class":
+                continue
+            sistema, tipo_dhcp, conf_dhcp = sistema_por_vendor_class(anchor.get("value"))
+            sistema_dhcp = sistema_dhcp or sistema
+            if tipo_dhcp:
+                type_candidates.append((conf_dhcp, tipo_dhcp, "DHCP (sistema del equipo)"))
         type_candidates.extend(_derived_type_candidates(
             device, detected_name, model, manufacturer, manufacturer_source,
             services, ports, " ".join(label for _, label, _ in type_candidates),
@@ -1980,6 +2044,11 @@ class IdentityService:
             evidence.append({
                 "kind": "system", "source": "SNMP sysDescr",
                 "value": description, "confidence": 72,
+            })
+        if sistema_dhcp:
+            evidence.append({
+                "kind": "system", "source": "DHCP (sistema del equipo)",
+                "value": sistema_dhcp, "confidence": 72,
             })
         location = next(
             (_clean(item.get("location")) for item in wsd if _clean(item.get("location"))),
@@ -2093,6 +2162,12 @@ class IdentityService:
             # resuelve sin red mas abajo. [M1]
             own = self._own_macs()
             to_probe = [row for row in devices if not _es_propia(row.get("mac"), own)]
+            anchors_map: dict = {}
+            if self.anchors_provider:
+                try:
+                    anchors_map = self.anchors_provider() or {}
+                except Exception:
+                    log.debug("No se pudieron leer las anclas pasivas", exc_info=True)
             probes: dict[int, tuple[Optional[str], list[int], dict, dict]] = {}
             with ThreadPoolExecutor(max_workers=min(16, max(1, len(to_probe) or 1))) as pool:
                 futures = {
@@ -2135,6 +2210,7 @@ class IdentityService:
                 fresh = self._profile(
                     device, mdns_map.get(ip, {}), ssdp_map.get(ip, []),
                     wsd_map.get(ip, []), nb_name, ports, snmp, web, client,
+                    passive=anchors_map.get(device_id),
                 )
                 observed_at = started.isoformat()
                 for item in fresh["evidence"]:
