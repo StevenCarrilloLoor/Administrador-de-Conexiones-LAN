@@ -626,6 +626,46 @@ def _local_macs() -> set[str]:
     return {m for m in macs if m and m != "00:00:00:00:00:00"}
 
 
+def _macs_reclamadas() -> set[str]:
+    """MACs de esta PC que usa ahora mismo un bloqueo activo (ver arp_cutter)."""
+    try:
+        from .arp_cutter import all_claimed_local_macs  # import diferido: evita el ciclo
+        return set(all_claimed_local_macs())
+    except Exception:
+        return set()
+
+
+def macs_propias() -> set[str]:
+    """Todas las MAC de esta PC: las de sus adaptadores y las que usa un bloqueo.
+
+    Las del bloqueo se suman aparte por si la lista de adaptadores falla: una
+    respuesta firmada con ellas sigue siendo un paquete de esta PC.
+    """
+    macs = {normalize_mac(m) for m in _local_macs() | _macs_reclamadas()}
+    return {m for m in macs if m and m != "00:00:00:00:00:00"}
+
+
+def _sin_ecos_propios(entries: list[dict], sub: ActiveSubnet,
+                      propias: set[str]) -> tuple[list[dict], int]:
+    """Quita las respuestas firmadas con una MAC de esta PC en una IP que no es la suya.
+
+    Mientras hay un bloqueo activo esta PC envia paquetes con la IP del router y
+    con la del equipo bloqueado, firmados con su propia MAC, y el barrido directo
+    los capta como si fueran respuestas. Uso real del 17-oct-2026: la PC aparecia
+    en la IP del router, la IP del router (o la del movil bloqueado) desaparecia
+    del barrido, la red quedo 98 veces "sin observar" y el bloqueo de los moviles
+    se quito y se puso unas 165 veces en 6,2 h. Esta PC solo puede estar en su
+    propia IP. Devuelve tambien cuantas respuestas se quitaron.
+    """
+    if not propias:
+        return entries, 0
+    propia_ip = str(getattr(sub, "local_ip", "") or "")
+    limpias = [item for item in entries
+               if normalize_mac(item.get("mac")) not in propias
+               or str(item.get("ip")) == propia_ip]
+    return limpias, len(entries) - len(limpias)
+
+
 # Lo que vio el ultimo barrido TERMINADO de cada red (para explicarlo en el panel
 # y para que el escaner no de bajas en una red barrida a medias). Lo que va
 # anotando un barrido en curso se guarda aparte y sustituye entero a lo anterior
@@ -774,7 +814,8 @@ def discover(
         subnets = list_active_subnets()
 
     oui = shared_lookup()
-    self_macs = _local_macs()
+    # Las de los adaptadores y las que usa un bloqueo activo (ver _sin_ecos_propios).
+    self_macs = macs_propias()
     generacion = _nuevo_barrido()
 
     # Escaneo ARP por subred, deduplicando por MAC (una MAC puede verse en varias)
@@ -794,6 +835,9 @@ def discover(
         except Exception as exc:
             log.warning("Escaneo ARP directo fallo en %s: %s", sub.cidr, exc)
             entries = []
+        # Antes de decidir si Npcap esta ciego: un eco propio en la IP del router
+        # no prueba que Npcap oyera al router.
+        entries, ecos = _sin_ecos_propios(entries, sub, self_macs)
         direct_count = len(entries)
         ciego = _npcap_ciego(sub, entries)
         neighbors: list[dict] = []
@@ -813,6 +857,8 @@ def discover(
                     sub.cidr, sub.local_ip, iface=sub.iface, gateway=sub.gateway,
                     dudosos=dudosos,
                 )
+                neighbors, ecos_vecinos = _sin_ecos_propios(neighbors, sub, self_macs)
+                ecos += ecos_vecinos
                 for item in neighbors:
                     by_ip.setdefault(item["ip"], item)
             except RuntimeError as exc:
@@ -864,9 +910,10 @@ def discover(
             entries = list(by_ip.values())
             log.info(
                 "Descubrimiento combinado en %s: directo=%d, Windows=%d, dudosos=%d, "
-                "SendARP=%d, total=%d",
+                "SendARP=%d, total=%d%s",
                 sub.cidr, direct_count, len(neighbors), len(dudosos), len(confirmados),
                 len(entries),
+                f", ecos propios descartados={ecos}" if ecos else "",
             )
         _anotar_barrido(sub, entries, direct_count, len(neighbors), len(confirmados), ciego,
                         completa=bool(cobertura.get("completa", True)),

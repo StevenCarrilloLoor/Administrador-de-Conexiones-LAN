@@ -115,3 +115,41 @@ def test_windows_neighbor_parser_rejects_unreachable_and_zero_mac():
     parse = ScapyArpBackend._parse_windows_neighbor
     assert parse(output, "10.1.1.100") is None
     assert parse(output, "10.1.1.114") is None
+
+
+# --------------------------------------------------------------------------- #
+# H2: un error esperado (la red/interfaz se fue) no se registra como ERROR con
+# traza. Uso real del 17-oct-2026: al reasociarse la Wi-Fi salieron 9 ERROR con
+# traza completa por negarse -correctamente- a bloquear fuera de la propia LAN.
+# --------------------------------------------------------------------------- #
+import logging
+
+
+def test_no_registra_error_cuando_la_red_se_fue(caplog):
+    """La interfaz desaparece (subnet_provider vacio): el bloqueo no puede
+    iniciarse, pero es lo correcto, no un fallo."""
+    ctl = ArpCutController(backend=FakeBackend(), subnet_provider=lambda: [])
+    with caplog.at_level(logging.INFO, logger="lanmanager.arp_control"):
+        result = ctl.start("192.168.1.50", "BB:BB:BB:BB:BB:50")
+    assert result["status"] == "error"
+    registros = [r for r in caplog.records if r.name == "lanmanager.arp_control"]
+    assert registros and all(r.levelno < logging.ERROR for r in registros), (
+        "un error esperado no se registra como ERROR")
+    assert all(r.exc_info is None for r in registros), "ni con traza"
+
+
+def test_si_registra_error_cuando_el_fallo_es_real(caplog):
+    """Control: con la red presente, un fallo de envio de verdad sigue siendo ERROR."""
+    ctl = ArpCutController(backend=FakeBackend(fail_send=True), subnet_provider=_subnets)
+    with caplog.at_level(logging.INFO, logger="lanmanager.arp_control"):
+        result = ctl.start("192.168.1.50", "BB:BB:BB:BB:BB:50")
+    assert result["status"] == "error"
+    assert any(r.levelno >= logging.ERROR for r in caplog.records
+               if r.name == "lanmanager.arp_control"), "un fallo real si es ERROR"
+
+
+def test_red_presente_distingue_la_lan_viva_de_la_ausente():
+    presente = ArpCutController(backend=FakeBackend(), subnet_provider=_subnets)
+    assert presente._red_presente("192.168.1.50") is True
+    ausente = ArpCutController(backend=FakeBackend(), subnet_provider=lambda: [])
+    assert ausente._red_presente("192.168.1.50") is False

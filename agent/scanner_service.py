@@ -31,8 +31,8 @@ from db.repositories import (
     parse_iso,
 )
 
-from .discovery import (DiscoveredDevice, cobertura_completa, discover, motivo_incompleto,
-                        interrumpir_barridos, reanudar_barridos)
+from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
+                        motivo_incompleto, interrumpir_barridos, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .presence_daily import (
     absence_provable,
@@ -892,7 +892,7 @@ class ScannerService:
             subnets=subnets, timeout=self.scan_timeout,
             prioridad=[row["ip"] for row in known_rows if row.get("ip")],
         )
-        local_ips = {item.ip for item in discovered}
+        local_ips = self._ips_que_contestaron(subnets, discovered)
         routed_ok = True
         if self.routed_presence is not None:
             # Una red enrutada no publica las MAC de sus clientes en la WAN.
@@ -1129,11 +1129,46 @@ class ScannerService:
         """
         if self._device_gateways is None:
             try:
-                self._device_gateways = self.daily.gateways()
+                self._device_gateways = self._sin_redes_propias(self.daily.gateways())
             except Exception:
                 log.exception("No se pudo leer la red anotada de cada equipo")
                 return {}
         return self._device_gateways
+
+    @staticmethod
+    def _propias() -> set[str]:
+        try:
+            return {str(mac).upper() for mac in macs_propias()}
+        except Exception:
+            return set()
+
+    def _sin_redes_propias(self, gateways: dict[int, str]) -> dict[int, str]:
+        """Quita las redes anotadas con una MAC de esta PC: esta PC nunca es el router.
+
+        Las dejo el fallo de los ecos del bloqueo (17-oct-2026): la PC parecia
+        contestar en la IP del router, se dio por "cambio de router" y todos los
+        equipos de la red quedaron anotados con su MAC. Leidas tal cual, esos
+        equipos parecian de OTRA red fisica: la de casa se quedaba sin conocidos,
+        entraba en inventario y un equipo nuevo de verdad no avisaba. Se leen como
+        "sin anotar" y cada equipo se vuelve a anotar en cuanto se le ve.
+        """
+        propias = self._propias()
+        limpias = {device_id: gateway for device_id, gateway in gateways.items()
+                   if str(gateway).upper() not in propias}
+        if len(limpias) != len(gateways):
+            log.info("Se ignoran %d redes anotadas con la MAC de esta PC; cada equipo se "
+                     "vuelve a anotar en cuanto se le ve", len(gateways) - len(limpias))
+        return limpias
+
+    @staticmethod
+    def _ips_que_contestaron(subnets, discovered) -> set[str]:
+        """IPs que contestaron al barrido. Esta PC solo cuenta en su propia IP: en
+        cualquier otra (la del router) es un eco de sus propios paquetes, no una
+        respuesta, y no puede hacer de canario de la red."""
+        propias_ip = {str(sub.local_ip) for sub in subnets or ()
+                      if getattr(sub, "local_ip", None)}
+        return {item.ip for item in discovered
+                if not getattr(item, "is_self", False) or str(item.ip) in propias_ip}
 
     @staticmethod
     def _same_network(noted: Optional[str], current: Optional[str]) -> bool:
@@ -1443,9 +1478,12 @@ class ScannerService:
 
     @staticmethod
     def _gateway_macs(subnets, discovered) -> dict[str, str]:
-        """MAC que contesto en la IP del gateway de cada subred local, por CIDR."""
+        """MAC que contesto en la IP del gateway de cada subred local, por CIDR.
+
+        Esta PC nunca es el gateway de la red en la que esta (ver _sin_redes_propias)."""
         by_ip = {str(item.ip): str(item.mac).upper()
-                 for item in discovered if item.ip and item.mac}
+                 for item in discovered
+                 if item.ip and item.mac and not getattr(item, "is_self", False)}
         result: dict[str, str] = {}
         for subnet in subnets or ():
             gateway = getattr(subnet, "gateway", None)
@@ -1583,7 +1621,7 @@ class ScannerService:
         gateways = self._device_gateways
         if gateways is None:
             # Solo si la lectura del principio del ciclo fallo (ver _known_gateways).
-            gateways = batch.daily.gateways()
+            gateways = self._sin_redes_propias(batch.daily.gateways())
             cycle.gateway_changes = dict(gateways)       # primera carga: pasa a memoria
 
         def note_network(device_id: int, mac: str) -> None:

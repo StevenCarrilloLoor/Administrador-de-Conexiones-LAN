@@ -454,8 +454,28 @@ class ArpCutController:
                 "session": session.public(),
             }
         except Exception as exc:
-            log.exception("No se pudo iniciar el bloqueo ARP de %s", target_ip)
+            if self._red_presente(target_ip):
+                log.exception("No se pudo iniciar el bloqueo ARP de %s", target_ip)
+            else:
+                # [H2] La red o la interfaz ya no esta activa (p. ej. la Wi-Fi se
+                # reasocia): negarse es lo correcto, no un fallo. Se registra sin
+                # traza y sin ERROR para no ensuciar el registro.
+                log.info("No se inicia el bloqueo de %s: su red ya no esta activa (%s)",
+                         target_ip, exc)
             return {"status": "error", "message": str(exc)}
+
+    def _red_presente(self, target_ip: str) -> bool:
+        """Si la IP objetivo sigue dentro de una LAN fisica activa de esta PC.
+
+        Un fallo con la red ausente es esperado (ver [H2]); uno con la red
+        presente es un problema de verdad. Reutiliza la misma comprobacion que
+        decide si se puede bloquear.
+        """
+        try:
+            self._context_for(target_ip)
+            return True
+        except Exception:
+            return False
 
     def _poison_once(self, session: CutSession) -> None:
         # El objetivo cree que el gateway esta en la MAC de esta computadora.
@@ -483,7 +503,13 @@ class ArpCutController:
                     session.last_error = None
                 except Exception as exc:
                     session.last_error = str(exc)
-                    log.exception("Fallo al mantener el bloqueo ARP de %s", session.target_ip)
+                    if self._red_presente(session.target_ip):
+                        log.exception("Fallo al mantener el bloqueo ARP de %s", session.target_ip)
+                    else:
+                        # [H2] La red se fue mientras se mantenia el bloqueo: no es
+                        # un fallo. El bucle sigue y se reanuda cuando vuelva.
+                        log.info("Se pausa el bloqueo de %s: su red ya no esta activa (%s)",
+                                 session.target_ip, exc)
         finally:
             try:
                 self._restore(session)
