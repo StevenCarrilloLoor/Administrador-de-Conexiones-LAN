@@ -433,6 +433,15 @@ def display_name(row: dict, profile: dict | None = None) -> str:
 
     marca = short_vendor(profile.get("manufacturer") or row.get("vendor"))
     tipo = profile.get("detected_type") or row.get("device_type")
+    if marca == "MAC aleatoria":
+        # Una MAC privada no es una marca: el titulo no lleva esa jerga. Se dice
+        # la categoria ("Teléfono · .35") o, si no hay nada, "Sin identificar".
+        cat = identity_explain.categoria(tipo)
+        if cat:
+            return " · ".join([cat] + ([sufijo] if sufijo else []))
+        if sufijo:
+            return f"Sin identificar · {sufijo}"
+        return str(row.get("mac") or "Desconocido")
     # El tipo inferido viene con parentesis explicativos y alternativas separadas
     # por barra ("Red (router/AP TP-Link)", "Router / Gateway"). En un titulo que
     # se recorta, la primera palabra ya dice lo que el usuario necesita saber.
@@ -543,7 +552,15 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["next_step"] = identity_explain.next_step(reason)
     out["identity_confidence"] = int(profile.get("confidence") or 0)
     evidence = profile.get("evidence") or []
-    out["identity_evidence"] = evidence
+    # Cada evidencia lleva su fuente en palabras del dueño y su grupo (lo vio en
+    # la red / lo deduce del fabricante / lo escribió el usuario): el panel no
+    # repite la traducción, que vive solo en agent/identity_explain.py.
+    out["identity_evidence"] = [
+        dict(item, source_llana=identity_explain.fuente_llana(item.get("source")),
+             grupo=identity_explain.grupo_evidencia(item.get("source")))
+        if isinstance(item, dict) else item
+        for item in evidence
+    ]
     field_confidence: dict[str, int] = {}
     for item in evidence:
         kind = str(item.get("kind") or "")
@@ -1254,14 +1271,17 @@ def adopt_identity(device_id: int, request: Request,
             detail=("Estos equipos no se parecen lo suficiente como para adoptar su "
                     f"etiqueta (confianza {confianza}, se necesita {ADOPT_MIN_CONFIDENCE})."),
         )
+    # Solo se copia lo que el origen TIENE: un campo vacio en el origen deja el
+    # del destino como estaba (None = no tocar). Copiar los vacios borraba el
+    # nombre y las notas del equipo actual cuando el viejo solo tenia confianza.
     row = st.device_repo.update_meta(
         device_id,
-        custom_name=origen.get("custom_name") or "",
-        device_group=origen.get("device_group") or "",
-        notes=origen.get("notes") or "",
-        custom_type=origen.get("custom_type") or "",
-        owner=origen.get("owner") or "",
-        trust=origen.get("trust") or "",
+        custom_name=origen.get("custom_name") or None,
+        device_group=origen.get("device_group") or None,
+        notes=origen.get("notes") or None,
+        custom_type=origen.get("custom_type") or None,
+        owner=origen.get("owner") or None,
+        trust=origen.get("trust") or None,
     )
     audit("device_adopt", device_id=device_id, from_id=from_id, confidence=confianza)
     return to_device_out(
