@@ -1101,7 +1101,7 @@ def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optiona
         return "Apple (iPhone/iPad probable)", 76
     if "_hap." in names:
         return "IoT / Hogar inteligente", 84
-    if 554 in port_set and port_set & {80, 443, 8000, 8080}:
+    if 554 in port_set and port_set & {80, 443, 8080}:
         return "Camara IP", 86
     # RDP, o NetBIOS + SMB juntos, son de Windows. SMB solo (445) lo abren
     # tambien NAS, macOS y Samba: queda como "Computadora / Servidor".
@@ -1137,16 +1137,20 @@ def _edge(token: str) -> str:
 _TEXT_TYPE_HINTS = tuple((re.compile(pattern, re.I), label, confidence) for pattern, label, confidence in (
     (_edge("nvr") + "|" + _edge("ivss"), "Grabador NVR", 92),
     (_edge("dvr") + "|" + _edge("xvr"), "Grabador DVR/XVR", 92),
-    (r"camera|ipcam|hikvision|dahua|" + _word("c[aá]mara"), "Camara IP", 92),
-    (r"printer|impresora|epson|brother|laserjet|deskjet|officejet|pixma|ecotank",
-     "Impresora", 92),
-    (r"chromecast|google cast|google tv|android tv|smart ?tv|roku|fire tv|webos|tizen|bravia",
-     "TV / Streaming", 90),
+    (r"camera|ipcam|hikvision|dahua|imou|foscam|amcrest|" + _word("eufy") + "|"
+     + _word("wyze") + "|" + _word("c[aá]mara"), "Camara IP", 92),
+    # "epson" y "brother" como PALABRA: "Brothers-Laptop" no es impresora (D1).
+    (r"printer|impresora|laserjet|deskjet|officejet|pixma|ecotank|ricoh|kyocera|lexmark|"
+     + _word("epson") + "|" + _word("brother"), "Impresora", 92),
+    (r"chromecast|google cast|google tv|android tv|smart ?tv|roku|fire tv|webos|tizen|"
+     r"bravia|vizio|skyworth|vidaa|aquos|" + _word("tcl"), "TV / Streaming", 90),
+    (r"chromebook|chrome ?os", "Chromebook (ChromeOS)", 86),
     (r"iphone", "Apple (iPhone)", 90),
     (r"ipad", "Apple (iPad)", 90),
-    (r"macbook|imac", "Apple (Mac)", 88),
+    (r"macbook|imac|mac ?mini|mac ?studio|mac ?pro", "Apple (Mac)", 88),
     (r"router|gateway|internetgatewaydevice", "Router / Gateway", 92),
-    (_edge("nas") + "|diskstation|synology|qnap", "NAS / Servidor", 90),
+    (_edge("nas") + "|diskstation|synology|qnap|truenas|unraid", "NAS / Servidor", 90),
+    (r"ubuntu|debian|fedora|proxmox|raspbian|" + _word("linux"), "PC / servidor (Linux)", 72),
     (r"desktop|laptop|windows", "PC (Windows)", 82),
     (_word("echo") + "|alexa", "IoT / Amazon Echo", 88),
     (r"voip|" + _word("ip ?phone") + "|" + _word("tel[eé]fono ip"), "Telefono IP (VoIP)", 86),
