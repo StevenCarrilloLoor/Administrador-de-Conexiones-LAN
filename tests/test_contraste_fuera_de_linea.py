@@ -7,9 +7,9 @@ tienen al lado. Medido el 2026-10-16 en el navegador real: 2,99:1 en claro sobre
 blanco y 2,56:1 en oscuro sobre el carril de las barras (--surface-3).
 
 Se lee de dashboard/styles.css, así que comprueba los tokens de verdad y no una
-copia. Pendiente de /design (docs/ENCARGO_DISENO_contraste_fuera_de_linea.md):
-la marca xfail es estricta, de modo que, en cuanto el color pase, esta prueba
-obliga a quitarla.
+copia. El valor se eligió con /design el 2026-10-16 (lienzo «Contraste de
+"fuera de línea"»; encargo en docs/ENCARGO_DISENO_contraste_fuera_de_linea.md):
+#6b7788 en oscuro y #7b8594 en claro, 3,22 y 3,24:1 en el peor fondo.
 """
 from __future__ import annotations
 
@@ -59,7 +59,6 @@ def test_la_formula_de_contraste_da_los_valores_conocidos():
     assert round(contraste("#8d96a3", "#ffffff"), 2) == 2.99
 
 
-@pytest.mark.xfail(strict=True, reason="pendiente de /design: docs/ENCARGO_DISENO_contraste_fuera_de_linea.md")
 @pytest.mark.parametrize("tema", list(TEMAS))
 def test_fuera_de_linea_se_distingue_de_todos_los_fondos(tema):
     bloque = TEMAS[tema]
