@@ -30,6 +30,7 @@ _FUENTE_LLANA = {
     "Nombre/modelo": "su nombre y modelo",
     "Puerta de enlace de la red": "ser la puerta de enlace de la red",
     "Adaptador de esta PC": "ser un adaptador de esta computadora",
+    "Nombre de esta PC": "el nombre de esta computadora",
     "Tabla de clientes del router": "lo que dice el router de él",
     "DHCP (nombre que da el equipo)": "el nombre que da al conectarse",
     "DHCP (sistema del equipo)": "el sistema que dice al conectarse",
