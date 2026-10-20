@@ -31,7 +31,7 @@ SCHEMA_PATH = apppaths.resource_path("db", "schema.sql")
 # Versionado de esquema (M1). La version base (schema.sql) es la 1. Las futuras
 # migraciones incrementales van en MIGRATIONS: {version: "SQL"} y se aplican en orden
 # a las BD existentes. Se usa PRAGMA user_version para registrar el estado.
-BASE_SCHEMA_VERSION = 6
+BASE_SCHEMA_VERSION = 7
 def _add_column_if_missing(table: str, column: str, ddl: str) -> Callable:
     """Migracion que anade una columna solo si aun no existe.
 
@@ -44,6 +44,26 @@ def _add_column_if_missing(table: str, column: str, ddl: str) -> Callable:
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
     return step
+
+
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    """v7: tipo y dueno elegidos por el usuario, confianza y anclas por MAC."""
+    for column in ("custom_type", "owner", "trust"):
+        _add_column_if_missing("devices", column, "TEXT")(conn)
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS device_anchors (
+            device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL,
+            value      TEXT NOT NULL,
+            source     TEXT NOT NULL,
+            first_seen DATETIME NOT NULL,
+            last_seen  DATETIME NOT NULL,
+            count      INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (device_id, kind, value)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_anchors_kind_value
+            ON device_anchors(kind, value);
+    """)
 
 
 # Cada migracion es SQL (executescript) o una funcion que recibe la conexion.
@@ -126,6 +146,13 @@ MIGRATIONS: dict[int, Union[str, Callable]] = {
     # v6: notas libres del usuario por equipo (donde esta, de quien es, numero
     # de serie...). Solo se anade la columna vacia: no se toca ningun dato.
     6: _add_column_if_missing("devices", "notes", "TEXT NOT NULL DEFAULT ''"),
+    # v7: utilidad de la identidad. El usuario puede fijar el TIPO (custom_type)
+    # y el DUENO (owner), y marcar la CONFIANZA de un equipo (trust: NULL = sin
+    # revisar; 'mio','casa','visita','desconocido'). device_anchors guarda, por
+    # MAC, los identificadores estables que un equipo anuncia (nombre DHCP, UUID
+    # de UPnP, id de Cast/HAP...): sirven para no perder su identidad cuando rota
+    # la MAC. Todo aditivo y NULL: no se rellena ni se toca ningun dato.
+    7: _migrate_v7,
 }
 
 

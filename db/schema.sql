@@ -31,7 +31,10 @@ CREATE TABLE IF NOT EXISTS devices (
     is_blocked            INTEGER NOT NULL DEFAULT 0,    -- estado de bloqueo (enforce: Fase 2)
     bandwidth_limit_kbps  INTEGER,                       -- limite de ancho de banda (Fase 2)
     is_watched            INTEGER NOT NULL DEFAULT 0,    -- alerta si deja de responder
-    notes                 TEXT NOT NULL DEFAULT ''       -- notas libres del usuario (v6)
+    notes                 TEXT NOT NULL DEFAULT '',      -- notas libres del usuario (v6)
+    custom_type           TEXT,                          -- tipo elegido por el usuario (v7)
+    owner                 TEXT,                          -- de quien es el equipo (v7)
+    trust                 TEXT                           -- NULL=sin revisar; mio/casa/visita/desconocido (v7)
 );
 
 CREATE INDEX IF NOT EXISTS idx_devices_ip        ON devices(ip);
@@ -199,3 +202,18 @@ CREATE TABLE IF NOT EXISTS device_networks (
     device_id    INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
     gateway_mac  TEXT NOT NULL
 );
+
+-- Identificadores ESTABLES que cada equipo anuncia (nombre DHCP, UUID de UPnP,
+-- id de Cast/HAP, DUID de DHCPv6...), por MAC. Sirven para no perder la
+-- identidad cuando un movil rota su MAC privada (v7).
+CREATE TABLE IF NOT EXISTS device_anchors (
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    first_seen DATETIME NOT NULL,
+    last_seen  DATETIME NOT NULL,
+    count      INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (device_id, kind, value)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_anchors_kind_value ON device_anchors(kind, value);
