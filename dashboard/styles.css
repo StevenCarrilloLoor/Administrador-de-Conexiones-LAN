@@ -470,6 +470,8 @@ td.c-num{font-variant-numeric:tabular-nums}
 .dw-icon .ico{width:20px;height:20px}
 .dw-id{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .dw-id h2{font-family:var(--display);font-size:18px;overflow-wrap:anywhere}
+.dw-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.dw-title-row h2{min-width:0}
 .dw-sub{font-size:var(--fs-sm);color:var(--muted);overflow-wrap:anywhere}
 .dw-status{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:4px}
 .dw-actions{display:flex;flex-wrap:wrap;gap:8px;padding:0 20px 14px}
@@ -542,8 +544,29 @@ td.c-num{font-variant-numeric:tabular-nums}
 .sess.active i{border-color:var(--ok);background:var(--ok)}
 .sess b{font-weight:var(--fw-semi);font-size:var(--fs-sm)}
 .sess span{display:block;font-size:var(--fs-xs);color:var(--muted-2)}
-.related{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border-radius:var(--r-md);background:var(--surface-3);font-size:var(--fs-sm)}
+/* «Parece el mismo equipo»: los registros relacionados y, con coincidencia alta,
+   copiar su etiqueta de un clic. Media = borde discontinuo (solo se enseña). */
+.related{display:flex;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--r-lg);
+  background:var(--surface-2);font-size:var(--fs-sm)}
 .related .inline-link{text-align:left}
+.related.rel-media{background:transparent;border-style:dashed;border-color:var(--off)}
+.related.rel-ok{background:var(--ok-soft);border-color:transparent}
+.rel-cab{display:flex;align-items:center;gap:8px;font-weight:var(--fw-semi)}
+.rel-media .rel-cab{color:var(--muted)}
+.rel-ok .rel-cab{color:var(--ok)}
+.related .sub{font-size:var(--fs-xs);color:var(--muted-2)}
+.otro{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;align-items:center;width:100%;padding:10px;
+  border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.otro:hover{border-color:var(--line-2);background:var(--surface-3)}
+.otro-txt{display:flex;flex-direction:column;min-width:0}
+.otro-txt b{font-weight:var(--fw-semi);overflow-wrap:anywhere}
+.rel-fuerza{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:var(--fs-xs);color:var(--muted)}
+.rel-fuerza b{color:var(--text);font-weight:var(--fw-semi)}
+.rel-txt{color:var(--muted)}
+.rel-err{display:flex;gap:8px;padding:10px 12px;border-radius:var(--r-md);background:var(--crit-soft);color:var(--crit)}
+.rel-err .ico{margin-top:2px}
+.rel-err b{display:block}
+.btn[aria-disabled="true"]{opacity:.85;cursor:progress}
 
 /* Menú desplegable */
 .menu-wrap{position:relative}
@@ -993,6 +1016,8 @@ body.has-floatbar .toasts{bottom:84px}
   .dtable .c-state{width:96px}
   .cell-name .ico-inline{display:none}
   .cell-name b{flex:0 1 auto;min-width:6ch}
+  /* El nombre va entero; «deducido» u otras etiquetas bajan si no caben. */
+  .cell-name{flex-wrap:wrap;row-gap:2px}
   .dtable .c-act{width:30px}
   .cell-dev{max-width:none}
   .cell-id{flex:1}
@@ -1074,3 +1099,110 @@ body.has-floatbar .toasts{bottom:84px}
 :root{--pd-on:#7debb5;--pd-abs:#6b7584}
 @media (prefers-color-scheme: light){ :root:not([data-theme="dark"]){--pd-on:#09452a;--pd-abs:#7f8997} }
 :root[data-theme="light"]{--pd-on:#09452a;--pd-abs:#7f8997}
+
+/* ----------------------- identidad: de dónde sale el nombre -------------------
+   Tres orígenes que se distinguen por FORMA y texto, no solo por color: la señal
+   (lo vio en la red), el lápiz (lo escribiste tú) y la etiqueta de borde
+   discontinuo «deducido» (solo lo supone por el fabricante). */
+.tag.sup{background:transparent;border:1px dashed var(--off);color:var(--muted-2);line-height:16px;font-weight:var(--fw-normal)}
+.src{display:inline-flex;align-items:center;flex:none;color:var(--muted-2)}
+.src .ico{width:13px;height:13px}
+.dev-ico.unk{background:transparent;box-shadow:inset 0 0 0 1px var(--off)}
+.name-legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:0;font-size:var(--fs-xs);color:var(--muted-2)}
+.name-legend>span{display:inline-flex;align-items:center;gap:6px}
+.seg-n.warn{background:var(--warn-soft);color:var(--warn);font-weight:var(--fw-semi)}
+.seg-n.warn.is-zero{background:var(--surface-3);color:var(--muted);font-weight:var(--fw-normal)}
+/* «MAC privada» explicada al pasar el ratón, al enfocar o al tocar. */
+.tip-btn{border:0;background:none;padding:0;font:inherit;color:inherit;text-decoration:underline dotted;text-underline-offset:2px;cursor:help}
+.tip{position:fixed;z-index:80;max-width:min(300px,calc(100vw - 16px));padding:10px 12px;border:1px solid var(--line-2);
+  border-radius:var(--r-md);background:var(--surface);box-shadow:var(--shadow);font-size:var(--fs-xs);line-height:1.45;color:var(--text);
+  pointer-events:none}
+.tip[hidden]{display:none}
+
+/* «¿Conoces este equipo?»: una pregunta y cuatro respuestas de un clic. */
+.dw-trust{padding:0 20px 14px}
+.dw-trust[hidden]{display:none}
+.trust-q{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line-2);border-radius:var(--r-lg);background:var(--surface-2)}
+.trust-q-head{display:flex;align-items:baseline;gap:8px}
+.trust-q-head h3{font-size:var(--fs-md)}
+.trust-pend{margin-left:auto;font-size:var(--fs-xs);font-weight:var(--fw-semi);color:var(--warn)}
+.trust-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.trust-btn{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 10px;border:1px solid var(--line-2);border-radius:var(--r-sm);
+  background:var(--surface);color:var(--text);font-size:var(--fs-sm);text-align:left}
+.trust-btn:hover{background:var(--surface-3)}
+.trust-btn .ico{color:var(--muted)}
+.trust-btn.no,.trust-btn.no .ico,.btn.trust-no{color:var(--crit)}
+.trust-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border-radius:var(--r-md);background:var(--surface-2);font-size:var(--fs-sm)}
+.trust-line .ico{color:var(--muted)}
+.trust-line .inline-link{margin-left:auto}
+.trust-line.no .ico,.trust-line.no b{color:var(--crit)}
+.dw-trust .btn-row{margin-top:8px}
+
+/* Pestaña Identidad: qué es en una frase y con cuánta certeza (lo vio, lo
+   supone, no lo sabe), cómo averiguarlo y las evidencias agrupadas. */
+.id-sum{display:flex;gap:12px;padding:14px;border-radius:var(--r-lg);font-size:var(--fs-sm)}
+.id-sum>.ico,.id-sum-row .ico{flex:none;width:20px;height:20px}
+.id-sum>.ico{margin-top:1px}
+.id-sum>div:not([class]){display:flex;flex-direction:column;gap:6px;min-width:0}
+.id-sum p{font-size:var(--fs-md);line-height:1.5;color:var(--text);overflow-wrap:anywhere}
+.id-sum-k{font-size:var(--fs-xs);font-weight:var(--fw-semi);color:var(--muted)}
+.id-sum .sub{font-size:var(--fs-xs);color:var(--muted-2)}
+.id-sum.ok{border:1px solid var(--line);background:var(--surface-2)}
+.id-sum.ok>.ico,.id-sum.ok .id-sum-k{color:var(--ok)}
+.id-sum.conj{border:1px dashed var(--off)}
+.id-sum.conj>.ico{color:var(--muted)}
+.id-sum.nada{flex-direction:column;border:1px solid var(--line);background:var(--surface-2)}
+.id-sum-row{display:flex;align-items:center;gap:10px}
+.id-sum-row h3{font-size:var(--fs-md)}
+.id-sum-row .ico{color:var(--muted)}
+.id-next{font-size:var(--fs-sm);color:var(--muted)}
+.kv dd b{font-weight:var(--fw-semi)}
+.kv dd .unk{color:var(--muted-2)}
+.ev-grp{display:flex;align-items:center;gap:8px;font-size:var(--fs-xs);font-weight:var(--fw-semi);color:var(--muted)}
+.ev-grp~.ev-grp{margin-top:6px}
+.ev-grp .n{font-weight:var(--fw-normal);color:var(--muted-2)}
+.ev-grp>.ico{color:var(--muted-2)}
+.vias{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+.vias li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px;font-size:var(--fs-sm);color:var(--muted)}
+.vias li .ico{margin-top:2px;color:var(--muted-2)}
+
+/* Editor: aviso de nombre repetido, sugerencias y la confianza como opciones. */
+.field-warn{display:flex;gap:8px;padding:8px 10px;border-radius:var(--r-sm);background:var(--warn-soft);color:var(--warn);
+  font-size:var(--fs-xs);font-weight:var(--fw-normal)}
+.field-warn[hidden],.edit-suggest[hidden],#edit-trust-set[hidden]{display:none}
+.field-warn .ico{margin-top:1px}
+.edit-suggest{display:flex;flex-direction:column;gap:6px;margin-top:-8px}
+.edit-suggest .hint{font-size:var(--fs-xs);color:var(--muted-2)}
+.sug-chips{display:flex;flex-wrap:wrap;gap:6px}
+.sug-chip{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 10px;border:1px solid var(--line-2);border-radius:var(--r-sm);
+  background:var(--surface-2);color:var(--text);font-size:var(--fs-xs);text-align:left}
+.sug-chip:hover{background:var(--surface-3)}
+.sug-chip small{font-size:var(--fs-xs);color:var(--muted-2)}
+.trust-radios{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.trust-opt{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 10px;border:1px solid var(--line-2);border-radius:var(--r-sm);
+  background:var(--surface);color:var(--text);font-size:var(--fs-sm);cursor:pointer}
+.trust-opt input{margin:0;accent-color:var(--accent-fill)}
+.trust-opt:has(input:checked){border-color:var(--accent);background:var(--accent-soft);font-weight:var(--fw-semi)}
+.check.muted-check{color:var(--muted);margin-top:8px}
+
+/* Equipos nuevos en el detalle de una alerta: quién es y la pregunta de confianza. */
+.occ.al-devs{max-height:none;overflow:visible}
+.occ .al-dev{flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:8px 16px;padding:12px}
+.occ .al-dev.is-ok{background:var(--ok-soft)}
+.al-quien{display:flex;align-items:center;gap:10px;flex:1 1 260px;min-width:0}
+.al-txt{min-width:0;display:flex;flex-direction:column;gap:2px}
+.al-t{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.al-nombre{font-weight:var(--fw-semi);text-align:left}
+.al-txt .sub{font-size:var(--fs-xs);color:var(--muted-2)}
+.al-cuando{flex:none;font-size:var(--fs-xs);color:var(--muted-2);font-variant-numeric:tabular-nums}
+.al-acc{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.al-marcado{display:inline-flex;align-items:center;gap:6px;color:var(--ok);font-weight:var(--fw-semi);font-size:var(--fs-sm)}
+.al-marcado.no{color:var(--crit)}
+
+/* Teléfono: blancos táctiles de 44 px en las respuestas de un clic. */
+@media (max-width:860px){
+  .trust-btn,.trust-opt,.al-acc .btn,.sug-chip{min-height:44px}
+  /* La leyenda, en una línea: sin el rótulo y con el texto corto. */
+  .name-legend{gap:4px 12px}
+  .name-legend .nl-cab,.name-legend .nl-largo{display:none}
+}

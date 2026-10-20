@@ -46,6 +46,11 @@
     <symbol id="i-tv" viewBox="0 0 24 24"><path d="M3 5h18v12H3z M8 21h8 M12 17v4"/></symbol>
     <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M5 5h14v10H5z M2 19h20"/></symbol>
     <symbol id="i-unknown" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M9.6 9.3a2.5 2.5 0 1 1 3.4 2.4c-.6.3-1 .8-1 1.5v.8 M12 17h.01"/></symbol>
+    <symbol id="i-signal" viewBox="0 0 24 24"><path d="M12 12h.01 M8.5 8.5a5 5 0 0 0 0 7 M15.5 8.5a5 5 0 0 1 0 7 M5.6 5.6a9 9 0 0 0 0 12.8 M18.4 5.6a9 9 0 0 1 0 12.8"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7 M5 10v10h14V10"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8z M5 20a7 7 0 0 1 14 0"/></symbol>
+    <symbol id="i-user-plus" viewBox="0 0 24 24"><path d="M8 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0z M3 20a8 8 0 0 1 13-6 M17 14v6 M14 17h6"/></symbol>
+    <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z M9 12l2 2 4-4"/></symbol>
     <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.8 10.6c.6.6.8 1.4.8 2.4h6c0-1 .2-1.8.8-2.4A6 6 0 0 0 12 3z"/></symbol>
     <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M7 7h10a5 5 0 0 1 0 10H7A5 5 0 0 1 7 7z M8 10v4 M6 12h4 M15 11h.01 M18 13h.01"/></symbol>
     <symbol id="i-printer" viewBox="0 0 24 24"><path d="M7 8V3h10v5 M5 8h14v8H5z M7 13h10v8H7z"/></symbol>
@@ -68,6 +73,7 @@
     <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9 M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h12v12H8z M16 8V4H4v12h4"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5 M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+    <symbol id="i-spin" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/></symbol>
     <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z M7.5 8h.01"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M3 6h18v12H3z M7 10h.01 M11 10h.01 M15 10h.01 M7 14h10"/></symbol>
@@ -206,6 +212,8 @@
             <button type="button" role="tab" data-seg="all" aria-selected="true">Todos<span class="seg-n" id="seg-n-all"></span></button>
             <button type="button" role="tab" data-seg="online" aria-selected="false">En línea<span class="seg-n" id="seg-n-online"></span></button>
             <button type="button" role="tab" data-seg="new" aria-selected="false">Nuevos<span class="seg-n" id="seg-n-new"></span></button>
+            <button type="button" role="tab" data-seg="revisar" aria-selected="false"
+                    title="Equipos vistos en los últimos 30 días a los que aún no has dicho si son tuyos, de casa o una visita">Por revisar<span class="seg-n warn" id="seg-n-revisar"></span></button>
             <button type="button" role="tab" data-seg="watched" aria-selected="false">Vigilados<span class="seg-n" id="seg-n-watched"></span></button>
             <button type="button" role="tab" data-seg="unknown" aria-selected="false">Sin identificar<span class="seg-n" id="seg-n-unknown"></span></button>
             <button type="button" role="tab" data-seg="blocked" aria-selected="false">Bloqueados<span class="seg-n" id="seg-n-blocked"></span></button>
@@ -239,6 +247,8 @@
               </select></label>
             <label class="select-chip"><span class="sr-only">Grupo</span>
               <select id="group-filter"><option value="">Grupo: todos</option></select></label>
+            <label class="select-chip"><span class="sr-only">De quién es</span>
+              <select id="owner-filter"><option value="">De quién: todos</option></select></label>
             <label class="select-chip"><span class="sr-only">Conexión</span>
               <select id="presence-filter">
                 <option value="">Conexión: cualquiera</option>
@@ -271,6 +281,12 @@
           </div>
 
           <div class="filter-chips" id="active-filters" hidden></div>
+          <p class="name-legend" id="name-legend">
+            <span class="nl-cab">De dónde sale el nombre:</span>
+            <span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-signal"/></svg>lo vio en la red</span>
+            <span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-edit"/></svg>lo escribiste tú</span>
+            <span><span class="tag sup">deducido</span>solo lo supone<span class="nl-largo"> por el fabricante</span></span>
+          </p>
 
           <div id="device-table-wrap" class="table-card">
             <div class="table-scroll">
@@ -742,7 +758,7 @@
     <header class="dw-head">
       <span class="dw-icon" id="dw-icon" aria-hidden="true"></span>
       <div class="dw-id">
-        <h2 id="dw-title"></h2>
+        <div class="dw-title-row"><h2 id="dw-title"></h2><span id="dw-src"></span></div>
         <p class="dw-sub" id="dw-sub"></p>
         <p class="dw-status" id="dw-status"></p>
       </div>
@@ -770,6 +786,7 @@
         </div>
       </div>
     </div>
+    <div class="dw-trust" id="dw-trust"></div>
     <div class="tabs" role="tablist" aria-label="Detalle del equipo" id="dw-tabs">
       <button type="button" role="tab" id="dwt-resumen" aria-controls="dwp-resumen" aria-selected="true">Resumen</button>
       <button type="button" role="tab" id="dwt-actividad" aria-controls="dwp-actividad" aria-selected="false" tabindex="-1">Actividad</button>
@@ -811,8 +828,38 @@
         <button type="button" class="btn-icon" id="edit-close-x" aria-label="Cerrar"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button></header>
       <p class="modal-meta" id="edit-meta"></p>
       <form class="form" id="edit-form">
-        <label class="field">Nombre personalizado
-          <input id="edit-name" type="text" maxlength="120" placeholder="p. ej. Portátil del salón" /></label>
+        <label class="field">Nombre
+          <input id="edit-name" type="text" maxlength="120" placeholder="p. ej. Portátil del salón" aria-describedby="edit-name-warn" />
+          <span class="field-warn" id="edit-name-warn" aria-live="polite" hidden></span></label>
+        <div class="edit-suggest" id="edit-suggest" hidden></div>
+        <label class="field">Tipo
+          <select id="edit-type" aria-describedby="edit-type-hint">
+            <option value="">Automático</option>
+            <option>Teléfono / tablet</option>
+            <option>Computadora</option>
+            <option>TV / multimedia</option>
+            <option>Cámara</option>
+            <option>Impresora</option>
+            <option>Router / red</option>
+            <option>Consola</option>
+            <option>Altavoz / audio inteligente</option>
+            <option>NAS / almacenamiento</option>
+            <option>IoT / hogar</option>
+          </select>
+          <span class="hint" id="edit-type-hint">Tu tipo manda sobre el detectado. Cambiarlo no cambia el nombre.</span></label>
+        <label class="field">De quién es
+          <input id="edit-owner" type="text" maxlength="60" placeholder="p. ej. Ana" list="owner-suggestions" />
+          <datalist id="owner-suggestions"></datalist></label>
+        <fieldset class="field" id="edit-trust-set">
+          <legend>¿Lo conoces?</legend>
+          <div class="trust-radios">
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="mio" />Es mío</label>
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="casa" />Es de casa</label>
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="visita" />Es una visita</label>
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="desconocido" />No lo conozco</label>
+          </div>
+          <label class="check muted-check"><input type="radio" name="edit-trust" value="" />Sin revisar todavía</label>
+        </fieldset>
         <label class="field">Grupo
           <input id="edit-group" type="text" maxlength="60" placeholder="p. ej. Teléfonos, cámaras, invitados" list="group-suggestions" />
           <datalist id="group-suggestions"></datalist></label>
@@ -891,5 +938,6 @@
        si faltara, el panel lo dice y todo lo demás funciona igual. -->
   <script src="vendor/chart.umd.min.js" defer></script>
   <script src="app.js" defer></script>
+  <div class="tip" id="tip" role="tooltip" hidden></div>
 </body>
 </html>
