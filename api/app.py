@@ -258,6 +258,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.identity_service = IdentityService(
         db, online_ttl=cfg.online_ttl,
         router_clients_provider=st.router_identity.clients_by_mac,
+        # Las MAC de esta PC: para reconocerla como "Esta PC" y no sondearse. [M1]
+        local_macs_provider=devices_router.local_mac_addresses,
     )
     st.ws = ConnectionManager()
     st.device_delta = DeviceDeltaTracker()
