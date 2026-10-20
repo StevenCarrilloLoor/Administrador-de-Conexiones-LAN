@@ -25,11 +25,13 @@ from agent.platform_checks import check_capabilities
 from agent.scanner_service import ScannerService
 from agent.rule_enforcer import RuleEnforcer
 from agent.identity_service import IdentityService
+from agent.passive_listener import PassiveListener
 from agent.network_insights import DeviceHealthService, RouterMonitor
 from agent.router_integration import RouterIdentityService
 from agent.routed_presence import RoutedPresenceService, parse_routed_subnets
 from agent.virtual_networks import VirtualNetworks
 from db.backup import BackupService
+from db.anchors import DeviceAnchorRepository
 from db.database import Database
 from db.repositories import (
     AlertRepository,
@@ -145,6 +147,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         # El planificador siempre se inicia: los horarios de bloqueo deben entrar y
         # salir a tiempo incluso cuando el escaneo automatico este desactivado.
         app.state.scanner.start(scan_enabled=scan_enabled)
+        # Escucha pasiva de DHCP (frente P): solo si el dueno la activo
+        # (scan.passive_dhcp) y hay captura. No envia nada.
+        if cfg.passive_dhcp and app.state.capabilities.can_scan:
+            try:
+                app.state.passive_listener.start()
+            except Exception:
+                log.exception("No se pudo iniciar la escucha pasiva de DHCP")
         if scan_enabled:
             log.info("Escaneo automatico iniciado")
         elif cfg.auto_scan:
@@ -154,6 +163,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             yield
         finally:
             # shutdown
+            # La escucha pasiva se para ANTES de cerrar la base: su ultimo
+            # volcado de anclas necesita la conexion.
+            try:
+                app.state.passive_listener.stop()
+            except Exception:
+                log.exception("Fallo al detener la escucha pasiva")
             app.state.scanner.stop()
             # [CI1] scanner.stop() detiene el planificador sin esperar al ciclo en
             # vuelo, que puede terminar DESPUES y llamar a reconcile(). shutdown()
@@ -255,11 +270,23 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.router_identity = RouterIdentityService(
         db, st.settings_repo, gateway_provider=_active_gateway,
     )
+    def _interfaces_lan() -> list[str]:
+        from agent.interfaces import list_active_subnets
+        return [s.iface for s in list_active_subnets() if s.iface]
+
+    st.anchor_repo = DeviceAnchorRepository(db)
     st.identity_service = IdentityService(
         db, online_ttl=cfg.online_ttl,
         router_clients_provider=st.router_identity.clients_by_mac,
         # Las MAC de esta PC: para reconocerla como "Esta PC" y no sondearse. [M1]
         local_macs_provider=devices_router.local_mac_addresses,
+        # Lo que cada equipo dijo de si mismo por DHCP (escucha pasiva). [P]
+        anchors_provider=st.anchor_repo.by_device,
+    )
+    st.passive_listener = PassiveListener(
+        ifaces_provider=_interfaces_lan,
+        own_macs_provider=devices_router.local_mac_addresses,
+        store=st.anchor_repo.upsert_by_mac,
     )
     st.ws = ConnectionManager()
     st.device_delta = DeviceDeltaTracker()

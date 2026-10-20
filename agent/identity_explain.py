@@ -31,6 +31,10 @@ _FUENTE_LLANA = {
     "Puerta de enlace de la red": "ser la puerta de enlace de la red",
     "Adaptador de esta PC": "ser un adaptador de esta computadora",
     "Tabla de clientes del router": "lo que dice el router de él",
+    "DHCP (nombre que da el equipo)": "el nombre que da al conectarse",
+    "DHCP (sistema del equipo)": "el sistema que dice al conectarse",
+    "DHCP del router (MAC exacta)": "lo que dice el router de él",
+    "Alias del router (MAC exacta)": "el nombre que tiene en el router",
 }
 
 # Que hacer segun por que no se sabe que es.

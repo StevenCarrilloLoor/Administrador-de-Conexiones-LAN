@@ -168,7 +168,26 @@ def test_todo_booleano_de_la_configuracion_pasa_por_el_analisis_estricto():
     """Guardia: quien añada un booleano nuevo a Config debe leerlo con _as_bool
     y cubrirlo aqui; un `in (...)` suelto volveria a fallar abierto."""
     booleanos = {f.name for f in dataclasses.fields(Config) if f.type in (bool, "bool")}
-    assert booleanos == {"auto_scan", "auth_required"}
+    assert booleanos == {"auto_scan", "auth_required", "passive_dhcp"}
+
+
+@pytest.mark.parametrize("valor,esperado", [("true", True), ("sí", True), ("no", False)])
+def test_passive_dhcp_usa_el_mismo_analisis(ini, valor, esperado):
+    _escribe(ini, f"[scan]\npassive_dhcp = {valor}\n")
+    assert Config.load().passive_dhcp is esperado
+
+
+@pytest.mark.parametrize("valor", ["true ; x", "", "activado"])
+def test_passive_dhcp_no_reconocido_aborta(ini, valor):
+    _escribe(ini, f"[scan]\npassive_dhcp = {valor}\n")
+    with pytest.raises(ValueError) as exc:
+        Config.load()
+    assert "scan.passive_dhcp" in str(exc.value)
+
+
+def test_passive_dhcp_nace_apagada(ini):
+    assert not ini.exists()
+    assert Config.load().passive_dhcp is False
 
 
 # --------------------------------------------------------------------------- #

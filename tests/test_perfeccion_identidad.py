@@ -195,20 +195,31 @@ def test_ssdp_describe_todos_los_equipos_en_paralelo_y_cachea(monkeypatch):
     monkeypatch.setattr(identity, "_multicast_exchange",
                         lambda payloads, group, timeout, ttl=None: list(respuestas))
     descargas = []
+    # El paralelismo se comprueba por CONCURRENCIA observada, no por reloj: antes
+    # se medía `transcurrido < 0.4`, que bajo la suite entera (contención de CPU)
+    # daba falsos fallos (0,57 s con las descargas casi en serie) aunque el pool
+    # sí paralelizara. Ahora se cuenta cuántas descargas están en vuelo a la vez:
+    # si de verdad van en paralelo, el máximo pasa de 1. Es determinista (no
+    # depende del reloj real) y comprueba la misma propiedad con más fuerza.
+    candado = threading.Lock()
+    estado = {"en_vuelo": 0, "max": 0}
 
     def describir(location, ip, *args, **kwargs):
-        descargas.append(ip)
+        with candado:
+            descargas.append(ip)
+            estado["en_vuelo"] += 1
+            estado["max"] = max(estado["max"], estado["en_vuelo"])
         time.sleep(0.05)
+        with candado:
+            estado["en_vuelo"] -= 1
         return {"manufacturer": "Dahua", "model": "DH-IPC-HFW1239S1-LED-S5"}
 
     monkeypatch.setattr(identity, "_fetch_local_description", describir)
-    inicio = time.monotonic()
     result = identity.ssdp_discover()
-    transcurrido = time.monotonic() - inicio
     assert len(result) == 10
     assert all(items[0]["model"] == "DH-IPC-HFW1239S1-LED-S5" for items in result.values())
     assert sorted(descargas) == sorted(f"192.168.0.{10 + i}" for i in range(10))
-    assert transcurrido < 0.4  # 10 x 0,05 s en serie serian 0,5 s
+    assert estado["max"] >= 2, "las descripciones deben solaparse (pool), no ir en serie"
     # Segunda ronda: la descripcion es estatica y sale de la cache.
     descargas.clear()
     identity.ssdp_discover()

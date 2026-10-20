@@ -304,6 +304,7 @@ junto al `.exe`) y ajústalo. Sin `config.ini` valen los valores por defecto.
 | scan | `online_ttl` | `90` | Segundos para considerar a un equipo "en línea". |
 | scan | `timeout` | `3.0` | Timeout del escaneo ARP por subred. |
 | scan | `auto_scan` | `true` | Escanear automáticamente. Con `false` la app tampoco mide la salud ni identifica por su cuenta (a demanda sí); los horarios de bloqueo siguen funcionando. |
+| scan | `passive_dhcp` | `false` | Escucha PASIVA de DHCP: oye lo que cada equipo dice de sí mismo al pedir IP (nombre de Windows, versión de Android, Xbox) sin enviar ningún paquete, y lo guarda como anclas por MAC para identificarlo. Ayuda con los móviles de MAC privada. Viene apagada porque escucha la red de forma continua. Necesita Npcap. |
 | scan | `retention_days` | `30` | Días de historial de eventos y alertas ya vistas. |
 | scan | `metrics_retention_days` | `7` | Días de mediciones de salud (crecen mucho más rápido). |
 | scan | `daily_retention_days` | `400` | Días de **presencia diaria** (la tira de 30/90 días): una fila por equipo y día, unos 3 MB con 96 equipos y 400 días. Entre 30 y 3650. |
@@ -318,7 +319,7 @@ que tiene prioridad sobre el archivo. El nombre se forma **solo con la clave, si
 
 `LANMGR_HOST`, `LANMGR_PORT`, `LANMGR_AUTH_REQUIRED`, `LANMGR_DB_PATH`, `LANMGR_LOG_DIR`,
 `LANMGR_BACKUP_KEEP`, `LANMGR_INTERVAL`, `LANMGR_ONLINE_TTL`, `LANMGR_TIMEOUT`, `LANMGR_AUTO_SCAN`,
-`LANMGR_RETENTION_DAYS`, `LANMGR_METRICS_RETENTION_DAYS`, `LANMGR_DAILY_RETENTION_DAYS`,
+`LANMGR_PASSIVE_DHCP`, `LANMGR_RETENTION_DAYS`, `LANMGR_METRICS_RETENTION_DAYS`, `LANMGR_DAILY_RETENTION_DAYS`,
 `LANMGR_HEALTH_INTERVAL`, `LANMGR_DOWN_GRACE`, `LANMGR_DOWN_REARM`, `LANMGR_ROUTED_SUBNETS`,
 `LANMGR_ROUTED_INTERFACE`.
 
