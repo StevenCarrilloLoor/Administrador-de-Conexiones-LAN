@@ -87,8 +87,13 @@ async def test_la_exportacion_marca_la_pc(client, app, seed, macs_locales):
     assert (await client.get("/api/export/devices.json")).json()[0]["is_self"] is True
     texto = (await client.get("/api/export/devices.csv")).text
     cabecera, fila = list(csv.reader(io.StringIO(texto)))[:2]
-    assert cabecera[-3:] == ["display_name", "is_self", "notes"], "columnas nuevas AL FINAL"
-    assert fila[-3:] == ["pc", "True", ""]
+    # Las columnas nuevas van AL FINAL: primero las de la sexta entrega y detras
+    # las de la identidad (v7), sin mover ninguna anterior.
+    v7 = ["custom_type", "owner", "trust", "effective_type", "name_source",
+          "identity_summary", "unknown_reason"]
+    assert cabecera[-len(v7):] == v7, "columnas v7 AL FINAL"
+    assert cabecera[-len(v7) - 3:-len(v7)] == ["display_name", "is_self", "notes"]
+    assert fila[-len(v7) - 3:-len(v7)] == ["pc", "True", ""]
 
 
 # --------------------------------------------------------------------------- #

@@ -133,7 +133,10 @@ def export_devices_csv(request: Request, excel: bool = _EXCEL):
               "connections_7d", "recently_connected", "long_connection",
               "is_new_device",
               # Al final para no mover las columnas que ya usaba quien importe el CSV.
-              "display_name", "is_self", "notes"]
+              "display_name", "is_self", "notes",
+              # Identidad del usuario y explicacion (v7).
+              "custom_type", "owner", "trust", "effective_type", "name_source",
+              "identity_summary", "unknown_reason"]
     return _attachment(_csv(rows, fields, excel=excel),
                        _csv_name("dispositivos", excel), "text/csv")
 
@@ -311,11 +314,16 @@ _IMPORT_HEADERS = {
     "custom_name": "custom_name", "nombre": "custom_name",
     "device_group": "device_group", "grupo": "device_group",
     "notes": "notes", "notas": "notes",
+    "custom_type": "custom_type", "tipo": "custom_type",
+    "owner": "owner", "dueño": "owner", "dueno": "owner",
+    "trust": "trust", "confianza": "trust",
 }
-_IMPORT_FIELDS = ("custom_name", "device_group", "notes")
+_IMPORT_FIELDS = ("custom_name", "device_group", "notes", "custom_type", "owner", "trust")
 # Los mismos limites que PATCH /api/devices/{id} (DeviceUpdateIn).
-_IMPORT_LIMITS = {"custom_name": 120, "device_group": 60, "notes": 2000}
-_IMPORT_LABELS = {"custom_name": "nombre", "device_group": "grupo", "notes": "notas"}
+_IMPORT_LIMITS = {"custom_name": 120, "device_group": 60, "notes": 2000,
+                  "custom_type": 60, "owner": 60, "trust": 20}
+_IMPORT_LABELS = {"custom_name": "nombre", "device_group": "grupo", "notes": "notas",
+                  "custom_type": "tipo", "owner": "dueño", "trust": "confianza"}
 # Longitud del base64 de un archivo de _IMPORT_MAX_BYTES (sin espacios: el
 # decodificador estricto no los admite). Uno mas largo siempre pasa del limite.
 _IMPORT_MAX_B64 = -(-_IMPORT_MAX_BYTES // 3) * 4

@@ -102,7 +102,11 @@ async def test_ida_y_vuelta_por_excel_cambia_solo_lo_editado(client, app, monkey
     p = previa.json()
     assert p["applied"] is False and p["updated"] == 0
     assert p["encoding"] == "windows-1252" and p["delimiter"] == ";" and p["key"] == "mac"
-    assert p["columns"] == ["custom_name", "device_group", "notes"]
+    # v7: la exportacion/importacion reconoce ademas el tipo, el dueno y la
+    # confianza que elige el usuario (vacios en el export; su ida y vuelta no
+    # cambia nada, ver `updated` mas abajo).
+    assert p["columns"] == ["custom_name", "device_group", "notes",
+                            "custom_type", "owner", "trust"]
     cambios = {c["device_id"]: c["fields"] for c in p["changes"]}
     assert cambios[tele] == {
         "custom_name": {"before": "Tele", "after": "Televisión del salón"},

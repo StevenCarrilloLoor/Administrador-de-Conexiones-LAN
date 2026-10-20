@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from agent import identity_explain
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -531,6 +532,15 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["vendor_short"] = short_vendor(profile.get("manufacturer") or row.get("vendor"))
     out["detected_model"] = profile.get("model")
     out["detected_type"] = profile.get("detected_type")
+    # El tipo que se usa de verdad: el que fijo el usuario manda sobre el detectado.
+    out["effective_type"] = (row.get("custom_type") or profile.get("detected_type")
+                             or row.get("device_type"))
+    # Identidad en lenguaje llano (v7).
+    out["name_source"] = identity_explain.name_source(row, profile)
+    out["identity_summary"] = identity_explain.summary(row, profile)
+    reason = identity_explain.unknown_reason(row, profile, online=out["online"])
+    out["unknown_reason"] = reason
+    out["next_step"] = identity_explain.next_step(reason)
     out["identity_confidence"] = int(profile.get("confidence") or 0)
     evidence = profile.get("evidence") or []
     out["identity_evidence"] = evidence
@@ -1167,7 +1177,8 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
     row = st.device_repo.update_meta(
         device_id, custom_name=body.custom_name, device_group=body.device_group,
-        notes=body.notes,
+        notes=body.notes, custom_type=body.custom_type, owner=body.owner,
+        trust=body.trust,
     )
     if row is None:
         # Se olvido entre la comprobacion y la escritura (otro panel, la
@@ -1178,7 +1189,81 @@ def update_device(device_id: int, body: DeviceUpdateIn, request: Request):
     # y su longitud, no su texto.
     audit("device_update", device_id=device_id,
           custom_name=body.custom_name, group=body.device_group,
-          notes_len=None if body.notes is None else len(row.get("notes") or ""))
+          notes_len=None if body.notes is None else len(row.get("notes") or ""),
+          custom_type=body.custom_type, owner=body.owner, trust=body.trust)
+    return to_device_out(
+        row, st.config.online_ttl, st.profile_repo.get(device_id),
+        st.metric_repo.latest_map(device_id).get(device_id),
+        st.event_repo.list_for_device(device_id, limit=None), st.config.scan_interval,
+        networks=current_networks(request),
+        health_interval=getattr(st.config, "health_interval", None),
+        **_identidad_de(st, device_id),
+    )
+
+
+ADOPT_MIN_CONFIDENCE = 85
+
+
+def _related_confidence(rows: list[dict], profiles: dict, a: int, b: int) -> int:
+    """La confianza del grupo de 'mismo equipo' que une a y b; 0 si no los une.
+
+    Usa la misma deteccion que GET /related (agent.identity_links.find_related):
+    adoptar una etiqueta de otro registro solo tiene sentido si la app cree de
+    verdad que son el mismo equipo fisico.
+    """
+    try:
+        modulo = importlib.import_module("agent.identity_links")
+        grupos = getattr(modulo, "find_related")(rows, profiles) or []
+    except (ImportError, AttributeError):
+        return 0
+    except Exception as exc:                            # pragma: no cover - defensivo
+        log.warning("Fallo find_related en adopt: %s", exc)
+        return 0
+    mejor = 0
+    for grupo in grupos:
+        ids = {int(x) for x in grupo.get("device_ids", [])}
+        if a in ids and b in ids:
+            mejor = max(mejor, int(grupo.get("confidence") or 0))
+    return mejor
+
+
+@router.post("/{device_id}/adopt", response_model=DeviceOut)
+def adopt_identity(device_id: int, request: Request,
+                   from_id: int = Query(..., description="Registro del que copiar la etiqueta")):
+    """Copia nombre, grupo, dueno, confianza, notas y tipo de OTRO registro.
+
+    Pensado para cuando un movil rota su MAC privada y aparece como una fila
+    nueva sin etiqueta: en vez de volver a escribir "IPHONE MARINA" cada vez, se
+    adopta de un clic. Solo se permite si la deteccion de "mismo equipo" une
+    ambos registros con confianza alta (>= 85); si no, 409 con el motivo. Es
+    siempre una accion explicita del usuario: nada se copia solo.
+    """
+    st = request.app.state
+    destino = st.device_repo.get(device_id)
+    origen = st.device_repo.get(from_id)
+    if not destino or not origen:
+        raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
+    if device_id == from_id:
+        raise HTTPException(status_code=400, detail="Un equipo no se adopta a si mismo.")
+    rows = st.device_repo.all()
+    profiles = st.profile_repo.map_all()
+    confianza = _related_confidence(rows, profiles, device_id, from_id)
+    if confianza < ADOPT_MIN_CONFIDENCE:
+        raise HTTPException(
+            status_code=409,
+            detail=("Estos equipos no se parecen lo suficiente como para adoptar su "
+                    f"etiqueta (confianza {confianza}, se necesita {ADOPT_MIN_CONFIDENCE})."),
+        )
+    row = st.device_repo.update_meta(
+        device_id,
+        custom_name=origen.get("custom_name") or "",
+        device_group=origen.get("device_group") or "",
+        notes=origen.get("notes") or "",
+        custom_type=origen.get("custom_type") or "",
+        owner=origen.get("owner") or "",
+        trust=origen.get("trust") or "",
+    )
+    audit("device_adopt", device_id=device_id, from_id=from_id, confidence=confianza)
     return to_device_out(
         row, st.config.online_ttl, st.profile_repo.get(device_id),
         st.metric_repo.latest_map(device_id).get(device_id),

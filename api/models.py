@@ -23,6 +23,10 @@ class DeviceOut(BaseModel):
     custom_name: Optional[str] = None
     device_group: Optional[str] = None
     notes: str = ""
+    # Correccion e identidad del usuario (v7).
+    custom_type: Optional[str] = None
+    owner: Optional[str] = None
+    trust: Optional[str] = None
     is_random_mac: bool = False
     first_seen: Optional[str] = None
     last_seen: Optional[str] = None
@@ -37,6 +41,14 @@ class DeviceOut(BaseModel):
     detected_manufacturer: Optional[str] = None
     detected_model: Optional[str] = None
     detected_type: Optional[str] = None
+    # Tipo que se usa de verdad: el que eligio el usuario, si no el detectado.
+    effective_type: Optional[str] = None
+    # Identidad en lenguaje llano (v7): de donde sale el nombre, por que se cree
+    # lo que se cree, y -si no se sabe- por que y que hacer.
+    name_source: Optional[str] = None
+    identity_summary: Optional[str] = None
+    unknown_reason: Optional[str] = None
+    next_step: Optional[str] = None
     identity_confidence: int = 0
     identity_confidence_by_field: dict[str, int] = Field(default_factory=dict)
     identity_evidence: list[dict] = Field(default_factory=list)
@@ -130,6 +142,11 @@ class DeviceUpdateIn(BaseModel):
     device_group: Optional[str] = Field(default=None, max_length=60)
     # Notas libres (ubicacion, propietario, numero de serie...). None = no tocar.
     notes: Optional[str] = Field(default=None, max_length=2000)
+    # Correccion de la identidad (v7). None = no tocar; "" = quitar.
+    custom_type: Optional[str] = Field(default=None, max_length=60)
+    owner: Optional[str] = Field(default=None, max_length=60)
+    # Confianza: 'mio'|'casa'|'visita'|'desconocido' (otro valor = sin revisar).
+    trust: Optional[str] = Field(default=None, max_length=20)
 
 
 class WatchIn(BaseModel):
