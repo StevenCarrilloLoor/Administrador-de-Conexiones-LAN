@@ -6,15 +6,16 @@ empaquetado y suite de pruebas), investigación de buenas prácticas actuales y 
 las correcciones y mejoras derivadas.
 
 **Estado de la entrega:** todo lo listado aquí está **aplicado y verificado**.
-Suite de pruebas: **1439 pruebas en verde** (la línea base antes de esta auditoría eran 155).
+Suite de pruebas: **1446 pruebas en verde** (la línea base antes de esta auditoría eran 155).
 Verificación funcional ejecutada en la máquina de destino (Windows 11, Python 3.13).
 
 El documento crece por entregas: §1–§6 son la auditoría inicial, y §6.bis, §6.ter, §6.quater,
-§6.quinquies, §6.sexies, §6.septies, §6.octies, §6.nonies, §6.decies y §6.undecies son las entregas posteriores
+§6.quinquies, §6.sexies, §6.septies, §6.octies, §6.nonies, §6.decies, §6.undecies y §6.duodecies son las entregas posteriores
 (capacidades, rediseño de interfaz, redes enrutadas, interfaz rehecha con perfeccionamiento función
 por función, presencia por día, verificación integral del sistema con su corrección, afinado con
 notas, Excel, importación y copias de seguridad, pruebas profundas de código y de funcionamiento, y
-ver la red entera aunque Npcap no oiga, con las redes virtuales de la PC, y su panel).
+ver la red entera aunque Npcap no oiga, con las redes virtuales de la PC, y su panel, y el
+contraste de «fuera de línea» con los hallazgos del uso real).
 
 > Los hallazgos de la auditoría anterior (`AUDITORIA_Fase1.md`, B1–B6 y M1–M11) ya estaban
 > aplicados y se comprobó que sus correcciones siguen siendo correctas. Este documento cubre
@@ -1164,9 +1165,94 @@ errores y vacíos, caso denso, avisos y móvil) y se implementó en `dashboard/`
 
 ---
 
+## 6.duodecies Duodécima entrega: contraste de «fuera de línea» y hallazgos del uso real
+
+**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `e71c7b5` (medida y encargo) y
+`dee76ed` (valor aplicado). Suite: **1446 pruebas en verde** (1439 al empezar esta entrega).
+
+### Contraste de «fuera de línea» (`--off`)
+- **Problema, MEDIDO el 16-oct en el navegador real:** el punto hueco de «fuera de línea», el
+  punto neutro, las sesiones y las barras atenuadas no llegaban a 3:1 (WCAG 1.4.11). En claro,
+  2,99:1 sobre blanco; en oscuro, 2,56:1 sobre el carril de las barras.
+- **Arreglo:** `/design` eligió los valores recomendados del encargo
+  (`docs/ENCARGO_DISENO_contraste_fuera_de_linea.md`): `#6b7788` en oscuro y `#7b8594` en claro,
+  en los tres bloques de tema de `dashboard/styles.css`. Sobra el parche local del panel de
+  redes virtuales (`--muted-2` en el hueco) y se quita.
+- **Pruebas:** `tests/test_contraste_fuera_de_linea.py` (7) deja de ser `xfail`. Exige 3:1 en los
+  cinco fondos de cada tema, y que «fuera de línea» siga más apagado que el texto secundario.
+- **MEDIDO después, en el navegador real con una copia de la base:** lista, punto neutro, sesiones
+  y redes virtuales, 3,81:1 en oscuro y 3,73:1 en claro. Barras atenuadas, 3,22:1 y 3,30:1.
+
+### Verificación de esta entrega
+- **Suite completa en verde:** 1446 pruebas (`pytest --co`: 1446 recogidas).
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.354.250 bytes,
+  `AdministradorLAN-test.exe` 37.354.259) y autotest del recién compilado: OK. En ambos, el panel
+  (6 archivos) es byte a byte el del repositorio, y su `styles.css` lleva el `--off` nuevo.
+- **Autotest del `.exe` sobre una copia recién tomada de la base real:** `RESULTADO SELFTEST:
+  OK`. La base real no cambió (SHA-256 `b41ff3968060ef43…` antes y después).
+- **Entrega (§11 de las instrucciones globales), comprobada:** el `.exe` lleva su logo
+  (`build_assets/app.ico`, de 16 a 256 px, por `icon=` en `AdministradorLAN.spec:80`). El acceso
+  directo de la raíz apunta a `dist\AdministradorLAN.exe`, y la carpeta lleva `icono.ico` +
+  `desktop.ini`, excluidos en `.git/info/exclude`.
+
+### Hallazgos del uso real del 17-oct (diagnóstico, sin arreglar)
+Salen de los registros reales (`dist/logs/app.log*`, de 17:26 a 23:40, Wi-Fi 192.168.12.0/24) y
+de una copia de la base, ambos solo leídos.
+
+**H1 · El escáner lee como respuestas los paquetes del propio bloqueo · ALTO**
+- **MEDIDO, efecto en el bloqueo:** la regla 23 bloquea el grupo «Telefonos» sin horario. Aun así,
+  el bloqueo de sus cuatro móviles en esa red (.31, .38, .39 y .41) se puso 152 a 167 veces y se
+  quitó 151 a 166 veces en 6,2 h. Es decir, cada 2–3 minutos, y estuvo puesto entre el 72,6 % y
+  el 78,6 % del tiempo. Los 636 avisos «Reglas pendientes de aplicar» del día salen de ahí: la
+  lista cambia en cada ciclo (`agent/rule_enforcer.py:366`).
+- **MEDIDO, efecto en la vigilancia:** la red entró 98 veces en «no observada (el gateway
+  192.168.12.1 no contestó)». En esos ciclos no se confirman bajas ni se avisan caídas. Cada
+  entrada coincide al segundo con un `ip_changed 192.168.12.1 -> 192.168.12.45` de **esta PC**
+  (equipo 39, MAC `B8:F7:75:D0:6C:DB`, que es su tarjeta Wi-Fi). Ese día hubo 190 cambios así, y
+  antes, uno. La app también dio por «cambio de router» a esta PC
+  (`1C:E6:39:D0:01:4E -> B8:F7:75:D0:6C:DB`) y anotó su MAC como gateway de la red
+  (`device_networks`). El panel la enseñaba como «cmcc.wifi · Este equipo» en 192.168.12.1.
+- **Mecanismo en el código:**
+  - Mientras hay un bloqueo, esta PC envía paquetes con la IP del router y con la del móvil, y
+    los firma con su propia MAC (`agent/arp_cutter.py:460-476`).
+  - `arp_scan_subnet` acepta toda respuesta que case con la pregunta y no descarta las de una
+    MAC propia (`agent/discovery.py:196-210`). MEDIDO sin red, con scapy en memoria: un paquete
+    propio de esos «contesta» a la pregunta por el router y a la pregunta por el móvil.
+  - Después, `by_ip` se queda con una entrada por IP (`agent/discovery.py:804`), y la mezcla por
+    MAC con la primera de cada MAC (`agent/discovery.py:901`).
+  - Así, en un ciclo esta PC aparece en la IP del router. En otro se queda con su IP real, y la
+    del router desaparece del barrido: falla el canario (`agent/scanner_service.py:1330-1346`).
+    Lo mismo le pasa a la IP de cada móvil bloqueado.
+  - Su `last_seen` envejece, y a los 90 s (`online_ttl`) el bloqueo se retira por «no está en
+    línea» (`agent/rule_enforcer.py:292`). El móvil vuelve a verse y se vuelve a bloquear.
+  - La defensa anti-suplantación ya descarta esas MAC (`claimed_local_macs`,
+    `agent/arp_cutter.py:577`, usado en `agent/arp_defense.py:80`); el descubrimiento no.
+- **SUPUESTO, sin medir:** que Npcap le entrega a `srp` los paquetes que envía la propia PC. Es lo
+  único que explica la MAC propia en la IP del router. Tampoco está medido si los móviles
+  recuperan internet en cada hueco: eso se ve en el móvil, no en la PC.
+- **Arreglo propuesto, sin aplicar:** que el barrido descarte las respuestas cuya MAC sea de esta
+  PC (`_local_macs()` más `all_claimed_local_macs()`), con una prueba que falle antes. Además,
+  que una IP con dos MAC no tape a la otra en `by_ip`.
+
+**H2 · Errores esperados registrados como fallos · BAJO**
+- **MEDIDO:** a las 20:17:08–09 hubo 4 «No se pudo iniciar el bloqueo ARP» («no pertenece a una
+  LAN física activa») y 5 «Fallo al mantener el bloqueo ARP», el último a las 20:52:54. Llegaron
+  con traza completa justo cuando la Wi-Fi se iba: «Cambio de red detectado» a las 20:16:58, y la
+  PC estuvo suspendida 2145 s. El comportamiento es el correcto (no bloquea fuera de su red),
+  pero se registra como `ERROR` con traza (`agent/arp_cutter.py:457` y `:486`).
+
+### Lo que queda fuera, dicho claramente
+- H1 y H2 están diagnosticados, no arreglados: esperan la decisión del dueño.
+- **El proyecto no tiene `AGENTS.md`.** La orden de compilar vive en `README.md` (§12.ter,
+  `build.bat`), no donde la piden las instrucciones globales.
+- **Sin medir todavía:** un router con la tabla ARP fija frente a SendARP, Tailscale con
+  comprobación real de sus equipos, y redes /23 o mayores con Npcap ciego.
+
+---
+
 ## 7. Cómo se verificó
 
-1. **Suite completa**: 1439 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
+1. **Suite completa**: 1446 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
 2. **Ejecución real** de la aplicación en la máquina de destino con una base sembrada:
    panel renderizado, gráfico Chart.js cargado desde el archivo local bajo CSP estricta,
    **cero errores de consola**, WebSocket con `pong` en 1 ms y 0 reconexiones.
