@@ -81,6 +81,66 @@ async def test_sin_etag_fuera_de_la_api_ni_en_errores_ni_descargas(client):
     assert raiz.status_code == 200 and 'W/"' not in raiz.headers.get("etag", "")
 
 
+async def test_el_panel_se_revalida_siempre_y_no_corre_un_app_js_viejo(client):
+    # Sin Cache-Control el navegador aplicaba cache heuristica: tras actualizar
+    # la app ejecuto un app.js viejo (258 KB, 0 bytes transferidos) junto al
+    # index.html nuevo, y faltaban funciones. «no-cache» obliga a preguntar con
+    # el ETag/Last-Modified de StaticFiles (un 304 barato si no cambio).
+    for ruta in ("/", "/app.js", "/styles.css", "/index.html"):
+        r = await client.get(ruta)
+        assert r.status_code == 200, ruta
+        assert r.headers.get("cache-control") == "no-cache", ruta
+    # La API sigue sin guardarse en disco.
+    assert (await client.get("/api/alerts")).headers["cache-control"] == "no-store"
+
+
+async def test_el_html_pide_cada_recurso_con_la_huella_de_su_contenido(client, app):
+    # Una copia vieja YA guardada sin Cache-Control se reutiliza hasta que
+    # caduca: solo una URL distinta la evita. La huella sale del contenido, asi
+    # que cambia sola en cuanto cambia el archivo (nada que subir a mano).
+    import hashlib
+    import os
+    import re as _re
+    carpeta = app.state.config.dashboard_dir
+
+    def huella(nombre):
+        with open(os.path.join(carpeta, nombre), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:12]
+
+    for ruta, recursos in (("/", ("app.js", "styles.css")), ("/index.html", ("app.js", "styles.css")),
+                           ("/login", ("login.js",))):
+        r = await client.get(ruta)
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), ruta
+        for nombre in recursos:
+            assert f'"{nombre}?v={huella(nombre)}"' in r.text, (ruta, nombre)
+        assert not _re.search(r'(src|href)="(app\.js|styles\.css|login\.js)"', r.text), ruta
+    # El recurso con huella se sirve igual que sin ella.
+    r = await client.get(f"/app.js?v={huella('app.js')}")
+    assert r.status_code == 200 and "function renderDrawerIdentidad" in r.text
+
+
+async def test_la_portada_no_responde_304_a_un_html_viejo_sin_huella(client):
+    # El navegador guarda el index.html de la version anterior (sin huellas) con
+    # su ETag/fecha del archivo y pregunta «¿cambio?». Contestar 304 comparando
+    # con el archivo del disco le dejaba seguir con el HTML viejo y su app.js.
+    import os
+    from starlette.staticfiles import StaticFiles as _Base
+    carpeta = client._transport.app.state.config.dashboard_dir
+    # El ETag que StaticFiles daba al index.html del disco (lo que guardo el navegador).
+    etag_disco = _Base(directory=carpeta).file_response(
+        os.path.join(carpeta, "index.html"), os.stat(os.path.join(carpeta, "index.html")),
+        {"type": "http", "method": "GET", "headers": []}).headers["etag"]
+    for viejo in ({"If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"}, {"If-None-Match": etag_disco}):
+        for ruta in ("/", "/index.html"):
+            r = await client.get(ruta, headers=viejo)
+            assert r.status_code == 200, (ruta, viejo)
+            assert '"app.js?v=' in r.text, (ruta, viejo)
+    # Los demas archivos siguen revalidandose con 304 si no cambiaron.
+    r1 = await client.get("/styles.css")
+    r2 = await client.get("/styles.css", headers={"If-None-Match": r1.headers["etag"]})
+    assert r2.status_code == 304
+
+
 async def test_la_gzip_y_el_etag_conviven(app):
     app.state.alert_repo.add("new_device", "x" * 3000)
     async with await _cliente(app, "192.168.1.50") as c:

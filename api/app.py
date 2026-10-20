@@ -6,14 +6,18 @@ proceso (arquitectura agente + dashboard de la especificacion, seccion 2).
 from __future__ import annotations
 
 import asyncio
+import functools
+import hashlib
 import logging
 import math
+import os
 import posixpath
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -84,6 +88,39 @@ def _normalized_path(path: str) -> str:
     return posixpath.normpath("/" + path.replace("\\", "/").lstrip("/"))
 
 
+_RECURSO_RE = re.compile(r'(src|href)="(app\.js|styles\.css|login\.js)"')
+
+
+@functools.lru_cache(maxsize=32)
+def _huella(ruta: str, mtime_ns: int, size: int) -> str:
+    """Huella corta del contenido (la fecha y el tamano solo invalidan la cache)."""
+    with open(ruta, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:12]
+
+
+def _panel_html(ruta: str) -> HTMLResponse:
+    """index.html / login.html con cada recurso pedido como `app.js?v=<huella>`.
+
+    Una copia de app.js guardada por el navegador SIN Cache-Control (versiones
+    anteriores) se reutilizaba hasta caducar: tras actualizar la app corria el
+    JS viejo junto al HTML nuevo. Con la huella del contenido en la URL, un
+    archivo cambiado es otra URL. Los archivos del disco no se tocan.
+    """
+    carpeta = os.path.dirname(ruta)
+    with open(ruta, encoding="utf-8") as f:
+        html = f.read()
+
+    def poner(m: re.Match) -> str:
+        recurso = os.path.join(carpeta, m.group(2))
+        try:
+            info = os.stat(recurso)
+            return f'{m.group(1)}="{m.group(2)}?v={_huella(recurso, info.st_mtime_ns, info.st_size)}"'
+        except OSError:
+            return m.group(0)
+
+    return HTMLResponse(_RECURSO_RE.sub(poner, html))
+
+
 class _PanelStaticFiles(StaticFiles):
     """StaticFiles que responde 404, nunca 500, a nombres que Windows no admite.
 
@@ -101,6 +138,19 @@ class _PanelStaticFiles(StaticFiles):
             return super().lookup_path(path)
         except OSError:
             return "", None
+
+    async def get_response(self, path: str, scope):
+        if posixpath.basename(path.replace("\\", "/")).lower() in ("", ".", "index.html"):
+            # El HTML servido lleva huellas y no es el del disco: un 304 calculado
+            # con la fecha/ETag del archivo dejaba al navegador con su HTML viejo.
+            scope = dict(scope, headers=[(k, v) for k, v in scope.get("headers", [])
+                                         if k not in (b"if-none-match", b"if-modified-since")])
+        respuesta = await super().get_response(path, scope)
+        ruta = getattr(respuesta, "path", None)
+        if (respuesta.status_code == 200 and ruta
+                and os.path.basename(ruta).lower() == "index.html"):
+            return await run_in_threadpool(_panel_html, ruta)
+        return respuesta
 
 
 # Tope de errores y de longitud de cada texto en un 422: una lista de dos
@@ -367,6 +417,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         # El inventario de la red no debe quedar cacheado en disco por el navegador.
         if path.startswith("/api/"):
             headers["Cache-Control"] = "no-store"
+        else:
+            # El panel (index.html, app.js, styles.css) se revalida SIEMPRE con su
+            # ETag: sin esto la cache heuristica del navegador ejecutaba un app.js
+            # viejo junto al index.html nuevo tras actualizar la app.
+            headers["Cache-Control"] = "no-cache"
         return headers
 
     # Orden de los middlewares: en Starlette el ultimo en registrarse es el mas
@@ -496,9 +551,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/login", include_in_schema=False)
     def login_page():
-        from fastapi.responses import FileResponse
-        import os
-        return FileResponse(os.path.join(cfg.dashboard_dir, "login.html"))
+        return _panel_html(os.path.join(cfg.dashboard_dir, "login.html"))
 
     async def _watch_session(ws: WebSocket, token: str | None) -> None:
         """Revalida la sesion de la conexion cada cierto tiempo; si ya no vale
