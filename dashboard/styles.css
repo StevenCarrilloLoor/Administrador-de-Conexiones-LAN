@@ -37,7 +37,7 @@
   --ok:#4cc38a; --ok-soft:rgba(76,195,138,.13);
   --warn:#e8ad4f; --warn-soft:rgba(232,173,79,.13);
   --crit:#ff8077; --crit-fill:#cf3f35; --crit-soft:rgba(255,128,119,.13);
-  --off:#5d6776;
+  --off:#6b7788;
   --hover:rgba(255,255,255,.045);
   --focus:#8fb8ff;
   --shadow:0 16px 40px rgba(0,0,0,.5);
@@ -54,7 +54,7 @@
     --ok:#13794a; --ok-soft:rgba(19,121,74,.10);
     --warn:#94570a; --warn-soft:rgba(176,108,16,.12);
     --crit:#b3261e; --crit-fill:#b3261e; --crit-soft:rgba(179,38,30,.09);
-    --off:#8d96a3;
+    --off:#7b8594;
     --hover:rgba(15,25,45,.045);
     --focus:#1d5ccc;
     --shadow:0 16px 40px rgba(20,30,50,.16);
@@ -71,7 +71,7 @@
   --ok:#13794a; --ok-soft:rgba(19,121,74,.10);
   --warn:#94570a; --warn-soft:rgba(176,108,16,.12);
   --crit:#b3261e; --crit-fill:#b3261e; --crit-soft:rgba(179,38,30,.09);
-  --off:#8d96a3;
+  --off:#7b8594;
   --hover:rgba(15,25,45,.045);
   --focus:#1d5ccc;
   --shadow:0 16px 40px rgba(20,30,50,.16);
@@ -717,8 +717,6 @@ button.bar:hover>span{color:var(--text)}
    (visto antes, sin respuesta a tiempo, no se pudo comprobar), distinto del
    lleno (en línea) y del hueco (fuera de línea) que ya usa .st. */
 .st.unk{color:var(--text)}
-/* --off sobre blanco mide 2,99:1 (un icono pide 3:1): aquí el hueco usa --muted-2. */
-.vn-st .st.off i,.vn-online .st.off i,.qv-gw .st.off i,.vn-more .st.off i{border-color:var(--muted-2)}
 .st.unk i{border:2px solid var(--muted-2);background:linear-gradient(90deg,var(--muted-2) 50%,transparent 50%)}
 .vn-head{flex-wrap:wrap;gap:6px 12px}
 .vn-head-text{flex:1 1 260px;min-width:0}

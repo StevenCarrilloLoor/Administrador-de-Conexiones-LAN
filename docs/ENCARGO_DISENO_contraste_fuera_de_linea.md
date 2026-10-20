@@ -2,7 +2,9 @@
 
 **Qué es:** el material para `/design` del retoque de `--off`, el color de «fuera de línea» y de
 lo apagado del panel. **Cuándo leerlo:** antes de cambiar `--off` o cualquier marca que lo use.
-**Estado:** PENDIENTE de `/design` — medido el 16-oct-2026. **Fuente de verdad:**
+**Estado:** APLICADO el 20-oct-2026 con el valor recomendado que eligió `/design` (`#6b7788`
+oscuro, `#7b8594` claro); el parche local de redes virtuales, quitado. Ver «Resultado» al final.
+**Fuente de verdad:**
 `dashboard/styles.css` (tokens de `:root`) y `tests/test_contraste_fuera_de_linea.py`.
 **Sirve para:** elegir el valor nuevo de `--off` en los dos temas sin romper la jerarquía.
 
@@ -90,3 +92,17 @@ se sabe» (que usa `--muted-2`) sigue distinto, además de por su forma.
 ## Para lanzar
 Pegar en el chat:
 `/design Lee docs/ENCARGO_DISENO_contraste_fuera_de_linea.md y C:\Users\steve\.claude\prompts\diseno-de-interfaces.md y elige el color «fuera de línea» (--off) del Administrador LAN para que cada marca llegue a 3:1 en los dos temas`
+
+## Resultado (20-oct-2026)
+- `/design` eligió los recomendados (lienzo «Contraste de "fuera de línea"», las cuatro formas
+  de estado en los dos temas). `--off` cambia en los tres bloques de tema de `styles.css`, y la
+  regla `.vn-st .st.off i, …{border-color:var(--muted-2)}` se quita.
+- `tests/test_contraste_fuera_de_linea.py`: sin la marca `xfail`; 7 pruebas en verde.
+- **MEDIDO, pintado en el navegador real** (copia de la base, interruptor de tema de la app):
+
+| Marca | Oscuro | Claro |
+|---|---|---|
+| Punto hueco de la lista, punto neutro, sesiones, redes virtuales | 3,81 | 3,73 |
+| Barra atenuada sobre su carril | 3,22 | 3,30 |
+
+- Las barras atenuadas pasan con el color solo: no hizo falta otra marca.
