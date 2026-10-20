@@ -1644,20 +1644,36 @@ def _es_propia(mac: object, own: frozenset[str]) -> bool:
     return bool(own) and bool(_mac_local_variants(mac) & own)
 
 
+def _nombre_de_esta_pc() -> Optional[str]:
+    """El nombre de esta computadora tal como lo da el sistema."""
+    try:
+        import socket
+        return _name_value(socket.gethostname())
+    except Exception:
+        return None
+
+
 def self_profile(device: dict) -> dict:
     """Perfil limpio de un equipo que es ESTA computadora.
 
     No se sondea (seria sondearse a si misma) y no hereda datos de otra MAC que
     comparta su IP: solo su nombre y, si el prefijo lo da, su fabricante.
+
+    El nombre sale de la propia PC, no del hostname guardado en la fila: ese
+    viene del DNS inverso de la IP en que se la vio, y el fallo de los ecos del
+    bloqueo (H1) llego a guardar ahi "cmcc.wifi", el nombre del router. Va como
+    evidencia fuerte para que el nombre visible sea este y no ese DNS ajeno; el
+    que puso el usuario sigue mandando (visible_name lo mira antes).
     """
     manufacturer = _clean(device.get("vendor"))
     if manufacturer and manufacturer.lower().startswith("mac aleatoria"):
         manufacturer = None
-    name = _name_value(device.get("custom_name")) or _name_value(device.get("hostname"))
-    if name and not informative_name(name, manufacturers=(manufacturer,), model=None):
-        name = None
+    name = _name_value(device.get("custom_name")) or _nombre_de_esta_pc()
     evidence = [{"kind": "type", "source": "Adaptador de esta PC",
                  "value": "Esta PC", "confidence": 99}]
+    if name:
+        evidence.append({"kind": "name", "source": "Nombre de esta PC",
+                         "value": name, "confidence": 99})
     if manufacturer:
         evidence.append({"kind": "manufacturer", "source": "OUI MAC",
                          "value": manufacturer, "confidence": 52})

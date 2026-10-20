@@ -97,3 +97,22 @@ def test_sin_gateway_un_equipo_de_red_normal_no_sube_a_85(db):
         _dev("AA:BB:CC:11:22:33", vendor="TP-Link"), None, None, None, None, [], [])
     red = [c for c in cands if "TP-Link" in c[1]]
     assert red and red[0][0] == 50
+
+
+def test_esta_pc_se_llama_como_la_pc_aunque_su_dns_este_contaminado(monkeypatch):
+    """Base real: el registro de esta PC (id 39) guardo como hostname 'cmcc.wifi',
+    el DNS del router, cuando el fallo H1 la anoto en la IP del router. Su nombre
+    visible debe ser el de esta computadora, no ese DNS ajeno."""
+    from api.routers.devices import visible_name
+    monkeypatch.setattr(isv, "_nombre_de_esta_pc", lambda: "MARINA_LEGION")
+    device = _dev(PROPIA, hostname="cmcc.wifi", vendor="Intel Corporate")
+    perfil = self_profile(device)
+    assert perfil["detected_name"] == "MARINA_LEGION"
+    assert visible_name(device, perfil) == "MARINA_LEGION"
+
+
+def test_el_nombre_que_le_pusiste_a_tu_pc_manda(monkeypatch):
+    from api.routers.devices import visible_name
+    monkeypatch.setattr(isv, "_nombre_de_esta_pc", lambda: "MARINA_LEGION")
+    device = _dev(PROPIA, hostname="cmcc.wifi", custom_name="Mi portátil")
+    assert visible_name(device, self_profile(device)) == "Mi portátil"
