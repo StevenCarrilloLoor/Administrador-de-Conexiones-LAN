@@ -1281,7 +1281,10 @@ rehízo la identificación de equipos función por función, midiendo sobre una 
   («Brothers-Laptop» ya no es impresora). D6: etiquetas de fabricante que no afirman un tipo
   («Google (móvil/Chromecast/Nest)», «Amazon…», «Microsoft…», Intel/Realtek = «tarjeta de red»).
   Reglas nuevas: móviles por modelo, TV por marca, Mac mini/Studio, Chromebook, Linux, consolas,
-  NAS, mesh, impresoras y cámaras. D8: la regla de cámara deja de mirar un puerto que no se sondea.
+  NAS, mesh, impresoras y cámaras. D8: la regla de cámara miraba el puerto 8000 pero nunca se
+  sondeaba (rama muerta); ahora 8000 (SDK de cámaras Hikvision) está entre los puertos que se
+  sondean, así que RTSP 554 + 8000 ya identifica una cámara. Lo encontró el revisor en contexto
+  limpio: la primera versión quitaba el 8000 de la regla, que perdía ese caso.
 - **Motor: «Esta PC» y el router (`65f6b19`).** Una MAC propia (o su variante de bit local) se
   reconoce como «Esta PC» (99) y no se sondea; el router aporta «Puerta de enlace de la red» (80),
   que gana al fabricante de su web (60). MEDIDO en la copia: ids 20/39/135 → «Esta PC» (antes «PC /

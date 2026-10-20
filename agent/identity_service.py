@@ -114,6 +114,7 @@ COMMON_PORTS = {
     5000: "Panel NAS/servicio web",
     5001: "Panel NAS seguro",
     7000: "AirPlay",
+    8000: "HTTP/SDK de camara",
     8008: "Google Cast",
     8009: "Google Cast",
     8080: "HTTP alternativo",
@@ -1141,7 +1142,7 @@ def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optiona
         return "IoT / Hogar inteligente", 84
     if "_matter." in names:
         return "IoT (Matter)", 84
-    if 554 in port_set and port_set & {80, 443, 8080}:
+    if 554 in port_set and port_set & {80, 443, 8000, 8080}:
         return "Camara IP", 86
     # RDP, o NetBIOS + SMB juntos, son de Windows. SMB solo (445) lo abren
     # tambien NAS, macOS y Samba: queda como "Computadora / Servidor".
