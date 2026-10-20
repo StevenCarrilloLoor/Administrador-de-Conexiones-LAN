@@ -1331,6 +1331,116 @@ rehízo la identificación de equipos función por función, midiendo sobre una 
   gana la identificación con 24 h de escucha pasiva; si los iPhone contestan al PTR inverso mDNS.
   El código de red está probado por parseo, no con tráfico real.
 
+## 6.quaterdecies Decimocuarta entrega: el panel enseña y deja corregir la identidad
+
+**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `aff6798` (servidor de identidad),
+`69178a9` (caché del panel), `cfd8c21` (panel) y el de esta bitácora. El dueño aprobó el lienzo de `/design`
+(«Identidad de cada equipo», 11 tableros, https://claude.ai/artifact/A3WWZZGBdwJ9MqtpsgvNcr) y
+pidió «dale con lo que falta y compila el exe». Encargo: `docs/ENCARGO_DISENO_identificacion.md`.
+
+### Lo que ve el dueño
+- **De dónde sale cada nombre**, en la lista, las tarjetas, el detalle y las alertas: señal (lo vio
+  en la red), lápiz (lo escribiste tú) o la etiqueta discontinua «deducido» (solo lo supone por el
+  fabricante), con su leyenda. «Sin identificar» lleva un aro en vez de icono relleno, y «MAC
+  privada» se explica al pasar el ratón, al enfocar o al tocar.
+- **Pestaña Identidad en cuatro estados** (los decide el servidor con `unknown_reason`): lo vio en
+  la red, lo eligió el dueño, conjetura («Podría ser…») con «por qué no está claro y qué hacer», o
+  «No sabemos qué es» con «Cómo averiguarlo» (apagar el Wi-Fi, buscar la IP en el router, activar
+  la escucha de DHCP si está apagada). Cada dato dice de dónde sale («del DNS de la red», «supuesto
+  por su fabricante») y las evidencias se agrupan en «Lo vio en la red / Lo deduce / Lo escribiste
+  tú». Fuera de línea no se ofrece identificar.
+- **«¿Conoces este equipo?»** en el detalle (cuatro respuestas de un clic; «No lo conozco» ofrece
+  vigilar o bloquear) y en cada equipo de las alertas de equipo nuevo, con «Deshacer». Segmento
+  **«Por revisar»** (vistos en 30 días, sin confianza, nunca esta PC) y filtro **«De quién»**.
+- **«Parece el mismo equipo»**: con coincidencia alta (≥ 85, la misma que exige el servidor) copia
+  de un clic el nombre, grupo, dueño, confianza, notas y tipo del otro registro; con media solo lo
+  enseña; si el servidor lo rechaza (409) enseña su motivo; «Deshacer» devuelve los seis campos.
+- **Editor**: tipo propio («Automático: lo detectado» o uno de la lista; manda sobre lo detectado y
+  no cambia el nombre), dueño con sugerencias, confianza, aviso de nombre repetido con el número
+  real («18 equipos ya se llaman “Telefono X”») y sugerencias de nombre que no se inventan nada
+  (registro gemelo, nombre anunciado, DNS, modelo).
+
+### Arreglos que salieron al implementarlo
+- **Un tipo elegido por el dueño ya identifica.** Elegir «Cámara» sin poner nombre dejaba el
+  equipo en «Sin identificar» pidiendo un nombre: `unknown_reason` no miraba `custom_type`.
+  Prueba que fallaba primero en `test_identidad_explicacion.py` y en la API.
+- **El navegador ejecutaba un `app.js` viejo con el `index.html` nuevo** (MEDIDO en el navegador
+  del panel: 258 KB servidos desde caché, 0 bytes transferidos, faltaban las funciones nuevas). Los
+  estáticos salían sin `Cache-Control` y la caché heurística los reutilizaba sin preguntar. Ahora
+  salen con `no-cache`, y `index.html`/`login.html` piden cada recurso con la huella de su
+  contenido (`app.js?v=…`), así que tras actualizar el exe no puede correr la versión anterior. La
+  portada ignora `If-None-Match`/`If-Modified-Since` (su HTML no es el del disco: un 304 dejaba al
+  navegador con el HTML viejo; reproducido en una prueba antes de arreglarlo).
+
+### Lo que encontró el revisor en contexto limpio (corregido, cada uno con su prueba primero)
+- **Media · adoptar borraba datos del equipo actual** (MEDIDO por el revisor): el servidor copiaba
+  también los campos VACÍOS del origen, así que adoptar desde un registro que solo tenía «Es mío»
+  borraba el nombre y las notas del destino. Ahora solo se copia lo que el origen tiene; el panel
+  solo ofrece copiar desde un registro con nombre puesto, avisa «Sustituye su nombre actual, «X»»,
+  nombra el tipo entre lo que se copia y ofrece deshacer también en la barra (sobrevive a cambiar de
+  equipo).
+- **Bajas:** la sugerencia del registro gemelo avisaba de «nombre repetido» (los gemelos ya no
+  cuentan); un equipo identificado pero sin conexión ofrecía «Identificar de nuevo»; «no anuncia
+  nada» salía en MAC privadas que sí anuncian servicios (ahora lo decide `unknown_reason`); las filas
+  de Alertas habían perdido la etiqueta «Nueva»; un fallo pasajero al adoptar no dejaba reintentar
+  (un 409 sigue sin ofrecerlo); una prueba del editor no veía las opciones de confianza (ahora sí).
+- **Contrato servidor/panel:** `categoria()` (título de una MAC privada) y `classify()` (icono)
+  usaban patrones distintos («Game console», «TP-Link AP», «AirTunes»). Mismos patrones y orden, y
+  una prueba que compara ambos sobre las 140 etiquetas de tipo del motor.
+- **Mutación dirigida de estos arreglos:** 10 mutantes, los 10 mueren.
+- **Segunda ronda (verificador adversarial en contexto limpio sobre los arreglos):** confirmó los
+  8 y midió regresiones del nuevo «deshacer» de la adopción: devolvía los seis campos aunque la
+  adopción cambiara menos, así que borraba lo que el dueño tocó DESPUÉS (marcar «Es mío», poner
+  dueño o notas), y la barra y la caja podían deshacer dos veces. Ahora se revierten solo los
+  campos que la adopción cambió y que siguen con el valor copiado, la caja y la barra llaman a la
+  misma reversión (actúa una sola vez, también con dos clics simultáneos) y la caja solo cierra la
+  barra si es la suya. Además: adoptar sin nada que copiar lo dice («No había nada que copiar») y no
+  ofrece deshacer; en el detalle de una alerta de equipos nuevos «y N más» cuenta equipos, no
+  avisos. 6 mutantes nuevos, los 6 mueren. MEDIDO en el navegador: adoptar → marcar «Es mío» →
+  deshacer devuelve nombre, grupo y dueño y conserva «Es mío».
+- **Tercera ronda (otro verificador en contexto limpio):** confirmó R1–R6 medidos (también XSS en
+  los textos nuevos) y halló cinco fallos bajos o muy bajos, corregidos: si deshacer desde la barra
+  falla con el detalle en otro equipo, la barra vuelve a ofrecerse; si ya no queda nada que revertir
+  se dice «No había nada que deshacer» (en la caja y en la barra) en vez de «devuelta»; «antes» se
+  lee del servidor justo antes de adoptar (otra pestaña pudo cambiarlo); dos clics a la vez esperan
+  la misma respuesta; las alertas deduplican por equipo aunque el inventario no haya llegado.
+  6 mutantes, los 6 mueren. Las rondas bajaron de gravedad (media → baja → muy baja): se cerró el
+  bucle aquí.
+
+### Verificación de esta entrega
+- **Pruebas nuevas:** `tests/test_panel_identidad.py` (arnés de Node con el `app.js` real:
+  los cuatro estados, adoptar/deshacer/409, editor, aviso de nombre, sugerencias, «Por revisar»,
+  marcas de origen, alertas, estilos que distinguen por forma) y 3 de transporte (no-cache, huella,
+  sin 304 a un HTML viejo). **Mutación dirigida:** 7 mutantes en el panel (umbral de adopción,
+  deshacer parcial, borrar la confianza sin opción, esta PC «por revisar», escucha siempre
+  propuesta, «del» sin contraer, «Lo escribiste tú» siempre visible): los 7 mueren.
+- **En el navegador, sobre una copia recién tomada de la base real** (la real sin cambios por
+  SHA-256; en la copia, reglas y bloqueos desactivados; servidor sin administrador ni escaneo):
+  estados de identidad, adoptar y deshacer de punta a punta, editor, alertas («Es mío», «Deshacer»,
+  «No lo conozco» abre el equipo), explicación de «MAC privada», móvil 375 px en claro, y sin
+  desbordes a 640 (equivale a 200 % en 1280), 768, 1280 y 2560 con detalle, editor y alertas
+  abiertos. Consola sin errores propios.
+- **Suite completa:** 1602 pruebas en verde (1551 → 1602): 38 del panel de identidad, 3 de
+  transporte, el resto de servidor (explicación, API de adopción, contrato de categorías).
+- **Ejecutables reconstruidos** con `build.bat` (`AdministradorLAN.exe` 37.403.905 bytes,
+  20-oct 18:42) y autotest del recién compilado: OK. `tools\verify_bundle.py` (nuevo): en ambos el
+  panel es byte a byte el del repositorio y están los módulos tocados.
+- **Autotest del `.exe` sobre una copia recién tomada de la base real:** `RESULTADO SELFTEST: OK`;
+  la base real no cambió (SHA-256 `b41ff3968060ef43…` antes y después).
+
+### Lo que queda fuera, dicho claramente
+- **Seguimiento (sin tocar):** «NAS / Servidor» se pinta como computadora en el panel y en el
+  título, porque «servidor» se mira antes que «nas» (`dashboard/app.js` `classify`, mismo orden en
+  `identity_explain._CATEGORIAS`). Cambiar el orden haría que un PC con SMB pase a NAS; pide su
+  propio cambio con pruebas. Igual «Apple / AirPlay» (que `identity_service` pone a todo lo que
+  anuncia AirPlay, Macs incluidos) y «AirTunes speaker» se ven como TV: ya pasaba en el panel; al
+  alinear el título con el icono, el título lo hereda (medido por el verificador).
+- **Verificación visual:** las capturas del panel del navegador se recortan a unos 690 px de
+  ancho; a 1280 y 2560 se midió por JS (sin desbordes) y el detalle se capturó desplazándolo.
+- **El dueño aún no lo ha visto en su red:** sin escaneo en el servidor de pruebas, los estados
+  «en línea» se forzaron en la copia; los motivos reales (`mac_privada_sin_senales`,
+  `no_responde`…) se verán con el exe nuevo escaneando.
+
 ---
 
 ## 7. Cómo se verificó

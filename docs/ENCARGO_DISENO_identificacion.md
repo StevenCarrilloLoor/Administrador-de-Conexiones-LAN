@@ -5,8 +5,9 @@ identificación, 20-oct-2026). **Cuándo leerlo:** antes de tocar la lista de eq
 «Identidad» del detalle, el editor, la caja «parece el mismo equipo» o las alertas de equipo nuevo.
 **Estado:** LIENZO HECHO con `/design` el 20-oct-2026 («Identidad de cada equipo», 11 tableros:
 lista en oscuro y claro, detalle «lo sabe / lo supone / no se sabe», los cuatro motivos, «parece el
-mismo equipo» en sus cinco estados, editor, alertas, móvil y caso denso), PENDIENTE de que el dueño
-lo apruebe para implementarlo. El servidor ya está hecho y probado (ver §1).
+mismo equipo» en sus cinco estados, editor, alertas, móvil y caso denso). APROBADO por el dueño el
+20-oct-2026 e IMPLEMENTADO en el panel (CHANGELOG §6.quaterdecies; dónde vive cada pieza, en el
+`AGENTS.md`). Lienzo: https://claude.ai/artifact/A3WWZZGBdwJ9MqtpsgvNcr
 **Decisiones del lienzo que piden un cambio pequeño en el servidor:** el título deducido de un equipo
 con MAC privada no lleva «MAC aleatoria» como marca (hoy «MAC aleatoria · Apple · .35»; propuesto
 «Teléfono · .35» y, sin nada, «Sin identificar · .26»); y «Por revisar» = confianza vacía y visto en

@@ -14,7 +14,8 @@ por entregas (no hay `CAMBIOS.md`).
 | Python del proyecto | `.venv\Scripts\python.exe` (crear el entorno: doble clic en `setup.bat`) |
 | Pruebas (todo) | `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` |
 | Contar pruebas | `.venv\Scripts\python.exe -m pytest --co -q -p no:cacheprovider` |
-| Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log` |
+| Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log`. Desde PowerShell, con ruta completa: `& "<raíz>\build.bat"` (`cmd /c build.bat` arranca en otra carpeta y no lo encuentra) |
+| Comprobar qué lleva el `.exe` | `.venv\Scripts\python.exe tools\verify_bundle.py dist\AdministradorLAN.exe agent.identity_explain …`: el panel byte a byte igual al repo y los módulos pedidos en el PYZ; sale con 0 si cuadra |
 | Arrancar en local | `run_server.bat` (o `.venv\Scripts\python.exe main.py --host 127.0.0.1 --port 8777`) |
 
 **El `.exe` va al día:** cada cambio que llegue al usuario se recompila con `build.bat` y se
@@ -61,9 +62,16 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   `devices.device_type`): la UI ya prefiere el perfil (`dashboard/app.js` `effectiveType`).
 - La señal rica corre en una ronda aparte cada 15 min (`IdentityService.refresh`), no en el ciclo
   de 30 s. «Esta PC» y el router se resuelven sin red (`reclassify_profile`).
-- Mejoras nuevas y su porqué: §6.terdecies del CHANGELOG. Plan completo (17 mejoras, aún con
-  frentes abiertos: interfaz por `/design`, descarga del IEEE pendiente de permiso):
-  `scratchpad/ident/informes/05-plan.md` del árbol de trabajo.
+- Mejoras nuevas y su porqué: §6.terdecies del CHANGELOG. Plan completo (17 mejoras; queda abierta
+  la descarga del IEEE, pendiente de permiso): `scratchpad/ident/informes/05-plan.md` del árbol de
+  trabajo.
+- **Panel de identidad** (lienzo aprobado el 2026-10-20, §6.quaterdecies; encargo en
+  `docs/ENCARGO_DISENO_identificacion.md`): pestaña Identidad `renderDrawerIdentidad`, «parece el
+  mismo equipo» y adoptar etiqueta `relatedBox`/`adoptarEtiqueta` (umbral `ADOPT_MIN` = 85, el mismo
+  que `ADOPT_MIN_CONFIDENCE` del servidor), confianza `renderDrawerTrust`/`setTrust`, editor
+  `openEdit`/`saveEdit`, filas de alertas `filaEquipoNuevo`. Las frases y la fuente en llano las
+  manda el servidor (`identity_explain.py`): el panel no las inventa. Pruebas:
+  `tests/test_panel_identidad.py` (arnés de Node con el `app.js` real).
 
 ## Trampas ya pisadas
 
@@ -71,5 +79,18 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   en un fichero hecho con la herramienta Write, no incrustados en la línea de órdenes.
 - **Pruebas con reloj real son frágiles bajo la suite entera.** El paralelismo se comprueba por
   concurrencia observada, no por `time.monotonic() < X`.
-- **El exe debe llevar los módulos nuevos:** tras añadir uno, `verify_bundle` comprueba que está en
-  el PYZ y que el panel es byte a byte el del repo.
+- **El exe debe llevar los módulos nuevos:** tras añadir uno, `tools\verify_bundle.py` comprueba
+  que está en el PYZ y que el panel es byte a byte el del repo (antes vivía en un scratchpad y se
+  perdió).
+- **El navegador corría un `app.js` viejo con el `index.html` nuevo** (caché heurística: los
+  estáticos salían sin `Cache-Control`). Ahora el panel sale con `no-cache` y `_panel_html`
+  (`api/app.py`) sirve `index.html`/`login.html` pidiendo `app.js?v=<huella del contenido>`; la
+  portada ignora `If-None-Match`/`If-Modified-Since` porque su HTML no es el del disco. No quitarlo:
+  sin la huella, tras actualizar el exe el usuario ve la versión anterior. Al verificar en el
+  navegador, comprobar `document.scripts` (debe llevar `?v=`).
+- **Verificar el panel en el navegador sin tocar la red:** copia de la base real (solo lectura,
+  hash antes y después) y, EN LA COPIA, `UPDATE rules SET active=0` y `UPDATE devices SET
+  is_blocked=0` (el planificador de reglas arranca siempre, aunque no se escanee). Arrancar con
+  `LANMGR_DB_PATH=<copia>`, `LANMGR_LOG_DIR`, `LANMGR_AUTO_SCAN=false`, `LANMGR_AUTH_REQUIRED=false`,
+  `LANMGR_HOST=127.0.0.1` y sin administrador. Sin escaneo todo sale «sin conexión»: para ver los
+  demás estados, poner `last_seen` futuro a unos equipos de la copia.
