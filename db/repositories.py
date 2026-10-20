@@ -200,8 +200,12 @@ class DeviceRepository:
         custom_name: Optional[str] = None,
         device_group: Optional[str] = None,
         notes: Optional[str] = None,
+        custom_type: Optional[str] = None,
+        owner: Optional[str] = None,
+        trust: Optional[str] = None,
     ) -> Optional[dict]:
-        sets, params = self._meta_sets(custom_name, device_group, notes)
+        sets, params = self._meta_sets(custom_name, device_group, notes,
+                                       custom_type, owner, trust)
         if not sets:
             return self.get(device_id)
         params.append(device_id)
@@ -209,16 +213,22 @@ class DeviceRepository:
             c.execute(f"UPDATE devices SET {', '.join(sets)} WHERE id = ?", params)
         return self.get(device_id)
 
+    # Valores validos de `trust`; cualquier otro (o vacio) deja "sin revisar" (NULL).
+    TRUST_VALUES = frozenset({"mio", "casa", "visita", "desconocido"})
+
     @staticmethod
     def _meta_sets(custom_name: Optional[str], device_group: Optional[str],
-                   notes: Optional[str]) -> tuple[list[str], list]:
+                   notes: Optional[str], custom_type: Optional[str] = None,
+                   owner: Optional[str] = None,
+                   trust: Optional[str] = None) -> tuple[list[str], list]:
         """Columnas SET de update_meta: None = no tocar; vacio = quitar.
 
         Se normaliza igual que en la importacion CSV: nombre y grupo sin
         espacios a los lados (solo espacios = quitar; antes "   " dejaba el
         equipo con un nombre visible en blanco y un grupo "   " en el filtro),
         y las notas con saltos de linea \\n. Asi exportar y volver a importar
-        sin tocar nada no propone cambios.
+        sin tocar nada no propone cambios. `custom_type` y `owner` igual que el
+        nombre; `trust` solo acepta la lista cerrada (lo demas = sin revisar).
         """
         sets, params = [], []
         if custom_name is not None:
@@ -229,6 +239,14 @@ class DeviceRepository:
             # Texto libre; vacio = sin notas (la columna no admite NULL).
             sets.append("notes = ?")
             params.append(notes.replace("\r\n", "\n").replace("\r", "\n").strip())
+        if custom_type is not None:
+            sets.append("custom_type = ?"); params.append(custom_type.strip() or None)
+        if owner is not None:
+            sets.append("owner = ?"); params.append(owner.strip() or None)
+        if trust is not None:
+            value = trust.strip().lower()
+            sets.append("trust = ?")
+            params.append(value if value in DeviceRepository.TRUST_VALUES else None)
         return sets, params
 
     def update_meta_many(self, changes: list[tuple[int, dict]]) -> int:
@@ -243,7 +261,10 @@ class DeviceRepository:
             for device_id, campos in changes:
                 sets, params = self._meta_sets(campos.get("custom_name"),
                                                campos.get("device_group"),
-                                               campos.get("notes"))
+                                               campos.get("notes"),
+                                               campos.get("custom_type"),
+                                               campos.get("owner"),
+                                               campos.get("trust"))
                 if not sets:
                     continue
                 params.append(int(device_id))

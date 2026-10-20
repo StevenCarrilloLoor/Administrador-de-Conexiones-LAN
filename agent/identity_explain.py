@@ -1,0 +1,169 @@
+"""Explicar la identidad en lenguaje llano: por que se cree lo que se cree y,
+cuando no se sabe, por que y que hacer.
+
+Funciones puras (no tocan la red ni la base): reciben la fila de `devices` y el
+perfil de `device_profiles` ya decodificado, y devuelven texto para la interfaz.
+No inventan nada: si no hay evidencia, lo dicen. El dueno no sabe como funciona
+por dentro, asi que "HTTP 80" se traduce a "su pagina web".
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+# Traduccion de la fuente tecnica de cada evidencia a algo que entienda el dueno.
+_FUENTE_LLANA = {
+    "OUI MAC": "el prefijo de su MAC (su fabricante)",
+    "Nombre asignado por el usuario": "el nombre que le pusiste",
+    "Heuristica OUI": "el prefijo de su MAC (su fabricante)",
+    "Heuristica OUI confirmada por el nombre del usuario": "el nombre que le pusiste",
+    "DNS inverso": "el DNS de la red",
+    "mDNS/Bonjour": "lo que anuncia en la red (Bonjour)",
+    "SSDP/UPnP": "lo que anuncia en la red (UPnP)",
+    "WS-Discovery/ONVIF": "lo que anuncia como cámara (ONVIF)",
+    "NetBIOS": "su nombre de Windows (NetBIOS)",
+    "SNMP sysName": "su configuración (SNMP)",
+    "SNMP sysDescr": "su configuración (SNMP)",
+    "HTTP 80": "su página web",
+    "HTTP 443": "su página web segura",
+    "Servicios de red": "los servicios que ofrece",
+    "Familia del modelo": "su modelo",
+    "Nombre/modelo": "su nombre y modelo",
+    "Puerta de enlace de la red": "ser la puerta de enlace de la red",
+    "Adaptador de esta PC": "ser un adaptador de esta computadora",
+    "Tabla de clientes del router": "lo que dice el router de él",
+}
+
+# Que hacer segun por que no se sabe que es.
+_SIGUIENTE_PASO = {
+    "mac_privada_sin_senales": (
+        "Este equipo oculta su fabricante a propósito (MAC privada) y no anuncia "
+        "nada. Ponle un nombre tú; o apaga su Wi-Fi un momento y mira cuál "
+        "desaparece de la lista."
+    ),
+    "no_responde": (
+        "Responde en la red pero no dice qué es. Ponle un nombre tú, o revisa el "
+        "router para ver con qué nombre se conectó."
+    ),
+    "solo_fabricante": (
+        "Solo se conoce su fabricante. Pulsa «Identificar de nuevo» con el "
+        "equipo encendido, o ponle un nombre tú."
+    ),
+    "fuera_de_linea": (
+        "Está fuera de línea: solo se le vio pasar. Cuando vuelva a conectarse se "
+        "intentará identificar de nuevo."
+    ),
+}
+
+
+def _real_name(row: dict, profile: dict) -> Optional[str]:
+    """El nombre no deducido: manual, anunciado por el equipo, DNS, o None."""
+    for value in (row.get("custom_name"), profile.get("detected_name"),
+                  row.get("hostname")):
+        text = str(value or "").strip()
+        if text:
+            return text
+    return None
+
+
+def name_source(row: dict, profile: dict) -> str:
+    """De donde sale el nombre que se muestra: 'tuyo' | 'anunciado' | 'dns' | 'deducido'.
+
+    Misma prioridad que `visible_name` de la API. 'deducido' = no hay nombre
+    propio y el titulo se arma con marca y tipo (una conjetura, no un hecho).
+    """
+    profile = profile or {}
+    if str(row.get("custom_name") or "").strip():
+        return "tuyo"
+    detected = str(profile.get("detected_name") or "").strip()
+    name_conf = max((int(item.get("confidence") or 0)
+                     for item in (profile.get("evidence") or [])
+                     if item.get("kind") == "name"), default=0)
+    if detected and name_conf >= 75:
+        return "anunciado"
+    if str(row.get("hostname") or "").strip():
+        return "dns"
+    if detected:
+        return "anunciado"
+    return "deducido"
+
+
+def summary(row: dict, profile: dict) -> Optional[str]:
+    """Frase llana de por que se cree que es lo que es, o None si no hay nada.
+
+    Usa las evidencias de mas confianza (tipo, fabricante, modelo, nombre),
+    traduciendo la fuente. No repite la misma fuente dos veces.
+    """
+    profile = profile or {}
+    tipo = profile.get("detected_type")
+    evidence = [item for item in (profile.get("evidence") or [])
+                if item.get("kind") in {"type", "manufacturer", "model", "name"}
+                and item.get("value")]
+    if not tipo and not evidence:
+        return None
+    evidence.sort(key=lambda item: int(item.get("confidence") or 0), reverse=True)
+    razones, vistas = [], set()
+    for item in evidence[:4]:
+        fuente = str(item.get("source") or "")
+        llano = _FUENTE_LLANA.get(fuente)
+        if not llano or llano in vistas:
+            continue
+        vistas.add(llano)
+        razones.append(llano)
+        if len(razones) >= 3:
+            break
+    if tipo:
+        type_conf = max((int(item.get("confidence") or 0)
+                         for item in evidence if item.get("kind") == "type"), default=0)
+        # Un tipo que sale solo del fabricante (50) es una conjetura: se dice asi.
+        verbo = "Creemos que es" if type_conf >= 60 else "Podría ser"
+        cabeza = f"{verbo} «{tipo}»"
+    else:
+        marca = profile.get("manufacturer") or row.get("vendor")
+        cabeza = f"Parece de «{marca}»" if marca else "No se sabe bien qué es"
+    if not razones:
+        return cabeza + "."
+    return cabeza + " por " + _unir(razones) + "."
+
+
+def _unir(partes: list[str]) -> str:
+    if len(partes) == 1:
+        return partes[0]
+    return ", ".join(partes[:-1]) + " y " + partes[-1]
+
+
+def unknown_reason(row: dict, profile: dict, *, online: bool = True) -> Optional[str]:
+    """Por que no se sabe que es; None si SI se tiene una identidad util.
+
+    'Util' = nombre propio (manual/anunciado/DNS), modelo, o un tipo concreto
+    (no la mera etiqueta del fabricante ni 'Esta PC', que ya se explican solos).
+    """
+    profile = profile or {}
+    if _real_name(row, profile) or profile.get("model"):
+        return None
+    tipo = str(profile.get("detected_type") or "")
+    if tipo and tipo not in ("", "Esta PC"):
+        # Un tipo que no sea solo la marca (confianza de red >= 66) ya identifica.
+        type_conf = max((int(item.get("confidence") or 0)
+                         for item in (profile.get("evidence") or [])
+                         if item.get("kind") == "type"), default=0)
+        if type_conf >= 66:
+            return None
+    tiene_servicios = bool(profile.get("services") or profile.get("open_ports"))
+    tiene_fabricante = bool(
+        (profile.get("manufacturer") or row.get("vendor"))
+        and not str(profile.get("manufacturer") or row.get("vendor") or "")
+        .lower().startswith(("mac aleatoria", "unknown", "desconocido"))
+    )
+    if not online:
+        return "fuera_de_linea"
+    if row.get("is_random_mac") and not tiene_servicios:
+        return "mac_privada_sin_senales"
+    if tiene_servicios:
+        return "no_responde"
+    if tiene_fabricante:
+        return "solo_fabricante"
+    return "no_responde"
+
+
+def next_step(reason: Optional[str]) -> Optional[str]:
+    return _SIGUIENTE_PASO.get(reason or "")
