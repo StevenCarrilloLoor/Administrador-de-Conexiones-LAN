@@ -109,3 +109,12 @@ def test_no_regresan_viejos_falsos_positivos():
 def test_d8_camara_no_depende_de_un_puerto_que_no_se_sondea():
     # 554 + 80 sigue siendo camara; el puerto 8000 (que no se sondea) no influye.
     assert _type_from_services([], [554, 80])[0] == "Camara IP"
+
+
+def test_camara_hikvision_por_rtsp_mas_puerto_sdk_8000():
+    """8000 es el puerto de SDK/servicio de muchas camaras Hikvision. Debe estar
+    entre los puertos que se sondean y contar para la regla de camara (antes era
+    una rama muerta: se comprobaba 8000 pero nunca se sondeaba)."""
+    from agent.identity_service import COMMON_PORTS
+    assert 8000 in COMMON_PORTS
+    assert _type_from_services([], [554, 8000])[0] == "Camara IP"
