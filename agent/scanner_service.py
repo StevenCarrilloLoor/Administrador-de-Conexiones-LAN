@@ -34,6 +34,7 @@ from db.repositories import (
 from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
                         motivo_incompleto, interrumpir_barridos, reanudar_barridos)
 from .interfaces import list_active_subnets
+from .oui import short_vendor
 from .presence_daily import (
     absence_provable,
     aggregate_health,
@@ -208,6 +209,29 @@ def _windows_awake_clock() -> Optional[float]:
 
 # Sustituible en las pruebas, que mueven el reloj monotono a mano.
 awake_clock = _windows_awake_clock
+
+
+def _etiqueta_legible(d: DiscoveredDevice) -> str:
+    """Nombre del equipo para un aviso, en palabras que el dueno reconozca.
+
+    Antes era `hostname or vendor or mac`: salian razones sociales enteras ("Hui
+    Zhou Gaoshengda Technology Co.,LTD") o el texto tecnico "MAC aleatoria /
+    localmente administrada" como si fuera un nombre. Ahora: el nombre de red si
+    lo hay; si no, marca corta y tipo; con MAC privada y sin nombre, lo dice asi.
+    """
+    host = str(d.hostname or "").strip()
+    if host:
+        return host
+    if d.is_random_mac:
+        return "equipo con MAC privada (aún sin nombre)"
+    marca = short_vendor(d.vendor)
+    tipo = str(d.device_type or "").split("(")[0].split("/")[0].strip(" ·")
+    partes = [p for p in (marca, tipo) if p]
+    if len(partes) == 2 and partes[0].lower() in partes[1].lower():
+        partes = [partes[1]]
+    if len(partes) == 2 and partes[1].lower() in partes[0].lower():
+        partes = [partes[0]]
+    return " · ".join(partes) or "equipo sin identificar"
 
 
 class ScannerService:
@@ -1913,7 +1937,7 @@ class ScannerService:
             mac=d.mac, ip=d.ip, hostname=d.hostname, vendor=d.vendor,
             device_type=d.device_type, is_random_mac=d.is_random_mac, seen_at=now,
         )
-        label = d.hostname or d.vendor or d.mac
+        label = _etiqueta_legible(d)
         if res.is_new:
             batch.events.add(res.device_id, "connected", detail=f"IP {d.ip}", ts=now)
             item = {"id": res.device_id, "mac": d.mac, "ip": d.ip, "label": label,
@@ -1933,8 +1957,8 @@ class ScannerService:
             if d.is_random_mac:
                 batch.alerts.add(
                     "new_device",
-                    f"Nueva direccion MAC privada en la red: {label} ({d.ip} / {d.mac}). "
-                    "Suele ser un movil que rota su MAC, no necesariamente un equipo distinto.",
+                    f"Nueva dirección MAC privada en la red: {label} ({d.ip} / {d.mac}). "
+                    "Suele ser un móvil que rota su MAC, no necesariamente un equipo distinto.",
                     device_id=res.device_id, severity="info", ts=now,
                 )
             else:
@@ -1945,7 +1969,7 @@ class ScannerService:
                 )
                 notifications.append((
                     "Dispositivo nuevo en la red",
-                    f"Se detecto un equipo nuevo: {label} ({d.ip} / {d.mac}).",
+                    f"Se detectó un equipo nuevo: {label} ({d.ip} / {d.mac}).",
                 ))
             summary["new"].append(item)
             return
