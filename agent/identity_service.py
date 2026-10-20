@@ -1445,7 +1445,13 @@ def _derived_type_candidates(device: dict, detected_name: Optional[str],
         inferred = infer_device_type(str(manufacturer), None)
         if inferred:
             candidates.append((60, inferred, f"Fabricante ({manufacturer_source})"))
-    if oui_type:
+    if oui_type == "Router / Gateway":
+        # La fila sabe que es el gateway (lo marco el barrido): es evidencia
+        # fuerte, no una heuristica. Debe ganar al fabricante de su web (60),
+        # pero un servicio/modelo/nombre concreto de TV u otro (>= 86) o "Esta
+        # PC" (99) siguen por encima. [M3]
+        candidates.append((80, "Router / Gateway", "Puerta de enlace de la red"))
+    elif oui_type:
         candidates.append((50, oui_type, "Heuristica OUI"))
     return candidates
 
@@ -1567,7 +1573,59 @@ def _tcp_ports_from_services(services: Iterable[dict]) -> set[int]:
     return ports
 
 
-def reclassify_profile(device: dict, profile: dict) -> dict:
+def _mac_local_variants(mac: object) -> set[str]:
+    """La MAC y su hermana con el bit 'localmente administrado' (0x02) cambiado.
+
+    Un adaptador puede anunciarse con su MAC de fabrica y, para Wi-Fi Direct o un
+    punto de acceso, con la misma salvo ese bit. Son la misma tarjeta fisica.
+    """
+    n = normalize_mac(str(mac or ""))
+    if len(n) != 17:
+        return {n} if n else set()
+    try:
+        first = int(n[:2], 16)
+    except ValueError:
+        return {n}
+    return {n, f"{first ^ 0x02:02X}{n[2:]}"}
+
+
+def _expandir_propias(own: object) -> frozenset[str]:
+    macs: set[str] = set()
+    for m in own or ():
+        macs |= _mac_local_variants(m)
+    return frozenset(macs)
+
+
+def _es_propia(mac: object, own: frozenset[str]) -> bool:
+    return bool(own) and bool(_mac_local_variants(mac) & own)
+
+
+def self_profile(device: dict) -> dict:
+    """Perfil limpio de un equipo que es ESTA computadora.
+
+    No se sondea (seria sondearse a si misma) y no hereda datos de otra MAC que
+    comparta su IP: solo su nombre y, si el prefijo lo da, su fabricante.
+    """
+    manufacturer = _clean(device.get("vendor"))
+    if manufacturer and manufacturer.lower().startswith("mac aleatoria"):
+        manufacturer = None
+    name = _name_value(device.get("custom_name")) or _name_value(device.get("hostname"))
+    if name and not informative_name(name, manufacturers=(manufacturer,), model=None):
+        name = None
+    evidence = [{"kind": "type", "source": "Adaptador de esta PC",
+                 "value": "Esta PC", "confidence": 99}]
+    if manufacturer:
+        evidence.append({"kind": "manufacturer", "source": "OUI MAC",
+                         "value": manufacturer, "confidence": 52})
+    return {
+        "detected_name": name, "manufacturer": manufacturer, "model": None,
+        "detected_type": "Esta PC", "confidence": 99, "evidence": evidence,
+        "services": [], "open_ports": [],
+    }
+
+
+def reclassify_profile(device: dict, profile: dict,
+                       own_macs: Optional[frozenset[str]] = None) -> dict:
     """Reevalua un perfil guardado con las reglas actuales, SIN tocar la red.
 
     Sirve para que las mejoras de clasificacion alcancen tambien a los equipos
@@ -1577,6 +1635,8 @@ def reclassify_profile(device: dict, profile: dict) -> dict:
     por familia de modelo, por fabricante y por el nombre del usuario.
     Devuelve un perfil con las mismas claves que guarda el repositorio.
     """
+    if own_macs and _es_propia(device.get("mac"), own_macs):
+        return self_profile(device)
     evidence = [dict(item) for item in profile.get("evidence") or [] if isinstance(item, dict)]
     seen_at = profile.get("last_identified")
     manufacturer = profile.get("manufacturer")
@@ -1712,11 +1772,14 @@ def store_profiles(db: Database, items: Iterable[tuple],
 
 class IdentityService:
     def __init__(self, db: Database, online_ttl: int = 90,
-                 router_clients_provider=None):
+                 router_clients_provider=None, local_macs_provider=None):
         self.devices = DeviceRepository(db)
         self.profiles = DeviceProfileRepository(db)
         self.online_ttl = max(15, int(online_ttl))
         self.router_clients_provider = router_clients_provider
+        # MACs de esta PC (y sus variantes con bit local): no se sondea a si
+        # misma ni se deja contaminar por otra MAC que comparta su IP. [M1/M2]
+        self.local_macs_provider = local_macs_provider
         self._last_refresh: Optional[str] = None
         self._last_error: Optional[str] = None
         self._running = False
@@ -1724,6 +1787,15 @@ class IdentityService:
         # Parada cooperativa (ver stop): una ronda en curso al cerrar la app no
         # guarda perfiles despues del cierre.
         self._stop = threading.Event()
+
+    def _own_macs(self) -> frozenset[str]:
+        if not self.local_macs_provider:
+            return frozenset()
+        try:
+            return _expandir_propias(self.local_macs_provider() or ())
+        except Exception:
+            log.debug("No se pudo leer la lista de MAC propias", exc_info=True)
+            return frozenset()
 
     def stop(self) -> None:
         """Pide a una ronda de identificacion en curso que no guarde nada mas.
@@ -1749,6 +1821,8 @@ class IdentityService:
                  wsd: list[dict], nb_name: Optional[str], ports: list[int],
                  snmp: dict, web: Optional[dict] = None,
                  router_client: Optional[dict] = None) -> dict:
+        if _es_propia(device.get("mac"), self._own_macs()):
+            return self_profile(device)
         web = web or {}
         router_client = router_client or {}
         evidence: list[dict] = []
@@ -2015,11 +2089,15 @@ class IdentityService:
                 except Exception:
                     log.debug("No se pudo leer la cache del router", exc_info=True)
 
+            # A esta PC no se la sondea (seria sondearse a si misma); su perfil se
+            # resuelve sin red mas abajo. [M1]
+            own = self._own_macs()
+            to_probe = [row for row in devices if not _es_propia(row.get("mac"), own)]
             probes: dict[int, tuple[Optional[str], list[int], dict, dict]] = {}
-            with ThreadPoolExecutor(max_workers=min(16, max(1, len(devices)))) as pool:
+            with ThreadPoolExecutor(max_workers=min(16, max(1, len(to_probe) or 1))) as pool:
                 futures = {
                     pool.submit(self._probe_one, str(row["ip"])): int(row["id"])
-                    for row in devices
+                    for row in to_probe
                 }
                 for future in as_completed(futures):
                     if self._stop.is_set():
@@ -2105,6 +2183,7 @@ class IdentityService:
         if profiles_map is None:
             profiles_map = self.profiles.map_all()
         skip = set(exclude)
+        own = self._own_macs()
         rows_by_id = {int(row["id"]): row for row in rows}
         updates: list[tuple[int, dict, datetime]] = []
         for device_id, stored in profiles_map.items():
@@ -2112,7 +2191,7 @@ class IdentityService:
             if row is None or int(device_id) in skip:
                 continue
             try:
-                updated = reclassify_profile(row, stored)
+                updated = reclassify_profile(row, stored, own_macs=own)
             except Exception:
                 log.warning("No se pudo reclasificar el perfil %s", device_id, exc_info=True)
                 continue
