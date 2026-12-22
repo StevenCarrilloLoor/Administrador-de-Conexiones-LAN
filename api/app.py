@@ -25,6 +25,7 @@ from agent import internet_monitor, wifi_info
 from agent.arp_defense import ArpDefense
 from agent.arp_cutter import ArpCutController
 from agent.connectivity_service import ConnectivityService
+from agent.device_events import BlockedReturns
 from agent.notifier import NotificationManager
 from agent.oui import shared_lookup
 from agent.platform_checks import check_capabilities
@@ -392,7 +393,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         down_grace=cfg.down_grace,
         down_rearm=cfg.down_rearm,
         daily_retention_days=cfg.daily_retention_days,
-        backup_service=st.backup,
+        backup_service=st.backup, wifi_name=wifi_info.nombre_de_red,
     )
 
     st.connectivity = ConnectivityService(
@@ -403,6 +404,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         samples_retention_days=cfg.metrics_retention_days,
         outages_retention_days=cfg.daily_retention_days,
     )
+    st.identity_service.after_refresh = BlockedReturns(
+        db, notify=st.scanner.queue_notification).revisar
     st.scanner.extra_jobs += [
         ("internet_retention", st.connectivity.prune, 6 * 3600, 330),
         ("speedtest_auto", st.connectivity.prueba_programada, 300, 240),

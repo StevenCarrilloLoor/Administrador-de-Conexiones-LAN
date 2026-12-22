@@ -316,6 +316,19 @@ CREATE INDEX IF NOT EXISTS idx_changes_device_time
     ON device_changes(device_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_changes_time ON device_changes(timestamp);
 
+-- Incidencias de los equipos vigilados (agent/watch_guard.py). Abierta =
+-- ended_at NULL. Es estado, no historial: reiniciar la app no repite el aviso.
+CREATE TABLE IF NOT EXISTS watch_incidents (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,              -- 'caida' | 'inestable'
+    since        DATETIME NOT NULL,          -- ultima vez que se vio bien
+    detected_at  DATETIME NOT NULL,
+    alert_id     INTEGER,                    -- NULL = no se aviso (ya faltaba al vigilarlo)
+    ended_at     DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_device ON watch_incidents(device_id, kind, ended_at);
+
 -- Puntos debiles que el dueno ya reviso y acepta (clave estable del hallazgo).
 CREATE TABLE IF NOT EXISTS security_accepted (
     key          TEXT PRIMARY KEY,

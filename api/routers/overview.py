@@ -18,7 +18,10 @@ from .devices import (
     local_mac_addresses,
     metric_window_minutes,
     network_context,
+    network_identity,
     normalize_mac,
+    presence_gaps,
+    presence_unknown,
     visible_name,
 )
 
@@ -29,6 +32,11 @@ ALERT_TITLES = {
     "arp_spoof_detected": "Posible suplantación del router",
     "device_down": "Equipo vigilado caido",
     "new_device": "Equipo nuevo en la red",
+    "internet_down": "Corte de internet",
+    "device_unstable": "Equipo vigilado inestable",
+    "ip_conflict": "Dos equipos con la misma dirección",
+    "blocked_returned": "Un equipo bloqueado ha vuelto",
+    "network_changed": "Esta PC cambió de red",
 }
 _MAC_EN_TEXTO = re.compile(r"\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\b")
 
@@ -64,6 +72,9 @@ def overview(request: Request,
       generated_at: str
       counts: {total, online, new_24h, watched, watched_offline, blocked,
                unidentified, random_mac}
+          - watched_offline: vigilados que CONSTA que no estan.
+      not_visible: {total, watched}: los que la app no puede ver ahora (otra red,
+          red sin barrer, escaner parado): no se sabe si estan encendidos.
           - new_24h: primera vez visto en las ultimas 24 h.
           - unidentified: sin nombre manual, DNS, anunciado ni modelo.
       network: red principal (la primera fisica con gateway) o null:
@@ -106,6 +117,10 @@ def overview(request: Request,
 
     counts = {"total": len(rows), "online": 0, "new_24h": 0, "watched": 0,
               "watched_offline": 0, "blocked": 0, "unidentified": 0, "random_mac": 0}
+    sin_ver = {"total": 0, "watched": 0}
+    subredes = current_networks(request)
+    anotadas, actuales = network_identity(st)
+    vista = presence_gaps(st)
     online_ids: set[int] = set()
     self_ids: list[int] = []
     vigilados_caidos: list[dict] = []
@@ -122,9 +137,16 @@ def overview(request: Request,
             online_ids.add(device_id)
         if es_nuevo:
             counts["new_24h"] += 1
+        no_se_sabe = presence_unknown(en_linea, network_context(
+            row.get("ip"), subredes, gateway_mac=anotadas.get(device_id),
+            current_gateways=actuales), vista)
+        if no_se_sabe:
+            sin_ver["total"] += 1
         if row.get("is_watched"):
             counts["watched"] += 1
-            if not en_linea:
+            if no_se_sabe:
+                sin_ver["watched"] += 1
+            elif not en_linea:
                 counts["watched_offline"] += 1
                 vigilados_caidos.append(row)
         if row.get("is_blocked"):
@@ -165,7 +187,8 @@ def overview(request: Request,
     bloque = []
     for row in vigilados_caidos:
         device_id = int(row["id"])
-        cuando = caidas.get(device_id) or row.get("last_seen")
+        # La ultima baja puede ser de otra vez: manda lo ultimo que se supo de el.
+        cuando = max(caidas.get(device_id) or "", row.get("last_seen") or "") or None
         bloque.append({
             "kind": "watched_down", "device_id": device_id,
             "title": f"{visible_name(row, profiles.get(device_id))} no responde",
@@ -214,6 +237,10 @@ def overview(request: Request,
         actividad.append({
             "id": int(evento["id"]), "device_id": device_id,
             "event_type": evento["event_type"], "detail": evento.get("detail"),
+            # La app dejo de mirar (PC apagada, dormida o en otra red): no consta
+            # que el equipo se desconectara.
+            "inferred": (evento["event_type"] == "disconnected"
+                         and str(evento.get("detail") or "").startswith("Inferido")),
             "at": evento["timestamp"],
             "device_name": nombre,
             "online": device_id in online_ids,
@@ -238,7 +265,7 @@ def overview(request: Request,
                 "samples": len(latencias), "window_minutes": ventana_min}
 
     # --- red y escaner --------------------------------------------------------
-    redes = [describe_network(subnet) for subnet in current_networks(request)]
+    redes = [describe_network(subnet) for subnet in subredes]
     fisicas = [red for red in redes if red["kind"] != "routed"]
     principal = next((red for red in fisicas if red["gateway"]), None) \
         or (fisicas[0] if fisicas else (redes[0] if redes else None))
@@ -249,6 +276,7 @@ def overview(request: Request,
     return {
         "generated_at": iso(ahora),
         "counts": counts,
+        "not_visible": sin_ver,
         "network": principal,
         "networks": redes,
         "scanner": {

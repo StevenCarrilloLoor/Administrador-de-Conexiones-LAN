@@ -547,6 +547,9 @@ class DeviceMetricRepository:
                 ),
                 "p50_latency_ms": percentil(todas_latencias, 0.50),
                 "p95_latency_ms": percentil(todas_latencias, 0.95),
+                # Cuantas hay detras: con pocas, «lo peor del 95 %» es solo una de
+                # ellas y el panel ensena la maxima.
+                "latency_samples": len(todas_latencias),
                 "max_latency_ms": (
                     round(max(p["latency_max_ms"] for p in con_datos), 2)
                     if con_datos else None
@@ -1291,6 +1294,18 @@ class RuleRepository:
                 """,
                 (rule_type, device_id, device_id, device_group, device_group),
             ).fetchone())
+
+    EDITABLES = ("active", "schedule_start", "schedule_end", "days_of_week")
+
+    def update(self, rule_id: int, cambios: dict) -> bool:
+        campos = [k for k in self.EDITABLES if k in cambios]
+        if not campos or not storable_id(rule_id):
+            return False
+        valores = [int(bool(cambios[k])) if k == "active" else (cambios[k] or None) for k in campos]
+        with self.db.connect() as c:
+            cur = c.execute(f"UPDATE rules SET {', '.join(k + ' = ?' for k in campos)} WHERE id = ?",
+                            (*valores, int(rule_id)))
+            return cur.rowcount > 0
 
     def delete_for_device(self, rule_type: str, device_id: int) -> int:
         if not storable_id(device_id):

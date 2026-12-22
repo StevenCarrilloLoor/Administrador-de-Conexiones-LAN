@@ -7,7 +7,7 @@ import sqlite3
 from fastapi import APIRouter, HTTPException, Request
 
 from ..logging_setup import audit
-from ..models import RuleIn, RuleOut
+from ..models import RuleEdit, RuleIn, RuleOut
 
 router = APIRouter(prefix="/api/rules", tags=["rules"])
 
@@ -15,6 +15,38 @@ _VALID = {"block", "bandwidth_limit", "schedule"}
 # Se comprueba con fullmatch: con match, el `$` de Python tambien casa ANTES de
 # un salto de linea final y "22:00\n" pasaba la validacion y se guardaba asi.
 _HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
+
+def _validar_horario(inicio: str | None, fin: str | None, dias: str | None) -> None:
+    if not inicio or not fin:
+        raise HTTPException(status_code=422,
+                            detail="La regla 'schedule' requiere schedule_start y schedule_end.")
+    for label, val in (("schedule_start", inicio), ("schedule_end", fin)):
+        if not _HHMM.fullmatch(val):
+            raise HTTPException(status_code=422,
+                                detail=f"{label} debe tener formato HH:MM (00:00-23:59).")
+    if dias:
+        try:
+            days = [int(value) for value in dias.split(",")]
+        except ValueError as exc:
+            raise HTTPException(status_code=422,
+                                detail="days_of_week debe ser CSV de numeros 0..6.") from exc
+        if not days or len(days) != len(set(days)) or any(day not in range(7) for day in days):
+            raise HTTPException(status_code=422,
+                                detail="days_of_week debe contener dias unicos entre 0 y 6.")
+
+
+_DIAS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+
+
+def describir_regla(regla: dict) -> str:
+    """La regla en palabras: «el horario del grupo Niños, de 22:00 a 07:00»."""
+    de = f" del grupo «{regla['device_group']}»" if regla.get("device_group") else ""
+    if regla["rule_type"] != "schedule":
+        return f"el bloqueo{de}" if de else "un bloqueo inmediato"
+    dias = [int(d) for d in str(regla.get("days_of_week") or "").split(",") if d.strip().isdigit()]
+    cuando = f" ({', '.join(_DIAS[d] for d in sorted(dias) if d < 7)})" if dias and len(dias) < 7 else ""
+    return f"el horario{de} de {regla['schedule_start']} a {regla['schedule_end']}{cuando}"
 
 
 def _to_out(row: dict, enforcement: dict | None = None) -> dict:
@@ -62,23 +94,7 @@ def create_rule(body: RuleIn, request: Request):
         raise HTTPException(status_code=422,
                             detail="La regla 'bandwidth_limit' requiere limit_kbps > 0.")
     if body.rule_type == "schedule":
-        if not body.schedule_start or not body.schedule_end:
-            raise HTTPException(status_code=422,
-                                detail="La regla 'schedule' requiere schedule_start y schedule_end.")
-        for label, val in (("schedule_start", body.schedule_start),
-                           ("schedule_end", body.schedule_end)):
-            if not _HHMM.fullmatch(val):
-                raise HTTPException(status_code=422,
-                                    detail=f"{label} debe tener formato HH:MM (00:00-23:59).")
-        if body.days_of_week:
-            try:
-                days = [int(value) for value in body.days_of_week.split(",")]
-            except ValueError as exc:
-                raise HTTPException(status_code=422,
-                                    detail="days_of_week debe ser CSV de numeros 0..6.") from exc
-            if not days or len(days) != len(set(days)) or any(day not in range(7) for day in days):
-                raise HTTPException(status_code=422,
-                                    detail="days_of_week debe contener dias unicos entre 0 y 6.")
+        _validar_horario(body.schedule_start, body.schedule_end, body.days_of_week)
 
     duplicate = st.rule_repo.find_active(
         body.rule_type, device_id=body.device_id, device_group=body.device_group,
@@ -102,6 +118,36 @@ def create_rule(body: RuleIn, request: Request):
           device_id=body.device_id, group=body.device_group,
           enforcement=report.get("status"))
     return _to_out(st.rule_repo.get(rid), report)
+
+
+@router.patch("/{rule_id}", response_model=RuleOut)
+def edit_rule(rule_id: int, body: RuleEdit, request: Request):
+    """Pausa o reanuda una regla, o cambia las horas y los dias de un horario.
+
+    Antes, para que un horario no cortara un dia suelto habia que borrarlo y
+    volver a crearlo. Al pausar una regla que esta cortando, la conexion vuelve ya.
+    """
+    st = request.app.state
+    regla = st.rule_repo.get(rule_id)
+    if not regla:
+        raise HTTPException(status_code=404, detail="Regla no encontrada")
+    cambios = body.model_dump(exclude_unset=True)
+    if not cambios:
+        raise HTTPException(status_code=422, detail="Indica qué cambiar de la regla.")
+    if set(cambios) - {"active"}:
+        if regla["rule_type"] != "schedule":
+            raise HTTPException(status_code=422, detail="Solo un horario tiene horas y días que cambiar.")
+        nueva = {**regla, **cambios}
+        _validar_horario(nueva["schedule_start"], nueva["schedule_end"], nueva["days_of_week"])
+    if cambios.get("active", True) is None:
+        raise HTTPException(status_code=422, detail="active debe ser true o false.")
+    st.rule_repo.update(rule_id, cambios)
+    report = st.rule_enforcer.reconcile()
+    audit("rule_edit", rule_id=rule_id, changes=sorted(cambios), enforcement=report.get("status"))
+    fila = st.rule_repo.get(rule_id)
+    if fila is None:
+        raise HTTPException(status_code=404, detail="Regla no encontrada")
+    return _to_out(fila, report)
 
 
 @router.delete("/{rule_id}", status_code=204)
