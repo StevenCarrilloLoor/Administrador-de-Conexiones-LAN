@@ -136,6 +136,94 @@ def test_comprobar_distingue_cerrado_abierto_y_no_se_sabe(js):
 
 
 @con_node
+def test_el_resultado_de_otra_ficha_dice_de_que_equipo_es(js):
+    """Se pulsa «Ya lo cerré» en uno, se abre otro, y el aviso hablaba «del puerto 23» sin más."""
+    r = js(f"""
+        __equipos({json.dumps([equipo(7), equipo(8)])});
+        __respuestas["GET /api/devices/7/ports"] = {{ body: {json.dumps(revisada(ports=[TELNET]))} }};
+        __respuestas["POST /api/devices/7/ports/23/check"] = {{ body: {{ fixed: true }} }};
+        state.drawerId = 7;
+        await cargarPuertos(7);
+        const p = comprobarPuerto(7, 23);
+        const en_el_7 = __el("#dw-puertos").innerHTML;
+        state.drawerId = 8;
+        state.drawerPorts = {{ ...{json.dumps(revisada(ports=[TELNET], device_id=8))}, id: 8 }};
+        renderDrawerPorts();
+        const en_el_8 = __el("#dw-puertos").innerHTML;
+        __peticiones.length = 0;
+        await p;
+        return {{ en_el_7, en_el_8, avisos: __avisos, despues: __peticiones.map((x) => x.ruta), abierta: state.drawerPorts.id }};
+    """)
+    assert "Comprobando" in r["en_el_7"] and "Comprobando" not in r["en_el_8"]
+    assert r["avisos"] == [["Equipo 7: el puerto 23 ya está cerrado", "good"]]
+    assert r["despues"] == [] and r["abierta"] == 8
+
+
+@con_node
+def test_dos_comprobaciones_a_la_vez_no_se_pisan(js):
+    r = js(f"""
+        __equipos({json.dumps([equipo(7)])});
+        __respuestas["GET /api/devices/7/ports"] = {{ body: {json.dumps(revisada(ports=[TELNET, {**TELNET, "port": 5555}]))} }};
+        __respuestas["POST /api/devices/7/ports/23/check"] = {{ body: {{ fixed: false }} }};
+        __respuestas["POST /api/devices/7/ports/5555/check"] = {{ body: {{ fixed: false }} }};
+        state.drawerId = 7;
+        await cargarPuertos(7);
+        const a = comprobarPuerto(7, 23), b = comprobarPuerto(7, 5555);
+        const dos = __el("#dw-puertos").innerHTML.split("Comprobando").length - 1;
+        state.portChecking.add("8:23");          // el de otra ficha sigue en marcha
+        await Promise.all([a, b]);
+        if (!state.portChecking.has("8:23")) throw new Error("se olvidó del otro");
+        return {{ dos, quedan: __el("#dw-puertos").innerHTML.includes("Comprobando") }};
+    """)
+    assert r == {"dos": 2, "quedan": False}
+
+
+@con_node
+def test_un_fallo_suelto_no_corta_el_seguimiento_ni_borra_lo_que_se_veia(js):
+    marcha = {**PARADA, "running": True, "total": 1, "current": [{"device_id": 7, "checked": 40, "total": 78}]}
+    r = abrir(js, revisada(ports=[TELNET], review=marcha), """
+        __temporizadores.length = 0;
+        const buena = __respuestas["GET /api/devices/7/ports"];
+        __respuestas["GET /api/devices/7/ports"] = { status: 500, body: { detail: "base ocupada" } };
+        await cargarPuertos(7);
+        const conFallo = __el("#dw-puertos").innerHTML, esperas = __temporizadores.map((t) => t.ms);
+        __respuestas["GET /api/devices/7/ports"] = buena;
+        await cargarPuertos(7);
+        __avisos.push(conFallo, esperas, __el("#dw-puertos").innerHTML);
+    """)
+    con_fallo, esperas, despues = r["avisos"]
+    assert "40 de 78" in con_fallo and 'data-port-check="23"' in con_fallo and esperas == [4000]
+    assert "No se pudo actualizar" in con_fallo and "No se pudo actualizar" not in despues
+
+
+@con_node
+def test_si_la_primera_carga_falla_se_dice_y_se_reintenta_salvo_que_no_exista(js):
+    for estado, espera in ((500, [4000]), (404, [])):
+        r = js(f"""
+            __equipos({json.dumps([equipo(7)])});
+            __respuestas["GET /api/devices/7/ports"] = {{ status: {estado}, body: {{ detail: "no va" }} }};
+            state.drawerId = 7;
+            await cargarPuertos(7);
+            return {{ html: __el("#dw-puertos").innerHTML, esperas: __temporizadores.map((t) => t.ms) }};
+        """)
+        assert "no va" in r["html"] and r["esperas"] == espera
+
+
+@con_node
+def test_si_dejo_de_contestar_a_mitad_no_se_dice_que_no_hay_nada(js):
+    h = abrir(js, revisada(level="completa", checked=71, complete=False))["html"]
+    assert "Dejó de contestar a la mitad" in h and "Ninguno de los" not in h and "71" in h
+    h = abrir(js, revisada(level="completa", checked=71, complete=False, ports=[TELNET]))["html"]
+    assert "Dejó de contestar a la mitad" in h and "puede haber más" in h
+    marcha = {**PARADA, "running": True, "total": 1, "current": [{"device_id": 7, "checked": 40, "total": 78}]}
+    r = abrir(js, ficha(review=marcha), f"""
+        __respuestas["GET /api/devices/7/ports"] = {{ body: {json.dumps(revisada(complete=False, review=PARADA))} }};
+        await cargarPuertos(7);
+    """)
+    assert r["avisos"] == [["Equipo 7: dejó de contestar a la mitad, así que no se sabe todo lo que tiene abierto", "warn"]]
+
+
+@con_node
 def test_si_se_abre_otro_equipo_la_respuesta_vieja_no_pinta(js):
     r = js(f"""
         __equipos({json.dumps([equipo(7), equipo(8)])});

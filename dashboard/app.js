@@ -42,6 +42,7 @@ const state = {
   drawerId: null,
   drawerTab: "resumen",
   drawerDetail: null,
+  portChecking: new Set(),   // "equipo:puerto" que se están comprobando
   presenceWindow: 30,          // 30 o 90 días en la presencia por día
   presenceDay: null,           // columna elegida (índice dentro de la ventana)
   presenceSummary: null,
@@ -2774,21 +2775,28 @@ function puertosEnCurso(p) {
   return (p && p.review && p.review.running && p.review.current.find((c) => c.device_id === p.id)) || null;
 }
 async function cargarPuertos(id) {
-  let datos;
-  try { datos = await api(`/api/devices/${id}/ports`); } catch (e) { datos = { error: e.message }; }
+  let datos, otraVez = 0;
+  try {
+    datos = await api(`/api/devices/${id}/ports`);
+    if (datos.review && datos.review.running) otraVez = 1500;
+  } catch (e) {
+    // Un fallo suelto no borra lo que se veía ni deja de preguntar.
+    const previos = state.drawerPorts;
+    datos = previos && previos.id === id && !previos.error ? { ...previos, sinActualizar: e.message } : { error: e.message };
+    if (e.status !== 404) otraVez = 4000;
+  }
   if (state.drawerId !== id) return;   // ya se abrió otro equipo
   const estaba = puertosEnCurso(state.drawerPorts);
   const p = state.drawerPorts = { ...datos, id };
   renderDrawerPorts();
   clearTimeout(puertosEspera);
-  if (p.review && p.review.running) {
-    puertosEspera = setTimeout(() => { if (state.drawerId === id) cargarPuertos(id); }, 1500);
-  }
+  if (otraVez) puertosEspera = setTimeout(() => { if (state.drawerId === id) cargarPuertos(id); }, otraVez);
   if (!estaba || p.error || puertosEnCurso(p)) return;
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
   if (p.review.failed.some((f) => f.device_id === id)) toast(`${quien}: no se pudieron revisar los puertos`, "bad");
   else if (p.review.cancelled) toast("Revisión parada", "");
   else if (!p.answered) toast(`${quien}: no contestó, así que no se sabe qué tiene abierto`, "warn");
+  else if (!p.complete) toast(`${quien}: dejó de contestar a la mitad, así que no se sabe todo lo que tiene abierto`, "warn");
   else {
     const malos = p.ports.filter((x) => x.severity && !x.accepted).length;
     toast(`${quien}: ${p.ports.length ? plural(p.ports.length, "puerto abierto", "puertos abiertos") : "ningún puerto abierto"}` +
@@ -2805,20 +2813,22 @@ async function pararPuertos(id) {
   await cargarPuertos(id);
 }
 async function comprobarPuerto(id, puerto) {
-  state.portChecking = puerto;
+  const clave = `${id}:${puerto}`;
+  const quien = (state.byId.get(id) || {}).display_name || "Equipo";
+  state.portChecking.add(clave);
   renderDrawerPorts();
   try {
     const r = await api(`/api/devices/${id}/ports/${puerto}/check`, { method: "POST" });
-    if (r.fixed) toast(`El puerto ${puerto} ya está cerrado`, "good");
-    else if (r.fixed === false) toast(`El puerto ${puerto} sigue abierto`, "warn");
-    else toast(`El equipo no contestó: no se sabe si el puerto ${puerto} quedó cerrado. Prueba otra vez con el equipo encendido`, "warn");
-  } catch (e) { toast(e.message, "bad"); }
-  state.portChecking = null;
-  await cargarPuertos(id);
+    if (r.fixed) toast(`${quien}: el puerto ${puerto} ya está cerrado`, "good");
+    else if (r.fixed === false) toast(`${quien}: el puerto ${puerto} sigue abierto`, "warn");
+    else toast(`${quien} no contestó: no se sabe si el puerto ${puerto} quedó cerrado. Prueba otra vez con el equipo encendido`, "warn");
+  } catch (e) { toast(`${quien}: ${e.message}`, "bad"); }
+  state.portChecking.delete(clave);
+  if (state.drawerId === id) await cargarPuertos(id);
 }
 function puertoFila(x) {
   const riesgo = x.severity && !x.accepted ? RIESGO_PUERTO[x.severity] : null;
-  const comprobando = state.portChecking === x.port;
+  const comprobando = state.portChecking.has(`${state.drawerId}:${x.port}`);
   const detalle = [
     x.internet ? "<b>Se llega desde internet.</b>" : "", riesgo || !x.service ? esc(x.action || "") : "",
     x.banner ? `Al conectarse dice: «${esc(x.banner)}».` : ""].filter(Boolean).join(" ");
@@ -2845,11 +2855,14 @@ function renderDrawerPorts() {
   else if (fallo) nota = `No se pudo revisar: ${fallo.reason}.`;
   else if (!p.reviewed_at) nota = p.ports.length ? "Esto es lo que se vio al identificarlo. La revisión mira muchos más." : "Todavía no se ha revisado este equipo.";
   else if (!p.answered) nota = `La última vez no contestó a nada, así que no se sabe qué tiene abierto.${p.ports.length ? " Esto es lo último que se vio." : ""}`;
+  else if (!p.complete) nota = p.ports.length ? "Dejó de contestar a la mitad: puede haber más puertos abiertos que estos."
+    : `Dejó de contestar a la mitad: de los ${p.checked} puertos que dio tiempo a mirar ninguno está abierto, pero del resto no se sabe.`;
   else nota = p.ports.length ? "" : `Ninguno de los ${p.checked} puertos que se miraron está abierto.`;
   const apagado = !p.can_review || marcha;
   const cerrados = p.closed.filter((c) => c.closed_at).sort((a, b) => String(b.closed_at).localeCompare(String(a.closed_at))).slice(0, 3);
   paint(box, `${titulo(p.reviewed_at ? `Revisado: ${cuando(p.reviewed_at)}` : "Sin revisar")}
     ${nota ? `<p class="dw-note" role="status">${esc(nota)}</p>` : ""}
+    ${p.sinActualizar ? `<p class="dw-note">No se pudo actualizar (${esc(p.sinActualizar)}). Se intenta otra vez.</p>` : ""}
     ${p.ports.length ? `<ul class="evidence puertos">${p.ports.map(puertoFila).join("")}</ul>` : ""}
     ${cerrados.length ? `<p class="dw-note">Ya cerrados: ${cerrados.map((c) => `${esc(c.port)}${c.service ? ` (${esc(c.service)})` : ""}, ${esc(cuando(c.closed_at))}`).join(" · ")}.</p>` : ""}
     <div class="btn-row">
