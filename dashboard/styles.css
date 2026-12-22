@@ -522,6 +522,7 @@ td.c-num{font-variant-numeric:tabular-nums}
 .tl-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:var(--fs-xs);color:var(--muted)}
 .tl-legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
 .sw-on{background:var(--ok)}
+.sw-off{box-shadow:inset 0 0 0 1px var(--line-2)}
 .sw-inf{background:repeating-linear-gradient(135deg,var(--ok) 0 3px,transparent 3px 6px);box-shadow:inset 0 0 0 1px var(--ok)}
 .sw-unk{background:repeating-linear-gradient(90deg,transparent 0 4px,var(--line-2) 4px 5px);box-shadow:inset 0 0 0 1px var(--line-2)}
 .chart-box{position:relative;height:150px}
@@ -542,6 +543,10 @@ td.c-num{font-variant-numeric:tabular-nums}
 .sess:last-child{border-bottom:0}
 .sess i{width:10px;height:10px;margin-top:5px;border-radius:50%;border:2px solid var(--off)}
 .sess.active i{border-color:var(--ok);background:var(--ok)}
+.sess.falta i{border-radius:2px;border-color:var(--warn)}
+.sess.falta b{color:var(--warn)}
+.sess.falta.nose i{border-color:var(--off)}
+.sess.falta.nose b{color:var(--muted)}
 .sess b{font-weight:var(--fw-semi);font-size:var(--fs-sm)}
 .sess span{display:block;font-size:var(--fs-xs);color:var(--muted-2)}
 /* «Parece el mismo equipo»: los registros relacionados y, con coincidencia alta,

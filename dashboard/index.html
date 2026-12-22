@@ -381,6 +381,7 @@
                 <div class="preview" id="rule-preview" aria-live="polite"></div>
                 <div class="form-actions">
                   <button type="submit" class="btn btn-primary" id="rule-submit">Crear regla</button>
+                  <button type="button" class="btn" id="rule-cancel" hidden>Cancelar</button>
                 </div>
               </form>
             </section>
@@ -537,8 +538,9 @@
 
               <section class="panel" id="aj-avisos" aria-labelledby="aj-avisos-t">
                 <header class="panel-head stacked"><h2 id="aj-avisos-t">Notificaciones</h2>
-                  <p>Avisos fuera de la aplicación cuando aparece un equipo nuevo o se cae uno vigilado. Los secretos
-                    se guardan cifrados en esta PC y nunca se vuelven a mostrar.</p></header>
+                  <p>Avisos fuera de la aplicación cuando se cae un equipo vigilado, vuelve internet o aparece un equipo
+                    nuevo. Los teléfonos nuevos que ocultan su marca salen en Alertas, no aquí. Los secretos se
+                    guardan cifrados en esta PC y nunca se vuelven a mostrar.</p></header>
                 <form id="notif-form" class="channels">
                   <details class="channel">
                     <summary><span class="ch-ico"><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg></span>
@@ -652,10 +654,11 @@
                     <a href="/api/export/events.csv">eventos</a> ·
                     <a href="/api/export/presence.csv?days=90">presencia 90 días</a></p>
                   <div class="import-box">
-                    <h3>Importar nombres, grupos y notas</h3>
-                    <p>Descarga «Dispositivos · Excel», cambia las columnas <b>custom_name</b>, <b>device_group</b>
-                      o <b>notes</b> y vuelve a cargar el archivo guardado como CSV. Cada fila se cruza por MAC, solo se
-                      tocan esas columnas y verás todos los cambios antes de aplicarlos. Si Excel cambió al guardar
+                    <h3>Poner nombre a muchos equipos con Excel</h3>
+                    <p>Descarga «Dispositivos · Excel», cambia las columnas <b>custom_name</b> (nombre), <b>owner</b>
+                      (de quién es), <b>trust</b> (mio, casa, visita o desconocido), <b>custom_type</b> (tipo),
+                      <b>device_group</b> (grupo) o <b>notes</b> (notas) y vuelve a cargar el archivo guardado como CSV.
+                      Cada fila se cruza por MAC, solo se tocan esas columnas y verás todos los cambios antes de aplicarlos. Si Excel cambió al guardar
                       un teléfono (le quita el 0), un número largo o algo con forma de fecha, se reconoce y se deja
                       como estaba.</p>
                     <button type="button" class="btn" id="import-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-upload"/></svg><span>Elegir archivo CSV…</span></button>

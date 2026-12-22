@@ -1111,6 +1111,13 @@ async function loadOverview() {
     if (e.status === 404 || e.status === 405) state.overviewSupported = false;
   }
 }
+/* Estado de internet: se pide al abrir y después llega solo por el WebSocket. */
+async function loadInternet() {
+  try {
+    state.internet = (await api("/api/internet?hours=1&days=1&buckets=12")).current;
+    if (state.view === "resumen") renderOverview();
+  } catch (_) { state.internet = null; }
+}
 let relatedSupported = null;
 async function loadRelated() {
   if (relatedSupported === false) return;
@@ -1385,7 +1392,8 @@ function renderOverview() {
   const nuevos = devs.filter((d) => d.is_new_device);
   const nuevosPrivados = nuevos.filter((d) => d.is_random_mac).length;
   const vigilados = devs.filter((d) => d.is_watched);
-  const vigiladosCaidos = vigilados.filter((d) => !d.online);
+  const vigiladosCaidos = vigilados.filter(ausente);
+  const vigiladosSinVer = vigilados.filter(sinSaber);
   const unread = state.alerts.filter((a) => !a.acknowledged);
   // Total y críticas según el servidor (cuenta todas), no según lo cargado.
   const sinLeer = unreadCounts();
@@ -1420,21 +1428,35 @@ function renderOverview() {
     kpi("seg:new", "Nuevos · 24 h", nuevos.length, "",
       nuevos.length ? (nuevosPrivados ? (nuevosPrivados === nuevos.length ? `Los ${nuevos.length === 1 ? "" : nuevos.length + " "}con MAC privada`.replace("Los con", "Con") : `${nuevosPrivados} con MAC privada`) : "Con MAC de fábrica") : "Ninguno"),
     kpi("seg:watched", "Vigilados", vigilados.length, "",
-      vigilados.length ? (vigiladosCaidos.length ? `${vigiladosCaidos.length} sin conexión` : "Todos en línea") : "Ninguno",
-      vigiladosCaidos.length ? "warn" : (vigilados.length ? "ok" : "")),
+      !vigilados.length ? "Ninguno" : vigiladosCaidos.length ? `${vigiladosCaidos.length} sin conexión`
+        : vigiladosSinVer.length ? `${vigiladosSinVer.length} no se ${vigiladosSinVer.length === 1 ? "puede" : "pueden"} ver ahora` : "Todos en línea",
+      vigiladosCaidos.length ? "warn" : (vigilados.length && !vigiladosSinVer.length ? "ok" : "")),
     kpi("view:alertas", "Alertas sin leer", unack, "",
       criticas ? plural(criticas, "crítica", "críticas") : (unack ? "Ninguna crítica" : "Al día"), criticas ? "crit" : ""),
     kpi("view:analisis", "Latencia en la LAN", latV == null ? "—" : fmtMs(latV).replace(" ms", ""), latV == null ? "" : "ms", latNote),
   ].join(""));
 
-  renderAttention({ online, nuevos, vigiladosCaidos, unread });
+  renderAttention({ online, nuevos, vigiladosCaidos, vigiladosSinVer, unread });
   renderOnlineNow(online);
   renderActivity();
   renderNetworks();
 }
 
-function renderAttention({ nuevos, vigiladosCaidos, unread }) {
+/* ¿Se sabe algo de la red? Sin un solo escaneo terminado, «nada pendiente» sería
+   un «no lo sé» pintado de verde. Con un servidor que no lo informa, se supone que sí. */
+function sinDatosAun() {
+  const esc_ = state.overview && state.overview.scanner;
+  return !!esc_ && !esc_.last_scan_at && !state.devices.some((d) => d.online);
+}
+const FALLO_INTERNET = ["sin_red", "router", "proveedor", "sin_distinguir", "dns", "portal", "vpn"];
+function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread }) {
   const items = [];
+  // 0) Internet caído: es lo que todo el mundo viene a mirar.
+  const net = state.internet;
+  if (net && FALLO_INTERNET.includes(net.status)) {
+    items.push({ sev: "crit", ico: "wifi-off", title: net.title, text: [net.explanation, net.action].filter(Boolean).join(" "),
+      meta: net.outage && net.outage.started_at ? `Desde ${cuando(net.outage.started_at)}` : "" });
+  }
   // 1) Alertas críticas sin leer, agrupadas: lo primero que hay que mirar.
   groupAlerts(unread).filter((g) => g.severity === "critical").forEach((g) => {
     const info = describeAlertGroup(g);
@@ -1459,7 +1481,18 @@ function renderAttention({ nuevos, vigiladosCaidos, unread }) {
     items.push({ sev: "crit", ico: "shield", title: `${plural(sinCargar.length - 5, "alerta crítica", "alertas críticas")} más sin leer`,
       text: "", actions: [{ label: "Ver alertas", go: "view:alertas" }] });
   }
-  // 2) Equipos vigilados que no están: para eso se vigilan.
+  // 2) Un equipo que el dueño dijo no conocer y está dentro ahora mismo.
+  const intrusos = state.devices.filter((d) => d.trust === "desconocido" && d.online && !d.is_blocked);
+  intrusos.slice(0, 3).forEach((d) => {
+    items.push({ sev: "crit", ico: "alert", title: `${d.display_name} está conectado y lo marcaste como «No lo conozco»`,
+      text: `${d.ip || "sin IP"} · ${d.network_label || "red actual"}. Si no es de nadie de casa, cambia la contraseña del Wi‑Fi: es lo único que lo deja fuera de verdad.`,
+      actions: [{ label: "Ver equipo", go: `dev:${d.id}` }] });
+  });
+  if (intrusos.length > 3) {
+    items.push({ sev: "crit", ico: "alert", title: `${intrusos.length - 3} equipos más que no conoces están conectados`, text: "",
+      actions: [{ label: "Ver en línea", go: "seg:online" }] });
+  }
+  // 3) Equipos vigilados que no están: para eso se vigilan.
   vigiladosCaidos.slice(0, 4).forEach((d) => {
     const twin = relatedOnline(d);
     items.push({
@@ -1473,34 +1506,53 @@ function renderAttention({ nuevos, vigiladosCaidos, unread }) {
     items.push({ sev: "warn", ico: "eye", title: `${vigiladosCaidos.length - 4} vigilados más sin conexión`,
       text: "", actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
   }
-  // 3) Bloqueos activos: que nadie olvide que un equipo está sin internet.
+  if (vigiladosSinVer.length) {
+    items.push({ sev: "info", ico: "eye", title: `No se puede comprobar ${plural(vigiladosSinVer.length, "equipo vigilado", "equipos vigilados")}`,
+      text: `${vigiladosSinVer.slice(0, 3).map((d) => d.display_name).join(", ")}${vigiladosSinVer.length > 3 ? "…" : ""}: ${vigiladosSinVer[0].presence_unknown}.`,
+      actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
+  }
+  // 4) Bloqueos activos: que nadie olvide que un equipo está sin internet.
   const bloqueados = state.devices.filter((d) => d.is_blocked);
   if (bloqueados.length) {
     items.push({ sev: "crit", ico: "ban", title: `${plural(bloqueados.length, "equipo", "equipos")} con internet bloqueado`,
       text: bloqueados.slice(0, 3).map((d) => d.display_name).join(", ") + (bloqueados.length > 3 ? "…" : ""),
       actions: [{ label: "Ver", go: "seg:blocked" }] });
   }
-  // 4) Sin identificar: se puede hacer algo al respecto con un clic.
-  const desconocidos = state.devices.filter((d) => d._kind === "unknown").length;
+  // 5) Por revisar: quién es cada equipo solo lo sabe el dueño.
+  const revisar = state.devices.filter(porRevisar);
+  if (revisar.length) {
+    const dentro = revisar.filter((d) => d.online).length;
+    items.push({ sev: "info", ico: "user", title: `${plural(revisar.length, "equipo", "equipos")} por revisar`,
+      text: `Aún no has dicho si son tuyos, de casa o de una visita. ${dentro ? `${dentro === 1 ? "Uno está conectado" : `${dentro} están conectados`} ahora.` : "Ninguno está conectado ahora."}`,
+      actions: [{ label: "Revisar", go: "seg:revisar" }] });
+  }
+  // 6) Sin identificar: se puede hacer algo al respecto con un clic. Mismo criterio
+  //    que la pestaña: con otro, la portada y la lista daban cifras distintas.
+  const desconocidos = state.devices.filter(SEGMENTS.unknown).length;
   if (desconocidos) {
     items.push({ sev: "info", ico: "unknown", title: `${plural(desconocidos, "equipo", "equipos")} sin identificar`,
       text: "No anuncian nombre ni servicios y su fabricante no basta para saber qué son.",
       actions: [{ label: "Identificar ahora", run: "identify" }, { label: "Ver", go: "seg:unknown", ghost: true }] });
   }
-  // 5) Nuevos en 24 h.
+  // 7) Nuevos en 24 h.
   if (nuevos.length) {
     const priv = nuevos.filter((d) => d.is_random_mac).length;
     const ejemplos = nuevos.slice(0, 3).map((d) => `${d.display_name} (${d.ip || "sin IP"})`).join(", ");
     items.push({ sev: "info", ico: "plus-circle", title: `${plural(nuevos.length, "equipo nuevo", "equipos nuevos")} en 24 h`,
       text: ejemplos + (nuevos.length > 3 ? "…" : "") +
-        (priv ? `. ${priv === nuevos.length ? "Todos usan" : priv + " usan"} MAC privada: suelen ser móviles que cambian de MAC.` : "."),
+        (priv ? `. ${priv === nuevos.length ? (priv === 1 ? "Oculta" : "Todos ocultan") : priv === 1 ? "1 oculta" : `${priv} ocultan`} su marca: puede ser un teléfono de casa que cambió de dirección o alguien que no conoces.` : "."),
       actions: [{ label: "Revisar", go: "seg:new" }] });
   }
 
   $("#att-count").textContent = items.length || "";
+  if (!items.length && sinDatosAun()) {
+    paint($("#attention"), `<li class="all-clear"><span class="att-ico info">${icon("scan")}</span>
+      <span>Todavía no hay datos: la aplicación no ha terminado ningún escaneo de la red.</span></li>`);
+    return;
+  }
   if (!items.length) {
     paint($("#attention"), `<li class="all-clear"><span class="att-ico">${icon("check")}</span>
-      <span>Nada pendiente: sin alertas críticas, vigilados en línea y equipos identificados.</span></li>`);
+      <span>Nada pendiente: ninguna alerta crítica, ${state.devices.some((d) => d.is_watched) ? "los vigilados en línea" : "ningún equipo vigilado"} y todos los equipos revisados.</span></li>`);
     return;
   }
   paint($("#attention"), items.map((it) => `
@@ -1575,14 +1627,14 @@ function renderActivity() {
     $("#act-note").textContent = "Conexiones, desconexiones y cambios de IP";
     items = ov.activity.slice(0, 9).map((e) => {
       const type = e.event_type || e.type;
-      const verb = type === "disconnected" ? "se desconectó" : type === "ip_changed" ? "cambió de IP" : "se conectó";
+      const verb = type === "disconnected" ? (e.inferred ? "ya no estaba" : "se desconectó") : type === "ip_changed" ? "cambió de IP" : "se conectó";
       const dev = state.byId.get(e.device_id);
       return {
         at: e.timestamp || e.at, id: e.device_id, name: e.name || e.display_name || (dev && dev.display_name) || `#${e.device_id}`,
         ip: e.ip || (dev && dev.ip) || "", verb, off: type === "disconnected", info: type === "ip_changed",
         note: type === "ip_changed" && e.detail
           ? ((/^\s*(\S+)\s*->\s*\S+/.exec(e.detail) || [])[1] ? `Antes: ${/^\s*(\S+)\s*->/.exec(e.detail)[1]}` : e.detail)
-          : "",
+          : e.inferred ? "Se fue con la aplicación cerrada: esa es la última vez que se vio" : "",
       };
     });
   } else {
@@ -1741,8 +1793,13 @@ function visibleDevices() {
   return sortDevices(state.devices.filter((d) => deviceMatches(d, tokens)), state.sortColumn, state.sortDir);
 }
 
+/* «No se sabe» no es «no está»: con la app sin escanear o esta PC en otra red, un
+   equipo encendido salía igual que uno apagado. El motivo lo da el servidor. */
+function sinSaber(d) { return !d.online && !!d.presence_unknown; }
+function ausente(d) { return !d.online && !d.presence_unknown; }
 function statusCell(d) {
   if (d.is_blocked) return `<span class="st blk"><i></i>Bloqueado</span>`;
+  if (sinSaber(d)) return `<span class="st unk" title="No se sabe si está encendido: ${esc(d.presence_unknown)}"><i></i>No se sabe</span>`;
   return d.online ? `<span class="st on"><i></i>En línea</span>` : `<span class="st off"><i></i>Sin conexión</span>`;
 }
 function connCell(d) {
@@ -2172,6 +2229,8 @@ function openDrawer(id, tab) {
   const changed = state.drawerId !== id;
   state.drawerBack = state.drawerBack || document.activeElement;
   state.drawerId = id;
+  const pos = visibleDevices().findIndex((x) => x.id === id);
+  drawerPos = pos >= 0 ? pos : null;
   if (tab) state.drawerTab = tab;
   else if (changed && state.drawerTab === "reglas") state.drawerTab = "resumen";
   const drawer = $("#drawer");
@@ -2217,11 +2276,17 @@ function markOpenRow() {
   state.rendered["device-tbody"] = null;   // la clase cambió fuera de paint()
   state.rendered["device-list"] = null;
 }
+/* Al marcar un equipo en «Por revisar» sale de la lista: sin recordar dónde estaba,
+   «siguiente» volvía al principio y había que repasar los ya vistos. */
+let drawerPos = null;
 function stepDrawer(delta) {
   if (state.drawerId == null) return;
   const list = visibleDevices();
+  if (!list.length) { toast("No queda ningún equipo en esta lista", "good"); return; }
   const idx = list.findIndex((d) => d.id === state.drawerId);
-  const next = list[(idx + delta + list.length) % list.length];
+  if (idx >= 0) drawerPos = idx;
+  const base = idx >= 0 ? idx + delta : drawerPos == null ? 0 : drawerPos + (delta > 0 ? delta - 1 : delta);
+  const next = list[((base % list.length) + list.length) % list.length];
   if (next) {
     openDrawer(next.id);
     const row = $(`#device-tbody tr[data-id="${next.id}"]`);
@@ -2231,14 +2296,15 @@ function stepDrawer(delta) {
 
 async function fetchDrawerDetail(id) {
   try {
-    const [detail, timeline, metrics, presence] = await Promise.all([
+    const [detail, timeline, metrics, presence, mes] = await Promise.all([
       api(`/api/devices/${id}`),
       api(`/api/devices/${id}/timeline?hours=24`).catch(() => null),
       api(`/api/devices/${id}/metrics?hours=24&buckets=96`).catch(() => null),
       api(`/api/devices/${id}/presence?days=90`).catch(() => null),
+      api(`/api/devices/${id}/absences?days=30`).catch(() => null),
     ]);
     if (state.drawerId !== id) return;   // el usuario ya abrió otro equipo
-    state.drawerDetail = { detail, timeline, metrics, presence };
+    state.drawerDetail = { detail, timeline, metrics, presence, absences: (mes && mes.absences) || [] };
     state.presenceDay = null;
     renderDrawerPanels();
   } catch (e) {
@@ -2579,10 +2645,12 @@ function renderDrawerResumen() {
     presence = data.timeline ? timelineBar(data.timeline) : '<p class="dw-note">Sin datos de presencia para este equipo.</p>';
     const s = (data.metrics && data.metrics.summary) || {};
     const conDatos = ((data.metrics && data.metrics.points) || []).filter((p) => p.latency_ms != null).length;
+    // Con menos de 20 mediciones un percentil 95 es la máxima con otro nombre.
+    const pocas = s.latency_samples != null && s.latency_samples < 20 && s.max_latency_ms != null;
     latency = `<div class="stat-trio">
-        <div><span>Habitual (p50)</span><b>${esc(fmtMs(s.p50_latency_ms))}</b></div>
-        <div><span>En lo peor (p95)</span><b>${esc(fmtMs(s.p95_latency_ms))}</b></div>
-        <div><span>Responde a sondeos</span><b>${s.availability_pct != null ? esc(FMT_NUM1.format(s.availability_pct)) + " %" : "—"}</b></div>
+        <div><span>Normalmente</span><b>${esc(fmtMs(s.p50_latency_ms))}</b></div>
+        <div><span>${pocas ? "La más alta" : "En los peores momentos"}</span><b>${esc(fmtMs(pocas ? s.max_latency_ms : s.p95_latency_ms))}</b></div>
+        <div><span>Contesta</span><b>${s.availability_pct != null ? esc(FMT_NUM1.format(s.availability_pct)) + " %" : "—"}</b></div>
       </div>
       ${conDatos >= 2 && window.Chart ? '<div class="chart-box"><canvas id="dw-chart" aria-label="Evolución de la latencia en las últimas 24 horas" role="img"></canvas></div>'
         : `<p class="dw-note">${conDatos < 2 ? "Aún no hay suficientes mediciones para dibujar la evolución." : "Gráfica no disponible."}</p>`}
@@ -2899,7 +2967,7 @@ function timelineBar(data) {
       ${segs}${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
       ${huecos}</div>
     <div class="tl-axis">${ticks}</div>
-    <div class="tl-legend"><span><i class="sw-on"></i>En la red</span><span><i class="sw-inf"></i>Estimado</span><span><i class="sw-unk"></i>Sin datos</span>
+    <div class="tl-legend"><span><i class="sw-on"></i>En la red</span><span><i class="sw-off"></i>Ausente</span><span><i class="sw-inf"></i>Estimado</span><span><i class="sw-unk"></i>Sin datos</span>
       <span class="small muted">${esc(resumen)}</span></div>`;
 }
 
@@ -2935,6 +3003,22 @@ function drawLatencyChart(serie) {
   });
 }
 
+/* El hueco que siguió a una sesión, que es lo que se busca («¿se cayó la cámara y
+   cuánto tiempo?»). Lo calcula el servidor, que sabe qué horas miraba de verdad: con
+   la app cerrada, un equipo encendido no se puede dar por ausente. */
+function ausenciaHtml(s, ausencias) {
+  if (s.active || !s.disconnected_at) return "";
+  const fin = toDate(s.disconnected_at).getTime();
+  const a = (ausencias || []).find((x) => Math.abs(toDate(x.from).getTime() - fin) < 1500);
+  if (!a) return "";
+  const nada = a.unknown_seconds >= a.seconds * 0.9;
+  const txt = nada ? "No se sabe: la aplicación no estaba mirando"
+    : `Sin conexión ${durationText(a.seconds)}`;
+  const nota = !nada && a.unknown_seconds >= 60 ? ` · ${durationText(a.unknown_seconds)} sin comprobar, con la aplicación cerrada o en otra red` : "";
+  return `<li class="sess falta${nada ? " nose" : ""}"><i aria-hidden="true"></i><div>
+          <b>${esc(txt)}</b><span>${esc(cuando(a.from))} → ${a.ongoing ? "ahora" : esc(cuando(a.to))}${esc(nota)}</span></div></li>`;
+}
+
 function renderDrawerActividad() {
   const d = state.byId.get(state.drawerId);
   const data = state.drawerDetail;
@@ -2943,7 +3027,8 @@ function renderDrawerActividad() {
   const det = data.detail || {};
   const sessions = det.sessions || [];
   const kv = [
-    ["Sesión actual", d.online ? (det.connected_since ? `Desde ${cuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea") : "Sin conexión"],
+    ["Sesión actual", d.online ? (det.connected_since ? `Desde ${cuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea")
+      : sinSaber(d) ? `No se sabe: ${d.presence_unknown}` : "Sin conexión"],
     ["Primera detección", absTime(det.first_seen)],
     ["Última desconexión", absTime(det.last_disconnected)],
     ["Conexiones", `${det.connections_24h ?? 0} en 24 h · ${det.connections_7d ?? 0} en 7 días · ${det.connection_count ?? 0} en total`],
@@ -2955,7 +3040,7 @@ function renderDrawerActividad() {
       tardan hasta ${esc(det.disconnection_delay_seconds ?? 120)} s en confirmarse para no dar falsos cortes.
       ${estimada ? "El inicio de la sesión actual se estimó porque el historial anterior estaba incompleto." : ""}</p>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Sesiones</h3><span class="aside">${sessions.length ? plural(sessions.length, "sesión", "sesiones") : ""}</span></div>
-      ${sessions.length ? `<ol class="sessions">${sessions.slice(0, 60).map((s) => `
+      ${sessions.length ? `<ol class="sessions">${sessions.slice(0, 60).map((s) => `${ausenciaHtml(s, data.absences)}
         <li class="sess${s.active ? " active" : ""}"><i aria-hidden="true"></i><div>
           <b>${s.active ? `En línea desde ${esc(cuando(s.connected_at))}` : `${esc(cuando(s.connected_at))} → ${esc(cuando(s.disconnected_at))}`}</b>
           <span>${s.active ? `Lleva ${esc(elapsedFrom(s.connected_at))}` : `Duró ${esc(durationText(s.duration_seconds))}`}${s.inferred ? " · estimada" : ""}</span>
@@ -3162,7 +3247,9 @@ async function toggleWatch(id) {
   try {
     const r = await api(`/api/devices/${id}/watch`, { method: "POST", body: JSON.stringify({ watched: !d.is_watched }) });
     d.is_watched = r.is_watched;
-    toast(r.is_watched ? `${d.display_name}: vigilado` : `${d.display_name}: ya no se vigila`, "good");
+    toast(!r.is_watched ? `${d.display_name}: ya no se vigila`
+      : state.hayAvisos === false ? `${d.display_name}: vigilado. Aún no tienes avisos en el móvil; se activan en Ajustes → Notificaciones`
+        : `${d.display_name}: vigilado`, "good");
     renderDrawerHead(); renderChrome(); renderView();
   } catch (e) { toast("No se pudo cambiar la vigilancia: " + e.message, "bad"); }
 }
@@ -3458,19 +3545,24 @@ function describeAlertGroup(g) {
     const propia = nueva && localMacs().has(nueva);
     const propietario = nueva ? state.devices.find((d) => (d.mac || "").toUpperCase() === nueva) : null;
     return {
-      title: `Cambió la MAC del gateway ${gw}`,
-      lead: m ? `Pasó de ${m[2]} a ${m[3]}${propia ? ", que es un adaptador de este mismo equipo" : propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
+      title: propia ? "Esta PC se vio a sí misma como router" : "Algo podría estar haciéndose pasar por tu router",
+      lead: m ? `Cambió la MAC del gateway ${gw}: pasó de ${m[2]} a ${m[3]}${propia ? ", que es un adaptador de este mismo equipo" : propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
       explain: propia
-        ? "La MAC nueva pertenece a este mismo equipo, así que no apunta a un intruso en la red. Una suplantación real mostraría la MAC de otro dispositivo."
-        : "La tabla ARP de esta PC asoció la IP del gateway a una MAC distinta de la de referencia. Si no cambiaste de router, comprueba qué equipo usa esa MAC.",
+        ? "La dirección nueva pertenece a este mismo equipo, así que no apunta a un intruso en la red. Una suplantación real mostraría la de otro dispositivo."
+        : "Esta PC ve ahora otro aparato donde antes estaba tu router. Si acabas de cambiar de router, es normal. Si no, no escribas contraseñas ni entres al banco desde esta red hasta aclararlo.",
       device: propietario,
       gateway: gw,
+      suplantacion: !propia,
     };
   }
   if (g.tipo === "device_down") {
+    const vuelto = !!(dev && dev.online);
     return {
-      title: `${name || "Un equipo vigilado"} se desconectó`,
-      lead: dev ? `${dev.is_watched ? "Vigilado · " : ""}${dev.ip || "sin IP"}${g.ids.length > 5 ? " · entra y sale de la red: típico de un móvil que duerme el Wi‑Fi" : ""}` : g.message,
+      title: `${name || "Un equipo vigilado"} se desconectó${vuelto ? " y ya volvió" : ""}`,
+      // Lo que escribió el servidor lleva la hora y la duración: antes se cambiaba
+      // por la IP y no se sabía ni cuándo ni cuánto.
+      lead: dev ? [vuelto && dev.connected_since && !/volvi/i.test(g.message || "") ? `En línea desde ${cuando(dev.connected_since)}` : "", g.message,
+        g.ids.length > 5 ? "Entra y sale de la red: típico de un móvil que duerme el Wi‑Fi" : ""].filter(Boolean).join(" · ") : g.message,
       explain: g.ids.length > 5
         ? "Muchos avisos seguidos del mismo equipo suelen indicar que su Wi‑Fi entra en reposo, no una avería. Si molesta, deja de vigilarlo o vigila otro registro suyo."
         : "El equipo estaba vigilado y dejó de verse en la red.",
@@ -3496,7 +3588,7 @@ function describeAlertGroup(g) {
     return {
       title: privada ? "Equipos nuevos con MAC privada" : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
       lead: privada
-        ? `${plural(n, "dirección privada", "direcciones privadas")}: suelen ser móviles que rotan su MAC, no equipos distintos.`
+        ? `${plural(n, "dirección privada", "direcciones privadas")}: ${n === 1 ? "oculta" : "ocultan"} su marca. ${n === 1 ? "Puede ser un teléfono" : "Pueden ser teléfonos"} de casa que ${n === 1 ? "cambió" : "cambiaron"} de dirección o alguien que no conoces.`
         : (n > 1 ? `${plural(n, "equipo distinto", "equipos distintos")} detectados por primera vez.` : g.message),
       explain: privada
         ? "iOS y Android usan una MAC distinta por red (y la cambian con el tiempo). Por eso un mismo teléfono puede aparecer varias veces."
@@ -3504,8 +3596,22 @@ function describeAlertGroup(g) {
       device: n === 1 ? dev : null,
     };
   }
-  return { title: name ? `${name}: ${g.tipo}` : g.tipo, lead: g.message, explain: "", device: dev };
+  const otra = ALERTA_TEXTO[g.tipo];
+  if (otra) return { title: otra.title(name), lead: g.message, explain: otra.explain, device: dev };
+  return { title: name ? `Aviso de ${name}` : "Aviso de la red", lead: g.message, explain: "", device: dev };
 }
+const ALERTA_TEXTO = {
+  internet_down: { ico: "wifi-off", title: () => "Se cortó internet",
+    explain: "La aplicación comprueba la conexión cada 30 segundos y mira por separado el router y el proveedor, para saber cuál de los dos falló." },
+  device_unstable: { ico: "wifi-off", title: (n) => `${n || "Un equipo vigilado"} se cae una y otra vez`,
+    explain: "Suele ser poca señal Wi‑Fi donde está, un cable flojo o el propio equipo reiniciándose. Acercarlo al router o ponerlo por cable lo confirma." },
+  ip_conflict: { ico: "alert", title: () => "Dos equipos usan la misma dirección",
+    explain: "Los dos se cortan la conexión entre sí por turnos. Apaga y enciende el Wi‑Fi de ambos; si uno tiene la dirección puesta a mano, ponla en automático." },
+  blocked_returned: { ico: "ban", title: () => "Un equipo bloqueado parece haber vuelto",
+    explain: "Cambió de dirección y el bloqueo ya no le afecta. Si es el mismo, bloquéalo otra vez; la forma segura de dejarlo fuera es cambiar la contraseña del Wi‑Fi." },
+  network_changed: { ico: "wifi", title: () => "Esta PC cambió de red",
+    explain: "El router que contesta ahora no es el de antes y los equipos tampoco: es otra red, no una suplantación." },
+};
 
 function filteredAlertGroups() {
   const base = state.alertState === "unread" ? state.alerts.filter((a) => !a.acknowledged) : state.alerts;
@@ -3558,7 +3664,8 @@ function renderAlertsView() {
   } else {
     paint($("#alert-groups"), groups.map((g) => {
       const info = describeAlertGroup(g);
-      const ico = g.tipo === "device_down" ? "wifi-off" : g.tipo === "new_device" ? "plus-circle" : SEVICO[g.severity] || "bell";
+      const ico = g.tipo === "device_down" ? "wifi-off" : g.tipo === "new_device" ? "plus-circle"
+        : (ALERTA_TEXTO[g.tipo] || {}).ico || SEVICO[g.severity] || "bell";
       return `<li class="ag${g.key === state.alertSel ? " is-sel" : ""}${g.unreadIds.length ? "" : " is-read"}" data-ag="${esc(g.key)}">
         <span class="att-ico ${SOFT[g.severity] || "info"}">${icon(ico)}</span>
         <div class="ag-main">
@@ -3604,15 +3711,18 @@ function renderAlertDetail(g) {
     }
     // El resumen de inventario es un único aviso cuyo texto ES el contenido: va entero.
     const label = multi && dev ? `<button type="button" class="inline-link" data-dev="${dev.id}">${esc(dev.display_name)}</button> <span class="mono">${esc(dev.ip || "")}</span>`
-      : esc(g.tipo === "device_down" ? "Desconexión" : g.tipo === "arp_spoof_detected" ? "Cambio detectado"
-        : info.inventory ? (a.message || "") : (a.message || "").slice(0, 80));
+      : esc(g.tipo === "arp_spoof_detected" ? "Cambio detectado" : (a.message || ""));
     return `<li><span>${label}${a.acknowledged ? "" : ' <span class="tag accent">Nueva</span>'}</span><span class="t">${esc(cuando(a.timestamp))}</span></li>`;
   }).join("") + (visibles.length > 80
     ? `<li><span class="muted">y ${multi ? plural(visibles.length - 80, "equipo más", "equipos más") : `${visibles.length - 80} más`}</span><span></span></li>` : "");
   const actions = [];
   if (g.unreadIds.length) actions.push(`<button type="button" class="btn btn-primary" data-ack="${esc(g.key)}">Marcar ${plural(g.unreadIds.length, "como leída", "como leídas")}</button>`);
   if (info.device) actions.push(`<button type="button" class="btn" data-dev="${info.device.id}">Ver ${esc(info.device.display_name)}</button>`);
-  if (g.tipo === "arp_spoof_detected") actions.push(`<button type="button" class="btn" data-go="settings:aj-defensa">Abrir defensa ARP</button>`);
+  if (info.suplantacion) {
+    actions.push(`<button type="button" class="btn" data-router-nuevo="${esc(g.key)}">Cambié de router</button>
+      <button type="button" class="btn btn-danger-ghost" data-router-no="${esc(g.key)}">No lo cambié: qué hago</button>`);
+  }
+  if (g.tipo === "arp_spoof_detected") actions.push(`<button type="button" class="inline-link" data-go="settings:aj-defensa">Detalle técnico</button>`);
   if (g.tipo === "device_down" && info.device && info.device.is_watched) actions.push(`<button type="button" class="btn" data-unwatch="${info.device.id}">Dejar de vigilar</button>`);
   paint(box, `
     <div class="ad-head">
@@ -3658,6 +3768,27 @@ function filaEquipoNuevo(a, dev, sinLeer) {
     </div></div>
     <span class="al-cuando">${esc(cuando(a.timestamp))}</span>
     ${acciones}</li>`;
+}
+
+/* Las dos salidas de «algo se hace pasar por tu router». */
+async function routerNuevo(key) {
+  const ok = await dialogo({ titulo: "¿Cambiaste de router?", confirmar: "Sí, es mi router",
+    texto: "A partir de ahora se tomará como bueno el router que contesta en este momento, y se avisará si vuelve a cambiar.\n\nSi no lo cambiaste tú, cancela." });
+  if (!ok) return;
+  try {
+    await api("/api/defense/baseline", { method: "POST" });
+    await ackGroup(key);
+    toast("Router nuevo reconocido", "good");
+  } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
+}
+async function routerNoCambie() {
+  const ir = await dialogo({ titulo: "Qué hacer si no cambiaste de router", confirmar: "Ver equipos en línea",
+    texto: "1. Desconecta esta PC del Wi‑Fi o del cable y usa los datos del móvil para lo importante.\n" +
+      "2. Apaga el router 10 segundos y vuelve a encenderlo.\n" +
+      "3. Mira en «En línea» si hay algún equipo que no conozcas.\n" +
+      "4. Cambia la contraseña del Wi‑Fi: deja fuera a quien no la tenga.\n\n" +
+      "Un repetidor Wi‑Fi o un segundo router también pueden causar este aviso." });
+  if (ir) navigate("dispositivos", { segment: "online" });
 }
 
 async function ackGroup(key) {
@@ -3763,7 +3894,12 @@ function draftRule() {
 function onRuleFormChange() {
   const r = draftRule();
   $("#rule-sched-wrap").hidden = r.mode !== "schedule";
-  $("#rule-submit").textContent = r.mode === "block" ? "Bloquear ahora" : "Crear regla";
+  const editando = state.editingRule != null;
+  $("#rf-title").textContent = editando ? "Cambiar el horario" : "Nueva regla";
+  $("#rule-target").disabled = editando;
+  $$('input[name="rule-mode"]').forEach((x) => { x.disabled = editando; });
+  $("#rule-cancel").hidden = !editando;
+  $("#rule-submit").textContent = editando ? "Guardar cambios" : r.mode === "block" ? "Bloquear ahora" : "Crear regla";
   $("#rule-submit").classList.toggle("btn-danger", r.mode === "block");
   $("#rule-submit").classList.toggle("btn-primary", r.mode !== "block");
   renderRulePreview();
@@ -3799,7 +3935,9 @@ function renderRulePreview() {
   const dias = daysText(r.days);
   box.className = "preview";
   paint(box, `${icon("clock")}<p>${dias.charAt(0).toUpperCase() + dias.slice(1)}, de ${esc(r.start)} a ${esc(r.end)}${cruza ? " del día siguiente" : ""},
-    ${quien} se ${targets.length > 1 ? "quedarán" : "quedará"} sin internet.<span class="dim">${proxTxt}${enLinea}</span></p>`);
+    ${quien} se ${targets.length > 1 ? "quedarán" : "quedará"} sin internet.<span class="dim">${proxTxt}${enLinea}
+    Solo corta mientras esta PC esté encendida, sin suspender y con la aplicación abierta como administrador. No corta los datos del móvil.${
+  targets.some((d) => d.is_random_mac) ? " Este tipo de equipo puede cambiar de dirección y salirse de la regla: desactiva «dirección privada» en su Wi‑Fi para que no pase." : ""}</span></p>`);
 }
 
 function enforcementFor(rule) {
@@ -3838,6 +3976,7 @@ function stalledClass(targets) {
    resolver) decía "Bloqueando · se libera 07:00" con el equipo navegando.
    Devuelve {cls, text, note?, blocking, stalled?}. */
 function ruleState(r) {
+  if (r.active === false) return { cls: "idle", text: "En pausa: no bloquea a nadie", blocking: false };
   const targets = ruleTargets(r);
   const active = targets.filter((d) => d.is_blocked).length;
   if (r.rule_type === "block") {
@@ -3881,9 +4020,42 @@ function ruleRow(r) {
     <div class="rule-main"><b>${esc(ruleTargetLabel(r))}</b><span>${esc(detalle)}</span>
       <span class="rule-state ${st.cls}">${esc(st.text)}</span>${st.note ? `
       <span class="rule-note">${esc(st.note)}</span>` : ""}</div>
-    <button type="button" class="btn btn-sm" data-del-rule="${r.id}">Borrar</button>
+    <div class="btn-row">${r.rule_type === "schedule" ? `<button type="button" class="btn btn-sm" data-edit-rule="${r.id}">Editar</button>` : ""}
+      <button type="button" class="btn btn-sm" data-pause-rule="${r.id}">${r.active === false ? "Reanudar" : "Pausar"}</button>
+      <button type="button" class="btn btn-sm" data-del-rule="${r.id}">Borrar</button></div>
   </div>`;
 }
+async function patchRule(id, cambios, hecho) {
+  try {
+    const r = await api(`/api/rules/${id}`, { method: "PATCH", body: JSON.stringify(cambios) });
+    toast(hecho, "good");
+    await Promise.all([loadDevices(), loadRules(), loadStatus()]);
+    return r;
+  } catch (e) { toast("No se pudo cambiar la regla: " + e.message, "bad"); return null; }
+}
+function pauseRule(id) {
+  const r = state.rules.find((x) => x.id === id);
+  if (!r) return null;
+  const parar = r.active !== false;
+  return patchRule(id, { active: !parar }, parar ? `${ruleTargetLabel(r)}: regla en pausa, tiene internet` : `${ruleTargetLabel(r)}: regla activa otra vez`);
+}
+/* Editar un horario reutiliza el formulario de crear, con el equipo fijo. */
+function editRule(id) {
+  const r = state.rules.find((x) => x.id === id);
+  if (!r || r.rule_type !== "schedule") return;
+  state.editingRule = id;
+  populateRuleTargets();
+  $("#rule-target").value = r.device_group ? `group:${r.device_group}` : `dev:${r.device_id}`;
+  $('input[name="rule-mode"][value="schedule"]').checked = true;
+  $("#rule-start").value = r.schedule_start || "";
+  $("#rule-end").value = r.schedule_end || "";
+  const dias = parseDays(r.days_of_week);
+  $$(".dow").forEach((c) => { c.checked = !dias.length || dias.includes(Number(c.value)); });
+  onRuleFormChange();
+  $("#rf-title").scrollIntoView({ block: "center" });
+  $("#rule-start").focus({ preventScroll: true });
+}
+function stopEditRule() { state.editingRule = null; onRuleFormChange(); }
 function renderRulesView() {
   if (state.view !== "reglas") return;
   $("#rule-count").textContent = state.rules.length || "";
@@ -3897,7 +4069,7 @@ function renderCalendar() {
   const now = new Date();
   const today = (now.getDay() + 6) % 7;
   const bands = Array.from({ length: 7 }, () => []);
-  state.rules.filter((r) => r.rule_type === "schedule").forEach((r) => {
+  state.rules.filter((r) => r.rule_type === "schedule" && r.active !== false && r.id !== state.editingRule).forEach((r) => {
     const days = parseDays(r.days_of_week);
     // Mismo criterio que la lista: "activa" solo si el corte está aplicado; en
     // franja y sin aplicar se pinta aparte y el motivo va en el title.
@@ -3980,6 +4152,12 @@ async function createRule(ev) {
     body.schedule_start = r.start;
     body.schedule_end = r.end;
     body.days_of_week = r.days.join(",");
+    if (state.editingRule != null) {
+      const { schedule_start, schedule_end, days_of_week } = body;
+      const hecha = await patchRule(state.editingRule, { schedule_start, schedule_end, days_of_week }, "Horario cambiado");
+      if (hecha) stopEditRule();
+      return;
+    }
   } else {
     const ok = await dialogo({ titulo: "¿Bloquear internet ahora?", texto: $("#rule-preview").textContent.trim(), confirmar: "Bloquear", peligro: true });
     if (!ok) return;
@@ -4000,6 +4178,7 @@ async function deleteRule(id) {
   if (!ok) return;
   try {
     await api(`/api/rules/${id}`, { method: "DELETE" });
+    if (state.editingRule === id) stopEditRule();
     toast("Regla borrada; conexión restaurada si no hay otro bloqueo", "good");
     await Promise.all([loadDevices(), loadRules(), loadStatus()]);
   } catch (e) { toast("No se pudo borrar: " + e.message, "bad"); }
@@ -4015,7 +4194,7 @@ function renderInsights() {
   $("#ins-identified").textContent = useful;
   $("#ins-identified-of").textContent = devs.length ? `de ${devs.length}` : "";
   $("#ins-high").textContent = devs.filter((d) => Number(d.identity_confidence || 0) >= 85).length;
-  $("#ins-unknown").textContent = devs.filter((d) => d._kind === "unknown").length;
+  $("#ins-unknown").textContent = devs.filter(SEGMENTS.unknown).length;
   const sums = (state.health && state.health.summaries) || [];
   const lat = median(sums.map((s) => s.avg_latency_ms));
   $("#ins-latency").textContent = lat == null ? "—" : fmtMs(lat);
@@ -4052,7 +4231,7 @@ function renderInsights() {
       <tbody>${ordenadas.slice(0, 14).map(fila).join("")}</tbody></table></div>
     <div class="h-legend"><span><i class="h-icmp"></i>Ping</span><span><i class="h-tcp"></i>Confirmado por TCP</span>
       <span><i class="h-silent"></i>En la red, sin responder</span><span><i class="h-fail"></i>Sin respuesta</span>
-      ${ordenadas.length > 14 ? `<span class="muted">· ${ordenadas.length - 14} equipos más sin problemas destacables</span>` : ""}</div>`
+      ${ordenadas.length > 14 ? `<span class="muted">· y ${ordenadas.length - 14} más${ordenadas.slice(14).some((s) => parts(s).fail) ? ", algunos también con fallos" : ", sin fallos"}</span>` : ""}</div>`
     : `<div class="panel-body"><p class="muted">Sin mediciones en las últimas 24 h. Pulsa “Medir salud ahora”.</p></div>`;
   paint($("#health-ranking"), html);
 
@@ -4207,7 +4386,8 @@ async function forgetRouterIdentity() {
 }
 /* ---------------- importar nombres, grupos y notas desde CSV ---------------- */
 const IMPORT_MAX_BYTES = 1000000;   // el mismo límite que el servidor
-const IMPORT_CAMPOS = { custom_name: "Nombre", device_group: "Grupo", notes: "Notas" };
+const IMPORT_CAMPOS = { custom_name: "Nombre", device_group: "Grupo", notes: "Notas", owner: "De quién es",
+  trust: "¿Lo conoces?", custom_type: "Tipo" };
 let importPendiente = null;          // base64 del archivo en vista previa
 let importHuella = null;             // preview_id de esa vista previa
 let importArchivo = "";
@@ -4618,12 +4798,16 @@ async function loadNotif() {
     $("#n-smtp-host").value = (c.email && c.email.host) || "";
     $("#n-smtp-to").value = (c.email && c.email.to) || "";
     fillNotifEmail(c.email);
-    const estado = (on, configurado, texto) => on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
+    // «Activo» solo si puede avisar de verdad: un Telegram sin token no avisa.
+    const falta = r.missing || {};
+    const estado = (on, configurado, texto, canal) => on && falta[canal] ? { t: `No puede avisar: ${falta[canal].toLowerCase()}`, on: false }
+      : on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
     const sets = [
-      ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`)],
-      ["#ch-st-ntfy", estado(c.ntfy && c.ntfy.enabled, c.ntfy && c.ntfy.topic, `tópico ${(c.ntfy && c.ntfy.topic) || ""}`)],
-      ["#ch-st-smtp", estado(c.email && c.email.enabled, c.email && c.email.host, (c.email && c.email.to) || "correo")],
+      ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`, "telegram")],
+      ["#ch-st-ntfy", estado(c.ntfy && c.ntfy.enabled, c.ntfy && c.ntfy.topic, `tópico ${(c.ntfy && c.ntfy.topic) || ""}`, "ntfy")],
+      ["#ch-st-smtp", estado(c.email && c.email.enabled, c.email && c.email.host, (c.email && c.email.to) || "correo", "email")],
     ];
+    state.hayAvisos = sets.some(([, s]) => s.on);
     sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
   } catch (e) { console.error("notif", e); }
 }
@@ -4712,7 +4896,12 @@ async function testNotif() {
     const r = await api("/api/notifications/test", { method: "POST" });
     const results = r.results || [];
     const ok = results.filter((x) => x.ok).length;
-    toast(results.length ? `Prueba enviada: ${ok} de ${results.length} canales correctos` : "No hay ningún canal activado", ok ? "good" : "warn");
+    const malos = results.filter((x) => !x.ok);
+    const CANAL = { telegram: "Telegram", ntfy: "ntfy", email: "Correo" };
+    if (malos.length) {
+      toast(malos.map((x) => `${CANAL[x.backend || x.channel || x.name] || "Canal"}: ${x.reason || x.detail || "no se pudo enviar"}`).join(" · ") +
+        (ok ? ` (los otros ${ok} sí)` : ""), "bad");
+    } else toast(results.length ? `Prueba enviada: ${ok} de ${results.length} canales correctos` : "No hay ningún canal activado", ok ? "good" : "warn");
   } catch (e) { toast("No se pudo enviar la prueba: " + e.message, "bad"); }
 }
 /* ------------------------- cuenta: cambio de contraseña -------------------------
@@ -4854,7 +5043,7 @@ function connectWS() {
   setConn(ws.attempts ? "down" : "connecting");
   socket.onopen = () => {
     // Tras una reconexión (suspensión, cambio de red) la red puede ser otra.
-    if (ws.attempts) loadSubnets();
+    if (ws.attempts) { loadSubnets(); loadInternet(); }
     ws.attempts = 0;
     ws.lastMessageAt = Date.now();
     setConn("live");
@@ -4887,6 +5076,10 @@ function connectWS() {
     } else if (msg.type === "devices_delta" && msg.data) {
       state.deltaSeen = true;
       applyDevicesDelta(msg.data);
+    } else if (msg.type === "internet" && msg.data) {
+      const antes = state.internet && state.internet.status;
+      state.internet = msg.data;
+      if (state.view === "resumen" && antes !== msg.data.status) renderOverview();
     } else if (msg.type === "devices" || msg.type === "alerts" || msg.type === "rules") {
       scheduleRefresh();
     }
@@ -4924,11 +5117,16 @@ function comandosGlobales() {
     { ico: "unknown", texto: "Ver los equipos sin identificar", run: () => navigate("dispositivos", { segment: "unknown" }) },
     { ico: "ban", texto: "Ver los equipos bloqueados", run: () => navigate("dispositivos", { segment: "blocked" }) },
     { ico: "plus", texto: "Crear una regla de horario", run: () => { navigate("reglas"); setTimeout(() => $("#rule-target").focus(), 60); } },
-    { ico: "shield", texto: "Abrir la defensa ARP", run: () => goToSetting("aj-defensa") },
-    { ico: "bolt", texto: "Prueba de velocidad de internet", run: () => goToSetting("aj-velocidad") },
+    { ico: "bell", texto: "Ajustes: avisos en el móvil", claves: "notificaciones telegram ntfy correo email teléfono alertas", run: () => goToSetting("aj-avisos") },
+    { ico: "router", texto: "Ajustes: conectar con el router", claves: "gateway nombres dhcp integración contraseña", run: () => goToSetting("aj-router") },
+    { ico: "route", texto: "Ajustes: redes que se escanean", claves: "subred rango interfaz red adaptador", run: () => goToSetting("aj-red") },
+    { ico: "info", texto: "Ajustes: qué no puede hacer la aplicación", claves: "límites ayuda ipv6 consumo", run: () => goToSetting("aj-limites") },
+    { ico: "info", texto: "Ajustes: versión y acerca de", claves: "api actualizar", run: () => goToSetting("aj-acerca") },
+    { ico: "shield", texto: "Abrir la defensa ARP", claves: "router suplantación seguridad protección espía", run: () => goToSetting("aj-defensa") },
+    { ico: "bolt", texto: "Prueba de velocidad de internet", claves: "lento mbps megas speedtest", run: () => goToSetting("aj-velocidad") },
     { ico: "download", texto: "Exportar dispositivos (Excel)", run: () => { location.href = "/api/export/devices.csv?excel=1"; } },
     { ico: "upload", texto: "Importar nombres, grupos y notas (CSV)", run: () => goToSetting("aj-datos") },
-    { ico: "storage", texto: "Copias de seguridad de la base", run: () => goToSetting("aj-datos") },
+    { ico: "storage", texto: "Copias de seguridad de la base", claves: "backup respaldo restaurar datos", run: () => goToSetting("aj-datos") },
     { ico: "trash", texto: "Olvidar equipos que ya no se ven", run: () => goToSetting("aj-datos") },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
@@ -4955,7 +5153,8 @@ function construirPaleta(consulta) {
   const soloAcciones = raw.startsWith(">");
   const q = (soloAcciones ? raw.slice(1) : raw).trim().toLowerCase();
   const tokens = q.split(/\s+/).filter(Boolean);
-  const acciones = comandosGlobales().filter((c) => !q || tokens.every((t) => c.texto.toLowerCase().includes(t)));
+  const llano = (s) => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const acciones = comandosGlobales().filter((c) => !q || tokens.every((t) => llano(`${c.texto} ${c.claves || ""}`).includes(llano(t))));
   const items = [];
   if (!soloAcciones && q) {
     const equipos = state.devices.filter((d) => tokens.every((t) => d._hay.includes(t)))
@@ -5104,6 +5303,13 @@ function onGlobalClick(ev) {
   }
   const tab = t.closest("[data-tab]");
   if (tab) { selectDrawerTab(tab.dataset.tab, true); return; }
+  const nuevoRouter = t.closest("[data-router-nuevo]");
+  if (nuevoRouter) { routerNuevo(nuevoRouter.dataset.routerNuevo); return; }
+  if (t.closest("[data-router-no]")) { routerNoCambie(); return; }
+  const pausa = t.closest("[data-pause-rule]");
+  if (pausa) { pauseRule(Number(pausa.dataset.pauseRule)); return; }
+  const editar = t.closest("[data-edit-rule]");
+  if (editar) { editRule(Number(editar.dataset.editRule)); return; }
   const del = t.closest("[data-del-rule]");
   if (del) { deleteRule(Number(del.dataset.delRule)); return; }
   const unwatch = t.closest("[data-unwatch]");
@@ -5344,6 +5550,7 @@ function bindUI() {
 
   // Reglas
   $("#rule-form").addEventListener("submit", createRule);
+  $("#rule-cancel").addEventListener("click", stopEditRule);
   $("#rule-form").addEventListener("input", onRuleFormChange);
   $("#rule-form").addEventListener("change", onRuleFormChange);
 
@@ -5427,6 +5634,8 @@ function init() {
   });
   loadRules();
   loadSubnets();
+  loadInternet();
+  loadNotif();        // para saber si vigilar un equipo avisará a alguien
   loadVisibility();   // el aviso de la tarjeta "Red actual" se ve en todas las vistas
   connectWS();
   setInterval(loadStatus, 15000);

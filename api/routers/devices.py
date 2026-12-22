@@ -1120,7 +1120,26 @@ def device_timeline(device_id: int, request: Request,
     no haya tramos registrados) y ``presence_pct`` su proporcion (null con menos
     de 10 minutos observados).
     """
-    st = request.app.state
+    return _linea_de_tiempo(request.app.state, device_id, hours)[0]
+
+
+@router.get("/{device_id}/absences")
+def device_absences(device_id: int, request: Request,
+                    days: int = Query(default=30, ge=1, le=30)):
+    """Las veces que el equipo no estuvo, de la mas reciente a la mas antigua.
+
+    Contesta «¿se cayo la camara y cuanto tiempo?», que con la lista de sesiones
+    habia que restar a mano. ``unknown_seconds`` es la parte de cada hueco en que
+    nadie miraba (app cerrada, PC suspendida u otra red): de esas horas no se
+    puede decir que no estuviera.
+    """
+    linea, ausencias = _linea_de_tiempo(request.app.state, device_id, days * 24)
+    return {"device_id": device_id, "days": days, "known_from": linea["known_from"],
+            "absences": ausencias}
+
+
+def _linea_de_tiempo(st, device_id: int, hours: int) -> tuple[dict, list[dict]]:
+    """(respuesta de /timeline, ausencias) de un equipo en las ultimas ``hours``."""
     row = st.device_repo.get(device_id)
     if not row:
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
@@ -1208,6 +1227,17 @@ def device_timeline(device_id: int, request: Request,
          "seconds": int((fin - inicio).total_seconds())}
         for inicio, fin in merge_spans(huecos)
     ]
+    sin_mirar = merge_spans(huecos)
+    ausencias = [
+        {"from": desde.isoformat(), "to": hasta.isoformat(),
+         "seconds": int((hasta - desde).total_seconds()),
+         "unknown_seconds": int(overlap_seconds([(desde, hasta)], sin_mirar)),
+         "ongoing": hasta >= now,
+         # Empezo antes de la ventana: dura al menos esto.
+         "clipped": desde <= start}
+        for desde, hasta in uncovered(tramos, conocido_desde, now)
+        if (hasta - desde).total_seconds() >= 1
+    ]
     return {
         "device_id": device_id,
         "hours": hours,
@@ -1221,7 +1251,7 @@ def device_timeline(device_id: int, request: Request,
         "observed_seconds": int(observado),
         "online_observed_seconds": en_linea_observado,
         "presence_pct": presencia_pct,
-    }
+    }, ausencias[::-1]
 
 
 @router.patch("/{device_id}", response_model=DeviceOut)

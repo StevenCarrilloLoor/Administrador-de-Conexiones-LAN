@@ -421,6 +421,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | PATCH | `/api/devices/{id}` | ✅ renombrar, agrupar, notas libres (`notes`, hasta 2000 caracteres; se buscan y se exportan) y, desde v7, corregir la identidad: `custom_type` (tipo elegido, manda sobre el detectado en `effective_type`; no cambia el nombre), `owner` (de quién es) y `trust` (`mio`, `casa`, `visita`, `desconocido`; otro valor = sin revisar). `""` quita el valor. Se normaliza como en la importación: nombre y grupo sin espacios a los lados (solo espacios = quitarlo) y notas recortadas y con saltos de línea `\n`. 404 también si el equipo se olvida mientras se edita |
 | GET | `/api/devices/{id}/metrics` | ✅ serie de latencia agregada (huecos como `null`, p50/p95) |
 | GET | `/api/devices/{id}/timeline` | ✅ franjas de presencia; distingue "ausente" de "sin datos" (`unobserved`: horas en que no se pudo saber de ese equipo) y da el porcentaje sobre lo observado |
+| GET | `/api/devices/{id}/absences` | ✅ cada vez que el equipo no estuvo (hasta 30 días), con cuánto duró y qué parte no se pudo comprobar |
 | GET | `/api/devices/{id}/presence?days=N` | ✅ presencia día a día (1–366): siempre N días, cada uno con su estado (`datos`, `sin_datos`, `estimado`, `antes_de_conocerse`), segundos en la red / ausente / registrados, salud del día y resúmenes de 30, 90 y N días |
 | POST | `/api/devices/{id}/block` | ✅ bloqueo IPv4 activo y persistente |
 | POST | `/api/devices/{id}/unblock` | ✅ restaura la conexión |
