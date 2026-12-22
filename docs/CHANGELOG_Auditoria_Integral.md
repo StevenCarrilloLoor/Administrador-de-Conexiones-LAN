@@ -1497,9 +1497,11 @@ lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). El porqué completo de cada 
 - **Suite completa al cerrar:** 2349 pruebas en verde.
 - **Navegador, sobre una copia de la base real:** revisar, parar, resultado, «Ya lo cerré», equipo callado y apagado;
   a 1280 px en oscuro y a 375 px en claro, sin desbordes.
-- **Ejecutables recompilados** (`AdministradorLAN.exe`, 37.659.465 bytes, 22-dic 13:37): `tools\verify_bundle.py`, panel
-  idéntico al del repositorio y 24 módulos. El de prueba abrió una copia recién tomada de la base real: esquema 6 → 8,
-  integridad correcta, ninguna fila perdida y ninguna conexión a internet.
+- **Ejecutable publicado** (`AdministradorLAN.exe`, 37.909.085 bytes, 22-dic 15:42, código de `3690680`, SHA-256
+  `d387d20d7c4c8365…`, Release `v2.1.0`): `tools\verify_bundle.py` (panel idéntico y 15 módulos nuevos), autotest y
+  Defender sin avisos, y ningún dato personal dentro. El de prueba abrió una copia recién tomada de la base real:
+  esquema 6 → 9, integridad correcta y ninguna medición de internet. Los eventos pasan de 884 a 909: son las 25
+  desconexiones que quedaron sin anotar al cerrar en octubre, cada una con la hora en que se vio al equipo por última vez.
 - **La base real no cambió** (SHA-256 `b41ff3968060ef43…` antes y después).
 - **Revisión en contexto limpio, dos rondas.** La primera dio 15 fallos en puertos y copias. Con ellos arreglados, tres
   revisores nuevos dieron otros 27 (8 en copias, 9 en red, 10 en panel). Arreglados los 42, cada uno con su prueba
