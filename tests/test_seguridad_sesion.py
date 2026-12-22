@@ -1,4 +1,10 @@
 """Endurecimiento del acceso: sesiones, fuerza bruta, alta de cuenta y secretos."""
+import base64
+import hashlib
+import hmac
+import json
+import time
+
 import httpx
 import pytest
 
@@ -157,6 +163,58 @@ def test_secret_store_ida_y_vuelta():
 
 def test_secret_store_con_blob_corrupto_no_lanza():
     assert secret_store.unprotect("dpapi:@@no-es-base64@@") == ""
+
+
+# --- clave de las sesiones: la de una version antigua estaba en claro -------- #
+def test_la_clave_de_sesiones_en_claro_se_cambia_por_otra_cifrada(repos):
+    ajustes = repos["set"]
+    AuthService(ajustes).setup("steven", "Clave-Larga-2026")
+    ajustes.set("auth_secret", "a" * 64)          # como la guardaban las primeras versiones
+    auth = AuthService(ajustes)
+    token = auth.create_session_token("steven")
+
+    assert ajustes.get("auth_secret") != "a" * 64
+    assert ajustes.get_secret("auth_secret") not in ("", "a" * 64)
+    assert ajustes.get("auth_secret").startswith(("dpapi:", "plain:"))
+    assert auth.verify_session_token(token) == "steven"
+
+
+def test_una_cookie_firmada_con_la_clave_antigua_ya_no_vale(repos):
+    ajustes = repos["set"]
+    AuthService(ajustes).setup("steven", "Clave-Larga-2026")
+    ajustes.set("auth_secret", "b" * 64)
+    raw = base64.urlsafe_b64encode(json.dumps(
+        {"u": "steven", "exp": int(time.time()) + 999, "v": 1, "j": "x"}).encode()).decode()
+    firma = hmac.new(b"b" * 64, raw.encode(), hashlib.sha256).hexdigest()
+
+    assert AuthService(ajustes).verify_session_token(f"{raw}.{firma}") is None
+
+
+def test_la_clave_ya_cifrada_no_se_cambia_y_nadie_pierde_la_sesion(repos):
+    ajustes = repos["set"]
+    AuthService(ajustes).setup("steven", "Clave-Larga-2026")
+    antes = ajustes.get("auth_secret")
+    token = AuthService(ajustes).create_session_token("steven")
+
+    assert AuthService(ajustes).verify_session_token(token) == "steven"
+    assert ajustes.get("auth_secret") == antes
+
+
+def test_sin_dpapi_la_clave_no_se_cambia_en_cada_peticion(repos, monkeypatch):
+    """Con el prefijo «plain:» (sin cifrado del sistema) no es una clave antigua."""
+    monkeypatch.setattr(secret_store, "_windows", lambda: False)
+    ajustes = repos["set"]
+    AuthService(ajustes).setup("steven", "Clave-Larga-2026")
+    token = AuthService(ajustes).create_session_token("steven")
+    assert AuthService(ajustes).verify_session_token(token) == "steven"
+
+
+def test_un_secreto_antiguo_de_los_avisos_deja_de_estar_en_claro_al_leerlo(repos):
+    ajustes = repos["set"]
+    ajustes.set("notif_smtp_password", "clave-antigua")
+    assert ajustes.get_secret("notif_smtp_password") == "clave-antigua"
+    assert "clave-antigua" not in ajustes.get("notif_smtp_password")
+    assert ajustes.get_secret("notif_smtp_password") == "clave-antigua"
 
 
 # --------------------------------------------------------------------------- #

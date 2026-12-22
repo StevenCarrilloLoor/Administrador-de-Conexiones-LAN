@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import threading
 import time
@@ -24,7 +25,10 @@ try:
 except Exception:  # pragma: no cover - fallback si bcrypt no esta disponible
     _HAS_BCRYPT = False
 
+from db import secret_store
 from db.repositories import SettingsRepository
+
+log = logging.getLogger("lanmanager.auth")
 
 COOKIE_NAME = "acl_session"
 _DEFAULT_TTL = 7 * 24 * 3600  # 7 dias
@@ -201,6 +205,7 @@ class AuthService:
         self.settings = settings
         # Dos logouts a la vez no deben pisarse la lista de revocadas.
         self._revoked_lock = threading.Lock()
+        self._secret_lock = threading.Lock()
 
     # -- estado --
     def is_configured(self) -> bool:
@@ -214,11 +219,25 @@ class AuthService:
         # Si no se puede descifrar —otra cuenta de usuario, otro equipo— se genera
         # una nueva: las sesiones antiguas dejan de valer, que es el comportamiento
         # seguro, en vez de firmar con una clave dudosa.
-        sec = self.settings.get_secret(_K_SECRET)
+        # La de las primeras versiones se guardo en claro (tambien en las copias de
+        # seguridad): quien la haya leido podria firmar una sesion. Se cambia por
+        # otra una sola vez y hay que volver a entrar.
+        sec = self._stored_secret()
         if not sec:
-            sec = secrets.token_hex(32)
-            self.settings.set_secret(_K_SECRET, sec)
+            with self._secret_lock:          # dos peticiones a la vez: una sola clave
+                sec = self._stored_secret()
+                if not sec:
+                    if self.settings.get(_K_SECRET):
+                        log.warning("La clave de las sesiones era antigua o ilegible: se cambia y hay que volver a entrar")
+                    sec = secrets.token_hex(32)
+                    self.settings.set_secret(_K_SECRET, sec)
         return sec.encode("utf-8")
+
+    def _stored_secret(self) -> str:
+        """La clave guardada, o "" si no hay, no se puede leer o estaba en claro."""
+        if secret_store.is_legacy(self.settings.get(_K_SECRET)):
+            return ""
+        return self.settings.get_secret(_K_SECRET)
 
     def token_version(self) -> int:
         """Generacion de sesiones vigente. Al subirla, todas las cookies caducan."""

@@ -102,6 +102,11 @@ def unprotect(stored: str | None) -> str:
     return text  # valor heredado de una version anterior, guardado sin prefijo
 
 
+def is_legacy(stored: str | None) -> bool:
+    """True si el valor se guardo en claro, sin prefijo (versiones antiguas)."""
+    return bool(stored) and not str(stored).startswith((_DPAPI_PREFIX, _PLAIN_PREFIX))
+
+
 def is_protected(stored: str | None) -> bool:
     """True si el valor almacenado esta cifrado con DPAPI."""
     return bool(stored) and str(stored).startswith(_DPAPI_PREFIX)
