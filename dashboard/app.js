@@ -2323,8 +2323,10 @@ function openDrawer(id, tab) {
     state.drawerDetail = null;
     state.adopt = null;
     state.trustEditing = null;
+    state.drawerPorts = null;
     renderDrawerPanels();
     fetchDrawerDetail(id);
+    cargarPuertos(id);
   }
   $("#dw-title").setAttribute("tabindex", "-1");
   $("#dw-title").focus({ preventScroll: true });
@@ -2747,6 +2749,7 @@ function renderDrawerResumen() {
         <p class="dw-notes">${esc(d.notes)}</p></section>`
       : '<p class="dw-note"><button type="button" class="inline-link" data-act="edit">Añadir una nota</button> (ubicación, de quién es, número de serie…)</p>'}
     ${relatedBox(d)}
+    <section class="dw-sec" id="dw-puertos"></section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia · últimas 24 h</h3></div>${presence}</section>
     <section class="dw-sec" id="dw-presencia"></section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia · últimas 24 h</h3></div>${latency}</section>
@@ -2755,9 +2758,106 @@ function renderDrawerResumen() {
       ${services.length ? `<div class="chips">${services.map((s) => `<span class="chip">${esc(serviceLabel(s))}</span>`).join("")}</div>` : '<p class="dw-note">No anunció servicios conocidos.</p>'}
       <button type="button" class="inline-link" data-tab="identidad" style="align-self:flex-start">Ver evidencias</button>
     </section>`);
-  if (repintado) state.rendered["dw-presencia"] = null;   // el contenedor es nuevo
+  if (repintado) state.rendered["dw-presencia"] = state.rendered["dw-puertos"] = null;   // contenedores nuevos
+  renderDrawerPorts();
   renderPresenceDaily();
   if (data) drawLatencyChart(data.metrics);
+}
+
+/* ===================== puertos del equipo abierto =====================
+   Qué tiene abierto, si es un riesgo y cómo se cierra. Revisar es siempre a
+   petición: mientras dura se pregunta cada segundo y medio, y solo por la ficha
+   que está a la vista. */
+const RIESGO_PUERTO = { alta: [" crit", "Riesgo alto"], media: [" warn", "Riesgo medio"], baja: ["", "Riesgo bajo"] };
+let puertosEspera = null;
+function puertosEnCurso(p) {
+  return (p && p.review && p.review.running && p.review.current.find((c) => c.device_id === p.id)) || null;
+}
+async function cargarPuertos(id) {
+  let datos;
+  try { datos = await api(`/api/devices/${id}/ports`); } catch (e) { datos = { error: e.message }; }
+  if (state.drawerId !== id) return;   // ya se abrió otro equipo
+  const estaba = puertosEnCurso(state.drawerPorts);
+  const p = state.drawerPorts = { ...datos, id };
+  renderDrawerPorts();
+  clearTimeout(puertosEspera);
+  if (p.review && p.review.running) {
+    puertosEspera = setTimeout(() => { if (state.drawerId === id) cargarPuertos(id); }, 1500);
+  }
+  if (!estaba || p.error || puertosEnCurso(p)) return;
+  const quien = (state.byId.get(id) || {}).display_name || "Equipo";
+  if (p.review.failed.some((f) => f.device_id === id)) toast(`${quien}: no se pudieron revisar los puertos`, "bad");
+  else if (p.review.cancelled) toast("Revisión parada", "");
+  else if (!p.answered) toast(`${quien}: no contestó, así que no se sabe qué tiene abierto`, "warn");
+  else {
+    const malos = p.ports.filter((x) => x.severity && !x.accepted).length;
+    toast(`${quien}: ${p.ports.length ? plural(p.ports.length, "puerto abierto", "puertos abiertos") : "ningún puerto abierto"}` +
+      (malos ? `, ${malos} con riesgo` : ""), malos ? "warn" : "good");
+  }
+}
+async function revisarPuertos(id, nivel) {
+  try { await api("/api/ports/review", { method: "POST", body: JSON.stringify({ device_id: id, level: nivel }) }); }
+  catch (e) { toast(e.message, "bad"); }
+  await cargarPuertos(id);
+}
+async function pararPuertos(id) {
+  try { await api("/api/ports/review", { method: "DELETE" }); } catch (e) { toast("No se pudo parar: " + e.message, "bad"); }
+  await cargarPuertos(id);
+}
+async function comprobarPuerto(id, puerto) {
+  state.portChecking = puerto;
+  renderDrawerPorts();
+  try {
+    const r = await api(`/api/devices/${id}/ports/${puerto}/check`, { method: "POST" });
+    if (r.fixed) toast(`El puerto ${puerto} ya está cerrado`, "good");
+    else if (r.fixed === false) toast(`El puerto ${puerto} sigue abierto`, "warn");
+    else toast(`El equipo no contestó: no se sabe si el puerto ${puerto} quedó cerrado. Prueba otra vez con el equipo encendido`, "warn");
+  } catch (e) { toast(e.message, "bad"); }
+  state.portChecking = null;
+  await cargarPuertos(id);
+}
+function puertoFila(x) {
+  const riesgo = x.severity && !x.accepted ? RIESGO_PUERTO[x.severity] : null;
+  const comprobando = state.portChecking === x.port;
+  const detalle = [
+    x.internet ? "<b>Se llega desde internet.</b>" : "", riesgo || !x.service ? esc(x.action || "") : "",
+    x.banner ? `Al conectarse dice: «${esc(x.banner)}».` : ""].filter(Boolean).join(" ");
+  const acciones = [
+    riesgo ? `<button type="button" class="inline-link" data-port-check="${esc(x.port)}"${comprobando ? " disabled" : ""}>${comprobando ? "Comprobando…" : "Ya lo cerré, compruébalo"}</button>` : "",
+    x.open_url ? `<a class="inline-link" href="${esc(x.open_url)}" target="_blank" rel="noopener noreferrer">Abrir su página</a>` : ""].filter(Boolean).join(" · ");
+  return `<li><span class="ev-k mono">${esc(x.port)}</span>
+    <span class="ev-v">${esc(x.service || "Servicio desconocido")}${detalle ? `<span class="sub small muted">${detalle}</span>` : ""}${acciones ? `<span class="sub small">${acciones}</span>` : ""}</span>
+    <span class="ev-s">${riesgo ? `<span class="tag${riesgo[0]}">${riesgo[1]}</span>` : x.accepted ? "Lo diste por bueno" : ""}</span></li>`;
+}
+function renderDrawerPorts() {
+  const box = $("#dw-puertos");
+  const p = state.drawerPorts;
+  if (!box || state.drawerId == null) return;
+  const titulo = (lado) => `<div class="dw-sec-head"><h3>Puertos abiertos</h3>${lado ? `<span class="aside">${esc(lado)}</span>` : ""}</div>`;
+  if (!p || p.id !== state.drawerId) { paint(box, `${titulo("")}<p class="loading">Cargando los puertos…</p>`); return; }
+  if (p.error) { paint(box, `${titulo("")}<p class="dw-note">No se pudieron cargar los puertos: ${esc(p.error)}</p>`); return; }
+  const curso = puertosEnCurso(p);
+  const marcha = p.review && p.review.running;
+  const fallo = p.review && !marcha && p.review.failed.find((f) => f.device_id === p.id);
+  let nota;
+  if (curso) nota = curso.total ? `Revisando… ${curso.checked} de ${curso.total} puertos.` : "Revisando…";
+  else if (marcha) nota = p.review.total > 1 ? `Hay una revisión de la red en marcha: ${p.review.done} de ${p.review.total} equipos.` : "Hay otra revisión en marcha.";
+  else if (fallo) nota = `No se pudo revisar: ${fallo.reason}.`;
+  else if (!p.reviewed_at) nota = p.ports.length ? "Esto es lo que se vio al identificarlo. La revisión mira muchos más." : "Todavía no se ha revisado este equipo.";
+  else if (!p.answered) nota = `La última vez no contestó a nada, así que no se sabe qué tiene abierto.${p.ports.length ? " Esto es lo último que se vio." : ""}`;
+  else nota = p.ports.length ? "" : `Ninguno de los ${p.checked} puertos que se miraron está abierto.`;
+  const apagado = !p.can_review || marcha;
+  const cerrados = p.closed.filter((c) => c.closed_at).sort((a, b) => String(b.closed_at).localeCompare(String(a.closed_at))).slice(0, 3);
+  paint(box, `${titulo(p.reviewed_at ? `Revisado: ${cuando(p.reviewed_at)}` : "Sin revisar")}
+    ${nota ? `<p class="dw-note" role="status">${esc(nota)}</p>` : ""}
+    ${p.ports.length ? `<ul class="evidence">${p.ports.map(puertoFila).join("")}</ul>` : ""}
+    ${cerrados.length ? `<p class="dw-note">Ya cerrados: ${cerrados.map((c) => `${esc(c.port)}${c.service ? ` (${esc(c.service)})` : ""}, ${esc(cuando(c.closed_at))}`).join(" · ")}.</p>` : ""}
+    <div class="btn-row">
+      <button type="button" class="btn btn-sm" data-act="ports-review"${apagado ? " disabled" : ""}>${icon("search", "ico-sm")}${p.reviewed_at ? "Revisar otra vez" : "Revisar puertos"}</button>
+      ${curso ? '<button type="button" class="btn btn-sm" data-act="ports-stop">Parar</button>' : ""}
+      ${apagado ? "" : '<button type="button" class="inline-link" data-act="ports-full">Revisar los 65 535 (unos minutos)</button>'}
+    </div>
+    ${p.can_review ? "" : `<p class="dw-note">Ahora no se puede revisar: ${esc(p.why_not || "")}.</p>`}`);
 }
 
 /* ===================== presencia por día (30 / 90 días) =====================
@@ -3723,6 +3823,8 @@ const ALERTA_TEXTO = {
     explain: "Los dos se cortan la conexión entre sí por turnos. Apaga y enciende el Wi‑Fi de ambos; si uno tiene la dirección puesta a mano, ponla en automático." },
   blocked_returned: { ico: "ban", title: () => "Un equipo bloqueado parece haber vuelto",
     explain: "Cambió de dirección y el bloqueo ya no le afecta. Si es el mismo, bloquéalo otra vez; la forma segura de dejarlo fuera es cambiar la contraseña del Wi‑Fi." },
+  risky_port: { ico: "alert", title: (n) => `${n || "Un equipo"} abrió un puerto peligroso`,
+    explain: "Un puerto abierto es una puerta: quien esté en tu red puede llamar a ella. Si lo encendiste tú, puedes darlo por bueno; si no, ciérralo como dice el aviso." },
   network_changed: { ico: "wifi", title: () => "Esta PC cambió de red",
     explain: "El router que contesta ahora no es el de antes y los equipos tampoco: es otra red, no una suplantación." },
 };
@@ -5481,6 +5583,8 @@ function onGlobalClick(ev) {
   if (adoptU) { deshacerAdopcion(Number(adoptU.dataset.adoptUndo)); return; }
   const dev = t.closest("[data-dev]");
   if (dev && !t.closest("#device-list")) { navigate("dispositivos"); openDrawer(Number(dev.dataset.dev)); return; }
+  const puertoB = t.closest("[data-port-check]");
+  if (puertoB) { if (state.drawerId != null) comprobarPuerto(state.drawerId, Number(puertoB.dataset.portCheck)); return; }
   const act = t.closest("[data-act]");
   if (act) {
     const id = state.drawerId;
@@ -5488,6 +5592,9 @@ function onGlobalClick(ev) {
     else if (act.dataset.act === "more") { state.shownLimit += PAGE_SIZE; renderDevices(); }
     else if (act.dataset.act === "edit" && id != null) openEdit(id);
     else if (act.dataset.act === "identify" && id != null) identifyDevice(id);
+    else if (act.dataset.act === "ports-review" && id != null) revisarPuertos(id, "rapida");
+    else if (act.dataset.act === "ports-full" && id != null) revisarPuertos(id, "completa");
+    else if (act.dataset.act === "ports-stop" && id != null) pararPuertos(id);
     else if (act.dataset.act === "schedule" && id != null) scheduleFor(id);
     else if (act.dataset.act === "block" && id != null) toggleBlock(id);
     return;

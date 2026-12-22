@@ -1,0 +1,150 @@
+"""El botón «Revisar puertos» de la ficha: lo pide la persona, equipo a equipo."""
+from __future__ import annotations
+
+import json
+
+from tests.test_revision_panel import con_node, equipo, js  # noqa: F401  (fixture)
+
+PARADA = {"running": False, "total": 0, "done": 0, "current": [], "failed": [], "cancelled": False}
+TELNET = {"port": 23, "service": "Telnet: control remoto sin cifrar", "severity": "alta", "normal": False,
+          "action": "Desactívalo en la configuración.", "internet": None, "banner": "<b>BusyBox</b>", "accepted": False,
+          "open_url": None}
+WEB = {"port": 80, "service": "Página web", "severity": None, "normal": False, "action": "", "internet": False,
+       "banner": None, "accepted": False, "open_url": "http://192.168.0.7:80/"}
+
+
+def ficha(**k):
+    return {"device_id": 7, "can_review": True, "why_not": None, "reviewed_at": None, "level": None, "answered": None,
+            "complete": None, "checked": 0, "worst": None, "ports": [], "closed": [], "review": PARADA, **k}
+
+
+def revisada(**k):
+    return ficha(**{"reviewed_at": "2026-12-22T17:00:00+00:00", "level": "rapida", "answered": True, "complete": True,
+                    "checked": 78, **k})
+
+
+def abrir(js, respuesta, extra="", equipos=None):
+    return js(f"""
+        __equipos({json.dumps(equipos or [equipo(7), equipo(8)])});
+        __respuestas["GET /api/devices/7/ports"] = {{ body: {json.dumps(respuesta)} }};
+        state.drawerId = 7;
+        await cargarPuertos(7);
+        {extra}
+        return {{ html: __el("#dw-puertos").innerHTML, avisos: __avisos, peticiones: __peticiones,
+                 esperas: __temporizadores.map((t) => t.ms) }};
+    """)
+
+
+@con_node
+def test_sin_revisar_ofrece_el_boton_y_no_pide_nada_solo(js):
+    r = abrir(js, ficha())
+    assert 'data-act="ports-review" >' in r["html"].replace("  ", " ") or 'data-act="ports-review">' in r["html"]
+    assert "Revisar puertos" in r["html"] and "Todavía no se ha revisado" in r["html"]
+    assert all(p["metodo"] == "GET" for p in r["peticiones"]) and r["esperas"] == []
+
+
+@con_node
+def test_abrir_la_ficha_carga_los_puertos_de_ese_equipo(js):
+    r = js(f"""
+        __equipos({json.dumps([equipo(7)])});
+        openDrawer(7);
+        return __peticiones.map((p) => p.metodo + " " + p.ruta);
+    """)
+    assert "GET /api/devices/7/ports" in r and not [p for p in r if p.startswith("POST")]
+
+
+@con_node
+def test_lo_abierto_dice_el_riesgo_que_hacer_y_como_comprobarlo(js):
+    h = abrir(js, revisada(ports=[TELNET, {**WEB, "internet": True, "severity": "alta"}]))["html"]
+    assert "Riesgo alto" in h and "Desactívalo en la configuración." in h and 'data-port-check="23"' in h
+    assert "&lt;b&gt;BusyBox" in h and "<b>BusyBox" not in h        # lo que dice el aparato no es HTML
+    assert 'href="http://192.168.0.7:80/"' in h and "Se llega desde internet" in h
+    assert "Revisar otra vez" in h
+
+
+@con_node
+def test_lo_que_no_es_un_riesgo_no_se_pinta_como_tal(js):
+    h = abrir(js, revisada(ports=[WEB, {**TELNET, "accepted": True}]))["html"]
+    assert "Riesgo" not in h and "Lo diste por bueno" in h and 'data-port-check="80"' not in h
+
+
+@con_node
+def test_nada_abierto_y_no_contesto_no_son_lo_mismo(js):
+    assert "Ninguno de los 78 puertos" in abrir(js, revisada())["html"]
+    h = abrir(js, revisada(answered=False))["html"]
+    assert "no contestó" in h and "Ninguno de los" not in h
+
+
+@con_node
+def test_si_no_se_puede_el_boton_se_apaga_y_dice_por_que(js):
+    h = abrir(js, ficha(can_review=False, why_not="está apagado o fuera de casa"))["html"]
+    assert 'data-act="ports-review" disabled' in h and "está apagado o fuera de casa" in h
+    assert "ports-full" not in h
+
+
+@con_node
+def test_pulsar_revisa_solo_ese_equipo_y_sigue_el_avance(js):
+    marcha = {**PARADA, "running": True, "total": 1, "current": [{"device_id": 7, "checked": 40, "total": 78}]}
+    r = abrir(js, ficha(review=marcha), """
+        __peticiones.length = 0; __temporizadores.length = 0;
+        __respuestas["POST /api/ports/review"] = { status: 202, body: {} };
+        await revisarPuertos(7, "rapida");
+    """)
+    assert r["peticiones"][0] == {"metodo": "POST", "ruta": "/api/ports/review",
+                                  "cuerpo": {"device_id": 7, "level": "rapida"}}
+    assert "40 de 78" in r["html"] and 'data-act="ports-stop"' in r["html"]
+    assert 'data-act="ports-review" disabled' in r["html"] and r["esperas"] == [1500]
+
+
+@con_node
+def test_al_acabar_se_cuenta_el_resultado_y_deja_de_preguntar(js):
+    marcha = {**PARADA, "running": True, "total": 1, "current": [{"device_id": 7, "checked": 40, "total": 78}]}
+    fin = {**PARADA, "total": 1, "done": 1}
+    r = abrir(js, ficha(review=marcha), f"""
+        __temporizadores.length = 0;
+        __respuestas["GET /api/devices/7/ports"] = {{ body: {json.dumps(revisada(ports=[TELNET, WEB], review=fin))} }};
+        await cargarPuertos(7);
+    """)
+    assert r["avisos"] == [["Equipo 7: 2 puertos abiertos, 1 con riesgo", "warn"]] and r["esperas"] == []
+
+
+@con_node
+def test_un_fallo_se_dice_en_la_ficha(js):
+    fin = {**PARADA, "failed": [{"device_id": 8, "name": "y", "reason": "otra cosa"},
+                                {"device_id": 7, "name": "x", "reason": "acepta conexiones en cualquier puerto"}]}
+    h = abrir(js, ficha(review=fin))["html"]
+    assert "acepta conexiones en cualquier puerto" in h and "otra cosa" not in h
+
+
+@con_node
+def test_la_revision_de_otro_equipo_no_se_atribuye_a_este(js):
+    marcha = {**PARADA, "running": True, "total": 12, "done": 3, "current": [{"device_id": 8, "checked": 5, "total": 78}]}
+    h = abrir(js, ficha(review=marcha))["html"]
+    assert "3 de 12 equipos" in h and "de 78" not in h and "ports-stop" not in h
+
+
+@con_node
+def test_comprobar_distingue_cerrado_abierto_y_no_se_sabe(js):
+    for arreglado, texto, tono in ((True, "ya está cerrado", "good"), (False, "sigue abierto", "warn"),
+                                   (None, "no se sabe", "warn")):
+        r = abrir(js, revisada(ports=[TELNET]), f"""
+            __respuestas["POST /api/devices/7/ports/23/check"] = {{ body: {json.dumps({"fixed": arreglado})} }};
+            await comprobarPuerto(7, 23);
+        """)
+        assert texto in r["avisos"][0][0] and r["avisos"][0][1] == tono
+        assert "Comprobando" not in r["html"]
+
+
+@con_node
+def test_si_se_abre_otro_equipo_la_respuesta_vieja_no_pinta(js):
+    r = js(f"""
+        __equipos({json.dumps([equipo(7), equipo(8)])});
+        __respuestas["GET /api/devices/7/ports"] = {{ body: {json.dumps(revisada(ports=[TELNET]))} }};
+        state.drawerId = 7;
+        const p = cargarPuertos(7);
+        state.drawerId = 8;
+        state.drawerPorts = {{ id: 8, error: "lo del 8" }};
+        await p;
+        return state.drawerPorts;
+    """)
+    assert r == {"id": 8, "error": "lo del 8"}
