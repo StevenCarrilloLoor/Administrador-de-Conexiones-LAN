@@ -101,8 +101,13 @@ async def speedtest(request: Request):
     Es POST porque genera trafico de red real. La medicion (bloqueante) corre en
     un threadpool para no bloquear el event loop.
     """
+    from agent.connectivity_service import Ocupado
     from agent.speedtest import run_speedtest
-    result = await run_in_threadpool(run_speedtest)
+    try:
+        result = await run_in_threadpool(
+            lambda: request.app.state.connectivity.probar_velocidad(medir=lambda _: run_speedtest()))
+    except Ocupado as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     audit("speedtest", ok=result.get("ok"),
           download_mbps=result.get("download_mbps"),
           upload_mbps=result.get("upload_mbps"))

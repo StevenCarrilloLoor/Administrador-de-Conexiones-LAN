@@ -325,6 +325,10 @@ class ScannerService:
         self._health_rollup_lock = threading.Lock()
         self._health_caught_up = False
 
+        # Trabajos periodicos de otros servicios: (nombre, funcion, cada cuantos
+        # segundos, segundos hasta la primera). Se anaden antes de start().
+        self.extra_jobs: list[tuple[str, Callable[[], object], int, int]] = []
+
         self._online_macs: set[str] = set()
         self._baseline_loaded = False
         self._reconciliation: dict = {}
@@ -438,11 +442,26 @@ class ScannerService:
                 id="device_identity", max_instances=1, coalesce=True,
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=8),
             )
+        for nombre, tarea, segundos, primera in self.extra_jobs:
+            self._scheduler.add_job(
+                self._tarea_externa, "interval", seconds=segundos, args=(nombre, tarea),
+                id=nombre, max_instances=1, coalesce=True,
+                next_run_time=datetime.now(timezone.utc) + timedelta(seconds=primera),
+            )
         self._scheduler.start()
         log.info(
             "ScannerService iniciado (escaneo_automatico=%s, intervalo=%ss, retencion=%sd)",
             scan_enabled, self.interval, self.retention_days,
         )
+
+    def _tarea_externa(self, nombre: str, tarea: Callable[[], object]) -> None:
+        """Trabajo periodico de otro servicio en este planificador (ver extra_jobs)."""
+        if self._stopping:
+            return
+        try:
+            tarea()
+        except Exception:
+            log.exception("Fallo la tarea periodica %s", nombre)
 
     def forget_devices(self, device_ids) -> list[dict]:
         """Borra equipos DESCONECTADOS del inventario. Devuelve las filas borradas.
@@ -646,6 +665,10 @@ class ScannerService:
             pending.put_nowait((title, message))
         except queue.Full:
             log.warning("Cola de notificaciones llena: se descarta el aviso %r", title)
+
+    def queue_notification(self, title: str, message: str) -> None:
+        """Aviso de otro servicio por la misma cola (no bloquea a quien avisa)."""
+        self._notify(title, message)
 
     def _notify_grouped(self, notifications: list[tuple[str, str]]) -> None:
         """Un aviso por TIPO y ciclo: cinco altas a la vez son una notificacion."""
