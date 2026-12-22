@@ -33,6 +33,8 @@ Para **cerrar** el programa: ícono de la bandeja → **Salir**.
   datos, nombres, usuario y reglas) y `logs\` (diagnóstico y auditoría). Se recrean
   si faltan, pero borrar `data\` elimina la configuración guardada; haz una copia si
   necesitas reiniciarla o moverla.
+- **Si la base de datos se estropea** (un corte de luz, un disco lleno), el programa lo dice al
+  abrir y te ofrece volver a la última copia buena. La dañada se guarda aparte, sin borrarla.
 - **Acceso desde el celular u otra PC**: crea con el Bloc de notas un archivo llamado
   `config.ini` **junto al `.exe`** (el programa no trae ninguno: sin él usa los valores por
   defecto y solo se puede entrar desde esta PC) con este contenido:
@@ -60,7 +62,8 @@ Para **cerrar** el programa: ícono de la bandeja → **Salir**.
   DHCP: solo relaciona MAC exactas y la contraseña se conserva únicamente en memoria.
 - **Puertos abiertos**: en el panel de detalle de un equipo, **Revisar puertos** dice qué
   puertas tiene abiertas, cuáles son un riesgo y cómo cerrarlas. Cuando arregles una, pulsa
-  **Ya lo cerré, compruébalo**. El equipo tiene que estar encendido y en tu red.
+  **Ya lo cerré, compruébalo**. El equipo tiene que estar encendido y en tu red. Nada se revisa
+  solo en una red que no hayas revisado tú antes, así que en una cafetería no mira a nadie.
 - **Internet**: la aplicación comprueba cada 30 segundos si internet funciona (dos conexiones
   mínimas) y te avisa si se cae, diciendo si es el router o el proveedor.
 - **Hora e historial de conexión**: haz clic en un equipo de la lista para abrir su panel de

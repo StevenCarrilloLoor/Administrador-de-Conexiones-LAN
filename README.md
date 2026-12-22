@@ -23,7 +23,7 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   Wi-Fi), cada IP se confirma con `SendARP` de Windows: el router primero, con plazo
   total, y por el adaptador por el que Windows enruta de verdad.
 - **Inventario de dispositivos**: IP, MAC, hostname (DNS inverso), **fabricante por
-  OUI** (base IEEE real, offline, 35.084 prefijos) y **tipo inferido** (heurística).
+  MAC** (listas oficiales de la IEEE del 22-dic-2026, sin conexión, 54.677 prefijos) y **tipo inferido** (heurística).
 - **Identificación avanzada por capas** mediante DNS-SD/mDNS (incluidos metadatos TXT),
   SSDP/UPnP, WS-Discovery/ONVIF, SNMP de solo lectura, NetBIOS, servicios TCP y
   huellas HTTP/TLS acotadas. Muestra modelo, nombre anunciado, fuente, antigüedad
@@ -143,6 +143,31 @@ una base **SQLite** local. El diagrama editable está en
 ---
 
 ## 4. Instalación
+
+### La forma corta: el programa ya compilado
+No necesita Python. No reemplaza ningún archivo tuyo.
+
+1. En la página del proyecto, entra en **Releases** y descarga `AdministradorLAN.exe`.
+2. Ponlo en una carpeta propia, por ejemplo `C:\AdministradorLAN\`. Ahí mismo creará dos carpetas:
+
+   ```
+   C:\AdministradorLAN\
+   ├── AdministradorLAN.exe
+   ├── data\    tus equipos, nombres, reglas y copias de seguridad
+   └── logs\    registros
+   ```
+3. Doble clic. Windows pide permiso de administrador (hace falta para ver la red) y, si falta Npcap, el programa te
+   lleva a su instalador.
+4. **Para comprobar que funciona:** se abre el navegador en `http://localhost:18765`, te deja crear la contraseña y en
+   menos de un minuto aparecen los equipos de tu red.
+
+- **Si Windows avisa de «editor desconocido»:** el programa no está firmado. «Más información» → «Ejecutar de todas formas».
+- **Actualizar:** «Salir» desde el icono junto al reloj, cambiar el `.exe` por el nuevo y abrirlo. La base se guarda y se
+  adapta sola.
+- **Quitarlo:** «Salir» y borrar la carpeta. No deja nada más, salvo Npcap (se quita desde «Aplicaciones» de Windows) y, si
+  lo activaste, el arranque con Windows (desactívalo antes).
+
+El resto de esta sección es para usarlo desde el código fuente.
 
 ### 4.1 Obtener el proyecto
 Copia la carpeta del proyecto a tu disco. Puede estar en cualquier ruta: los guiones `.bat`
@@ -471,7 +496,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/security/check` | ✅ pregunta además al router por UPnP, solo lectura: puertos abiertos a internet, IP pública y doble router |
 | POST | `/api/security/accept` | ✅ da por bueno un punto (`{"key": …}`): deja de contar, sin borrarse |
 | POST | `/api/security/reopen` | ✅ vuelve a contar un punto que se dio por bueno |
-| GET | `/api/ports` | ✅ puertos abiertos conocidos por equipo, el peor primero: qué es, qué riesgo tiene, cómo cerrarlo y si se llega desde internet; no pregunta nada a nadie |
+| GET | `/api/ports` | ✅ puertos abiertos conocidos por equipo, el peor primero: qué es, qué riesgo tiene, cómo cerrarlo y si se llega desde internet; no pregunta nada a nadie. `network_reviewed` dice si esta red ya se revisó a mano (sin eso, lo automático no actúa en ella) |
 | POST | `/api/ports/review` | ✅ revisa los puertos de toda la red, o de un equipo (`device_id`); `level: completa` mira los 65535 de uno. 409 si ya hay una en marcha o no se le puede mirar |
 | DELETE | `/api/ports/review` | ✅ para la revisión en marcha; lo ya revisado se queda |
 | GET | `/api/devices/{device_id}/ports` | ✅ los puertos de un equipo: abiertos, cerrados desde entonces y si se puede revisar ahora |
@@ -550,9 +575,9 @@ modelo especificado, con extensiones documentadas en `devices`
 (`device_type` para el tipo inferido, `is_random_mac` para MAC aleatoria) e índices
 para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 
-El esquema está **versionado** (`PRAGMA user_version`, actualmente 8: la v8 añade las tablas de
-internet, velocidad, Wi‑Fi, vigilados, cambios y puertos de cada equipo) y se migra solo al
-iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
+El esquema está **versionado** (`PRAGMA user_version`, actualmente 9: la v8 añade las tablas de
+internet, velocidad, Wi‑Fi, vigilados, cambios y puertos de cada equipo; la v9, las redes
+revisadas a mano y los avisos de puertos por dar) y se migra solo al iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
 
 **Copias de seguridad.** Con la aplicación abierta se hace una copia al día de la base en
 `backups\` (junto a `lanmanager.db`): `lanmanager-AAAA-MM-DD.db`, con fecha local, y se
@@ -565,8 +590,9 @@ hace con la API de copia de SQLite (es consistente aunque el escáner esté escr
 en un solo archivo, se comprueba con `quick_check` y solo entonces sustituye a la anterior.
 Ajustes › Datos y exportación muestra la última y permite hacer una al momento. Para
 **restaurar**: `POST /api/backup/restore` desde esta PC y cerrar y abrir la aplicación; guarda
-antes la base de hoy y conserva la contraseña actual. Si la aplicación no abre, a mano: ciérrala,
-pon la copia en lugar de `lanmanager.db` (borrando
+antes la base de hoy y conserva la contraseña actual. Si la base se estropea y no se puede leer,
+al abrir la aplicación se ofrece volver a la última copia buena, y la dañada se guarda aparte. A
+mano: cierra la aplicación, pon la copia en lugar de `lanmanager.db` (borrando
 `lanmanager.db-wal` y `lanmanager.db-shm` si existen) y vuelve a abrirla. Las copias llevan
 los mismos datos que la base, incluidos los secretos cifrados con DPAPI, que solo se pueden
 descifrar con tu usuario de Windows.

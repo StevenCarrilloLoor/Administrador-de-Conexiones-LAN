@@ -101,7 +101,7 @@ Las rutas y formas exactas están en la sección 3. «No se sabe» se pinta siem
 
 ### Pendiente de la revisión anterior, para resolver aquí
 - Palabras: «Gateway» → «Router»; «MAC privada» → «Dirección cambiante»; «Latencia en la LAN» → algo que se entienda.
-  Lo de `config.ini`, `-wal`, `-shm` y «esquema v8», dentro de «Detalles técnicos». Las dos primeras están fijadas
+  Lo de `config.ini`, `-wal`, `-shm` y «esquema v9», dentro de «Detalles técnicos». Las dos primeras están fijadas
   por pruebas: se cambian con el lienzo aprobado, a la vez que esas pruebas.
 - «En línea» junto a «no responde a ping» parece una contradicción.
 - «Conexión» al lado de «Estado» en la tabla de Dispositivos.
@@ -159,10 +159,11 @@ Textos ya redactados: `title`, `explanation`/`text` y `action` se enseñan tal c
   `accepted[]`, `counts`, `checked {devices, router (null = no se le preguntó), wifi}`. `POST …/check`, `…/accept`,
   `…/reopen` (`key`). Además `ports_reviewed`: a cuántos equipos se les han mirado los puertos.
 - `GET /api/ports` → `devices[]` (peor primero), `counts {alta,media,baja}`, `never_reviewed`, `automatic`,
-  `automatic_covers`, `router_read`, `known_ports` (78) y `review {running, level, total, done, current[] {device_id,
-  name, checked, total}, failed[] {name, reason}, skipped[], cancelled}`.
+  `automatic_covers`, `network_reviewed` (si esta red ya se revisó a mano), `router_read`, `known_ports` (78) y `review
+  {running, automatic, level, total, done, current[] {device_id, name, checked, total}, failed[] {name, reason},
+  skipped[], cancelled, interrupted (la PC cambió de red o se suspendió)}`.
 - Equipo: `can_review`, `why_not`, `reviewed_at`, `level` (`rapida`|`completa`), `answered` (`null` nunca, `false` no
-  contestó), `worst`, `ports[] {port, service, severity (alta|media|baja|null), action, internet (true|false|null),
+  contestó), `complete` (`false` = dejó de contestar a la mitad: no se sabe todo lo que tiene abierto), `worst`, `ports[] {port, service, severity (alta|media|baja|null), action, internet (true|false|null),
   banner, accepted, security_key, open_url, first_seen, last_open}`, `closed[] {port, service, closed_at}`.
 - `POST /api/ports/review` (`device_id`, `level`) → 202, o 409 con el motivo. `DELETE` la para. El avance llega por
   WebSocket (`port_review`). `GET /api/devices/{id}/ports` trae un equipo y `review`.
