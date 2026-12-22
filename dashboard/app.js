@@ -1411,9 +1411,14 @@ function renderOverview() {
     const ventana = !win ? "" : win < 60 ? ` · últimos ${win} min` : win % 60 === 0 ? ` · últimas ${win / 60} h` : ` · últimos ${win} min`;
     latNote = `${ov.latency.samples ? `Mediana de ${plural(ov.latency.samples, "medición", "mediciones")}` : "Mediana"}${ventana}`;
   } else {
-    const vals = online.map((d) => d.latency_ms).filter((v) => v != null);
+    // «Actual» es de los últimos minutos: al abrir la app tras dos meses, aquí salían
+    // las mediciones de entonces hasta la primera ronda nueva.
+    const reciente = (d) => !d.metric_at || Date.now() - toDate(d.metric_at) < 15 * 60e3;
+    const medidos = online.filter((d) => reciente(d) && (d.metric_at || d.latency_ms != null));
+    const vals = medidos.map((d) => d.latency_ms).filter((v) => v != null);
     latV = median(vals);
-    latNote = vals.length ? `Mediana actual de ${plural(vals.length, "equipo", "equipos")} que responden` : "Ningún equipo responde a ping ahora";
+    latNote = vals.length ? `Mediana actual de ${plural(vals.length, "equipo", "equipos")} que responden`
+      : medidos.length ? "Ningún equipo contesta ahora" : "Todavía sin mediciones recientes";
   }
 
   const kpi = (go, k, v, small, note, noteCls) => `
@@ -1507,8 +1512,8 @@ function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread
       text: "", actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
   }
   if (vigiladosSinVer.length) {
-    items.push({ sev: "info", ico: "eye", title: `No se puede comprobar ${plural(vigiladosSinVer.length, "equipo vigilado", "equipos vigilados")}`,
-      text: `${vigiladosSinVer.slice(0, 3).map((d) => d.display_name).join(", ")}${vigiladosSinVer.length > 3 ? "…" : ""}: ${vigiladosSinVer[0].presence_unknown}.`,
+    items.push({ sev: "info", ico: "eye", title: `No se ${vigiladosSinVer.length === 1 ? "puede" : "pueden"} comprobar ${plural(vigiladosSinVer.length, "equipo vigilado", "equipos vigilados")}`,
+      text: `${vigiladosSinVer.slice(0, 3).map((d) => d.display_name).join(", ")}${vigiladosSinVer.length > 3 ? "…" : ""}. Motivo: ${vigiladosSinVer[0].presence_unknown}.`,
       actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
   }
   // 4) Bloqueos activos: que nadie olvide que un equipo está sin internet.
@@ -3003,20 +3008,24 @@ function drawLatencyChart(serie) {
   });
 }
 
+function esHoy(v) { const t = toDate(v); return !!t && t.toDateString() === new Date().toDateString(); }
 /* El hueco que siguió a una sesión, que es lo que se busca («¿se cayó la cámara y
    cuánto tiempo?»). Lo calcula el servidor, que sabe qué horas miraba de verdad: con
    la app cerrada, un equipo encendido no se puede dar por ausente. */
-function ausenciaHtml(s, ausencias) {
+function ausenciaHtml(s, ausencias, previa) {
   if (s.active || !s.disconnected_at) return "";
   const fin = toDate(s.disconnected_at).getTime();
-  const a = (ausencias || []).find((x) => Math.abs(toDate(x.from).getTime() - fin) < 1500);
+  // `clipped`: el hueco empezó antes de los días consultados; es el de la última
+  // sesión anterior a ellos.
+  const a = (ausencias || []).find((x) => Math.abs(toDate(x.from).getTime() - fin) < 1500)
+    || (s === previa ? (ausencias || []).find((x) => x.clipped && toDate(x.from).getTime() > fin) : null);
   if (!a) return "";
   const nada = a.unknown_seconds >= a.seconds * 0.9;
   const txt = nada ? "No se sabe: la aplicación no estaba mirando"
-    : `Sin conexión ${durationText(a.seconds)}`;
+    : `Sin conexión ${s === previa ? "al menos " : ""}${durationText(a.seconds)}`;
   const nota = !nada && a.unknown_seconds >= 60 ? ` · ${durationText(a.unknown_seconds)} sin comprobar, con la aplicación cerrada o en otra red` : "";
   return `<li class="sess falta${nada ? " nose" : ""}"><i aria-hidden="true"></i><div>
-          <b>${esc(txt)}</b><span>${esc(cuando(a.from))} → ${a.ongoing ? "ahora" : esc(cuando(a.to))}${esc(nota)}</span></div></li>`;
+          <b>${esc(txt)}</b><span>${esc(cuando(s.disconnected_at))} → ${a.ongoing ? "ahora" : esc(`${esHoy(a.to) && !esHoy(s.disconnected_at) ? "hoy, " : ""}${cuando(a.to)}`)}${esc(nota)}</span></div></li>`;
 }
 
 function renderDrawerActividad() {
@@ -3033,6 +3042,8 @@ function renderDrawerActividad() {
     ["Última desconexión", absTime(det.last_disconnected)],
     ["Conexiones", `${det.connections_24h ?? 0} en 24 h · ${det.connections_7d ?? 0} en 7 días · ${det.connection_count ?? 0} en total`],
   ];
+  const recorte = (data.absences || []).find((x) => x.clipped);
+  const previa = recorte && sessions.find((s) => !s.active && s.disconnected_at && toDate(s.disconnected_at) < toDate(recorte.from));
   const estimada = det.session_source && String(det.session_source).startsWith("estimated");
   paint($("#dwp-actividad"), `
     <dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
@@ -3040,7 +3051,7 @@ function renderDrawerActividad() {
       tardan hasta ${esc(det.disconnection_delay_seconds ?? 120)} s en confirmarse para no dar falsos cortes.
       ${estimada ? "El inicio de la sesión actual se estimó porque el historial anterior estaba incompleto." : ""}</p>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Sesiones</h3><span class="aside">${sessions.length ? plural(sessions.length, "sesión", "sesiones") : ""}</span></div>
-      ${sessions.length ? `<ol class="sessions">${sessions.slice(0, 60).map((s) => `${ausenciaHtml(s, data.absences)}
+      ${sessions.length ? `<ol class="sessions">${sessions.slice(0, 60).map((s) => `${ausenciaHtml(s, data.absences, previa)}
         <li class="sess${s.active ? " active" : ""}"><i aria-hidden="true"></i><div>
           <b>${s.active ? `En línea desde ${esc(cuando(s.connected_at))}` : `${esc(cuando(s.connected_at))} → ${esc(cuando(s.disconnected_at))}`}</b>
           <span>${s.active ? `Lleva ${esc(elapsedFrom(s.connected_at))}` : `Duró ${esc(durationText(s.duration_seconds))}`}${s.inferred ? " · estimada" : ""}</span>
@@ -3557,11 +3568,13 @@ function describeAlertGroup(g) {
   }
   if (g.tipo === "device_down") {
     const vuelto = !!(dev && dev.online);
+    const viejo = /^El equipo vigilado '.*' \([0-9A-F:]+\) se desconect[oó] de la red\.?$/i.test(g.message || "");
     return {
       title: `${name || "Un equipo vigilado"} se desconectó${vuelto ? " y ya volvió" : ""}`,
       // Lo que escribió el servidor lleva la hora y la duración: antes se cambiaba
       // por la IP y no se sabía ni cuándo ni cuánto.
-      lead: dev ? [vuelto && dev.connected_since && !/volvi/i.test(g.message || "") ? `En línea desde ${cuando(dev.connected_since)}` : "", g.message,
+      // El aviso antiguo solo repetía el título con la MAC: se cambia por la IP.
+      lead: dev ? [viejo ? `Vigilado · ${dev.ip || "sin IP"}` : "", vuelto && dev.connected_since && !/volvi/i.test(g.message || "") ? `En línea desde ${cuando(dev.connected_since)}` : "", viejo ? "" : g.message,
         g.ids.length > 5 ? "Entra y sale de la red: típico de un móvil que duerme el Wi‑Fi" : ""].filter(Boolean).join(" · ") : g.message,
       explain: g.ids.length > 5
         ? "Muchos avisos seguidos del mismo equipo suelen indicar que su Wi‑Fi entra en reposo, no una avería. Si molesta, deja de vigilarlo o vigila otro registro suyo."
