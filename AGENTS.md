@@ -131,6 +131,7 @@ Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows 
 - Lo que llega en una petición (dirección, archivo, cantidad) no se usa tal cual: se elige de una lista propia o tiene tope.
 - `# NOSONAR(S5332) motivo` solo donde la regla no aplica: certificados propios de los aparatos, `http://` de esta PC o
   del router, y el `schema.sql` del programa. Sin dos puntos tras el paréntesis: con ellos no hace nada.
+  Va en la línea exacta que señala el aviso (`textRange` en la respuesta de la API), que no siempre es la que se espera.
 
 ## Trampas ya pisadas
 
