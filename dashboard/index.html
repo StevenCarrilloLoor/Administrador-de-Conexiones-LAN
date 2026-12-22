@@ -4,283 +4,944 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark light" />
-  <title>Administrador de Conexiones LAN</title>
+  <title>Administrador LAN</title>
   <link rel="stylesheet" href="styles.css" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%B0%EF%B8%8F%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6fdb' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='6' r='2.5'/%3E%3Ccircle cx='5' cy='18' r='2.5'/%3E%3Ccircle cx='19' cy='18' r='2.5'/%3E%3Cpath d='M12 8.5v4M12 12.5l-5.2 3.6M12 12.5l5.2 3.6'/%3E%3C/svg%3E" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo">🛰️</span>
-      <div>
-        <h1>Administrador de Conexiones LAN</h1>
-        <span class="subtitle">Descubrimiento · inventario · reglas · alertas</span>
+  <!-- Iconos: un único sprite de trazo. Se reutilizan con <use> en el HTML y en
+       el JS, así que todos comparten grosor, tamaño y color (currentColor). Antes
+       la interfaz mezclaba emojis, que cada sistema dibuja distinto y que un lector
+       de pantalla lee en voz alta ("cara de satélite"). -->
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M12 3.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M5 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M19 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M12 8.5v4 M12 12.5l-5.2 3.6 M12 12.5l5.2 3.6"/></symbol>
+    <symbol id="i-resumen" viewBox="0 0 24 24"><path d="M4 15a8 8 0 1 1 16 0 M12 15l4-5 M8 19h8"/></symbol>
+    <symbol id="i-devices" viewBox="0 0 24 24"><path d="M3 5h13v10H3z M7 19h5 M9.5 15v4 M18 9h3v10h-3z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9z M10 20.5a2 2 0 0 0 4 0"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M4 5h16v15H4z M4 10h16 M8 3v4 M16 3v4"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V11 M10 20V5 M16 20v-6 M21 20H3"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9 M17 7h3 M4 12h3 M11 12h9 M4 17h11 M19 17h1 M15 5v4 M9 10v4 M17 15v4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M11 4a7 7 0 1 1 0 14a7 7 0 1 1 0-14z M20 20l-4.2-4.2"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66 M20 4v5h-5"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h4v16h-4 M10 8l-4 4 4 4 M6 12h11"/></symbol>
+    <symbol id="i-ban" viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z M6.3 6.3l11.4 11.4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18 M10.6 5.1A10.5 10.5 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9 M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6z M8.5 11V8a3.5 3.5 0 0 1 7 0v3 M12 15v2"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z M13 7l4 4"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01 M12 12h.01 M19 12h.01" stroke-width="3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12 M18 6L6 18"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><path d="M3 5h18v14H3z M3 10h18 M9 10v9"/></symbol>
+    <symbol id="i-cards" viewBox="0 0 24 24"><path d="M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z"/></symbol>
+    <symbol id="i-density" viewBox="0 0 24 24"><path d="M4 6h16 M4 10h16 M4 14h16 M4 18h16"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M8.8 16a4.8 4.8 0 0 1 6.4 0 M12 19.5h.01"/></symbol>
+    <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0 M5.5 12.5a9.5 9.5 0 0 1 13 0 M8.8 16a4.8 4.8 0 0 1 6.4 0 M12 19.5h.01 M3 3l18 18"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3 7h12v10H3z M15 10.5l6-3.5v10l-6-3.5"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 3h10v18H7z M11 18h2"/></symbol>
+    <symbol id="i-router" viewBox="0 0 24 24"><path d="M3 13h18v6H3z M7 16h.01 M11 16h.01 M6.5 13L5 7 M17.5 13L19 7"/></symbol>
+    <symbol id="i-tv" viewBox="0 0 24 24"><path d="M3 5h18v12H3z M8 21h8 M12 17v4"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M5 5h14v10H5z M2 19h20"/></symbol>
+    <symbol id="i-unknown" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M9.6 9.3a2.5 2.5 0 1 1 3.4 2.4c-.6.3-1 .8-1 1.5v.8 M12 17h.01"/></symbol>
+    <symbol id="i-signal" viewBox="0 0 24 24"><path d="M12 12h.01 M8.5 8.5a5 5 0 0 0 0 7 M15.5 8.5a5 5 0 0 1 0 7 M5.6 5.6a9 9 0 0 0 0 12.8 M18.4 5.6a9 9 0 0 1 0 12.8"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7 M5 10v10h14V10"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8z M5 20a7 7 0 0 1 14 0"/></symbol>
+    <symbol id="i-user-plus" viewBox="0 0 24 24"><path d="M8 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0z M3 20a8 8 0 0 1 13-6 M17 14v6 M14 17h6"/></symbol>
+    <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.8 10.6c.6.6.8 1.4.8 2.4h6c0-1 .2-1.8.8-2.4A6 6 0 0 0 12 3z"/></symbol>
+    <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M7 7h10a5 5 0 0 1 0 10H7A5 5 0 0 1 7 7z M8 10v4 M6 12h4 M15 11h.01 M18 13h.01"/></symbol>
+    <symbol id="i-printer" viewBox="0 0 24 24"><path d="M7 8V3h10v5 M5 8h14v8H5z M7 13h10v8H7z"/></symbol>
+    <symbol id="i-storage" viewBox="0 0 24 24"><path d="M4 4h16v6H4z M4 14h16v6H4z M8 7h.01 M8 17h.01"/></symbol>
+    <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M7 3h10v18H7z M12 7h.01 M12 11a3 3 0 1 1 0 6a3 3 0 1 1 0-6z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M12 8v5 M12 16h.01"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11 M7 10l5 5 5-5 M4 20h16"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5 M7 10l5-5 5 5 M4 20h16"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><path d="M6 17a2 2 0 1 1 0 4a2 2 0 1 1 0-4z M18 3a2 2 0 1 1 0 4a2 2 0 1 1 0-4z M8 19h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14 M5 12h14"/></symbol>
+    <symbol id="i-plus-circle" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M12 8v8 M8 12h8"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M12 7v5l3 2"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L3 10.5l7 3 3 7z M10 13.5L21 3"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><path d="M3 6h18v12H3z M3 7l9 6 9-6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M12 11v6 M12 7.5h.01"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z M12 10v5 M12 18h.01"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9 M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h12v12H8z M16 8V4H4v12h4"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5 M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+    <symbol id="i-spin" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z M7.5 8h.01"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M3 6h18v12H3z M7 10h.01 M11 10h.01 M15 10h.01 M7 14h10"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></symbol>
+  </svg>
+
+  <a class="skip-link" href="#main">Saltar al contenido</a>
+
+  <div class="app" id="app">
+    <!-- ======================= NAVEGACIÓN LATERAL ======================= -->
+    <aside class="sidebar" aria-label="Navegación principal">
+      <div class="brand">
+        <svg class="ico ico-logo" aria-hidden="true"><use href="#i-logo"/></svg>
+        <div class="brand-text">
+          <span class="brand-name">Administrador LAN</span>
+          <span class="brand-ver" id="app-version">Conexiones de red local</span>
+        </div>
       </div>
-    </div>
-    <div class="header-actions">
-      <div id="conn-indicator" class="conn-indicator" title="Estado del stream en vivo">
-        <span class="dot"></span><span class="conn-label">conectando…</span>
+
+      <!-- La red y el estado del escáner viven aquí, siempre a la vista: es el
+           contexto de todo lo demás, no un número más entre las tarjetas. -->
+      <div class="net-card" id="net-card">
+        <span class="nc-k">Red actual</span>
+        <span class="nc-name" id="nc-name">Detectando…</span>
+        <span class="nc-gw" id="nc-gw"></span>
+        <span class="nc-scan"><i class="dot" id="nc-dot"></i><span id="nc-scan-text">Esperando el primer escaneo</span></span>
+        <!-- Aviso breve cuando el último barrido lo justifica; nada si todo va bien. -->
+        <p class="nc-notice" id="nc-notice" hidden></p>
       </div>
-      <button id="scan-btn" class="btn btn-primary">
-        <span class="scan-ico">⟳</span> Escanear ahora
-      </button>
-      <button id="logout-btn" class="btn hidden" title="Cerrar sesión">Salir</button>
-    </div>
-  </header>
 
-  <!-- Banner de capacidades / requisitos (Npcap, admin) -->
-  <div id="cap-banner" class="banner hidden"></div>
-  <!-- Banner de exposicion / autenticacion -->
-  <div id="auth-banner" class="banner banner-warn hidden"></div>
+      <nav class="nav" aria-label="Secciones">
+        <a href="#resumen" class="nav-item" data-view="resumen">
+          <svg class="ico" aria-hidden="true"><use href="#i-resumen"/></svg><span class="nav-label">Resumen</span></a>
+        <a href="#dispositivos" class="nav-item" data-view="dispositivos">
+          <svg class="ico" aria-hidden="true"><use href="#i-devices"/></svg><span class="nav-label"><span class="long">Dispositivos</span><span class="short">Equipos</span></span>
+          <span class="nav-count" id="nav-count-devices"></span></a>
+        <a href="#alertas" class="nav-item" data-view="alertas">
+          <svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg><span class="nav-label">Alertas</span>
+          <span class="nav-badge" id="nav-badge-alerts" hidden></span></a>
+        <a href="#reglas" class="nav-item" data-view="reglas">
+          <svg class="ico" aria-hidden="true"><use href="#i-calendar"/></svg><span class="nav-label"><span class="long">Reglas y horarios</span><span class="short">Reglas</span></span></a>
+        <a href="#analisis" class="nav-item" data-view="analisis">
+          <svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg><span class="nav-label">Análisis</span></a>
+        <a href="#ajustes" class="nav-item" data-view="ajustes">
+          <svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span class="nav-label">Ajustes</span></a>
+      </nav>
 
-  <!-- Navegacion por vistas -->
-  <nav class="tabs" id="tabs">
-    <button class="tab active" data-view="inventario">📋 Inventario</button>
-    <button class="tab" data-view="reglas">🗓️ Reglas y horarios</button>
-    <button class="tab" data-view="herramientas">🧰 Herramientas</button>
-  </nav>
+      <div class="sidebar-foot">
+        <div class="seg seg-theme" role="group" aria-label="Tema de la interfaz">
+          <button type="button" data-theme-set="auto" aria-pressed="false" title="Seguir el tema del sistema">Sistema</button>
+          <button type="button" data-theme-set="dark" aria-pressed="false">Oscuro</button>
+          <button type="button" data-theme-set="light" aria-pressed="false">Claro</button>
+        </div>
+        <div class="foot-row">
+          <button type="button" class="link-btn" id="help-btn">Atajos <kbd>?</kbd></button>
+          <button type="button" class="link-btn" id="logout-btn" hidden>
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-logout"/></svg>Salir</button>
+        </div>
+      </div>
+    </aside>
 
-  <!-- ================= VISTA: INVENTARIO ================= -->
-  <section class="view active" id="view-inventario">
-    <section class="stats-row" id="stats-row">
-      <div class="stat-card"><div class="stat-value" id="stat-online">–</div><div class="stat-label">En línea</div></div>
-      <div class="stat-card"><div class="stat-value" id="stat-total">–</div><div class="stat-label">Inventario</div></div>
-      <div class="stat-card"><div class="stat-value" id="stat-new">–</div><div class="stat-label">Nuevos (24 h)</div></div>
-      <div class="stat-card"><div class="stat-value" id="stat-watched">–</div><div class="stat-label">Vigilados</div></div>
-      <div class="stat-card"><div class="stat-value" id="stat-alerts">–</div><div class="stat-label">Alertas sin leer</div></div>
-      <div class="stat-card stat-scan"><div class="stat-value" id="stat-lastscan">–</div><div class="stat-label">Último escaneo</div></div>
-    </section>
-
-    <main class="layout">
-      <section class="col-main">
-        <div class="toolbar">
-          <div class="search-wrap">
-            <span class="search-ico">🔎</span>
-            <input id="search" type="search" placeholder="Buscar por IP, MAC, nombre, fabricante o grupo…" autocomplete="off" />
+    <div class="main-col">
+      <!-- ============================ CABECERA ============================ -->
+      <header class="topbar">
+        <div class="tb-title">
+          <h1 id="page-title">Resumen</h1>
+          <p class="tb-sub" id="page-sub"></p>
+        </div>
+        <div class="tb-actions">
+          <button type="button" class="btn" id="health-all-btn" data-view-only="analisis">Medir salud ahora</button>
+          <button type="button" class="btn btn-primary" id="identify-all-btn" data-view-only="analisis" aria-label="Identificar toda la red" title="Pregunta a cada equipo qué es. Puede tardar un par de minutos">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg><span>Identificar toda la red</span></button>
+          <button type="button" class="btn" id="alert-ack-all" data-view-only="alertas" aria-label="Marcar todo como leído">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-check"/></svg><span>Marcar todo como leído</span></button>
+          <button type="button" class="search-trigger" id="palette-btn"
+                  aria-label="Buscar un equipo o una acción" aria-keyshortcuts="Control+K">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg>
+            <span class="st-text">Buscar equipo, IP, MAC o acción…</span><kbd>Ctrl K</kbd>
+          </button>
+          <div id="conn-indicator" class="conn" role="status" aria-live="polite" title="Estado de las actualizaciones en vivo">
+            <i class="dot" aria-hidden="true"></i><span class="conn-label">conectando…</span>
           </div>
-          <div class="filters">
-            <label class="chk"><input type="checkbox" id="filter-online" /> Solo en línea</label>
-            <label class="chk"><input type="checkbox" id="filter-watched" /> Solo vigilados</label>
-            <select id="group-filter"><option value="">Todos los grupos</option></select>
+          <button id="scan-btn" class="btn btn-primary" type="button" aria-keyshortcuts="R">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg><span class="scan-text">Escanear ahora</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="offline-banner" class="banner banner-crit" role="alert" hidden></div>
+      <div id="cap-banner" class="banner" hidden></div>
+      <div id="auth-banner" class="banner banner-warn" hidden></div>
+
+      <main id="main" class="content" tabindex="-1">
+
+        <!-- ============================ RESUMEN ============================ -->
+        <section class="view" id="view-resumen" data-title="Resumen" aria-labelledby="page-title">
+          <div class="kpis" id="kpis" aria-label="Indicadores principales"></div>
+
+          <div class="row">
+            <section class="panel grow-3" aria-labelledby="att-title">
+              <header class="panel-head">
+                <h2 id="att-title">Requiere atención</h2><span class="count" id="att-count"></span>
+                <a href="#alertas" class="panel-link">Ver todas las alertas</a>
+              </header>
+              <ul class="att-list" id="attention"></ul>
+            </section>
+            <section class="panel grow-2" aria-labelledby="on-title">
+              <header class="panel-head">
+                <h2 id="on-title">En línea ahora</h2><span class="count" id="online-count"></span>
+                <a href="#dispositivos" class="panel-link" data-seg="online">Ver todos</a>
+              </header>
+              <ul class="mini-list" id="online-now"></ul>
+            </section>
           </div>
-        </div>
 
-        <div id="device-list" class="device-list"><!-- tarjetas por JS --></div>
-        <div id="empty-state" class="empty-state hidden">
-          <p>No hay dispositivos en el inventario todavía.</p>
-          <p class="muted">Ejecuta un escaneo. Si el botón no encuentra nada, revisa Npcap, los privilegios de administrador y tu conexión a la LAN.</p>
-        </div>
-      </section>
+          <div class="row">
+            <section class="panel grow-3" aria-labelledby="act-title">
+              <header class="panel-head">
+                <h2 id="act-title">Actividad reciente</h2>
+                <span class="panel-note" id="act-note">Conexiones y desconexiones</span>
+              </header>
+              <ol class="activity" id="activity"></ol>
+            </section>
+            <section class="panel grow-2" aria-labelledby="net-title">
+              <header class="panel-head"><h2 id="net-title">Redes donde se vieron equipos</h2></header>
+              <ul class="net-list" id="networks"></ul>
+              <p class="panel-foot">Los equipos de redes anteriores se conservan con su historial y no cuentan
+                como caídos en la red actual.</p>
+            </section>
+          </div>
+        </section>
 
-      <aside class="col-side">
-        <div class="panel">
-          <h2>Distribución por fabricante</h2>
-          <div class="chart-wrap"><canvas id="vendor-chart"></canvas></div>
-          <p id="chart-fallback" class="muted small hidden">Gráfica no disponible sin conexión (Chart.js). El resto del panel funciona igual.</p>
-        </div>
+        <!-- ========================== DISPOSITIVOS ========================== -->
+        <section class="view" id="view-dispositivos" data-title="Dispositivos" aria-labelledby="page-title" hidden>
+          <div class="segments" role="tablist" aria-label="Vistas rápidas" id="segments">
+            <button type="button" role="tab" data-seg="all" aria-selected="true">Todos<span class="seg-n" id="seg-n-all"></span></button>
+            <button type="button" role="tab" data-seg="online" aria-selected="false">En línea<span class="seg-n" id="seg-n-online"></span></button>
+            <button type="button" role="tab" data-seg="new" aria-selected="false">Nuevos<span class="seg-n" id="seg-n-new"></span></button>
+            <button type="button" role="tab" data-seg="revisar" aria-selected="false"
+                    title="Equipos vistos en los últimos 30 días a los que aún no has dicho si son tuyos, de casa o una visita">Por revisar<span class="seg-n warn" id="seg-n-revisar"></span></button>
+            <button type="button" role="tab" data-seg="watched" aria-selected="false">Vigilados<span class="seg-n" id="seg-n-watched"></span></button>
+            <button type="button" role="tab" data-seg="unknown" aria-selected="false">Sin identificar<span class="seg-n" id="seg-n-unknown"></span></button>
+            <button type="button" role="tab" data-seg="blocked" aria-selected="false">Bloqueados<span class="seg-n" id="seg-n-blocked"></span></button>
+          </div>
 
-        <div class="panel">
-          <h2>Alertas recientes <span id="alert-count" class="pill">0</span></h2>
-          <div id="alert-list" class="alert-list"><p class="muted small">Sin alertas.</p></div>
-        </div>
-
-        <div class="panel panel-muted">
-          <h2>Limitaciones técnicas</h2>
-          <ul id="limitations" class="limitations"><!-- por JS --></ul>
-        </div>
-      </aside>
-    </main>
-  </section>
-
-  <!-- ================= VISTA: REGLAS Y HORARIOS ================= -->
-  <section class="view" id="view-reglas">
-    <div class="view-intro">
-      <h2>Reglas y horarios</h2>
-      <p class="muted">Definí la lógica de control (bloqueo, límite de ancho de banda, horarios).
-        Las reglas se guardan y se muestran aquí; <b>el enforcement activo de tráfico no está
-        habilitado</b> en esta entrega: las reglas quedan registradas como configuración y como
-        eventos, para gestionarse desde el router o de forma manual.</p>
-    </div>
-
-    <div class="rules-grid">
-      <div class="panel">
-        <h3>Nueva regla</h3>
-        <form id="rule-form" class="form">
-          <label>Tipo de regla
-            <select id="rule-type">
-              <option value="schedule">Horario (encendido/apagado lógico)</option>
-              <option value="block">Bloqueo (lógico)</option>
-              <option value="bandwidth_limit">Límite de ancho de banda</option>
-            </select>
-          </label>
-          <label>Aplicar a
-            <select id="rule-target"><!-- por JS: dispositivos + grupos --></select>
-          </label>
-          <div id="rule-bw-wrap" class="hidden">
-            <label>Límite (kbps)
-              <input id="rule-kbps" type="number" min="1" step="64" placeholder="p. ej. 1024" />
+          <div class="toolbar" id="device-toolbar">
+            <label class="field-search">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg>
+              <span class="sr-only">Filtrar la lista</span>
+              <input id="search" type="search" autocomplete="off"
+                     placeholder="Filtrar por nombre, IP, MAC, fabricante o grupo" />
+              <kbd aria-hidden="true">/</kbd>
             </label>
-          </div>
-          <div id="rule-sched-wrap">
-            <div class="row-2">
-              <label>Desde <input id="rule-start" type="time" value="22:00" /></label>
-              <label>Hasta <input id="rule-end" type="time" value="07:00" /></label>
+            <button type="button" class="btn btn-sm filters-toggle" id="filters-toggle" aria-expanded="false" aria-controls="device-toolbar">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#i-filter"/></svg>Filtros<span class="pill" id="filters-count" hidden></span></button>
+            <label class="select-chip"><span class="sr-only">Red</span>
+              <select id="network-filter"><option value="">Red: todas</option></select></label>
+            <label class="select-chip"><span class="sr-only">Tipo de equipo</span>
+              <select id="type-filter">
+                <option value="">Tipo: todos</option>
+                <option value="camera">Cámaras</option>
+                <option value="computer">Computadoras</option>
+                <option value="mobile">Teléfonos y tablets</option>
+                <option value="console">Consolas</option>
+                <option value="tv">TV y multimedia</option>
+                <option value="printer">Impresoras</option>
+                <option value="storage">NAS y almacenamiento</option>
+                <option value="iot">IoT y hogar</option>
+                <option value="network">Router y red</option>
+                <option value="unknown">Sin identificar</option>
+              </select></label>
+            <label class="select-chip"><span class="sr-only">Grupo</span>
+              <select id="group-filter"><option value="">Grupo: todos</option></select></label>
+            <label class="select-chip"><span class="sr-only">De quién es</span>
+              <select id="owner-filter"><option value="">De quién: todos</option></select></label>
+            <label class="select-chip"><span class="sr-only">Conexión</span>
+              <select id="presence-filter">
+                <option value="">Conexión: cualquiera</option>
+                <option value="recent">Recién conectados</option>
+                <option value="long">Más de 24 h en línea</option>
+                <option value="offline_recent">Desconectados hoy</option>
+              </select></label>
+            <span class="spacer"></span>
+            <label class="select-chip ghost" id="sort-wrap"><span class="sr-only">Ordenar las tarjetas</span>
+              <select id="sort-devices">
+                <option value="ip">Orden: IP</option>
+                <option value="name">Orden: nombre</option>
+                <option value="seen">Orden: última vez visto</option>
+                <option value="recent">Orden: conexión más reciente</option>
+                <option value="duration">Orden: más tiempo en línea</option>
+                <option value="confidence">Orden: mayor confianza</option>
+                <option value="latency">Orden: menor latencia</option>
+              </select></label>
+            <div class="tb-group">
+            <div class="seg seg-icons" role="group" aria-label="Forma de ver la lista">
+              <button type="button" id="view-table" aria-pressed="true" aria-label="Tabla" title="Tabla (V)">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#i-table"/></svg></button>
+              <button type="button" id="view-cards" aria-pressed="false" aria-label="Tarjetas" title="Tarjetas (V)">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#i-cards"/></svg></button>
             </div>
-            <fieldset class="days">
-              <legend>Días</legend>
-              <label><input type="checkbox" class="dow" value="0" checked /> Lun</label>
-              <label><input type="checkbox" class="dow" value="1" checked /> Mar</label>
-              <label><input type="checkbox" class="dow" value="2" checked /> Mié</label>
-              <label><input type="checkbox" class="dow" value="3" checked /> Jue</label>
-              <label><input type="checkbox" class="dow" value="4" checked /> Vie</label>
-              <label><input type="checkbox" class="dow" value="5" /> Sáb</label>
-              <label><input type="checkbox" class="dow" value="6" /> Dom</label>
-            </fieldset>
+            <button type="button" id="density-btn" class="btn-icon" aria-pressed="false"
+                    aria-label="Tabla compacta" title="Tabla compacta">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#i-density"/></svg></button>
+            </div>
           </div>
-          <button type="submit" class="btn btn-primary">Agregar regla</button>
-        </form>
-      </div>
 
-      <div class="panel">
-        <h3>Vista semanal de horarios</h3>
-        <div id="calendar" class="calendar"><!-- grid por JS --></div>
-        <p class="muted small">Cada franja coloreada es una regla de horario. Pasá el cursor para ver el detalle.</p>
+          <div class="filter-chips" id="active-filters" hidden></div>
+          <p class="name-legend" id="name-legend">
+            <span class="nl-cab">De dónde sale el nombre:</span>
+            <span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-signal"/></svg>lo vio en la red</span>
+            <span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-edit"/></svg>lo escribiste tú</span>
+            <span><span class="tag sup">deducido</span>solo lo supone<span class="nl-largo"> por el fabricante</span></span>
+          </p>
+
+          <div id="device-table-wrap" class="table-card">
+            <div class="table-scroll tabla-equipos">
+              <table id="device-table" class="dtable">
+                <caption class="sr-only">Dispositivos de la red local</caption>
+                <thead>
+                  <tr>
+                    <th class="c-sel" scope="col">
+                      <input type="checkbox" id="select-all" aria-label="Seleccionar todos los dispositivos visibles" /></th>
+                    <th scope="col" class="c-name" data-sort="name"><button type="button" class="th-sort">Equipo</button></th>
+                    <th scope="col" class="c-state" data-sort="estado"><button type="button" class="th-sort">Estado</button></th>
+                    <th scope="col" class="c-ip" data-sort="ip"><button type="button" class="th-sort">IP</button></th>
+                    <th scope="col" class="c-mac" data-sort="mac"><button type="button" class="th-sort">MAC</button></th>
+                    <th scope="col" class="c-net" data-sort="network"><button type="button" class="th-sort">Red</button></th>
+                    <th scope="col" class="c-group" data-sort="group"><button type="button" class="th-sort">Grupo</button></th>
+                    <th scope="col" class="c-num" data-sort="latency"><button type="button" class="th-sort">Latencia</button></th>
+                    <th scope="col" class="c-time" data-sort="seen"><button type="button" class="th-sort">Conexión</button></th>
+                    <th scope="col" class="c-act"><span class="sr-only">Detalle</span></th>
+                  </tr>
+                </thead>
+                <tbody id="device-tbody"></tbody>
+              </table>
+            </div>
+            <div class="table-foot">
+              <span id="result-count" role="status" aria-live="polite"></span>
+              <span class="hint">Clic en una fila para ver el detalle · Mayús + clic en las casillas marca un rango</span>
+            </div>
+          </div>
+          <div id="device-list" class="cards" hidden></div>
+          <div id="empty-state" class="empty" hidden></div>
+        </section>
+
+        <!-- ============================= ALERTAS ============================= -->
+        <section class="view" id="view-alertas" data-title="Alertas" aria-labelledby="page-title" hidden>
+          <div class="toolbar">
+            <div class="seg" role="group" aria-label="Qué alertas mostrar">
+              <button type="button" data-alert-state="unread" aria-pressed="true">Sin leer · <span id="al-n-unread">0</span></button>
+              <button type="button" data-alert-state="all" aria-pressed="false">Todas · <span id="al-n-all">0</span></button>
+            </div>
+            <span class="vsep" aria-hidden="true"></span>
+            <button type="button" class="chip-toggle" data-sev="critical" aria-pressed="false">
+              <i class="sev sev-critical" aria-hidden="true"></i>Críticas · <span id="al-n-critical">0</span></button>
+            <button type="button" class="chip-toggle" data-sev="warning" aria-pressed="false">
+              <i class="sev sev-warning" aria-hidden="true"></i>Avisos · <span id="al-n-warning">0</span></button>
+            <button type="button" class="chip-toggle" data-sev="info" aria-pressed="false">
+              <i class="sev sev-info" aria-hidden="true"></i>Información · <span id="al-n-info">0</span></button>
+          </div>
+          <!-- Solo aparece cuando hay más alertas sin leer que las que caben en la bandeja. -->
+          <div id="alert-trunc" class="banner banner-warn inline" role="status" hidden></div>
+          <div class="split">
+            <section class="panel split-main" aria-label="Asuntos agrupados">
+              <ul class="alert-groups" id="alert-groups"></ul>
+            </section>
+            <aside class="panel split-side" id="alert-detail" aria-live="polite" aria-label="Detalle del asunto"></aside>
+          </div>
+        </section>
+
+        <!-- ========================= REGLAS Y HORARIOS ========================= -->
+        <section class="view" id="view-reglas" data-title="Reglas y horarios" aria-labelledby="page-title" hidden>
+          <div id="rules-banner" class="banner banner-warn inline" hidden></div>
+          <div class="row">
+            <section class="panel grow-2" aria-labelledby="rf-title">
+              <header class="panel-head"><h2 id="rf-title">Nueva regla</h2></header>
+              <form id="rule-form" class="form panel-body" novalidate>
+                <label class="field">Bloquear internet a
+                  <select id="rule-target" required></select></label>
+                <fieldset class="field">
+                  <legend>Cuándo</legend>
+                  <div class="seg seg-wide" role="radiogroup" aria-label="Cuándo se aplica">
+                    <label class="seg-opt"><input type="radio" name="rule-mode" value="block" /><span>Ahora mismo</span></label>
+                    <label class="seg-opt"><input type="radio" name="rule-mode" value="schedule" checked /><span>Por horario</span></label>
+                  </div>
+                </fieldset>
+                <div id="rule-sched-wrap" class="form">
+                  <div class="grid-2">
+                    <label class="field">Desde <input id="rule-start" type="time" value="22:00" required /></label>
+                    <label class="field">Hasta <input id="rule-end" type="time" value="07:00" required /></label>
+                  </div>
+                  <fieldset class="field">
+                    <legend>Días</legend>
+                    <div class="day-chips">
+                      <label class="day"><input type="checkbox" class="dow" value="0" checked /><span aria-hidden="true">L</span><span class="sr-only">Lunes</span></label>
+                      <label class="day"><input type="checkbox" class="dow" value="1" checked /><span aria-hidden="true">M</span><span class="sr-only">Martes</span></label>
+                      <label class="day"><input type="checkbox" class="dow" value="2" checked /><span aria-hidden="true">X</span><span class="sr-only">Miércoles</span></label>
+                      <label class="day"><input type="checkbox" class="dow" value="3" checked /><span aria-hidden="true">J</span><span class="sr-only">Jueves</span></label>
+                      <label class="day"><input type="checkbox" class="dow" value="4" checked /><span aria-hidden="true">V</span><span class="sr-only">Viernes</span></label>
+                      <label class="day"><input type="checkbox" class="dow" value="5" /><span aria-hidden="true">S</span><span class="sr-only">Sábado</span></label>
+                      <label class="day"><input type="checkbox" class="dow" value="6" /><span aria-hidden="true">D</span><span class="sr-only">Domingo</span></label>
+                    </div>
+                  </fieldset>
+                </div>
+                <div class="preview" id="rule-preview" aria-live="polite"></div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="rule-submit">Crear regla</button>
+                  <button type="button" class="btn" id="rule-cancel" hidden>Cancelar</button>
+                </div>
+              </form>
+            </section>
+            <section class="panel grow-3" aria-labelledby="cal-title">
+              <header class="panel-head">
+                <h2 id="cal-title">Semana</h2>
+                <span class="legend"><i class="lg-draft" aria-hidden="true"></i>Borrador sin guardar</span>
+                <span class="legend"><i class="lg-rule" aria-hidden="true"></i>Regla guardada</span>
+              </header>
+              <div class="week" id="calendar" role="img" aria-label="Horarios de bloqueo de la semana"></div>
+            </section>
+          </div>
+          <section class="panel" aria-labelledby="rl-title">
+            <header class="panel-head"><h2 id="rl-title">Reglas guardadas</h2><span class="count" id="rule-count"></span></header>
+            <div id="rule-list" class="rule-list"></div>
+            <details class="howto">
+              <summary>Cómo funciona el bloqueo y qué límites tiene</summary>
+              <p>Corta el acceso IPv4 del equipo desde esta PC mediante control ARP dentro de la LAN, y se mantiene
+                mientras la aplicación esté abierta y con permisos de administrador. Al borrar la regla o cerrar la
+                aplicación, la conexión se restaura sola. IPv6 y las redes con aislamiento de clientes pueden
+                necesitar bloqueo desde el router.</p>
+            </details>
+          </section>
+        </section>
+
+        <!-- ============================= ANÁLISIS ============================= -->
+        <section class="view" id="view-analisis" data-title="Análisis" aria-labelledby="page-title" hidden>
+          <div class="kpis" id="ins-kpis" aria-label="Indicadores de identificación">
+            <div class="kpi"><span class="kpi-k">Con identidad útil</span><span class="kpi-v"><b id="ins-identified">–</b><small id="ins-identified-of"></small></span></div>
+            <div class="kpi"><span class="kpi-k">Confianza alta</span><span class="kpi-v"><b id="ins-high">–</b><small>85 o más</small></span></div>
+            <div class="kpi"><span class="kpi-k">Latencia mediana en la LAN</span><span class="kpi-v"><b id="ins-latency">–</b><small id="ins-latency-note"></small></span></div>
+            <div class="kpi"><span class="kpi-k">Por identificar</span><span class="kpi-v"><b id="ins-unknown">–</b></span></div>
+          </div>
+          <!-- Redes virtuales (dónde se juega con otros PCs) y lo que vio el último
+               barrido de cada red física: GET /api/network/virtual y /visibility. -->
+          <div class="row">
+            <section class="panel grow-3" id="vn-panel" aria-labelledby="vn-title">
+              <header class="panel-head vn-head">
+                <div class="vn-head-text">
+                  <h2 id="vn-title">Redes virtuales de esta PC</h2>
+                  <p>Quién está conectado ahora en las redes donde juegas o compartes archivos</p>
+                </div>
+                <span class="vn-meta" id="vn-meta"></span>
+                <span class="sr-only" id="vn-live" aria-live="polite"></span>
+                <button type="button" class="link-btn" id="vn-refresh-btn">Volver a leer</button>
+                <button type="button" class="btn btn-sm" id="vn-check-btn" hidden>
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg><span>Comprobar ahora</span></button>
+              </header>
+              <div id="vn-body"><div class="vn-skel" aria-hidden="true"><i></i><i></i><i></i></div></div>
+              <p class="panel-foot">Leer no envía nada a la red: es lo que esta PC ya sabe. «Comprobar ahora» aparece
+                cuando hay equipos de ZeroTier, Radmin VPN o Hamachi a los que preguntar: les pregunta con Windows, solo a
+                ellos, y tarda hasta 6 s.</p>
+            </section>
+            <section class="panel grow-2" id="que-vio" tabindex="-1" aria-labelledby="qv-title">
+              <header class="panel-head"><h2 id="qv-title">Qué vio el último barrido</h2><span class="panel-note" id="qv-meta"></span></header>
+              <div id="qv-body"><div class="vn-skel" aria-hidden="true"><i></i><i></i></div></div>
+              <p class="panel-foot">Cada método cuenta direcciones IP, y un equipo puede tener varias. Dispositivos los junta por equipo.</p>
+            </section>
+          </div>
+          <div class="row">
+            <section class="panel grow-3" aria-labelledby="hl-title">
+              <header class="panel-head"><h2 id="hl-title">Salud de la conexión · 24 h</h2><span class="panel-note" id="health-meta"></span></header>
+              <div id="health-ranking"></div>
+              <p class="panel-foot">No responder a ping no significa estar desconectado: cámaras y móviles en reposo
+                suelen ignorarlo aunque sigan en la red. La presencia la decide el escaneo ARP.</p>
+            </section>
+            <div class="stack grow-2">
+              <section class="panel" aria-labelledby="tb-title">
+                <header class="panel-head"><h2 id="tb-title">Tipos de equipo</h2></header>
+                <ul class="bars" id="type-bars"></ul>
+              </section>
+              <section class="panel" aria-labelledby="vb-title">
+                <header class="panel-head"><h2 id="vb-title">Fabricantes</h2><span class="panel-note">por el prefijo de la MAC</span></header>
+                <ul class="bars" id="vendor-bars"></ul>
+              </section>
+            </div>
+          </div>
+          <section class="panel" id="presence-panel" aria-labelledby="pr-title" hidden>
+            <header class="panel-head"><h2 id="pr-title">Presencia · 30 días</h2>
+              <span class="panel-note">quién ha faltado más, sobre el tiempo que la app estuvo registrando</span>
+              <div class="seg seg-mini" role="group" aria-label="Qué equipos mostrar">
+                <button type="button" data-pr-scope="watched" aria-pressed="true">Vigilados</button>
+                <button type="button" data-pr-scope="all" aria-pressed="false">Todos</button>
+              </div>
+            </header>
+            <div id="presence-ranking"></div>
+          </section>
+          <div class="row">
+            <section class="panel grow-3" aria-labelledby="bw-title">
+              <header class="panel-head"><h2 id="bw-title">Consumo de ancho de banda</h2></header>
+              <div id="bandwidth-ranking" class="panel-body"></div>
+            </section>
+            <section class="panel grow-2" aria-labelledby="rt-title">
+              <header class="panel-head"><h2 id="rt-title">Router</h2></header>
+              <div class="panel-body">
+                <dl class="kv" id="router-details"><dt>Estado</dt><dd>Detectando gateway…</dd></dl>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-sm" id="router-refresh-btn">Actualizar detección</button>
+                  <a id="router-admin-link" class="btn btn-sm" target="_blank" rel="noopener" hidden>
+                    <svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>Abrir panel del router</a>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ============================== AJUSTES ============================== -->
+        <section class="view" id="view-ajustes" data-title="Ajustes" aria-labelledby="page-title" hidden>
+          <div class="settings">
+            <nav class="subnav" aria-label="Apartados de ajustes" id="settings-nav">
+              <a href="#aj-red">Red y rutas</a>
+              <a href="#aj-router">Router</a>
+              <a href="#aj-avisos">Notificaciones</a>
+              <a href="#aj-defensa">Defensa ARP</a>
+              <a href="#aj-cuenta" id="aj-cuenta-link" hidden>Cuenta</a>
+              <a href="#aj-datos">Datos y exportación</a>
+              <a href="#aj-velocidad">Prueba de velocidad</a>
+              <a href="#aj-teclado">Teclado y accesibilidad</a>
+              <a href="#aj-limites">Qué puede y qué no</a>
+              <a href="#aj-acerca">Acerca de</a>
+            </nav>
+            <div class="settings-body">
+              <section class="panel" id="aj-red" aria-labelledby="aj-red-t">
+                <header class="panel-head stacked"><h2 id="aj-red-t">Red y rutas</h2>
+                  <p>Por dónde alcanzar equipos que están detrás de otro router. Automático evita VPN y prefiere
+                    Ethernet o Wi‑Fi físicos; el modo manual fija un adaptador concreto.</p></header>
+                <form id="routed-interface-form" class="panel-body form-inline">
+                  <label class="field grow">Interfaz de salida
+                    <select id="routed-interface-select"><option value="auto">Automático (recomendado)</option></select></label>
+                  <button id="routed-interface-apply" type="submit" class="btn">Aplicar y probar</button>
+                  <p id="routed-interface-status" class="status-line">Comprobando la ruta…</p>
+                </form>
+              </section>
+
+              <section class="panel" id="aj-router" aria-labelledby="aj-router-t">
+                <header class="panel-head stacked"><h2 id="aj-router-t">Lista DHCP del router</h2>
+                  <p>Solo lectura y coincidencia exacta por MAC: mejora los nombres sin tocar la configuración del
+                    router. La sesión con muchos routers viaja por HTTP sin cifrar: hazlo solo desde esta PC y con tus
+                    credenciales legítimas.</p></header>
+                <form id="router-integration-form" class="panel-body form-grid">
+                  <label class="field">Dirección del router
+                    <input id="ri-url" type="url" placeholder="http://10.1.1.1" autocomplete="off" /></label>
+                  <label class="field">Usuario
+                    <input id="ri-user" type="text" autocomplete="username" /></label>
+                  <label class="field">Contraseña · solo esta sesión
+                    <input id="ri-password" type="password" autocomplete="current-password" /></label>
+                  <div class="form-actions span-all">
+                    <button id="ri-sync" type="submit" class="btn btn-primary">Conectar y sincronizar</button>
+                    <button id="ri-forget" type="button" class="btn">Olvidar integración</button>
+                    <span id="ri-status" class="status-line">Sin configurar.</span>
+                  </div>
+                </form>
+              </section>
+
+              <section class="panel" id="aj-avisos" aria-labelledby="aj-avisos-t">
+                <header class="panel-head stacked"><h2 id="aj-avisos-t">Notificaciones</h2>
+                  <p>Avisos fuera de la aplicación cuando se cae un equipo vigilado, vuelve internet o aparece un equipo
+                    nuevo. Los teléfonos nuevos que ocultan su marca salen en Alertas, no aquí. Los secretos se
+                    guardan cifrados en esta PC y nunca se vuelven a mostrar.</p></header>
+                <form id="notif-form" class="channels">
+                  <details class="channel">
+                    <summary><span class="ch-ico"><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg></span>
+                      <span class="ch-text"><b>Telegram</b><small id="ch-st-tg">Sin configurar</small></span>
+                      <svg class="ico ico-sm chev" aria-hidden="true"><use href="#i-chev-down"/></svg></summary>
+                    <div class="ch-body form-grid">
+                      <label class="check span-all"><input type="checkbox" id="n-tg-en" /> Enviar avisos por Telegram</label>
+                      <label class="field">Token del bot <input id="n-tg-token" type="password" placeholder="123456:ABC-…" autocomplete="off" /></label>
+                      <label class="field">ID del chat <input id="n-tg-chat" type="text" placeholder="987654321" /></label>
+                    </div>
+                  </details>
+                  <details class="channel">
+                    <summary><span class="ch-ico"><svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg></span>
+                      <span class="ch-text"><b>ntfy</b><small id="ch-st-ntfy">Sin configurar</small></span>
+                      <svg class="ico ico-sm chev" aria-hidden="true"><use href="#i-chev-down"/></svg></summary>
+                    <div class="ch-body form-grid">
+                      <label class="check span-all"><input type="checkbox" id="n-ntfy-en" /> Enviar avisos por ntfy</label>
+                      <label class="field">Servidor <input id="n-ntfy-server" type="text" placeholder="https://ntfy.sh" /></label>
+                      <label class="field">Tópico <input id="n-ntfy-topic" type="text" placeholder="mi-red-privada" /></label>
+                    </div>
+                  </details>
+                  <details class="channel">
+                    <summary><span class="ch-ico"><svg class="ico" aria-hidden="true"><use href="#i-mail"/></svg></span>
+                      <span class="ch-text"><b>Correo (SMTP)</b><small id="ch-st-smtp">Sin configurar</small></span>
+                      <svg class="ico ico-sm chev" aria-hidden="true"><use href="#i-chev-down"/></svg></summary>
+                    <div class="ch-body form-grid">
+                      <label class="check span-all"><input type="checkbox" id="n-smtp-en" /> Enviar avisos por correo</label>
+                      <label class="field">Servidor <input id="n-smtp-host" type="text" placeholder="smtp.gmail.com" /></label>
+                      <label class="field">Puerto <input id="n-smtp-port" type="text" inputmode="numeric" placeholder="587" /></label>
+                      <label class="field">Usuario <input id="n-smtp-user" type="text" autocomplete="off" /></label>
+                      <label class="field">Contraseña <input id="n-smtp-pass" type="password" autocomplete="off" /></label>
+                      <label class="field">Remitente <input id="n-smtp-from" type="text" placeholder="alertas@midominio" /></label>
+                      <label class="field">Destinatario <input id="n-smtp-to" type="text" placeholder="yo@midominio" /></label>
+                      <label class="check span-all"><input type="checkbox" id="n-smtp-tls" checked /> Usar STARTTLS</label>
+                    </div>
+                  </details>
+                  <div class="form-actions channels-foot">
+                    <button type="submit" class="btn btn-primary">Guardar</button>
+                    <button type="button" id="notif-test" class="btn">Enviar prueba</button>
+                  </div>
+                </form>
+              </section>
+
+              <section class="panel" id="aj-defensa" aria-labelledby="aj-def-t">
+                <header class="panel-head stacked"><h2 id="aj-def-t">Defensa ARP de este equipo</h2>
+                  <p>Vigila en la tabla ARP de esta PC que la MAC del gateway no cambie. No envía paquetes a nadie.</p></header>
+                <div class="panel-body">
+                  <dl class="kv">
+                    <dt>Gateway</dt><dd class="mono" id="def-gw">—</dd>
+                    <dt>MAC de referencia</dt><dd class="mono" id="def-base">—</dd>
+                    <dt>MAC actual</dt><dd class="mono" id="def-cur">—</dd>
+                    <dt>Estado</dt><dd id="def-state">—</dd>
+                    <!-- Solo si el servidor informa de si la entrada está fijada. -->
+                    <dt id="def-pin-k" hidden>Entrada ARP</dt><dd id="def-pin-state" hidden>—</dd>
+                  </dl>
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-sm" id="def-refresh">Comprobar ahora</button>
+                    <button type="button" class="btn btn-sm" id="def-baseline">Fijar referencia</button>
+                    <button type="button" class="btn btn-sm" id="def-pin" title="Requiere administrador">Fijar entrada ARP estática</button>
+                    <button type="button" class="btn btn-sm" id="def-unpin" hidden>Quitar la entrada fija</button>
+                  </div>
+                  <!-- Motivo por el que no se fijó o no se quitó la entrada (queda a la vista). -->
+                  <p id="def-msg" class="status-line" style="margin-top:10px" role="status" aria-live="polite" hidden></p>
+                </div>
+              </section>
+
+              <!-- Solo con la autenticación activa (lo decide app.js con /api/status).
+                   Era la única vía de cambiar la contraseña o de expulsar una sesión
+                   abierta en otro equipo, y no tenía pantalla. -->
+              <section class="panel" id="aj-cuenta" aria-labelledby="aj-cuenta-t" hidden>
+                <header class="panel-head stacked"><h2 id="aj-cuenta-t">Cuenta</h2>
+                  <p>Cambia la contraseña del administrador del panel. Al guardarla se cierran las sesiones
+                    abiertas en los demás navegadores y equipos; esta sigue abierta.</p></header>
+                <form id="password-form" class="panel-body form-grid" novalidate>
+                  <label class="field">Contraseña actual
+                    <span class="pw-wrap"><input id="pw-old" type="password" autocomplete="current-password" maxlength="256" />
+                      <button type="button" class="pw-reveal" data-reveal="pw-old" aria-pressed="false" aria-label="Mostrar la contraseña">
+                        <svg class="ico ico-sm eye-open" aria-hidden="true"><use href="#i-eye"/></svg>
+                        <svg class="ico ico-sm eye-closed" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
+                  <label class="field">Contraseña nueva
+                    <span class="pw-wrap"><input id="pw-new" type="password" autocomplete="new-password" minlength="8" maxlength="256" />
+                      <button type="button" class="pw-reveal" data-reveal="pw-new" aria-pressed="false" aria-label="Mostrar la contraseña">
+                        <svg class="ico ico-sm eye-open" aria-hidden="true"><use href="#i-eye"/></svg>
+                        <svg class="ico ico-sm eye-closed" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
+                  <label class="field">Repetir la contraseña nueva
+                    <span class="pw-wrap"><input id="pw-new2" type="password" autocomplete="new-password" minlength="8" maxlength="256" />
+                      <button type="button" class="pw-reveal" data-reveal="pw-new2" aria-pressed="false" aria-label="Mostrar la contraseña">
+                        <svg class="ico ico-sm eye-open" aria-hidden="true"><use href="#i-eye"/></svg>
+                        <svg class="ico ico-sm eye-closed" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
+                  <div class="form-actions span-all">
+                    <button type="submit" class="btn btn-primary" id="pw-submit">Cambiar contraseña</button>
+                    <span id="pw-status" class="status-line" role="status" aria-live="polite">Mínimo 8 caracteres. No se puede recuperar: anótala en un lugar seguro.</span>
+                  </div>
+                </form>
+              </section>
+
+              <section class="panel" id="aj-datos" aria-labelledby="aj-datos-t">
+                <header class="panel-head stacked"><h2 id="aj-datos-t">Datos y exportación</h2>
+                  <p id="retention-text">Exporta el inventario y el historial cuando quieras, en formato abierto.</p></header>
+                <div class="panel-body">
+                  <div class="export-grid">
+                    <a class="btn" href="/api/export/devices.csv?excel=1" title="Para abrir con doble clic en Excel: separado por punto y coma, con tildes y decimales con coma"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · Excel</a>
+                    <a class="btn" href="/api/export/devices.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · JSON</a>
+                    <a class="btn" href="/api/export/events.csv?excel=1&amp;legible=1" title="Para abrir con doble clic en Excel: separado por punto y coma, con tildes y decimales con coma"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · Excel</a>
+                    <a class="btn" href="/api/export/events.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · JSON</a>
+                    <a class="btn" href="/api/export/presence.csv?days=90&amp;excel=1" title="Presencia por día de todos los equipos en los últimos 90 días, para Excel"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · Excel</a>
+                    <a class="btn" href="/api/export/presence.json?days=90" title="Presencia por día de todos los equipos en los últimos 90 días"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · JSON</a>
+                  </div>
+                  <p class="export-alt">CSV estándar (separado por comas, para otros programas):
+                    <a href="/api/export/devices.csv">dispositivos</a> ·
+                    <a href="/api/export/events.csv">eventos</a> ·
+                    <a href="/api/export/presence.csv?days=90">presencia 90 días</a></p>
+                  <div class="import-box">
+                    <h3>Poner nombre a muchos equipos con Excel</h3>
+                    <p>Descarga «Dispositivos · Excel», cambia las columnas <b>custom_name</b> (nombre), <b>owner</b>
+                      (de quién es), <b>trust</b> (mio, casa, visita o desconocido), <b>custom_type</b> (tipo),
+                      <b>device_group</b> (grupo) o <b>notes</b> (notas) y vuelve a cargar el archivo guardado como CSV.
+                      Cada fila se cruza por MAC, solo se tocan esas columnas y verás todos los cambios antes de aplicarlos. Si Excel cambió al guardar
+                      un teléfono (le quita el 0), un número largo o algo con forma de fecha, se reconoce y se deja
+                      como estaba.</p>
+                    <button type="button" class="btn" id="import-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-upload"/></svg><span>Elegir archivo CSV…</span></button>
+                    <label for="import-file" hidden>Archivo CSV con los nombres de los equipos</label>
+                    <input type="file" id="import-file" accept=".csv,.txt,text/csv" hidden>
+                    <div id="import-preview" aria-live="polite"></div>
+                  </div>
+                  <div class="import-box">
+                    <h3>Copias de seguridad</h3>
+                    <p>Una al día en la carpeta <b>backups</b> junto a la base, otra antes de cada actualización que
+                      cambie su estructura y otra antes de olvidar equipos. Para restaurar una: cierra la aplicación, pon la copia en lugar de
+                      <b>lanmanager.db</b> (borrando sus archivos <b>-wal</b> y <b>-shm</b>) y vuelve a abrirla.</p>
+                    <p id="backup-text" class="status-line" role="status">Comprobando…</p>
+                    <button type="button" class="btn" id="backup-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-storage"/></svg><span>Hacer copia ahora</span></button>
+                  </div>
+                  <div class="import-box">
+                    <h3>Equipos que ya no se ven</h3>
+                    <p>Los móviles estrenan dirección MAC privada a menudo y el inventario se llena de equipos que no
+                      vuelven. Busca los que llevan tiempo sin verse y olvídalos: se borra su historial y, si las copias de
+                      seguridad están activadas, antes se guarda una. Los conectados, vigilados o con reglas no se pueden olvidar.</p>
+                    <div class="stale-form">
+                      <label>Sin verse desde hace
+                        <select id="stale-days">
+                          <option value="7">7 días</option>
+                          <option value="30" selected>30 días</option>
+                          <option value="90">90 días</option>
+                          <option value="180">180 días</option>
+                          <option value="365">1 año</option>
+                        </select></label>
+                      <label class="check"><input type="checkbox" id="stale-random" checked /> Solo MAC privadas</label>
+                      <label class="check"><input type="checkbox" id="stale-unlabeled" checked /> Solo sin nombre, grupo ni notas</label>
+                      <button type="button" class="btn" id="stale-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg><span>Buscar</span></button>
+                    </div>
+                    <div id="stale-result" aria-live="polite"></div>
+                  </div>
+                  <div class="import-box">
+                    <h3>Estado de la base</h3>
+                    <p id="db-text" class="status-line" role="status">Comprobando…</p>
+                    <button type="button" class="btn" id="db-check-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-check"/></svg><span>Comprobar integridad</span></button>
+                    <p id="db-check" class="status-line" aria-live="polite"></p>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel" id="aj-velocidad" aria-labelledby="aj-vel-t">
+                <header class="panel-head stacked"><h2 id="aj-vel-t">Prueba de velocidad de internet</h2>
+                  <p>Latencia, descarga y subida contra Cloudflare. Consume datos: úsala a propósito.</p></header>
+                <div class="panel-body">
+                  <button type="button" class="btn" id="speed-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-bolt"/></svg><span>Medir ahora</span></button>
+                  <div id="speed-result" class="stat-trio" hidden>
+                    <div><span>Latencia</span><b id="speed-lat">—</b></div>
+                    <div><span>Descarga</span><b id="speed-down">—</b></div>
+                    <div><span>Subida</span><b id="speed-up">—</b></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel" id="aj-teclado" aria-labelledby="aj-tec-t">
+                <header class="panel-head stacked"><h2 id="aj-tec-t">Atajos de una sola tecla</h2>
+                  <p>Desactívalos si usas dictado por voz o un teclado adaptado: una sola tecla puede dispararse sin
+                    querer. <kbd>Ctrl</kbd>+<kbd>K</kbd> funciona siempre.</p></header>
+                <div class="panel-body">
+                  <label class="switch-row"><input type="checkbox" role="switch" id="shortcuts-enabled" checked />
+                    <span class="switch" aria-hidden="true"></span><span>Activar los atajos de una sola tecla</span></label>
+                </div>
+              </section>
+
+              <section class="panel" id="aj-limites" aria-labelledby="aj-lim-t">
+                <details class="limits">
+                  <summary><h2 id="aj-lim-t">Qué puede y qué no puede hacer</h2><span class="panel-note" id="lim-count"></span>
+                    <svg class="ico ico-sm chev" aria-hidden="true"><use href="#i-chev-down"/></svg></summary>
+                  <p class="muted">Límites reales de la técnica que usa la aplicación. Se documentan para que no te
+                    lleves sorpresas, no porque haya un fallo.</p>
+                  <ul id="limitations" class="limitations"></ul>
+                </details>
+              </section>
+
+              <section class="panel" id="aj-acerca" aria-labelledby="aj-acerca-t">
+                <header class="panel-head stacked"><h2 id="aj-acerca-t">Acerca de</h2>
+                  <p>Uso exclusivo en redes propias o administradas con autorización.</p></header>
+                <div class="panel-body btn-row">
+                  <!-- /openapi.json y no /docs: la interfaz de Swagger carga scripts de un CDN y
+                       en línea, que la CSP de la propia aplicación bloquea (salía en blanco). -->
+                  <a class="btn btn-sm" href="/openapi.json" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>API (OpenAPI)</a>
+                  <a class="btn btn-sm" href="/api/status" target="_blank" rel="noopener"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-external"/></svg>Estado en JSON</a>
+                  <span class="status-line" id="about-version"></span>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ===================== PANEL DE DETALLE DEL EQUIPO =====================
+       Sustituye a los tres modales de antes (historial, identidad y edición):
+       el detalle se abre al lado de la lista, así se puede ir de un equipo a
+       otro sin cerrar nada ni perder la posición. -->
+  <aside id="drawer" class="drawer" aria-labelledby="dw-title" hidden>
+    <header class="dw-head">
+      <span class="dw-icon" id="dw-icon" aria-hidden="true"></span>
+      <div class="dw-id">
+        <div class="dw-title-row"><h2 id="dw-title"></h2><span id="dw-src"></span></div>
+        <p class="dw-sub" id="dw-sub"></p>
+        <p class="dw-status" id="dw-status"></p>
+      </div>
+      <button type="button" class="btn-icon" id="dw-close" aria-label="Cerrar el panel" title="Cerrar (Esc)">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="dw-actions">
+      <button type="button" class="btn btn-sm btn-danger-ghost" id="dw-block">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-ban"/></svg><span>Bloquear internet</span></button>
+      <button type="button" class="btn btn-sm" id="dw-watch" aria-pressed="false">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-eye"/></svg><span>Vigilar</span></button>
+      <button type="button" class="btn btn-sm" id="dw-edit">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-edit"/></svg><span>Editar</span></button>
+      <div class="menu-wrap">
+        <button type="button" class="btn-icon btn-icon-bordered" id="dw-more" aria-haspopup="menu"
+                aria-expanded="false" aria-controls="dw-menu" aria-label="Más acciones">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#i-more"/></svg></button>
+        <div class="menu" id="dw-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-dw="wake"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-power"/></svg>Encender (Wake-on-LAN)</button>
+          <button type="button" role="menuitem" data-dw="identify"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg>Identificar de nuevo</button>
+          <button type="button" role="menuitem" data-dw="schedule"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-calendar"/></svg>Crear un horario</button>
+          <button type="button" role="menuitem" data-dw="copy-ip"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>Copiar IP</button>
+          <button type="button" role="menuitem" data-dw="copy-mac"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>Copiar MAC</button>
+          <button type="button" role="menuitem" data-dw="forget" class="menu-danger"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-trash"/></svg>Olvidar este equipo…</button>
+        </div>
       </div>
     </div>
-
-    <div class="panel">
-      <h3>Reglas configuradas <span id="rule-count" class="pill">0</span></h3>
-      <div id="rule-list" class="rule-list"><p class="muted small">Sin reglas configuradas.</p></div>
+    <div class="dw-trust" id="dw-trust"></div>
+    <div class="tabs" role="tablist" aria-label="Detalle del equipo" id="dw-tabs">
+      <button type="button" role="tab" id="dwt-resumen" aria-controls="dwp-resumen" aria-selected="true">Resumen</button>
+      <button type="button" role="tab" id="dwt-actividad" aria-controls="dwp-actividad" aria-selected="false" tabindex="-1">Actividad</button>
+      <button type="button" role="tab" id="dwt-identidad" aria-controls="dwp-identidad" aria-selected="false" tabindex="-1">Identidad</button>
+      <button type="button" role="tab" id="dwt-reglas" aria-controls="dwp-reglas" aria-selected="false" tabindex="-1">Reglas</button>
     </div>
-  </section>
-
-  <!-- ================= VISTA: HERRAMIENTAS ================= -->
-  <section class="view" id="view-herramientas">
-    <div class="tools-grid">
-      <div class="panel">
-        <h3>📤 Exportar datos</h3>
-        <p class="muted small">Descargá el inventario y el historial en formato abierto.</p>
-        <div class="btn-row">
-          <a class="btn" href="/api/export/devices.csv">Dispositivos · CSV</a>
-          <a class="btn" href="/api/export/devices.json">Dispositivos · JSON</a>
-        </div>
-        <div class="btn-row">
-          <a class="btn" href="/api/export/events.csv">Eventos · CSV</a>
-          <a class="btn" href="/api/export/events.json">Eventos · JSON</a>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h3>⚡ Test de velocidad de internet</h3>
-        <p class="muted small">Mide latencia, descarga y subida contra Cloudflare.</p>
-        <button id="speed-btn" class="btn btn-primary">Medir ahora</button>
-        <div id="speed-result" class="speed-result hidden">
-          <div><span class="k">Latencia</span><span class="v" id="speed-lat">—</span></div>
-          <div><span class="k">Descarga</span><span class="v" id="speed-down">—</span></div>
-          <div><span class="k">Subida</span><span class="v" id="speed-up">—</span></div>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h3>🛡️ Defensa anti-spoofing (este equipo)</h3>
-        <p class="muted small">Vigila la MAC del gateway en tu propia tabla ARP. Puramente
-          defensivo: no envía paquetes ni ataca a nadie.</p>
-        <div id="defense-status" class="defense-status">
-          <span class="k">Gateway</span><span class="v" id="def-gw">—</span>
-          <span class="k">MAC de referencia</span><span class="v" id="def-base">—</span>
-          <span class="k">MAC actual</span><span class="v" id="def-cur">—</span>
-          <span class="k">Estado</span><span class="v" id="def-state">—</span>
-        </div>
-        <div class="btn-row">
-          <button id="def-refresh" class="btn">Actualizar</button>
-          <button id="def-baseline" class="btn">Fijar referencia</button>
-          <button id="def-pin" class="btn" title="Fija una entrada ARP estática local (requiere admin)">Fijar ARP (admin)</button>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h3>🔔 Notificaciones</h3>
-        <p class="muted small">Recibí avisos cuando aparezca un equipo nuevo o se caiga uno
-          vigilado. La configuración se guarda localmente; los secretos no se muestran.</p>
-        <form id="notif-form" class="form">
-          <fieldset>
-            <legend><label class="chk"><input type="checkbox" id="n-tg-en" /> Telegram</label></legend>
-            <label>Bot token <input id="n-tg-token" type="password" placeholder="123456:ABC-…" autocomplete="off" /></label>
-            <label>Chat ID <input id="n-tg-chat" type="text" placeholder="p. ej. 987654321" /></label>
-          </fieldset>
-          <fieldset>
-            <legend><label class="chk"><input type="checkbox" id="n-ntfy-en" /> ntfy</label></legend>
-            <label>Servidor <input id="n-ntfy-server" type="text" placeholder="https://ntfy.sh" /></label>
-            <label>Tópico <input id="n-ntfy-topic" type="text" placeholder="mi-red-privada" /></label>
-          </fieldset>
-          <fieldset>
-            <legend><label class="chk"><input type="checkbox" id="n-smtp-en" /> Email (SMTP)</label></legend>
-            <div class="row-2">
-              <label>Host <input id="n-smtp-host" type="text" placeholder="smtp.gmail.com" /></label>
-              <label>Puerto <input id="n-smtp-port" type="text" placeholder="587" /></label>
-            </div>
-            <div class="row-2">
-              <label>Usuario <input id="n-smtp-user" type="text" autocomplete="off" /></label>
-              <label>Contraseña <input id="n-smtp-pass" type="password" autocomplete="off" /></label>
-            </div>
-            <div class="row-2">
-              <label>De <input id="n-smtp-from" type="text" placeholder="alertas@midominio" /></label>
-              <label>Para <input id="n-smtp-to" type="text" placeholder="yo@midominio" /></label>
-            </div>
-            <label class="chk"><input type="checkbox" id="n-smtp-tls" checked /> Usar STARTTLS</label>
-          </fieldset>
-          <div class="btn-row">
-            <button type="submit" class="btn btn-primary">Guardar</button>
-            <button type="button" id="notif-test" class="btn">Enviar prueba</button>
-          </div>
-        </form>
-      </div>
+    <div class="dw-body" id="dw-body">
+      <div role="tabpanel" id="dwp-resumen" aria-labelledby="dwt-resumen" tabindex="0"></div>
+      <div role="tabpanel" id="dwp-actividad" aria-labelledby="dwt-actividad" tabindex="0" hidden></div>
+      <div role="tabpanel" id="dwp-identidad" aria-labelledby="dwt-identidad" tabindex="0" hidden></div>
+      <div role="tabpanel" id="dwp-reglas" aria-labelledby="dwt-reglas" tabindex="0" hidden></div>
     </div>
-  </section>
+  </aside>
 
-  <footer class="footer">
-    <span><a href="/docs" target="_blank" rel="noopener">API (OpenAPI)</a> · <a href="/api/status" target="_blank" rel="noopener">estado</a></span>
-    <span class="muted">Uso exclusivo en redes propias o administradas con autorización.</span>
-  </footer>
+  <!-- Acciones en lote y deshacer: flotan abajo, sin empujar la lista. -->
+  <div id="bulk-bar" class="floatbar" role="region" aria-label="Acciones sobre la selección" hidden>
+    <span class="fb-count" id="bulk-count">0 seleccionados</span>
+    <div class="fb-actions">
+      <button type="button" class="btn btn-sm btn-danger-ghost" data-bulk="block"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-ban"/></svg>Bloquear</button>
+      <button type="button" class="btn btn-sm" data-bulk="unblock">Desbloquear</button>
+      <button type="button" class="btn btn-sm" data-bulk="watch"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-eye"/></svg>Vigilar</button>
+      <button type="button" class="btn btn-sm" data-bulk="unwatch">Dejar de vigilar</button>
+      <button type="button" class="btn btn-sm" data-bulk="group"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-tag"/></svg>Grupo</button>
+    </div>
+    <button type="button" class="btn-icon" id="bulk-clear" aria-label="Cancelar la selección" title="Cancelar la selección">
+      <svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
 
-  <!-- Modal de edición -->
-  <div id="edit-modal" class="modal hidden">
+  <div id="undo-bar" class="floatbar" role="status" aria-live="polite" hidden>
+    <span id="undo-text"></span>
+    <button type="button" id="undo-btn" class="btn btn-sm"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-undo"/></svg>Deshacer</button>
+    <button type="button" id="undo-close" class="btn-icon" aria-label="Descartar"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+
+  <!-- Edición de nombre, grupo y vigilancia -->
+  <div id="edit-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-title" hidden>
     <div class="modal-box">
-      <h3>Editar dispositivo</h3>
-      <div class="modal-meta" id="edit-meta"></div>
-      <label>Nombre personalizado
-        <input id="edit-name" type="text" maxlength="120" placeholder="p. ej. Notebook de Juan" />
+      <header class="modal-head"><h2 id="edit-title">Editar dispositivo</h2>
+        <button type="button" class="btn-icon" id="edit-close-x" aria-label="Cerrar"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+      <p class="modal-meta" id="edit-meta"></p>
+      <form class="form" id="edit-form">
+        <label class="field">Nombre
+          <input id="edit-name" type="text" maxlength="120" placeholder="p. ej. Portátil del salón" aria-describedby="edit-name-warn" />
+          <span class="field-warn" id="edit-name-warn" aria-live="polite" hidden></span></label>
+        <div class="edit-suggest" id="edit-suggest" hidden></div>
+        <label class="field">Tipo
+          <select id="edit-type" aria-describedby="edit-type-hint">
+            <option value="">Automático</option>
+            <option>Teléfono / tablet</option>
+            <option>Computadora</option>
+            <option>TV / multimedia</option>
+            <option>Cámara</option>
+            <option>Impresora</option>
+            <option>Router / red</option>
+            <option>Consola</option>
+            <option>Altavoz / audio inteligente</option>
+            <option>NAS / almacenamiento</option>
+            <option>IoT / hogar</option>
+          </select>
+          <span class="hint" id="edit-type-hint">Tu tipo manda sobre el detectado. Cambiarlo no cambia el nombre.</span></label>
+        <label class="field">De quién es
+          <input id="edit-owner" type="text" maxlength="60" placeholder="p. ej. Ana" list="owner-suggestions" />
+          <datalist id="owner-suggestions"></datalist></label>
+        <fieldset class="field" id="edit-trust-set">
+          <legend>¿Lo conoces?</legend>
+          <div class="trust-radios">
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="mio" />Es mío</label>
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="casa" />Es de casa</label>
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="visita" />Es una visita</label>
+            <label class="trust-opt"><input type="radio" name="edit-trust" value="desconocido" />No lo conozco</label>
+          </div>
+          <label class="check muted-check"><input type="radio" name="edit-trust" value="" />Sin revisar todavía</label>
+        </fieldset>
+        <label class="field">Grupo
+          <input id="edit-group" type="text" maxlength="60" placeholder="p. ej. Teléfonos, cámaras, invitados" list="group-suggestions" />
+          <datalist id="group-suggestions"></datalist></label>
+        <label class="field">Notas
+          <textarea id="edit-notes" rows="3" maxlength="2000" placeholder="p. ej. Debajo de la tele · de Ana · número de serie"></textarea>
+          <span class="hint" id="edit-notes-count" aria-live="polite"></span></label>
+        <label class="check"><input type="checkbox" id="edit-watched" /> Vigilar este equipo (avisar si se cae)</label>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="edit-cancel">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="edit-save">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Diálogo genérico de confirmación o de texto: sustituye a confirm()/prompt(),
+       que bloquean la página, no siguen el tema y no se pueden explicar. -->
+  <div id="dialog-modal" class="modal" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title" aria-describedby="dlg-text" hidden>
+    <div class="modal-box modal-sm">
+      <header class="modal-head"><h2 id="dlg-title"></h2></header>
+      <form class="form" id="dlg-form">
+        <p id="dlg-text" class="dlg-text"></p>
+        <label class="field" id="dlg-input-wrap" hidden><span id="dlg-input-label"></span>
+          <input id="dlg-input" type="text" maxlength="60" list="group-suggestions" autocomplete="off" /></label>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="dlg-cancel">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="dlg-ok">Aceptar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Paleta de comandos (Ctrl+K) -->
+  <div id="palette-modal" class="modal modal-top" role="dialog" aria-modal="true" aria-label="Paleta de comandos" hidden>
+    <div class="palette">
+      <label class="pl-input">
+        <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+        <span class="sr-only">Buscar</span>
+        <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list"
+               aria-autocomplete="list" autocomplete="off" placeholder="Busca un equipo o escribe una acción…" />
+        <kbd>Esc</kbd>
       </label>
-      <label>Grupo
-        <input id="edit-group" type="text" maxlength="60" placeholder="p. ej. IoT, familia, invitados" list="group-suggestions" />
-        <datalist id="group-suggestions"></datalist>
-      </label>
-      <label class="chk"><input type="checkbox" id="edit-watched" /> Vigilar este equipo (avisar si se cae)</label>
-      <div class="modal-actions">
-        <button id="edit-cancel" class="btn">Cancelar</button>
-        <button id="edit-save" class="btn btn-primary">Guardar</button>
+      <div id="palette-list" class="pl-list" role="listbox" aria-label="Resultados"></div>
+      <div class="pl-foot">
+        <span><kbd>↑</kbd> <kbd>↓</kbd> moverse</span>
+        <span><kbd>Enter</kbd> abrir</span>
+        <span class="pl-tip">Empieza con <kbd>&gt;</kbd> para ver solo acciones</span>
       </div>
     </div>
   </div>
 
-  <div id="toast-container" class="toast-container"></div>
+  <!-- Ayuda de atajos -->
+  <div id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
+    <div class="modal-box">
+      <header class="modal-head"><h2 id="help-title">Atajos de teclado</h2>
+        <button type="button" class="btn-icon" id="help-close-x" aria-label="Cerrar"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+      <dl class="shortcut-list">
+        <dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>Buscar un equipo o una acción</dd>
+        <dt><kbd>/</kbd></dt><dd>Filtrar la lista de dispositivos</dd>
+        <dt><kbd>R</kbd></dt><dd>Escanear la red ahora</dd>
+        <dt><kbd>V</kbd></dt><dd>Alternar tabla y tarjetas</dd>
+        <dt><kbd>T</kbd></dt><dd>Cambiar el tema</dd>
+        <dt><kbd>1</kbd>…<kbd>6</kbd></dt><dd>Ir a cada sección</dd>
+        <dt><kbd>J</kbd> / <kbd>K</kbd></dt><dd>Siguiente / anterior equipo con el detalle abierto</dd>
+        <dt><kbd>?</kbd></dt><dd>Esta ayuda</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Cerrar el panel o el diálogo abierto</dd>
+      </dl>
+      <p class="muted small">Los atajos de una sola tecla se pueden desactivar en Ajustes › Teclado y accesibilidad.</p>
+      <div class="modal-actions"><button type="button" class="btn btn-primary" id="help-close">Entendido</button></div>
+    </div>
+  </div>
 
-  <!-- Chart.js: primero local (offline), si no CDN; la app degrada si falta -->
-  <script>
-    window.__loadChart = function (cb) {
-      var local = document.createElement('script');
-      local.src = 'vendor/chart.umd.min.js';
-      local.onload = function () { cb(true); };
-      local.onerror = function () {
-        var cdn = document.createElement('script');
-        cdn.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
-        cdn.onload = function () { cb(true); };
-        cdn.onerror = function () { cb(false); };
-        document.head.appendChild(cdn);
-      };
-      document.head.appendChild(local);
-    };
-  </script>
-  <script src="app.js"></script>
+  <div id="toast-container" class="toasts" role="status" aria-live="polite"></div>
+
+  <!-- Chart.js vendorizado: 100 % offline. Solo dibuja la latencia del detalle;
+       si faltara, el panel lo dice y todo lo demás funciona igual. -->
+  <script src="vendor/chart.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
+  <div class="tip" id="tip" role="tooltip" hidden></div>
 </body>
 </html>

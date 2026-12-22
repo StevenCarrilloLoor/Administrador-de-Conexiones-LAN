@@ -1,0 +1,120 @@
+=== PUNTO DE RESTAURACION ===
+--- git add -A --- 
+warning: in the working copy of '.github/workflows/tests.yml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '.gitignore', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'AdministradorLAN.spec', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'README.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'README_EJECUTABLE.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '_fase3_deploy.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/arp_cutter.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/arp_defense.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/cli.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/device_type.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/discovery.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/interfaces.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/notifier.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/npcap_bootstrap.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/oui.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/platform_checks.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/scanner_service.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/speedtest.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/wol.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/app.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/auth.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/config.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/logging_setup.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/models.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/routers/alerts.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/routers/auth.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/routers/devices.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/routers/network.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/routers/rules.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/routers/tools.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'api/ws.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'apppaths.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'build.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'config.example.ini', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/app.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/index.html', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/login.html', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/styles.css', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/vendor/chart.umd.min.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'db/database.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'db/repositories.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'db/schema.sql', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'docs/AUDITORIA_Fase1.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'docs/CHANGELOG_Fase1.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'docs/architecture.drawio', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'docs/architecture.svg', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'launcher.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'main.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'pytest.ini', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'requirements-build.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'requirements-dev.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'requirements.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'run_discovery.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'run_server.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'run_server_lan.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'run_tests.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'run_verify.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'setup.bat', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/conftest.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_api.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_apppaths.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_arp_defense.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_auth.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_config.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_database.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_device_type.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_interfaces.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_launcher.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_notifier.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_npcap_bootstrap.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_oui.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_repositories.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_scanner_service.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_tools.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_wol.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/verify_windows.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/http_fingerprint.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/identity_service.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/network_insights.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/presence_history.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/router_integration.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'agent/rule_enforcer.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_arp_cutter.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_discovery.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_http_fingerprint.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_identity_service.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_network_insights.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_presence_history.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_router_integration.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_rule_enforcer.py', LF will be replaced by CRLF the next time Git touches it
+--- git commit --- 
+[main 829414c] chore: punto de restauracion antes de la auditoria integral (Fase 3 en curso)
+ 48 files changed, 6136 insertions(+), 403 deletions(-)
+ create mode 100644 _ia/01_restore_point.bat
+ create mode 100644 _ia/01_restore_point.log
+ create mode 100644 agent/http_fingerprint.py
+ create mode 100644 agent/identity_service.py
+ create mode 100644 agent/network_insights.py
+ create mode 100644 agent/presence_history.py
+ create mode 100644 agent/router_integration.py
+ create mode 100644 agent/rule_enforcer.py
+ create mode 100644 tests/test_arp_cutter.py
+ create mode 100644 tests/test_discovery.py
+ create mode 100644 tests/test_http_fingerprint.py
+ create mode 100644 tests/test_identity_service.py
+ create mode 100644 tests/test_network_insights.py
+ create mode 100644 tests/test_presence_history.py
+ create mode 100644 tests/test_router_integration.py
+ create mode 100644 tests/test_rule_enforcer.py
+--- git log --- 
+829414c chore: punto de restauracion antes de la auditoria integral (Fase 3 en curso)
+c44582f FIxes rapidos
+ad47629 Fase 3: autenticacion, reglas/horarios UI, notificaciones, WoL, speedtest, exportacion y defensa anti-spoofing; +43 tests
+7f2afce fix: crash del .exe windowed por streams None y filtrado de adaptadores VPN/virtuales
+89c4fb1 docs: changelog de correcciones, mejoras, tests y CI de la Fase 1
+--- git status --- 
+ M _ia/01_restore_point.log
+===FIN_OK=== 

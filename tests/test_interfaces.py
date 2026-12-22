@@ -61,3 +61,32 @@ def test_include_virtual_keeps_all(monkeypatch):
         "26.227.22.43": "Radmin VPN Ethernet Adapter"})
     subs = list_active_subnets(include_virtual=True)
     assert any(s.cidr.startswith("26.") for s in subs)  # con include_virtual, se conserva
+
+
+def test_same_cidr_prefers_active_route_with_lower_metric(monkeypatch):
+    routes = [
+        # Las rutas se dejan deliberadamente en el orden que antes hacia que
+        # Wi-Fi reemplazara al Ethernet correcto por compartir el mismo /24.
+        (0, 0, "192.168.100.1", "ethernet", "192.168.100.115", 281),
+        (0, 0, "192.168.100.1", "wifi", "192.168.100.106", 286),
+        (_ip_int("192.168.100.0"), _ip_int("255.255.255.0"),
+         "0.0.0.0", "ethernet", "192.168.100.115", 281),
+        (_ip_int("192.168.100.0"), _ip_int("255.255.255.0"),
+         "0.0.0.0", "wifi", "192.168.100.106", 286),
+    ]
+
+    class FakeConf:
+        class route:
+            pass
+    FakeConf.route.routes = routes
+    monkeypatch.setitem(sys.modules, "scapy.all", types.SimpleNamespace(conf=FakeConf))
+    monkeypatch.setattr(intf, "ip_to_description", lambda: {
+        "192.168.100.115": "Realtek Gaming GbE Family Controller",
+        "192.168.100.106": "Intel(R) Wi-Fi 6 AX201",
+    })
+
+    subs = list_active_subnets()
+    assert len(subs) == 1
+    assert subs[0].iface == "ethernet"
+    assert subs[0].local_ip == "192.168.100.115"
+    assert subs[0].gateway == "192.168.100.1"

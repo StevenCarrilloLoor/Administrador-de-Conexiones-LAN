@@ -32,7 +32,9 @@ def test_baseline_first_run_sets_reference(db, monkeypatch):
 
 def test_spoof_detected_when_mac_changes(db, monkeypatch):
     s = SettingsRepository(db)
-    d = ArpDefense(s)
+    # Proveedor de MAC locales vacio: el cambio proviene de una MAC ajena.
+    # confirm_reads=1 reproduce la deteccion inmediata historica de este test.
+    d = ArpDefense(s, local_macs_provider=lambda: set(), confirm_reads=1)
     # primer arranque fija la referencia
     monkeypatch.setattr(ad, "gateway_mac", lambda ip: "AA:BB:CC:DD:EE:FF")
     d.check("192.168.1.1")
@@ -44,8 +46,25 @@ def test_spoof_detected_when_mac_changes(db, monkeypatch):
     assert res["current"] == "66:66:66:66:66:66"
 
 
+def test_spoof_ajeno_se_confirma_en_dos_lecturas(db, monkeypatch):
+    """Con confirm_reads=2 (lo que usa la aplicacion) un cambio ajeno sostenido se
+    detecta, pero la primera lectura queda pendiente de confirmar (no alerta aun)."""
+    d = ArpDefense(SettingsRepository(db), local_macs_provider=lambda: set(),
+                   confirm_reads=2)
+    monkeypatch.setattr(ad, "gateway_mac", lambda ip: "AA:BB:CC:DD:EE:FF")
+    d.check("192.168.1.1")  # fija referencia
+    monkeypatch.setattr(ad, "gateway_mac", lambda ip: "66:66:66:66:66:66")
+    primera = d.check("192.168.1.1")
+    assert primera["spoofed"] is False
+    assert primera["pending_confirmation"] is True
+    assert primera["observations"] == 1
+    segunda = d.check("192.168.1.1")
+    assert segunda["spoofed"] is True          # el ataque sostenido SI se detecta
+    assert segunda["observations"] == 2
+
+
 def test_no_spoof_when_mac_stable(db, monkeypatch):
-    d = ArpDefense(SettingsRepository(db))
+    d = ArpDefense(SettingsRepository(db), local_macs_provider=lambda: set())
     monkeypatch.setattr(ad, "gateway_mac", lambda ip: "AA:BB:CC:DD:EE:FF")
     d.check("192.168.1.1")
     res = d.check("192.168.1.1")

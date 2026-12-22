@@ -31,3 +31,8 @@ Thumbs.db
 .DS_Store
 .vscode/
 .idea/
+
+# Carpetas de compilacion paralela (se usan cuando el .exe principal esta en uso).
+# Son ~226 MB cada una: nunca deben entrar al repositorio.
+.release_staging/
+.release_routed/

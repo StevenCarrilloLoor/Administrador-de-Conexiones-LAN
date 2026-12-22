@@ -1,6 +1,6 @@
 @echo off
 rem ===================================================================
-rem  Inicia el servidor (API + WebSocket + dashboard) en localhost:8080
+rem  Inicia el servidor (API + WebSocket + dashboard) en localhost:18765
 rem  Para ESCANEAR la red se requiere Npcap + ejecutar como administrador:
 rem  clic derecho en este archivo -> "Ejecutar como administrador".
 rem ===================================================================
@@ -12,8 +12,8 @@ if not exist ".venv\Scripts\activate.bat" (
 )
 call ".venv\Scripts\activate.bat"
 echo.
-echo   Dashboard:  http://localhost:8080/
-echo   API:        http://localhost:8080/api/status
+echo   Dashboard:  http://localhost:18765/
+echo   API:        http://localhost:18765/api/status
 echo   (Ctrl+C para detener)
 echo.
 echo   Para escanear la red: Npcap instalado + ejecutar como administrador.

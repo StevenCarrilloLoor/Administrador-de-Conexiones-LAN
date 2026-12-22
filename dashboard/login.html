@@ -3,105 +3,90 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Acceso · Administrador de Conexiones LAN</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%B0%EF%B8%8F%3C/text%3E%3C/svg%3E" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Iniciar sesión · Administrador LAN</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6fdb' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='6' r='2.5'/%3E%3Ccircle cx='5' cy='18' r='2.5'/%3E%3Ccircle cx='19' cy='18' r='2.5'/%3E%3Cpath d='M12 8.5v4M12 12.5l-5.2 3.6M12 12.5l5.2 3.6'/%3E%3C/svg%3E" />
+  <!-- Estilos en línea a propósito: antes de iniciar sesión el servidor solo deja
+       pasar /login y /login.js, así que la hoja styles.css no está disponible aquí.
+       Los colores son los mismos tokens que el panel. -->
   <style>
-    :root{--bg:#0e1420;--panel:#182234;--border:#26344b;--text:#e6edf7;--muted:#93a3bd;--accent:#3d8bff;--red:#ff5964;--green:#37d67a}
+    :root{color-scheme:dark;
+      --bg:#0e1116;--surface:#161b22;--surface-3:#222934;--line:#242b35;--line-2:#323b48;
+      --text:#e8ebf0;--muted:#a7b0bd;--muted-2:#8c96a5;--accent:#78aaff;--accent-fill:#2f6fdb;
+      --accent-fill-hover:#2961c2;--accent-soft:rgba(120,170,255,.13);--ok:#4cc38a;--crit:#ff8077;--focus:#8fb8ff;
+      --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+      --display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,sans-serif;
+      --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace}
+    @media (prefers-color-scheme: light){:root{color-scheme:light;
+      --bg:#f3f5f8;--surface:#ffffff;--surface-3:#eef1f5;--line:#e0e4ea;--line-2:#cdd3dc;
+      --text:#131820;--muted:#4a5462;--muted-2:#626c7a;--accent:#1d5ccc;--accent-fill:#1d5ccc;
+      --accent-fill-hover:#174ba8;--accent-soft:rgba(29,92,204,.09);--ok:#13794a;--crit:#b3261e;--focus:#1d5ccc}}
     *{box-sizing:border-box}
-    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-      background:linear-gradient(180deg,#0c111b,#0e1420);color:var(--text);
-      font-family:"Segoe UI",system-ui,Roboto,Arial,sans-serif;padding:20px}
-    .card{background:var(--panel);border:1px solid var(--border);border-radius:16px;
-      padding:30px;width:min(400px,100%);box-shadow:0 10px 40px rgba(0,0,0,.4)}
-    .brand{display:flex;align-items:center;gap:12px;margin-bottom:6px}
-    .brand .logo{font-size:30px}
-    h1{font-size:1.15rem;margin:0}
-    .sub{color:var(--muted);font-size:.82rem;margin:2px 0 20px}
-    label{display:block;font-size:.82rem;color:var(--muted);margin:14px 0 5px}
-    input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--border);
-      background:#0e1726;color:var(--text);font-size:.95rem}
-    input:focus{outline:none;border-color:var(--accent)}
-    button{width:100%;margin-top:22px;padding:12px;border:none;border-radius:10px;
-      background:var(--accent);color:#fff;font-size:.95rem;font-weight:600;cursor:pointer}
-    button:hover{background:#2b6fe0} button:disabled{opacity:.6;cursor:progress}
-    .msg{margin-top:14px;font-size:.85rem;min-height:1.2em}
-    .msg.err{color:var(--red)} .msg.ok{color:var(--green)}
-    .hint{color:var(--muted);font-size:.78rem;margin-top:16px;line-height:1.5}
+    body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
+      padding:40px 16px;background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.45;
+      -webkit-font-smoothing:antialiased}
+    main{width:100%;max-width:380px;display:flex;flex-direction:column;gap:24px}
+    .head{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}
+    .mark{width:52px;height:52px;border-radius:14px;background:var(--accent-soft);display:grid;place-items:center}
+    .mark svg{width:30px;height:30px;fill:none;stroke:var(--accent);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+    h1{margin:0;font-family:var(--display);font-size:22px;font-weight:600}
+    .sub{margin:4px 0 0;font-size:13px;color:var(--muted)}
+    form{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:24px;display:flex;flex-direction:column;gap:16px}
+    label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)}
+    .input{display:flex;align-items:center;height:40px;border:1px solid var(--line-2);border-radius:6px;background:var(--surface)}
+    .input:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+    .input input{flex:1;min-width:0;height:100%;padding:0 12px;border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:14px}
+    .reveal{display:grid;place-items:center;width:40px;height:38px;border:0;background:transparent;color:var(--muted);cursor:pointer;border-radius:0 6px 6px 0}
+    .reveal:hover{color:var(--text)}
+    .reveal svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .reveal[aria-pressed="true"] .eye-open,.reveal[aria-pressed="false"] .eye-closed{display:none}
+    button[type=submit]{height:42px;border:0;border-radius:6px;background:var(--accent-fill);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+    button[type=submit]:hover{background:var(--accent-fill-hover)}
+    button[type=submit]:disabled{opacity:.6;cursor:progress}
+    :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+    .msg{min-height:1.3em;margin:0;font-size:13px}
+    .msg.err{color:var(--crit)} .msg.ok{color:var(--ok)}
+    .note{margin:0;font-size:12px;color:var(--muted-2);text-align:center}
+    .hint{max-width:380px;margin:0;font-size:12px;color:var(--muted-2);text-align:center}
+    .hint code{font-family:var(--mono)}
+    [hidden]{display:none !important}
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="brand"><span class="logo">🛰️</span><div>
-      <h1>Administrador de Conexiones LAN</h1>
-      <div class="sub" id="mode-sub">Iniciá sesión para continuar</div>
-    </div></div>
+  <main>
+    <div class="head">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M5 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M19 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M12 8.5v4 M12 12.5l-5.2 3.6 M12 12.5l5.2 3.6"/></svg></span>
+      <div>
+        <h1>Administrador LAN</h1>
+        <p class="sub" id="mode-sub">Inicia sesión para ver y controlar tu red</p>
+      </div>
+    </div>
 
-    <form id="form" autocomplete="off">
-      <label for="username">Usuario</label>
-      <input id="username" name="username" type="text" required minlength="3" autocomplete="username" />
-      <label for="password">Contraseña</label>
-      <input id="password" name="password" type="password" required minlength="6" autocomplete="current-password" />
-      <div id="confirm-wrap" style="display:none">
-        <label for="confirm">Repetir contraseña</label>
-        <input id="confirm" type="password" minlength="6" autocomplete="new-password" />
+    <form id="form" autocomplete="off" novalidate>
+      <label for="username">Usuario
+        <span class="input"><input id="username" name="username" type="text" required minlength="3"
+          autocomplete="username" autofocus /></span>
+      </label>
+      <label for="password">Contraseña
+        <span class="input"><input id="password" name="password" type="password" required minlength="6"
+          autocomplete="current-password" />
+          <button type="button" class="reveal" id="reveal" aria-pressed="false" aria-label="Mostrar la contraseña">
+            <svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z"/></svg>
+            <svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18 M10.6 5.1A10.5 10.5 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9 M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+          </button></span>
+      </label>
+      <div id="confirm-wrap" hidden>
+        <label for="confirm">Repetir la contraseña
+          <span class="input"><input id="confirm" type="password" minlength="8" autocomplete="new-password" /></span>
+        </label>
       </div>
       <button id="submit" type="submit">Entrar</button>
-      <div class="msg" id="msg"></div>
+      <p class="msg" id="msg" role="status" aria-live="polite"></p>
+      <p class="note" id="note">Tras varios intentos fallidos el acceso se frena unos minutos.</p>
     </form>
-    <div class="hint" id="hint"></div>
-  </div>
+  </main>
+  <p class="hint" id="hint"></p>
 
-  <script>
-    let setupMode = false;
-    const $ = (id) => document.getElementById(id);
-
-    async function init() {
-      try {
-        const r = await fetch("/api/auth/status");
-        const s = await r.json();
-        if (s.authenticated) { location.href = "/"; return; }
-        setupMode = !s.configured;
-      } catch (_) {}
-      if (setupMode) {
-        $("mode-sub").textContent = "Primer uso: creá la cuenta de administrador";
-        $("confirm-wrap").style.display = "block";
-        $("submit").textContent = "Crear cuenta";
-        $("password").setAttribute("autocomplete", "new-password");
-        $("hint").textContent = "Esta cuenta protege el panel. La contraseña se guarda con hash (bcrypt); no se puede recuperar, así que anotala.";
-      } else {
-        $("hint").textContent = "El acceso al panel requiere sesión porque queda expuesto en la red.";
-      }
-    }
-
-    $("form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const msg = $("msg"); msg.className = "msg"; msg.textContent = "";
-      const username = $("username").value.trim();
-      const password = $("password").value;
-      if (setupMode && password !== $("confirm").value) {
-        msg.className = "msg err"; msg.textContent = "Las contraseñas no coinciden."; return;
-      }
-      $("submit").disabled = true;
-      try {
-        const r = await fetch(setupMode ? "/api/auth/setup" : "/api/auth/login", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username, password }),
-        });
-        if (r.ok) {
-          msg.className = "msg ok"; msg.textContent = "Listo, entrando…";
-          location.href = "/";
-        } else {
-          const d = await r.json().catch(() => ({}));
-          msg.className = "msg err"; msg.textContent = d.detail || "No se pudo autenticar.";
-          $("submit").disabled = false;
-        }
-      } catch (err) {
-        msg.className = "msg err"; msg.textContent = "Error de red: " + err.message;
-        $("submit").disabled = false;
-      }
-    });
-
-    init();
-  </script>
+  <script src="login.js" defer></script>
 </body>
 </html>

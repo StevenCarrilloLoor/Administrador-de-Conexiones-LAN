@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 # BD temporal para no tocar la real durante la verificacion
 os.environ["LANMGR_AUTO_SCAN"] = "false"
+os.environ["LANMGR_AUTH_REQUIRED"] = "false"
 _tmp_db = ROOT / "data" / "verify_tmp.db"
 os.environ["LANMGR_DB_PATH"] = str(_tmp_db)
 for _suffix in ("", "-wal", "-shm"):
@@ -64,6 +65,7 @@ def main() -> int:
     print(f"Administrador   : {caps.is_admin}")
     print(f"Npcap instalado : {caps.npcap}")
     print(f"Puede escanear  : {caps.can_scan}")
+    print(f"Puede controlar : {caps.can_control}")
     for m in caps.messages:
         print(f"   - {m}")
 
@@ -119,35 +121,62 @@ def main() -> int:
     st, _ = req("/app.js"); ok &= (st == 200); print(f"[app.js]        {st}")
 
     print("\nEjecutando un escaneo REAL de la LAN ...")
-    st, body = req("/api/network/scan", timeout=40)
+    st, body = req("/api/network/scan", method="POST", timeout=40)
+    ok &= (st == 200)
     print(f"[/api/network/scan] {st}")
     try:
         scan = json.loads(body)
     except Exception:
         scan = {}
+    scan_empty = False
     if scan.get("error"):
         print(f"   escaneo con error controlado: {scan['error']}")
+        ok = False
     else:
         for sub in scan.get("scanned_subnets", []):
             print(f"   subred: {sub.get('cidr')}  iface={sub.get('iface')}  gw={sub.get('gateway')}")
         print(f"   en linea: {scan.get('online_count')}  nuevos: {len(scan.get('new', []))}")
+        scan_empty = caps.can_scan and int(scan.get("online_count") or 0) == 0
+
+    print("\nEjecutando identificacion avanzada y medicion de salud ...")
+    st, body = req("/api/network/identify", method="POST", timeout=45)
+    ok &= (st == 200)
+    identify = json.loads(body) if st == 200 else {}
+    print(f"[/api/network/identify] {st}  identificados={identify.get('identified')} / {identify.get('scanned')}")
+
+    st, body = req("/api/network/health/refresh", method="POST", timeout=20)
+    ok &= (st == 200)
+    health = json.loads(body) if st == 200 else {}
+    print(f"[/api/network/health]   {st}  medidos={health.get('measured')}")
+
+    st, body = req("/api/network/router?refresh=true", timeout=10)
+    ok &= (st == 200)
+    router = json.loads(body) if st == 200 else {}
+    print(f"[/api/network/router]   {st}  gateway={router.get('router_ip')} "
+          f"modelo={router.get('model') or 'no publicado'}")
 
     st, body = req("/api/devices"); ok &= (st == 200)
     devs = json.loads(body)
     print(f"\n[/api/devices]  {st}  ->  {len(devs)} dispositivo(s)")
     if devs:
-        print(f"   {'IP':<16}{'MAC':<19}{'Fabricante':<26}{'Tipo':<20}")
-        print("   " + "-" * 78)
+        print(f"   {'IP':<16}{'MAC':<19}{'Nombre detectado':<22}{'Tipo probable':<22}{'ms':>6}")
+        print("   " + "-" * 88)
         for d in devs[:30]:
             print(f"   {str(d.get('ip') or '-'):<16}{d['mac']:<19}"
-                  f"{str(d.get('vendor') or 'Desconocido')[:24]:<26}"
-                  f"{str(d.get('device_type') or '')[:18]:<20}")
+                  f"{str(d.get('detected_name') or d.get('hostname') or '-')[:20]:<22}"
+                  f"{str(d.get('detected_type') or d.get('device_type') or '-')[:20]:<22}"
+                  f"{str(d.get('latency_ms') if d.get('latency_ms') is not None else '-'):>6}")
+    gateway_ip = router.get("router_ip")
+    if scan_empty and gateway_ip and not any(d.get("ip") == gateway_ip for d in devs):
+        ok = False
+        print("   ERROR: el escaneo figura disponible, pero no encontro ni el gateway.")
+        print("          Revisa la interfaz elegida, Npcap y los permisos de captura.")
 
-    # Endpoints de control activo: deben responder 501 (Fase 2/3), no simular nada
-    st, _ = req("/api/devices/1/block", method="POST")
-    print(f"\n[block  -> 501] {st}  (control activo = Fase 2)")
-    st, _ = req("/api/network/speedtest")
-    print(f"[speedtest -> 501] {st}  (test de velocidad = Fase 3)")
+    # No se corta ningun dispositivo real durante esta verificacion. El motor de
+    # control y su restauracion se ejercitan con un backend de red simulado en pytest.
+    st, body = req("/api/auth/status")
+    ok &= (st == 200)
+    print(f"\n[auth status]   {st}  (endpoint publico de salud)")
 
     # Apagar el servidor limpiamente
     server.should_exit = True

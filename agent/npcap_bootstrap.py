@@ -35,12 +35,14 @@ def latest_installer_url(timeout: float = 15.0) -> str:
         req = urllib.request.Request(NPCAP_DIST_PAGE, headers={"User-Agent": "AdministradorLAN"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             html = resp.read().decode("utf-8", "replace")
-        matches = re.findall(r"npcap-(\d+)\.(\d+)\.exe", html)
-        stable = [(int(a), int(b)) for a, b in matches]
-        # excluir betas/debug ya filtrados por el patron; elegir el mayor
+        # Las betas y las de depuracion no casan con el patron. Se compara por
+        # numero pero se usa el nombre TAL CUAL aparece: rehacerlo con un
+        # formato fijo ({minor:02d}) convertia "npcap-1.9.exe" en "1.09".
+        matches = re.findall(r"npcap-((\d+)\.(\d+))\.exe", html)
+        stable = [((int(a), int(b)), texto) for texto, a, b in matches]
         if stable:
-            major, minor = max(stable)
-            return f"https://npcap.com/dist/npcap-{major}.{minor:02d}.exe"
+            _, version = max(stable)
+            return f"https://npcap.com/dist/npcap-{version}.exe"
     except Exception:
         pass
     return FALLBACK_INSTALLER_URL
@@ -77,16 +79,24 @@ def verify_installer_signature(installer_path: str | Path, timeout: float = 30.0
     """
     if os.name != "nt":
         return True, "verificacion de firma omitida (no es Windows)"
+    # Dentro de comillas simples de PowerShell, una comilla se escribe doble: con
+    # una carpeta temporal como C:\Users\O'Neil\... el comando se rompia y la
+    # firma salia como no valida aunque lo fuera.
+    ruta = str(installer_path).replace("'", "''")
     ps = (
         "$ErrorActionPreference='Stop';"
-        f"$s = Get-AuthenticodeSignature -LiteralPath '{installer_path}';"
+        f"$s = Get-AuthenticodeSignature -LiteralPath '{ruta}';"
         "Write-Output $s.Status;"
         "if ($s.SignerCertificate) { Write-Output $s.SignerCertificate.Subject }"
     )
     try:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, text=True, errors="replace", timeout=timeout,
+            # [EM2] Sin esto el .exe windowed abre una consola visible al verificar
+            # la firma del instalador de Npcap. (El Popen del instalador grafico, mas
+            # abajo, SI debe mostrar su ventana.)
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         lines = [ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()]
         status = lines[0] if lines else "Unknown"
