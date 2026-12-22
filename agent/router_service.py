@@ -15,6 +15,7 @@ from db.repositories import iso, parse_iso
 from .router_upnp import RouterUpnp, avance
 
 FUENTE = "igd"
+TRAMOS_MAX = 336            # el numero de tramos llega en la peticion: aqui tiene tope
 HUECO_MAX = 300.0          # entre dos lecturas mas separadas no se reparte el consumo
 
 
@@ -65,6 +66,7 @@ class RouterService:
 
     def consumo(self, hours: int = 24, buckets: int = 96) -> dict:
         ahora, clave = self._now(), self._clave()
+        buckets = min(buckets, TRAMOS_MAX)
         inicio = ahora - timedelta(hours=hours)
         with self.db.connect() as c:
             filas = [dict(r) for r in c.execute(
@@ -73,7 +75,7 @@ class RouterService:
                 (FUENTE, clave, iso(inicio)))]
         ancho = hours * 3600 / buckets
         cubos = [{"t": iso(inicio + timedelta(seconds=ancho * i)), "down_bytes": None, "up_bytes": None}
-                 for i in range(buckets)]
+                 for i in range(TRAMOS_MAX)][:buckets]
         total: list[Optional[int]] = [None, None]     # None: ningun tramo se pudo restar
         actual = None
         for a, b in zip(filas, filas[1:]):

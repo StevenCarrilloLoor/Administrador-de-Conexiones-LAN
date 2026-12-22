@@ -528,7 +528,7 @@ function setDevices(list) {
   if (state.drawerId != null) {
     if (state.byId.has(state.drawerId)) {
       renderDrawerHead();
-      if (antes !== alcance()) cargarPuertos(state.drawerId);
+      if (antes !== alcance()) void cargarPuertos(state.drawerId);
     } else closeDrawer();
   }
 }
@@ -551,7 +551,7 @@ async function loadStatus() {
     // Un escaneo que falla no difunde cambios: sin volver a pedir la lista, todos
     // seguirían «En línea» para siempre.
     const parado = escaneoParado();
-    if (parado || state.escaneoParado) loadDevices();
+    if (parado || state.escaneoParado) void loadDevices();
     state.escaneoParado = parado;
     // El contador de sin leer cambió (alerta de la defensa ARP, otra pestaña que
     // marcó leídas...) y lo cargado es anterior: bandeja y portada se ponen al día.
@@ -559,8 +559,8 @@ async function loadStatus() {
     if (antes != null && ahora != null && ahora !== antes && !alertRefreshTimer) {
       alertRefreshTimer = setTimeout(() => {
         alertRefreshTimer = null;
-        if (pedido.alerts < inicio - 2000) loadAlerts();
-        if (pedido.overview < inicio - 2000) loadOverview();
+        if (pedido.alerts < inicio - 2000) void loadAlerts();
+        if (pedido.overview < inicio - 2000) void loadOverview();
       }, 800);
     }
   } catch (e) { console.error("status", e); }
@@ -714,7 +714,7 @@ async function loadRules() {
 async function loadInsights(refreshRouter) {
   // Por su cuenta: el sondeo del router puede tardar segundos (o fallar) y la
   // presencia no depende de él.
-  loadPresenceSummary();
+  void loadPresenceSummary();
   try {
     const [health, router] = await Promise.all([
       api("/api/network/health?hours=24"),
@@ -1176,7 +1176,7 @@ async function loadOverview() {
     // La portada enumera una crítica que la bandeja no tiene: se recarga la
     // bandeja, una sola vez por conjunto para no entrar en bucle si no aparece.
     const faltan = missingCriticalAttention().map((x) => x.alert_id).join(",");
-    if (faltan && faltan !== criticalSyncKey) { criticalSyncKey = faltan; loadAlerts(); }
+    if (faltan && faltan !== criticalSyncKey) { criticalSyncKey = faltan; void loadAlerts(); }
     else if (!faltan) criticalSyncKey = "";
   } catch (e) {
     if (e.status === 404 || e.status === 405) state.overviewSupported = false;
@@ -1255,10 +1255,10 @@ function switchView(name) {
   $$("[data-view-only]").forEach((b) => { b.hidden = b.dataset.viewOnly !== name; });
   $("#page-title").textContent = $(`#view-${name}`).dataset.title;
   document.title = `${$(`#view-${name}`).dataset.title} · Administrador LAN`;
-  if (name === "reglas") loadRules();
-  if (name === "analisis") { loadInsights(false); loadVirtual(); loadVisibility(); }
-  if (name === "ajustes") { loadDefense(); loadNotif(); loadRoutedInterface(); loadBackup(); loadDb(); }
-  if (name === "resumen" && state.overviewSupported !== false) loadOverview();
+  if (name === "reglas") void loadRules();
+  if (name === "analisis") { void loadInsights(false); void loadVirtual(); void loadVisibility(); }
+  if (name === "ajustes") { void loadDefense(); void loadNotif(); void loadRoutedInterface(); void loadBackup(); void loadDb(); }
+  if (name === "resumen" && state.overviewSupported !== false) void loadOverview();
   renderView();
   syncUrl();
 }
@@ -1424,7 +1424,7 @@ function renderNetCard() {
     const firma = `${(state.subnets || []).map((x) => x.cidr).join(",")}|${active ? active.network_cidr : ""}`;
     if (active && subnet && firma !== netCardChecked && !netCardRefetch) {
       netCardChecked = firma;
-      netCardRefetch = setTimeout(() => { netCardRefetch = null; loadSubnets(); }, 1500);
+      netCardRefetch = setTimeout(() => { netCardRefetch = null; void loadSubnets(); }, 1500);
     }
   }
   let name = "Sin red detectada";
@@ -1615,7 +1615,7 @@ function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread
   if (desconocidos) {
     items.push({ sev: "info", ico: "unknown", title: `${plural(desconocidos, "equipo", "equipos")} sin identificar`,
       text: "No anuncian nombre ni servicios y su fabricante no basta para saber qué son.",
-      actions: [{ label: "Identificar ahora", run: "identify" }, { label: "Ver", go: "seg:unknown", ghost: true }] });
+      actions: [{ label: "Identificar ahora", run: "identify" }, { label: "Ver", go: "seg:unknown" }] });
   }
   // 7) Nuevos en 24 h.
   if (nuevos.length) {
@@ -1647,7 +1647,7 @@ function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread
         ${it.text ? `<span class="att-text">${esc(it.text)}</span>` : ""}
         ${it.meta ? `<span class="att-meta">${esc(it.meta)}</span>` : ""}
       </div>
-      <div class="att-act">${(it.actions || []).map((a) => `<button type="button" class="btn btn-sm${a.ghost ? "" : ""}"
+      <div class="att-act">${(it.actions || []).map((a) => `<button type="button" class="btn btn-sm"
         ${a.go ? `data-go="${esc(a.go)}"` : ""} ${a.run ? `data-run="${esc(a.run)}"` : ""}>${esc(a.label)}</button>`).join("")}</div>
     </li>`).join(""));
 }
@@ -1929,7 +1929,7 @@ function renderDevices() {
   $("#sort-wrap").hidden = esTabla;
 
   const page = shown.slice(0, state.shownLimit);
-  if (esTabla) renderTable(page, shown); else renderCards(page, shown);
+  if (esTabla) renderTable(page, shown); else renderCards(page);
 
   const online = shown.filter((d) => d.online).length;
   $("#result-count").innerHTML = total
@@ -2334,8 +2334,8 @@ function openDrawer(id, tab) {
     state.trustEditing = null;
     state.drawerPorts = null;
     renderDrawerPanels();
-    fetchDrawerDetail(id);
-    cargarPuertos(id);
+    void fetchDrawerDetail(id);
+    void cargarPuertos(id);
   }
   $("#dw-title").setAttribute("tabindex", "-1");
   $("#dw-title").focus({ preventScroll: true });
@@ -2638,7 +2638,7 @@ async function adoptarEtiqueta(id, fromId) {
       // La caja y la barra llaman a la MISMA función, que solo actúa una vez.
       ofrecerDeshacer(adopcion.textoBarra, adopcion.revertir);
     }
-    loadRelated();
+    void loadRelated();
   } catch (e) {
     state.adopt = { id, from: fromId, status: "error", msg: e.message, code: e.status };
   }
@@ -2683,7 +2683,7 @@ async function deshacerAdopcion(id) {
     const r = await revertirAdopcion(ad);
     if (deshacer === ad.revertir) cerrarDeshacer();   // la barra ofrecía lo mismo: ya está hecho
     toast(r.mensaje, "good");
-    loadRelated();
+    void loadRelated();
   } catch (e) { toast("No se pudo deshacer: " + e.message, "bad"); }
   repintarEquipo(id);
 }
@@ -2799,7 +2799,7 @@ async function cargarPuertos(id) {
   const p = state.drawerPorts = { ...datos, id };
   renderDrawerPorts();
   clearTimeout(puertosEspera);
-  if (otraVez) puertosEspera = setTimeout(() => { if (state.drawerId === id) cargarPuertos(id); }, otraVez);
+  if (otraVez) puertosEspera = setTimeout(() => { if (state.drawerId === id) void cargarPuertos(id); }, otraVez);
   if (!estaba || p.error || puertosEnCurso(p)) return;
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
   // Guardado antes de que empezara esta revisión = de este equipo no llegó a haber resultado nuevo.
@@ -3551,7 +3551,7 @@ async function identifyDevice(id) {
     const r = await api(`/api/network/identify?device_id=${id}`, { method: "POST" });
     toast(r.message || "Identificación actualizada", "good");
     await loadDevices();
-    if (state.drawerId === id) { state.drawerDetail = null; renderDrawerPanels(); fetchDrawerDetail(id); cargarPuertos(id); }
+    if (state.drawerId === id) { state.drawerDetail = null; renderDrawerPanels(); void fetchDrawerDetail(id); void cargarPuertos(id); }
   } catch (e) { toast("No se pudo identificar: " + e.message, "bad"); }
 }
 function scheduleFor(id) {
@@ -4050,11 +4050,11 @@ async function ackGroup(key) {
     noteLocalAck(afectadas);
     toast(`${plural(g.unreadIds.length, "alerta marcada", "alertas marcadas")} como leída${g.unreadIds.length === 1 ? "" : "s"}`, "good");
     renderView(); renderChrome();
-    loadStatus();
-    loadOverview();
+    void loadStatus();
+    void loadOverview();
     // Había más sin leer que las cargadas: las que se acaban de marcar dejan
     // sitio a las anteriores.
-    if (recortada) loadAlerts();
+    if (recortada) void loadAlerts();
   } catch (e) { toast("No se pudo marcar: " + e.message, "bad"); }
 }
 async function ackAllAlerts() {
@@ -4097,7 +4097,7 @@ function parseDays(s) {
   return String(s).split(",").map((x) => parseInt(x, 10)).filter((n) => n >= 0 && n <= 6);
 }
 function daysText(days) {
-  const set = [...new Set(days)].sort();
+  const set = [...new Set(days)].sort((a, b) => a - b);
   if (!set.length || set.length === 7) return "todos los días";
   const key = set.join(",");
   if (key === "0,1,2,3,4") return "de lunes a viernes";
@@ -4844,7 +4844,7 @@ async function backupAhora() {
     toast("Copia de seguridad hecha", "good");
   } catch (e) {
     toast("No se pudo hacer la copia: " + e.message, "bad");
-    loadBackup();
+    void loadBackup();
   } finally { b.classList.remove("is-busy"); b.disabled = false; }
 }
 
@@ -4947,7 +4947,7 @@ async function staleOlvidar(btn) {
     const r = await api("/api/devices/forget", { method: "POST", body: JSON.stringify({ device_ids: ids, apply: true }) });
     toast(r.message, (r.forgotten || []).length ? "good" : "warn");
     await loadDevices();
-    loadDb();
+    void loadDb();
     await staleBuscar();
     $("#stale-btn").focus();
   } catch (e) {
@@ -5052,7 +5052,7 @@ async function loadDefense(keepMessage) {
 async function defenseBaseline() {
   const ok = await dialogo({ titulo: "¿Fijar la MAC actual como referencia?", texto: "Hazlo solo si confías en la red ahora mismo: a partir de aquí, cualquier cambio de la MAC del gateway se avisará.", confirmar: "Fijar referencia" });
   if (!ok) return;
-  try { await api("/api/defense/baseline", { method: "POST" }); toast("Referencia ARP actualizada", "good"); loadDefense(); }
+  try { await api("/api/defense/baseline", { method: "POST" }); toast("Referencia ARP actualizada", "good"); void loadDefense(); }
   catch (e) { toast("No se pudo fijar la referencia: " + e.message, "bad"); }
 }
 async function defensePin() {
@@ -5077,7 +5077,7 @@ async function defensePin() {
     defenseMessage(texto, "bad");
     toast(texto, "bad");
   }
-  loadDefense(true);
+  void loadDefense(true);
 }
 async function defenseUnpin() {
   const b = $("#def-unpin");
@@ -5093,7 +5093,7 @@ async function defenseUnpin() {
     defenseMessage(texto, "bad");
     toast(texto, "bad");
   } finally { b.disabled = false; }
-  loadDefense(true);
+  void loadDefense(true);
 }
 /* Con algo escrito y sin guardar no se rellena el formulario: ir a otra vista y
    volver borraba lo escrito sin avisar. */
@@ -5202,7 +5202,7 @@ async function saveNotif(ev) {
     notifSucio = false;
     toast("Notificaciones guardadas", "good");
     $("#n-tg-token").value = ""; $("#n-smtp-pass").value = "";
-    loadNotif();
+    void loadNotif();
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
 }
 async function testNotif() {
@@ -5365,7 +5365,7 @@ function connectWS() {
   setConn(ws.attempts ? "down" : "connecting");
   socket.onopen = () => {
     // Tras una reconexión (suspensión, cambio de red) la red puede ser otra.
-    if (ws.attempts) { loadSubnets(); loadInternet(); }
+    if (ws.attempts) { void loadSubnets(); void loadInternet(); }
     ws.attempts = 0;
     ws.lastMessageAt = Date.now();
     setConn("live");
@@ -5582,16 +5582,16 @@ function onGlobalClick(ev) {
   const segLink = t.closest("a[data-seg]");
   if (segLink) { ev.preventDefault(); navigate("dispositivos", { segment: segLink.dataset.seg }); return; }
   const run = t.closest("[data-run]");
-  if (run) { if (run.dataset.run === "identify") identifyAll(); return; }
+  if (run) { if (run.dataset.run === "identify") void identifyAll(); return; }
   const copy = t.closest(".copy-btn");
-  if (copy) { ev.stopPropagation(); copyToClipboard(copy.dataset.copy); return; }
+  if (copy) { ev.stopPropagation(); void copyToClipboard(copy.dataset.copy); return; }
   const tipB = t.closest(".tip-btn");
   if (tipB) { ev.preventDefault(); mostrarTip(tipB); return; }
   const trustB = t.closest("[data-trust]");
   if (trustB) {
     const v = trustB.dataset.trust;
     // «Deshacer» de una fila de Alertas (valor vacío) no ofrece otro deshacer.
-    setTrust(Number(trustB.dataset.trustId), v, { silencioso: v === "", abrir: trustB.hasAttribute("data-trust-open") });
+    void setTrust(Number(trustB.dataset.trustId), v, { silencioso: v === "", abrir: trustB.hasAttribute("data-trust-open") });
     return;
   }
   const trustCh = t.closest("[data-trust-change]");
@@ -5603,44 +5603,44 @@ function onGlobalClick(ev) {
     if (primero) primero.focus();
     return;
   }
-  if (t.closest("[data-trust-watch]")) { if (state.drawerId != null) toggleWatch(state.drawerId); return; }
+  if (t.closest("[data-trust-watch]")) { if (state.drawerId != null) void toggleWatch(state.drawerId); return; }
   const adoptB = t.closest("[data-adopt]");
-  if (adoptB) { adoptarEtiqueta(Number(adoptB.dataset.adopt), Number(adoptB.dataset.adoptFrom)); return; }
+  if (adoptB) { void adoptarEtiqueta(Number(adoptB.dataset.adopt), Number(adoptB.dataset.adoptFrom)); return; }
   const adoptU = t.closest("[data-adopt-undo]");
-  if (adoptU) { deshacerAdopcion(Number(adoptU.dataset.adoptUndo)); return; }
+  if (adoptU) { void deshacerAdopcion(Number(adoptU.dataset.adoptUndo)); return; }
   const dev = t.closest("[data-dev]");
   if (dev && !t.closest("#device-list")) { navigate("dispositivos"); openDrawer(Number(dev.dataset.dev)); return; }
   const puertoB = t.closest("[data-port-check]");
-  if (puertoB) { if (state.drawerId != null) comprobarPuerto(state.drawerId, Number(puertoB.dataset.portCheck)); return; }
+  if (puertoB) { if (state.drawerId != null) void comprobarPuerto(state.drawerId, Number(puertoB.dataset.portCheck)); return; }
   const act = t.closest("[data-act]");
   if (act) {
     const id = state.drawerId;
     if (act.dataset.act === "clear-filters") clearFilters();
     else if (act.dataset.act === "more") { state.shownLimit += PAGE_SIZE; renderDevices(); }
     else if (act.dataset.act === "edit" && id != null) openEdit(id);
-    else if (act.dataset.act === "identify" && id != null) identifyDevice(id);
-    else if (act.dataset.act === "ports-review" && id != null) revisarPuertos(id, "rapida");
-    else if (act.dataset.act === "ports-full" && id != null) revisarPuertos(id, "completa");
-    else if (act.dataset.act === "ports-stop" && id != null) pararPuertos(id);
+    else if (act.dataset.act === "identify" && id != null) void identifyDevice(id);
+    else if (act.dataset.act === "ports-review" && id != null) void revisarPuertos(id, "rapida");
+    else if (act.dataset.act === "ports-full" && id != null) void revisarPuertos(id, "completa");
+    else if (act.dataset.act === "ports-stop" && id != null) void pararPuertos(id);
     else if (act.dataset.act === "schedule" && id != null) scheduleFor(id);
-    else if (act.dataset.act === "block" && id != null) toggleBlock(id);
+    else if (act.dataset.act === "block" && id != null) void toggleBlock(id);
     return;
   }
   const tab = t.closest("[data-tab]");
   if (tab) { selectDrawerTab(tab.dataset.tab, true); return; }
   const nuevoRouter = t.closest("[data-router-nuevo]");
-  if (nuevoRouter) { routerNuevo(nuevoRouter.dataset.routerNuevo); return; }
-  if (t.closest("[data-router-no]")) { routerNoCambie(); return; }
+  if (nuevoRouter) { void routerNuevo(nuevoRouter.dataset.routerNuevo); return; }
+  if (t.closest("[data-router-no]")) { void routerNoCambie(); return; }
   const pausa = t.closest("[data-pause-rule]");
-  if (pausa) { pauseRule(Number(pausa.dataset.pauseRule)); return; }
+  if (pausa) { void pauseRule(Number(pausa.dataset.pauseRule)); return; }
   const editar = t.closest("[data-edit-rule]");
   if (editar) { editRule(Number(editar.dataset.editRule)); return; }
   const del = t.closest("[data-del-rule]");
-  if (del) { deleteRule(Number(del.dataset.delRule)); return; }
+  if (del) { void deleteRule(Number(del.dataset.delRule)); return; }
   const unwatch = t.closest("[data-unwatch]");
-  if (unwatch) { toggleWatch(Number(unwatch.dataset.unwatch)).then(() => renderView()); return; }
+  if (unwatch) { void toggleWatch(Number(unwatch.dataset.unwatch)).then(() => renderView()); return; }
   const ack = t.closest("[data-ack]");
-  if (ack) { ev.stopPropagation(); ackGroup(ack.dataset.ack); return; }
+  if (ack) { ev.stopPropagation(); void ackGroup(ack.dataset.ack); return; }
   const agOpen = t.closest("[data-ag]");
   if (agOpen) { state.alertSel = agOpen.dataset.ag; renderAlertsView(); return; }
   const type = t.closest("[data-type]");
@@ -5697,7 +5697,7 @@ function onKeydown(e) {
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) || e.ctrlKey || e.altKey || e.metaKey || topModal()) return;
   const k = e.key;
   if (k === "/") { e.preventDefault(); navigate("dispositivos"); setTimeout(() => { $("#search").focus(); $("#search").select(); }, 30); }
-  else if (k === "r" || k === "R") { e.preventDefault(); doScan(); }
+  else if (k === "r" || k === "R") { e.preventDefault(); void doScan(); }
   else if (k === "t" || k === "T") { e.preventDefault(); cycleTheme(); }
   else if (k === "v" || k === "V") { e.preventDefault(); navigate("dispositivos"); setLayout(state.layout === "table" ? "cards" : "table"); }
   else if (k === "?") { e.preventDefault(); openHelp(); }
@@ -5781,12 +5781,12 @@ function bindUI() {
     closeMenu();
     if (!d) return;
     const a = b.dataset.dw;
-    if (a === "wake") wakeDevice(d.id);
-    else if (a === "identify") identifyDevice(d.id);
+    if (a === "wake") void wakeDevice(d.id);
+    else if (a === "identify") void identifyDevice(d.id);
     else if (a === "schedule") scheduleFor(d.id);
-    else if (a === "copy-ip") copyToClipboard(d.ip);
-    else if (a === "copy-mac") copyToClipboard(d.mac);
-    else if (a === "forget") forgetDevice(d.id);
+    else if (a === "copy-ip") void copyToClipboard(d.ip);
+    else if (a === "copy-mac") void copyToClipboard(d.mac);
+    else if (a === "forget") void forgetDevice(d.id);
   });
   $("#dw-menu").addEventListener("keydown", (e) => {
     const items = $$("[role=menuitem]", $("#dw-menu"));
@@ -5891,7 +5891,7 @@ function bindUI() {
     if (d && d.dataset && d.dataset.vnOpen) vnRecordarAbierto(d.dataset.vnOpen, d.open);
   }, true);
   $("#vn-body").addEventListener("click", (e) => {
-    if (e.target.closest("[data-vn-refresh]")) loadVirtual("refresh");
+    if (e.target.closest("[data-vn-refresh]")) void loadVirtual("refresh");
   });
 
   // Ajustes
@@ -5904,7 +5904,7 @@ function bindUI() {
   $("#stale-result").addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-stale]");
     if (!b) return;
-    if (b.dataset.stale === "forget") staleOlvidar(b);
+    if (b.dataset.stale === "forget") void staleOlvidar(b);
     else { staleIds = []; paint($("#stale-result"), ""); $("#stale-btn").focus(); }
   });
   $("#db-check-btn").addEventListener("click", dbComprobar);
@@ -5913,7 +5913,7 @@ function bindUI() {
   $("#import-preview").addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-import]");
     if (!b) return;
-    if (b.dataset.import === "apply") importAplicar(b);
+    if (b.dataset.import === "apply") void importAplicar(b);
     else importCerrar();
   });
   $("#def-refresh").addEventListener("click", loadDefense);
@@ -5961,16 +5961,16 @@ function init() {
   switchView(viewFromHash() || "resumen");
   onRuleFormChange();
 
-  Promise.all([loadStatus(), loadDevices(), loadAlerts()]).then(() => {
-    loadOverview();
-    loadRelated();
-    loadInsights(false).then(renderRouterIntegration);
+  void Promise.all([loadStatus(), loadDevices(), loadAlerts()]).then(() => {
+    void loadOverview();
+    void loadRelated();
+    void loadInsights(false).then(renderRouterIntegration);
   });
-  loadRules();
-  loadSubnets();
-  loadInternet();
-  loadNotif();        // para saber si vigilar un equipo avisará a alguien
-  loadVisibility();   // el aviso de la tarjeta "Red actual" se ve en todas las vistas
+  void loadRules();
+  void loadSubnets();
+  void loadInternet();
+  void loadNotif();        // para saber si vigilar un equipo avisará a alguien
+  void loadVisibility();   // el aviso de la tarjeta "Red actual" se ve en todas las vistas
   connectWS();
   setInterval(loadStatus, 15000);
   // Tiempos relativos ("hace 3 min") al día; paint() evita repintar si nada cambió.

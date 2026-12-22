@@ -28,7 +28,7 @@ def carpeta(tmp_path):
 
 def test_se_juntan_las_tres_y_se_usan(carpeta, capsys):
     origen, destino = carpeta
-    assert af.main([str(origen)], destino) == 0 and "4 prefijos (3 nuevos" in capsys.readouterr().out
+    assert af.main(origen, destino) == 0 and "4 prefijos (3 nuevos" in capsys.readouterr().out
     tabla = af.leer_actual(destino)
     assert tabla == {"080030": "NETWORK RESEARCH CORPORATION", "A4C138": "Telink Semiconductor CO.,LTD",
                      "C85CE27": "SYNERGY SYSTEMS", "8C1F64AFA": "DATA DEVICES"}
@@ -50,7 +50,7 @@ def test_una_descarga_mala_no_toca_la_que_hay(carpeta, archivo, texto):
         (origen / archivo).unlink()
     else:
         (origen / archivo).write_text(texto, encoding="utf-8")
-    assert af.main([str(origen)], destino) == 1
+    assert af.main(origen, destino) == 1
     assert destino.read_bytes() == antes and not list(origen.glob("*.tmp"))
 
 
@@ -58,7 +58,7 @@ def test_una_lista_cortada_no_sustituye_a_la_entera(carpeta):
     origen, destino = carpeta
     destino.write_text("oui,vendor\n" + "".join(f"{n:06X},Marca {n}\n" for n in range(100)), encoding="utf-8")
     antes = destino.read_bytes()
-    assert af.main([str(origen)], destino) == 1 and destino.read_bytes() == antes
+    assert af.main(origen, destino) == 1 and destino.read_bytes() == antes
 
 
 def test_private_no_es_un_fabricante(repos):

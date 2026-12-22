@@ -67,6 +67,16 @@ def test_no_se_listan_archivos_ajenos_ni_temporales(casa):
     assert [c["file"] for c in copias.listar()] == [AYER]
 
 
+@pytest.mark.parametrize("nombre", [
+    "../lanmanager.db", "..\\lanmanager.db", "../backups/" + AYER, "./" + AYER, AYER.upper(), "lanmanager.db", "notas.txt", "", None])
+def test_solo_se_vuelve_a_lo_que_hay_en_la_carpeta_de_copias(casa, nombre):
+    _, copias, carpeta = casa
+    (carpeta / "backups" / "notas.txt").write_bytes(b"x")
+    with pytest.raises(CopiaNoValida, match="ya no existe"):
+        copias.preparar_vuelta(nombre)
+    assert copias.preparar_vuelta(AYER)["restore"]["file"] == AYER      # la de verdad, si
+
+
 # -- volver -------------------------------------------------------------------- #
 def test_volver_se_aplica_al_arrancar_y_guarda_antes_lo_actual(casa):
     db, copias, carpeta = casa

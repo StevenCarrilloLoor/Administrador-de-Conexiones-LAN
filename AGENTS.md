@@ -107,19 +107,35 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 
 ## Lista de fabricantes (`data/oui.csv`)
 
-Sale de las tres listas oficiales de la IEEE (22-dic-2026). Para renovarla, en una carpeta nueva y vacía:
+Sale de las tres listas oficiales de la IEEE (22-dic-2026). Para renovarla (`_local\` no se sube):
 
 ```powershell
-curl.exe -sS -o mal.csv https://standards-oui.ieee.org/oui/oui.csv
-curl.exe -sS -o mam.csv https://standards-oui.ieee.org/oui28/mam.csv
-curl.exe -sS -o mas.csv https://standards-oui.ieee.org/oui36/oui36.csv
-.venv\Scripts\python.exe tools\actualizar_fabricantes.py <carpeta>
+mkdir _local\ieee
+curl.exe -sS -o _local\ieee\mal.csv https://standards-oui.ieee.org/oui/oui.csv
+curl.exe -sS -o _local\ieee\mam.csv https://standards-oui.ieee.org/oui28/mam.csv
+curl.exe -sS -o _local\ieee\mas.csv https://standards-oui.ieee.org/oui36/oui36.csv
+.venv\Scripts\python.exe tools\actualizar_fabricantes.py
 ```
 
 Sale con 0 y dice cuántos prefijos quedan; si una lista llegó mal, con 1 y sin tocar la que hay. La IEEE contesta
 **418** («Request Rejected») a quien se hace pasar por un navegador: curl se identifica como curl y de una en una.
 
+## Análisis automáticos de GitHub
+
+Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows con Python 3.11, 3.12 y 3.13
+(`.github/workflows/tests.yml`) y el «Quality Gate» de SonarCloud, que pide 0 fallos y 0 vulnerabilidades en lo nuevo.
+
+- **Pruebas:** `gh run list --limit 3` y `gh run view <id> --log-failed`.
+- **SonarCloud**, sin clave: `https://sonarcloud.io/api/issues/search?componentKeys=StevenCarrilloLoor_Administrador-de-Conexiones-LAN&pullRequest=<n>&types=BUG,VULNERABILITY&ps=200`.
+- En `app.js`, una función asíncrona que no se espera lleva `void` delante, y captura sus propios errores.
+- Lo que llega en una petición (dirección, archivo, cantidad) no se usa tal cual: se elige de una lista propia o tiene tope.
+- `# NOSONAR: <motivo>` solo donde la regla no aplica: certificados propios de los aparatos, `http://` de esta PC o del
+  router, y el `schema.sql` del programa.
+
 ## Trampas ya pisadas
+
+- **Hasta Python 3.12 el reloj de Windows avanza a saltos de 15 ms, y aquí se programa con 3.13.** Dos marcas seguidas
+  pueden ser iguales: nada de `<` donde vale `<=`, ni plazos de 0 s, ni la hora guardada al importar la prueba.
 
 - **`current_networks` captura cualquier excepción y devuelve una lista vacía.** Un doble con la firma antigua no da
   error: la prueba pasa sin comprobar nada. Al cambiar una firma, buscar todos sus dobles.

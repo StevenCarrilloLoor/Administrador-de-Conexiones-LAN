@@ -1,8 +1,8 @@
 """Rehace data/oui.csv con las tres listas oficiales de la IEEE.
 
-    .venv\\Scripts\\python.exe tools\\actualizar_fabricantes.py <carpeta>
+    .venv\\Scripts\\python.exe tools\\actualizar_fabricantes.py
 
-`<carpeta>` tiene los tres CSV tal como los publica la IEEE (la herramienta no se
+En `_local\\ieee\\` (fuera del repositorio) estan los tres CSV tal como los publica la IEEE (la herramienta no se
 conecta a nada; la orden para bajarlos esta en AGENTS.md):
 
     mal.csv  https://standards-oui.ieee.org/oui/oui.csv      bloques de 24 bits
@@ -18,12 +18,13 @@ import csv
 import io
 import os
 import re
-import sys
 import unicodedata
 from pathlib import Path
 
 LISTAS = {"mal.csv": ("MA-L", 6), "mam.csv": ("MA-M", 7), "mas.csv": ("MA-S", 9)}
-DESTINO = Path(__file__).resolve().parents[1] / "data" / "oui.csv"
+RAIZ = Path(__file__).resolve().parents[1]
+CARPETA = RAIZ / "_local" / "ieee"
+DESTINO = RAIZ / "data" / "oui.csv"
 
 
 class ListaNoValida(ValueError):
@@ -72,13 +73,10 @@ def comprobar(actual: dict[str, str], nueva: dict[str, str]) -> None:
             raise ListaNoValida(f"{registro}: {ahora} prefijos y antes había {antes}. ¿Descarga a medias?")
 
 
-def main(argumentos: list[str], destino: Path = DESTINO) -> int:
-    if len(argumentos) != 1:
-        print(__doc__)
-        return 2
+def main(carpeta: Path = CARPETA, destino: Path = DESTINO) -> int:
     actual = leer_actual(destino)
     try:
-        nueva = leer_oficial(Path(argumentos[0]), actual)
+        nueva = leer_oficial(carpeta, actual)
         comprobar(actual, nueva)
     except (ListaNoValida, OSError, UnicodeDecodeError) as exc:
         print(f"No se ha cambiado nada: {exc}")
@@ -96,4 +94,4 @@ def main(argumentos: list[str], destino: Path = DESTINO) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

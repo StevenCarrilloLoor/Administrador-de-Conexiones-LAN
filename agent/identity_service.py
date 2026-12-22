@@ -14,7 +14,6 @@ import re
 import secrets
 import select
 import socket
-import ssl
 import struct
 import threading
 import time
@@ -34,7 +33,7 @@ from db.repositories import (
 )
 from . import apple_models
 from .device_events import cambios_de_perfil, guardar_cambios, puertos_desde
-from .http_fingerprint import HardDeadline, fingerprint_web_services, read_bounded
+from .http_fingerprint import HardDeadline, contexto_de_aparato, fingerprint_web_services, read_bounded
 from .device_type import infer_device_type
 from .passive_listener import nombre_generico, sistema_por_vendor_class
 from .oui import brand_of, contains_word, normalize_mac, short_vendor
@@ -205,11 +204,8 @@ def _fetch_local_description(location: str, expected_ip: str,
         if parsed.query:
             target += "?" + parsed.query
         if parsed.scheme == "https":
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
             connection = http.client.HTTPSConnection(
-                expected_ip, port, timeout=timeout, context=context,
+                expected_ip, port, timeout=timeout, context=contexto_de_aparato(),
             )
         else:
             connection = http.client.HTTPConnection(expected_ip, port, timeout=timeout)

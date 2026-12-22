@@ -992,11 +992,12 @@ def defense_reset_baseline(request: Request, body: Optional[BaselineIn] = None):
     """Da por bueno el router que contesta ahora: el de `gateway`, o el principal."""
     from agent.interfaces import list_active_subnets
     pedido = body.gateway if body else None
-    gw = pedido or _primary_gateway()
+    # La direccion que da Windows, no la que llega en la peticion.
+    gw = next((s.gateway for s in list_active_subnets() if s.gateway == pedido), None) if pedido else _primary_gateway()
+    if not gw and pedido:
+        raise HTTPException(status_code=409, detail=f"Esta PC ya no está en la red del router {pedido}.")
     if not gw:
         raise HTTPException(status_code=400, detail="No se detecto gateway.")
-    if pedido and pedido not in {s.gateway for s in list_active_subnets()}:
-        raise HTTPException(status_code=409, detail=f"Esta PC ya no está en la red del router {pedido}.")
     mac = request.app.state.defense.set_baseline(gw)
     if mac is None:
         # Antes contestaba 200 y el panel decia «Router nuevo reconocido».

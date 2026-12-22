@@ -283,6 +283,6 @@ def test_el_panel_ofrece_olvidar_y_el_estado_de_la_base():
     js = (raiz / "app.js").read_text(encoding="utf-8")
     assert 'data-dw="forget"' in html and 'symbol id="i-trash"' in html
     assert 'id="stale-btn"' in html and 'id="db-check-btn"' in html
-    assert 'else if (a === "forget") forgetDevice(d.id);' in js
-    assert "loadBackup(); loadDb(); }" in js
+    assert 'else if (a === "forget") void forgetDevice(d.id);' in js
+    assert "void loadBackup(); void loadDb(); }" in js
     assert "peligro: true" in js

@@ -117,4 +117,4 @@ $("reveal").addEventListener("click", () => {
   $("password").focus();
 });
 
-init();
+void init();

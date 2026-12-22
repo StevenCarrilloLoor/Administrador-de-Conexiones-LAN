@@ -238,14 +238,21 @@ def classify_http_fingerprint(metadata: dict, body: bytes = b"",
     return observations
 
 
+def contexto_de_aparato() -> ssl.SSLContext:
+    """TLS con un aparato de casa. Su certificado es propio y no hay con quien comprobarlo:
+    solo se lee lo que ensena, y nunca se le manda una clave."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False  # NOSONAR: ver arriba
+    context.verify_mode = ssl.CERT_NONE  # NOSONAR: ver arriba
+    return context
+
+
 def _probe_http(ip: str, port: int, timeout: float,
                 total_timeout: float = TOTAL_TIMEOUT) -> dict:
     secure = port in HTTPS_PORTS
     context = None
     if secure:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
+        context = contexto_de_aparato()
         try:
             context.set_alpn_protocols(["http/1.1"])
         except NotImplementedError:
