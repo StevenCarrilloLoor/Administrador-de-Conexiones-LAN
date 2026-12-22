@@ -276,7 +276,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
 
     app = FastAPI(
         title="Administrador de Conexiones LAN",
-        version="2.0.0",
+        version="2.1.0",
         description=("Descubrimiento, identificacion multicapa y salud de la red local, "
                      "con autenticacion, reglas/horarios, notificaciones, utilidades "
                      "(Wake-on-LAN, test de velocidad, exportacion), control ARP y "
