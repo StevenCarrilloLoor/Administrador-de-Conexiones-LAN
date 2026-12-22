@@ -593,6 +593,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "host": cfg.host, "port": cfg.port,
                 "scan_interval": cfg.scan_interval, "online_ttl": cfg.online_ttl,
                 "health_interval": cfg.health_interval,
+                # Lo anterior se borra: sin esto, el panel decia «0 en total» de un
+                # equipo con decenas de conexiones antiguas.
+                "retention_days": cfg.retention_days,
                 "exposed_on_lan": cfg.exposed_on_lan,
                 # Configurado en config.ini; si el equipo no puede escanear (falta
                 # Npcap o privilegios) lo dice capabilities.can_scan.

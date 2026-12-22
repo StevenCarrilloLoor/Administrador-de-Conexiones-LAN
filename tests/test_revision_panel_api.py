@@ -306,7 +306,7 @@ def test_en_el_primer_escaneo_no_se_dice_que_no_hay_nadie(js):  # noqa: F811
     r = js(f"""{LIMPIO} {DOW}
       const mirar = (d) => {{ __equipos([d]); state.view = "resumen"; renderOverview();
         __el("#rule-target").value = "dev:1"; __el("#rule-start").value = "22:00"; __el("#rule-end").value = "07:00"; renderRulePreview();
-        return {{ kpis: limpio("#kpis").slice(0, 80), ahora: limpio("#online-now"), regla: limpio("#rule-preview") }}; }};
+        return {{ kpis: limpio("#kpis").split("En línea")[1].slice(0, 80), ahora: limpio("#online-now"), regla: limpio("#rule-preview") }}; }};
       return [mirar({J(d)}), mirar({J({**d, "presence_unknown": None})})];
     """)
     a, b = r
