@@ -391,6 +391,13 @@ function classify(d) {
   // Con un tipo elegido por el usuario, el icono sale SOLO de ese tipo: si no,
   // el título deducido ("Hikvision · Camara IP · .10") seguiría mandando.
   if (d.custom_type) return classify({ detected_type: d.custom_type });
+  // El tipo detectado ya pesó los servicios: un Mac o un HomePod que anuncian
+  // AirPlay no son una TV. Lo demás solo decide si ese tipo no dice nada.
+  const vago = !d.detected_type || /probable|\bred\b|airplay|computadora \/ servidor/i.test(d.detected_type);
+  if (!vago && Object.keys(d).length > 1) {
+    const kind = classify({ detected_type: d.detected_type });
+    if (kind !== "unknown") return kind;
+  }
   const services = (d.services || []).map((s) => `${s.name || ""} ${s.instance || ""}`).join(" ").toLowerCase();
   const identity = [effectiveType(d), d.detected_model, d.display_name, d.detected_name, d.hostname,
     d.vendor, d.detected_manufacturer].filter(Boolean).join(" ").toLowerCase();
@@ -402,9 +409,10 @@ function classify(d) {
   if (/router|gateway|access point|\bap\b|switch|mesh|repetidor|extender|red \(|tp-link|cudy/.test(identity)) return "network";
   if (/smart tv|\btv\b|televisor|roku|chromecast|fire ?tv|apple ?tv|streaming|airplay|airtunes|google ?cast/.test(v)) return "tv";
   if (/altavoz|speaker|homepod|echo|sonos/.test(v)) return "speaker";
-  if (/iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet/.test(v)) return "mobile";
-  if (/laptop|notebook|desktop|comput|windows|\bpc\b|macbook|imac|servidor|raspberry/.test(v)) return "computer";
-  if (/\bnas\b|synology|qnap|storage|almacenamiento|servidor de archivos/.test(identity) || /\bsmb\b|\bnfs\b/.test(services)) return "storage";
+  if (/iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet|\breloj\b|watch/.test(v)) return "mobile";
+  if (/\bnas\b|synology|qnap|storage|almacenamiento|servidor de archivos/.test(identity)) return "storage";
+  if (/laptop|notebook|desktop|comput|windows|\bpc\b|\bmac\b|macbook|imac|servidor|raspberry/.test(v)) return "computer";
+  if (/\bsmb\b|\bnfs\b/.test(services)) return "storage";
   if (/router|gateway|mesh|repetidor|extender/.test(v)) return "network";
   if (/iot|smart home|tuya|enchufe|sensor|bombilla|termostato|hogar/.test(v)) return "iot";
   return "unknown";

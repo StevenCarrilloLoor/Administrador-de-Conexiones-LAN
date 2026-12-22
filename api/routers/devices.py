@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from agent import apple_models
 from agent import identity_explain
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
@@ -370,6 +371,8 @@ def model_name(row: dict, profile: dict | None = None) -> str | None:
     modelo = str(profile.get("model") or "").strip()
     if not modelo:
         return None
+    if comercial := apple_models.comercial(modelo):
+        return comercial
     marca = _marca(row, profile)
     if not marca:
         return modelo
@@ -560,7 +563,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["detected_manufacturer"] = profile.get("manufacturer")
     # Marca corta para la interfaz; el nombre legal completo sigue en `vendor`.
     out["vendor_short"] = short_vendor(profile.get("manufacturer") or row.get("vendor"))
-    out["detected_model"] = profile.get("model")
+    out["detected_model"] = apple_models.nombrar(profile.get("model"))
     out["detected_type"] = profile.get("detected_type")
     # El tipo que se usa de verdad: el que fijo el usuario manda sobre el detectado.
     out["effective_type"] = (row.get("custom_type") or profile.get("detected_type")

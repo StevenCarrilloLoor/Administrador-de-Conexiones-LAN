@@ -219,9 +219,11 @@ _CATEGORIAS = (
     (re.compile(r"smart tv|\btv\b|televisor|roku|chromecast|fire ?tv|apple ?tv|streaming|airplay|airtunes"
                 r"|google ?cast"), "TV"),
     (re.compile(r"altavoz|speaker|homepod|echo|sonos"), "Altavoz"),
-    (re.compile(r"iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet"), "Teléfono"),
-    (re.compile(r"laptop|notebook|desktop|comput|windows|\bpc\b|macbook|imac|servidor|raspberry"), "Computadora"),
+    (re.compile(r"iphone|ipad|android|tel[eé]fono|m[oó]vil|smartphone|tablet|\breloj\b|watch"), "Teléfono"),
+    # NAS antes: su etiqueta es «NAS / Servidor» y «servidor» lo volvia Computadora.
     (re.compile(r"\bnas\b|synology|qnap|storage|almacenamiento|servidor de archivos"), "NAS"),
+    (re.compile(r"laptop|notebook|desktop|comput|windows|\bpc\b|\bmac\b|macbook|imac|servidor|raspberry"),
+     "Computadora"),
     (re.compile(r"iot|smart home|tuya|enchufe|sensor|bombilla|termostato|hogar"), "Dispositivo IoT"),
 )
 

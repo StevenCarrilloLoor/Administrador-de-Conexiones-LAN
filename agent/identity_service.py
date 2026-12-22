@@ -29,9 +29,11 @@ from db.database import Database
 from db.repositories import (
     DeviceProfileRepository,
     DeviceRepository,
+    SettingsRepository,
     parse_iso,
 )
-from .device_events import cambios_de_perfil, guardar_cambios
+from . import apple_models
+from .device_events import cambios_de_perfil, guardar_cambios, puertos_desde
 from .http_fingerprint import HardDeadline, fingerprint_web_services, read_bounded
 from .device_type import infer_device_type
 from .passive_listener import nombre_generico, sistema_por_vendor_class
@@ -101,7 +103,9 @@ DNS_SD_IDENTITY_KEYS = {
 }
 
 COMMON_PORTS = {
+    21: "FTP",
     22: "SSH",
+    23: "Telnet",
     53: "DNS",
     80: "HTTP",
     139: "NetBIOS",
@@ -114,6 +118,8 @@ COMMON_PORTS = {
     3389: "Escritorio remoto",
     5000: "Panel NAS/servicio web",
     5001: "Panel NAS seguro",
+    5555: "Depuracion de Android (ADB)",
+    5900: "Pantalla compartida (VNC)",
     7000: "AirPlay",
     8000: "HTTP/SDK de camara",
     8008: "Google Cast",
@@ -122,6 +128,7 @@ COMMON_PORTS = {
     8443: "HTTPS alternativo",
     8883: "MQTT seguro",
     9100: "Impresion RAW",
+    37777: "Camara/grabador Dahua",
     62078: "Apple Lockdown / Wi-Fi Sync",
 }
 
@@ -1400,6 +1407,9 @@ def type_from_model(model: object, context: object = "") -> tuple[Optional[str],
     text = str(model or "").upper().strip()
     if not text:
         return None, 0
+    apple = apple_models.familia(model)
+    if apple:
+        return apple, MODEL_FAMILY_CONFIDENCE
     lower_context = str(context or "").lower()
     surveillance = (text.startswith(("DH-", "DHI-", "DS-", "IDS-"))
                     or any(token in lower_context for token in _SURVEILLANCE_CONTEXT))
@@ -2248,9 +2258,10 @@ class IdentityService:
                 to_store.append((device_id, profile))
                 if profile["detected_name"] or profile["detected_type"] or profile["model"]:
                     identified += 1
+            desde = puertos_desde(SettingsRepository(self.profiles.db), COMMON_PORTS, started)
             store_profiles(self.profiles.db, to_store, started, changes={
                 device_id: cambios for device_id, perfil in to_store
-                if (cambios := cambios_de_perfil(previous_map.get(device_id), perfil))})
+                if (cambios := cambios_de_perfil(previous_map.get(device_id), perfil, desde))})
             # En una ronda completa, los perfiles de equipos que no estan en
             # linea se reevaluan con las reglas actuales (sin red).
             reclassified = 0

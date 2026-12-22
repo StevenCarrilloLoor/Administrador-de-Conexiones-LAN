@@ -89,28 +89,36 @@ def contains_word(text: str, token: str) -> bool:
     return False
 
 
-def _cargar_manuf() -> tuple[dict[str, str], dict[str, str]]:
-    """Prefijos de 28 y 36 bits (MA-M / MA-S) de la base que ya trae scapy.
+def _cargar_manuf() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Prefijos de 28 y 36 bits (MA-M / MA-S) de la base que ya trae scapy, y los
+    de 24 (unos 400 mas nuevos que el CSV: Apple, Samsung, Espressif...).
 
     La app guarda `data/oui.csv` con los 24 bits (MA-L), pero la IEEE cede
     muchos bloques en trozos de 28 y 36 bits a sub-fabricantes, y sin ellos un
     equipo sale como "IEEE Registration Authority". scapy incluye esos trozos
     (`scapy.libs.manuf`), ya es dependencia y viaja dentro del .exe, asi que se
-    aprovecha sin descargar nada. Devuelve ({7 hex: fabricante}, {9 hex: ...}).
+    aprovecha sin descargar nada. Devuelve ({7 hex: fabricante}, {9 hex: ...}, {6 hex: ...}).
     """
     mam: dict[str, str] = {}
     mas: dict[str, str] = {}
+    mal: dict[str, str] = {}
     try:
         from scapy.libs.manuf import DATA  # import diferido: solo al cargar OUI
     except Exception:
-        return mam, mas
+        return mam, mas, mal
     for linea in DATA.splitlines():
         if not linea or linea.startswith("#"):
             continue
         campos = linea.split("\t")
-        # Solo las filas con mascara (28/36 bits); el "/" debe ir en el prefijo,
-        # no en el nombre del fabricante (que puede llevar "/").
-        if len(campos) < 2 or "/" not in campos[0]:
+        # Sin mascara son 24 bits; el "/" debe ir en el prefijo, no en el nombre
+        # del fabricante (que puede llevar "/").
+        if len(campos) < 2:
+            continue
+        if "/" not in campos[0]:
+            clave, vendor = _mac_hex(campos[0]), campos[-1].strip()
+            # Con el bit "local" puesto no es un fabricante: seria una MAC aleatoria.
+            if len(clave) == 6 and vendor and not int(clave[:2], 16) & 2:
+                mal.setdefault(clave, vendor)
             continue
         prefijo, mascara = campos[0].split("/", 1)
         try:
@@ -126,7 +134,7 @@ def _cargar_manuf() -> tuple[dict[str, str], dict[str, str]]:
             mam.setdefault(clave, vendor)
         elif bits == 36 and len(clave) == 9:
             mas.setdefault(clave, vendor)
-    return mam, mas
+    return mam, mas, mal
 
 
 class OUILookup:
@@ -138,6 +146,7 @@ class OUILookup:
         self._table: dict[str, str] = {}       # 24 bits (MA-L), 6 hex
         self._mam: dict[str, str] = {}          # 28 bits (MA-M), 7 hex
         self._mas: dict[str, str] = {}          # 36 bits (MA-S), 9 hex
+        self._mal: dict[str, str] = {}          # 24 bits que el CSV no trae
         self._loaded = False
         self._load_lock = threading.Lock()
 
@@ -159,7 +168,9 @@ class OUILookup:
                             table[row[0].strip().upper()] = row[1].strip()
             self._table = table
             if self._usar_largos:
-                self._mam, self._mas = _cargar_manuf()
+                self._mam, self._mas, mal = _cargar_manuf()
+                # Un CSV propio manda en sus 24 bits: solo se completa el de la app.
+                self._mal = mal if self.csv_path == _OUI_CSV else {}
             self._loaded = True
         return self
 
@@ -177,7 +188,7 @@ class OUILookup:
         vendor = self._mas.get(hexa[:9]) or self._mam.get(hexa[:7])
         if vendor:
             return vendor
-        vendor = self._table.get(hexa[:6])
+        vendor = self._table.get(hexa[:6]) or self._mal.get(hexa[:6])
         if vendor and not _es_autoridad(vendor):
             return vendor
         if is_locally_administered(mac):
