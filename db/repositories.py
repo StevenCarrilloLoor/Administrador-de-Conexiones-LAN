@@ -1341,7 +1341,10 @@ class SettingsRepository:
         raw = self.get(key)
         if raw in (None, ""):
             return default
-        return secret_store.unprotect(raw) or default
+        value = secret_store.unprotect(raw)
+        if value and secret_store.is_legacy(raw):
+            self.set_secret(key, value)      # el de una version antigua deja de estar en claro
+        return value or default
 
     def set_secret(self, key: str, value: str) -> None:
         """Guarda un secreto cifrado con la proteccion de datos del sistema."""
