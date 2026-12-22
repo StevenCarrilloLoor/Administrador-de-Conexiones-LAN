@@ -39,6 +39,12 @@ demás puertos con riesgo, Telnet en un equipo sin página web y la respuesta «
 `project\` y `node fuente\ver.mjs <salida>` lo mide (tiene que terminar en «sin fallos»); nombres y textos, en
 `revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
+**Movimiento del hilo:** hay una muestra animada en `~\.claude\skills\creacion-de-interfaces-workspace\muestra-hilo\`
+(`index.html` para verla; `fuente\vivo.js` y `vivo.css`, el movimiento con su guion en milisegundos). El dueño aún no ha
+dicho si le gusta: no se usa hasta entonces. Con ella o sin ella, al cambiar de estado las marcas del router y de internet
+pasan a «Preguntando…» a la vez que cambia el título: si no, dice «no hay internet» junto a un visto en Internet. Falta
+probarla con lector de pantalla, en un móvil de verdad y con la letra al 200 %.
+
 ## Decide el dueño
 
 - **Encender lo que nace apagado:** resumen diario, velocidad programada, consumo del router, escucha DHCP y revisión
