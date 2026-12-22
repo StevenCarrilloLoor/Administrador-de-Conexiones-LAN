@@ -3,13 +3,16 @@ misma IP y un bloqueado que volvio con otra direccion.
 """
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, Optional
 
-from db.repositories import AlertRepository, DeviceProfileRepository, DeviceRepository, iso, storable_id
+from db.repositories import (
+    AlertRepository, DeviceProfileRepository, DeviceRepository, iso, parse_iso, storable_id,
+)
 
 log = logging.getLogger("lanmanager.events")
 
@@ -19,20 +22,40 @@ log = logging.getLogger("lanmanager.events")
 _CAMPOS = {"manufacturer": "manufacturer", "model": "model", "detected_type": "type"}
 
 
-def cambios_de_perfil(antes: Optional[dict], ahora: dict) -> list[tuple[str, Optional[str], Optional[str]]]:
+def puertos_desde(settings, puertos: Iterable[int], now: datetime) -> dict[int, datetime]:
+    """{puerto: desde cuando lo prueba la app}. Al ampliar la lista de puertos, uno
+    que siempre estuvo abierto no puede salir como «se abrio hoy»."""
+    clave = "probe_ports_since"
+    try:
+        guardado = {int(p): parse_iso(t) for p, t in json.loads(settings.get(clave) or "{}").items()}
+    except (TypeError, ValueError, AttributeError):
+        guardado = {}
+    salida = {int(p): guardado.get(int(p)) or now for p in puertos}
+    if salida != guardado:
+        settings.set(clave, json.dumps({p: iso(t) for p, t in salida.items()}))
+    return salida
+
+
+def cambios_de_perfil(antes: Optional[dict], ahora: dict, desde: Optional[dict[int, datetime]] = None
+                      ) -> list[tuple[str, Optional[str], Optional[str]]]:
     """[(kind, antes, despues)]: solo lo que paso de un valor conocido a OTRO, y
-    los puertos que se abren. Aprender algo nuevo no es un cambio del equipo."""
+    los puertos que se abren. Aprender algo nuevo no es un cambio del equipo.
+    `desde`: ver puertos_desde()."""
     if not antes:
         return []
     salida = []
     for campo, kind in _CAMPOS.items():
         a, b = antes.get(campo), ahora.get(campo)
-        if a and b and str(a).casefold() != str(b).casefold():
+        x, y = str(a or "").casefold(), str(b or "").casefold()
+        # «Camara IP» → «Camara IP PTZ» es el mismo equipo, mejor descrito.
+        if x and y and x not in y and y not in x:
             salida.append((kind, str(a), str(b)))
     previos = {int(p) for p in antes.get("open_ports") or []}
     if previos:                       # sin puertos previos puede ser el primer sondeo
+        visto = parse_iso(antes.get("last_identified"))
         salida += [("port_open", None, str(p))
-                   for p in sorted({int(p) for p in ahora.get("open_ports") or []} - previos)]
+                   for p in sorted({int(p) for p in ahora.get("open_ports") or []} - previos)
+                   if desde is None or (visto and p in desde and desde[p] <= visto)]
     return salida
 
 
