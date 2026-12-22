@@ -87,9 +87,15 @@ def create_rule(body: RuleIn, request: Request):
     if body.device_id is not None and body.device_group:
         raise HTTPException(status_code=422,
                             detail="Indica device_id o device_group, no ambos.")
-    if body.device_id is not None and not st.device_repo.get(body.device_id):
-        raise HTTPException(status_code=404,
-                            detail=f"El dispositivo device_id={body.device_id} no existe.")
+    if body.device_id is not None:
+        fila = st.device_repo.get(body.device_id)
+        if not fila:
+            raise HTTPException(status_code=404,
+                                detail=f"El dispositivo device_id={body.device_id} no existe.")
+        from .devices import motivo_no_bloqueable
+        imposible = motivo_no_bloqueable(st, fila)
+        if imposible:                      # se guardaba y quedaba pendiente para siempre
+            raise HTTPException(status_code=400, detail=imposible)
     if body.rule_type == "bandwidth_limit" and (body.limit_kbps is None or body.limit_kbps <= 0):
         raise HTTPException(status_code=422,
                             detail="La regla 'bandwidth_limit' requiere limit_kbps > 0.")

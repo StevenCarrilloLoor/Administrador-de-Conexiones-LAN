@@ -126,19 +126,19 @@ def ensure_npcap() -> bool:
         return True
 
     r = message_box(
-        "Este programa necesita Npcap, el driver de captura de red de Windows "
-        "(el mismo que usa Wireshark).\n\n"
-        "Se descargara el instalador OFICIAL desde npcap.com y se abrira. "
-        "Segui los 2-3 pasos del instalador de Npcap y DEJA MARCADA la opcion "
-        "'Install Npcap in WinPcap API-compatible Mode'.\n\n"
-        "El programa continuara solo cuando termine la instalacion.\n\n"
-        "Descargar e instalar Npcap ahora?",
+        "Para ver los equipos de tu red hace falta Npcap, un programa gratuito que "
+        "también usa Wireshark.\n\n"
+        "Se descargará el instalador oficial de npcap.com y se abrirá. Pulsa "
+        "«I Agree», «Install» y «Finish», con la casilla «Install Npcap in WinPcap "
+        "API-compatible Mode» marcada.\n\n"
+        "Esta aplicación seguirá sola cuando termines.\n\n"
+        "¿Descargar e instalar Npcap ahora?",
         style=MB_OKCANCEL | MB_ICONQUESTION,
     )
     if r != IDOK:
         message_box(
-            "Se continuara SIN Npcap. El panel se abrira igual, pero no podra escanear "
-            "la red hasta instalar Npcap (podes hacerlo despues desde https://npcap.com).",
+            "Se abrirá sin Npcap: verás el panel, pero no podrá buscar equipos en la red "
+            "hasta que lo instales. Puedes hacerlo después desde https://npcap.com.",
             style=MB_ICONWARNING,
         )
         return False
@@ -152,8 +152,8 @@ def ensure_npcap() -> bool:
     except Exception as exc:
         log.exception("Fallo la descarga de Npcap")
         message_box(
-            "No se pudo descargar Npcap automaticamente.\n\n"
-            "Instalalo manualmente desde https://npcap.com/#download y volve a abrir el programa.\n\n"
+            "No se pudo descargar Npcap.\n\n"
+            "Instálalo desde https://npcap.com/#download y vuelve a abrir esta aplicación.\n\n"
             f"Detalle: {exc}",
             style=MB_ICONERROR,
         )
@@ -165,28 +165,28 @@ def ensure_npcap() -> bool:
     if not ok_sig:
         message_box(
             "No se pudo verificar la firma digital del instalador de Npcap "
-            f"({detail}).\n\nPor seguridad NO se ejecutara automaticamente. "
-            "Instalalo manualmente desde https://npcap.com/#download.",
+            f"({detail}).\n\nPor seguridad no se va a abrir. "
+            "Descárgalo e instálalo desde https://npcap.com/#download.",
             style=MB_ICONERROR,
         )
         return False
 
     message_box(
-        "Se abrira el instalador de Npcap. Completá los pasos (Aceptar la licencia -> "
-        "Install -> Finish) dejando marcada la opcion 'WinPcap API-compatible Mode'.\n\n"
-        "Cuando termines, este programa seguira automaticamente.",
+        "Se va a abrir el instalador de Npcap. Pulsa «I Agree», «Install» y «Finish», "
+        "con la casilla «Install Npcap in WinPcap API-compatible Mode» marcada.\n\n"
+        "Cuando termines, esta aplicación seguirá sola.",
         style=MB_ICONINFO,
     )
     ok = nb.launch_installer_and_wait(installer)
     if ok:
         log.info("Npcap instalado correctamente.")
-        message_box("Npcap se instalo correctamente. El panel ya podra escanear la red.",
+        message_box("Npcap ya está instalado. El panel puede buscar equipos en la red.",
                     style=MB_ICONINFO)
     else:
         log.warning("Npcap no quedo instalado tras la espera.")
         message_box(
-            "No se detecto Npcap instalado. Se continuara sin escaneo de red. "
-            "Podes reintentar cerrando y volviendo a abrir el programa.",
+            "Npcap no quedó instalado, así que no se podrán buscar equipos en la red. "
+            "Para intentarlo otra vez, cierra esta aplicación y vuelve a abrirla.",
             style=MB_ICONWARNING,
         )
     return ok

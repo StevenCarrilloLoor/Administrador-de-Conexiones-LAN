@@ -797,7 +797,7 @@ function vnBodyHtml(r, error) {
   if (!redes.length) {
     if (!fallo) {
       partes.push(`<div class="empty vn-empty"><b>Esta PC no tiene redes virtuales</b><p>No se encontró Tailscale ni adaptadores
-        de ZeroTier, Radmin VPN o Hamachi. Si jugáis por una de ellas, instálala y conéctate en esta PC: aparecerá aquí sola.</p>
+        de ZeroTier, Radmin VPN o Hamachi. Si juegas por una de ellas, instálala y conéctate en esta PC: aparecerá aquí sola.</p>
         <button type="button" class="btn btn-sm" data-vn-refresh>Volver a leer</button></div>`);
     }
     return partes.join("");
@@ -892,7 +892,7 @@ const TS_SIN_CONECTAR = {
   Stopped: ["Detenida", TS_ABRIR],
   NoState: ["No conectada", TS_ABRIR],
   NeedsLogin: ["Sin sesión", "Inicia sesión desde el icono de Tailscale en la barra de tareas de Windows y pulsa «Volver a leer»."],
-  NeedsMachineAuth: ["En espera", "Pide al administrador de vuestra red de Tailscale que apruebe esta PC; después pulsa «Volver a leer»."],
+  NeedsMachineAuth: ["En espera", "Pide al administrador de tu red de Tailscale que apruebe esta PC; después pulsa «Volver a leer»."],
   Starting: ["Conectando…", "Espera unos segundos y pulsa «Volver a leer»."],
 };
 
@@ -3829,10 +3829,13 @@ function populateRuleTargets() {
   const counts = new Map();
   state.devices.forEach((d) => { if (d.device_group) counts.set(d.device_group, (counts.get(d.device_group) || 0) + 1); });
   const groups = [...counts.keys()].sort((a, b) => a.localeCompare(b, "es"));
-  const devs = [...state.devices].sort((a, b) => Number(!!b.online) - Number(!!a.online) || ipSortKey(a.ip) - ipSortKey(b.ip));
+  // El router y esta PC no se pueden bloquear: el servidor lo rechaza.
+  const router = (state.subnets || []).map((s) => s.gateway).filter(Boolean);
+  const devs = state.devices.filter((d) => !isSelf(d) && !(d.online && router.includes(d.ip)))
+    .sort((a, b) => Number(!!b.online) - Number(!!a.online) || ipSortKey(a.ip) - ipSortKey(b.ip));
   const html = `<option value="">Elige un equipo o un grupo…</option>` +
     (groups.length ? `<optgroup label="Grupos">${groups.map((g) => `<option value="group:${esc(g)}">Grupo ${esc(g)} · ${plural(counts.get(g), "equipo", "equipos")}</option>`).join("")}</optgroup>` : "") +
-    `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.online ? "" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
+    `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.owner ? ` · ${esc(d.owner)}` : ""}${d.online ? "" : sinSaber(d) ? " (no se sabe si está)" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
   paint(sel, html);
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }

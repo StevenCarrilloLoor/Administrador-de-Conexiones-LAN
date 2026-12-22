@@ -144,9 +144,9 @@
         </div>
         <div class="tb-actions">
           <button type="button" class="btn" id="health-all-btn" data-view-only="analisis">Medir salud ahora</button>
-          <button type="button" class="btn btn-primary" id="identify-all-btn" data-view-only="analisis">
+          <button type="button" class="btn btn-primary" id="identify-all-btn" data-view-only="analisis" aria-label="Identificar toda la red" title="Pregunta a cada equipo qué es. Puede tardar un par de minutos">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg><span>Identificar toda la red</span></button>
-          <button type="button" class="btn" id="alert-ack-all" data-view-only="alertas">
+          <button type="button" class="btn" id="alert-ack-all" data-view-only="alertas" aria-label="Marcar todo como leído">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-check"/></svg><span>Marcar todo como leído</span></button>
           <button type="button" class="search-trigger" id="palette-btn"
                   aria-label="Buscar un equipo o una acción" aria-keyshortcuts="Control+K">
@@ -422,7 +422,7 @@
               <header class="panel-head vn-head">
                 <div class="vn-head-text">
                   <h2 id="vn-title">Redes virtuales de esta PC</h2>
-                  <p>Quién está conectado ahora en las redes donde jugáis o compartís</p>
+                  <p>Quién está conectado ahora en las redes donde juegas o compartes archivos</p>
                 </div>
                 <span class="vn-meta" id="vn-meta"></span>
                 <span class="sr-only" id="vn-live" aria-live="polite"></span>
@@ -644,7 +644,7 @@
                   <div class="export-grid">
                     <a class="btn" href="/api/export/devices.csv?excel=1" title="Para abrir con doble clic en Excel: separado por punto y coma, con tildes y decimales con coma"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · Excel</a>
                     <a class="btn" href="/api/export/devices.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Dispositivos · JSON</a>
-                    <a class="btn" href="/api/export/events.csv?excel=1" title="Para abrir con doble clic en Excel: separado por punto y coma, con tildes y decimales con coma"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · Excel</a>
+                    <a class="btn" href="/api/export/events.csv?excel=1&amp;legible=1" title="Para abrir con doble clic en Excel: separado por punto y coma, con tildes y decimales con coma"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · Excel</a>
                     <a class="btn" href="/api/export/events.json"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Eventos · JSON</a>
                     <a class="btn" href="/api/export/presence.csv?days=90&amp;excel=1" title="Presencia por día de todos los equipos en los últimos 90 días, para Excel"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · Excel</a>
                     <a class="btn" href="/api/export/presence.json?days=90" title="Presencia por día de todos los equipos en los últimos 90 días"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>Presencia 90 días · JSON</a>

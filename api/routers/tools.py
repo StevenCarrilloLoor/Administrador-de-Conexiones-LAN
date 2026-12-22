@@ -16,6 +16,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from db.repositories import parse_iso
+
 from ..logging_setup import audit
 
 router = APIRouter(tags=["tools"])
@@ -153,10 +155,32 @@ def export_events_json(request: Request, limit: int = _EXPORT_LIMIT):
                        "eventos.json", "application/json")
 
 
+_SUCESOS = {"connected": "Se conectó", "disconnected": "Se desconectó", "ip_changed": "Cambió de IP"}
+
+
 @router.get("/api/export/events.csv")
 def export_events_csv(request: Request, limit: int = _EXPORT_LIMIT,
-                      excel: bool = _EXCEL):
-    rows = request.app.state.event_repo.recent(limit=limit)
+                      excel: bool = _EXCEL, legible: bool = Query(default=False)):
+    """``legible``: nombre del equipo, hora local y el suceso en palabras, para leerlo
+    en Excel. Sin el, las columnas en bruto de siempre (UTC), para otros programas."""
+    st = request.app.state
+    rows = st.event_repo.recent(limit=limit)
+    if legible:
+        from .devices import _local_tz, visible_name
+        tz, perfiles = _local_tz(st), st.profile_repo.map_all()
+        equipos = {int(d["id"]): d for d in st.device_repo.all()}
+        filas = []
+        for r in rows:
+            equipo = equipos.get(int(r["device_id"])) or {}
+            cuando = parse_iso(r["timestamp"])
+            filas.append({
+                "fecha": cuando.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S") if cuando else "",
+                "equipo": visible_name(equipo, perfiles.get(int(r["device_id"]))) if equipo
+                else f"Equipo olvidado #{r['device_id']}",
+                "dueño": equipo.get("owner") or "", "mac": equipo.get("mac") or "",
+                "suceso": _SUCESOS.get(r["event_type"], r["event_type"]), "detalle": r.get("detail") or ""})
+        return _attachment(_csv(filas, ["fecha", "equipo", "dueño", "mac", "suceso", "detalle"], excel=excel),
+                           _csv_name("eventos_legible", excel), "text/csv")
     fields = ["id", "device_id", "event_type", "detail", "timestamp"]
     return _attachment(_csv(rows, fields, excel=excel),
                        _csv_name("eventos", excel), "text/csv")
@@ -322,6 +346,12 @@ _IMPORT_FIELDS = ("custom_name", "device_group", "notes", "custom_type", "owner"
 # Los mismos limites que PATCH /api/devices/{id} (DeviceUpdateIn).
 _IMPORT_LIMITS = {"custom_name": 120, "device_group": 60, "notes": 2000,
                   "custom_type": 60, "owner": 60, "trust": 20}
+# Lo que alguien escribiria en Excel. Antes, «es mío» se guardaba como «sin
+# revisar» aunque la vista previa dijera «Quedará: es mío».
+_IMPORT_TRUST = {"": "", "mio": "mio", "mío": "mio", "es mío": "mio", "es mio": "mio", "tuyo": "mio",
+                 "casa": "casa", "de casa": "casa", "es de casa": "casa",
+                 "visita": "visita", "una visita": "visita", "es una visita": "visita",
+                 "desconocido": "desconocido", "no lo conozco": "desconocido", "sin revisar": "", "por revisar": ""}
 _IMPORT_LABELS = {"custom_name": "nombre", "device_group": "grupo", "notes": "notas",
                   "custom_type": "tipo", "owner": "dueño", "trust": "confianza"}
 # Longitud del base64 de un archivo de _IMPORT_MAX_BYTES (sin espacios: el
@@ -607,6 +637,13 @@ def _labels_from_rows(st, lector, separador: str, codificacion: str) -> dict:
                 demasiado_largo = (f"El campo {_IMPORT_LABELS[campo]} supera "
                                    f"{_IMPORT_LIMITS[campo]} caracteres.")
                 break
+            if campo == "trust":
+                conocida = _IMPORT_TRUST.get(" ".join(valor.lower().split()))
+                if conocida is None:
+                    demasiado_largo = (f"No se entiende la confianza «{valor}»: escribe mio, casa, visita "
+                                       "o desconocido, o déjala vacía.")
+                    break
+                valor = conocida
             antes = str(row.get(campo) or "")
             if valor == antes:
                 continue

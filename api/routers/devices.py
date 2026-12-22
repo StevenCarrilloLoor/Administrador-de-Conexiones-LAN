@@ -1457,9 +1457,9 @@ def bulk_action(body: BulkActionIn, request: Request):
                     fallidos.append({"device_id": device_id,
                                      "reason": "El dispositivo no tiene una IP asignada."})
                     continue
-                if es_router_actual(st, row):
-                    fallidos.append({"device_id": device_id, "reason":
-                                     "Es el router: se quedaría sin internet toda la red."})
+                imposible = motivo_no_bloqueable(st, row)
+                if imposible:
+                    fallidos.append({"device_id": device_id, "reason": imposible})
                     continue
                 if not st.rule_repo.find_active("block", device_id=device_id):
                     st.rule_repo.add("block", device_id=device_id)
@@ -1538,6 +1538,15 @@ def es_router_actual(state: Any, row: dict) -> bool:
     return str(row.get("mac") or "").upper() in {str(m).upper() for m in actuales.values()}
 
 
+def motivo_no_bloqueable(state: Any, row: dict) -> str | None:
+    """Por que no tiene sentido bloquear ese equipo (None = se puede)."""
+    if es_router_actual(state, row):
+        return "Este equipo es el router: si se bloqueara, se quedaría sin internet toda la red."
+    if normalize_mac(row.get("mac")) in local_mac_addresses():
+        return "Es esta misma PC: no puede bloquearse a sí misma."
+    return None
+
+
 @router.post("/{device_id}/block")
 def block_device(device_id: int, request: Request):
     st = request.app.state
@@ -1549,9 +1558,9 @@ def block_device(device_id: int, request: Request):
         raise HTTPException(status_code=400, detail="El dispositivo no tiene una dirección IP asignada actualmente.")
 
     # Se rechaza ANTES de guardar: la regla quedaba pendiente para siempre.
-    if es_router_actual(st, row):
-        raise HTTPException(status_code=400, detail=(
-            "Este equipo es el router: si se bloqueara, se quedaría sin internet toda la red."))
+    imposible = motivo_no_bloqueable(st, row)
+    if imposible:
+        raise HTTPException(status_code=400, detail=imposible)
 
     rule = st.rule_repo.find_active("block", device_id=device_id)
     rule_id = int(rule["id"]) if rule else st.rule_repo.add("block", device_id=device_id)
@@ -1597,7 +1606,7 @@ def unblock_device(device_id: int, request: Request):
                 or "otra regla") + ". Páusalo o bórralo en Reglas para devolverle internet.",
             "enforcement": report,
         })
-    return {"status": "restored", "message": f"Conexion restaurada para {row['ip']}.",
+    return {"status": "restored", "message": f"Conexión restaurada para {row['ip']}.",
             "enforcement": report}
 
 
