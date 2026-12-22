@@ -218,7 +218,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             except Exception:
                 log.exception("No se pudo iniciar la escucha pasiva de DHCP")
         try:
-            app.state.connectivity.start()
+            # Solo lo apaga el autotest del .exe: probar que arranca no puede salir a la red.
+            if getattr(app.state, "watch_internet", True):
+                app.state.connectivity.start()
         except Exception:
             log.exception("No se pudo iniciar la vigilancia de internet")
         if scan_enabled:
