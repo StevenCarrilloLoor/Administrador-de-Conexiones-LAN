@@ -178,7 +178,9 @@ class DeviceRepository:
             prev_ip = existing["ip"]
             ip_changed = bool(ip) and prev_ip != ip
             new_hostname = hostname or existing["hostname"]
-            new_vendor = existing["vendor"] or vendor
+            # «Private» es lo que ponia la lista de la IEEE cuando el dueño no se publicaba.
+            conocido = existing["vendor"] if (existing["vendor"] or "").casefold() != "private" else None
+            new_vendor = conocido or vendor
             new_type = device_type or existing["device_type"]
             c.execute(
                 """
