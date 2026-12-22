@@ -947,12 +947,25 @@ def defense_status(request: Request):
     return result
 
 
+class BaselineIn(BaseModel):
+    gateway: Optional[str] = None
+
+
 @router.post("/api/defense/baseline")
-def defense_reset_baseline(request: Request):
-    gw = _primary_gateway()
+def defense_reset_baseline(request: Request, body: Optional[BaselineIn] = None):
+    """Da por bueno el router que contesta ahora: el de `gateway`, o el principal."""
+    from agent.interfaces import list_active_subnets
+    pedido = body.gateway if body else None
+    gw = pedido or _primary_gateway()
     if not gw:
         raise HTTPException(status_code=400, detail="No se detecto gateway.")
+    if pedido and pedido not in {s.gateway for s in list_active_subnets()}:
+        raise HTTPException(status_code=409, detail=f"Esta PC ya no está en la red del router {pedido}.")
     mac = request.app.state.defense.set_baseline(gw)
+    if mac is None:
+        # Antes contestaba 200 y el panel decia «Router nuevo reconocido».
+        raise HTTPException(status_code=409, detail=f"El router {gw} no contestó, así que no se guardó nada. "
+                                                    "Prueba otra vez en unos segundos.")
     audit("defense_baseline_set", gateway=gw, mac=mac)
     return {"gateway": gw, "baseline": mac}
 

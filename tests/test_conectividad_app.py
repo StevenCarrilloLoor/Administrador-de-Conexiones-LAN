@@ -260,6 +260,8 @@ def test_los_limites_del_formulario_son_los_de_la_carga(ini):
     for a in spec.AJUSTES:
         if a.kind != "int":
             continue
+        # La espera minima depende de cada cuanto se busca: aqui, lo mas seguido posible.
+        Config.save_values({("scan", "interval"): "5" if a.key == "online_ttl" else "30"})
         for escrito, leido in ((a.minimum, a.minimum), (a.maximum, a.maximum),
                                (a.minimum - 1, a.minimum), (a.maximum + 1, a.maximum)):
             Config.save_values({(a.section, a.key): str(escrito)})

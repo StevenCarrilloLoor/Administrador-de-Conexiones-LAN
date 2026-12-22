@@ -319,6 +319,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         # caso la presencia la decide la resolucion ARP del cortador, no last_seen,
         # para que bloqueos y horarios no caduquen a los online_ttl. [control-CO3]
         scan_enabled=lambda: bool(cfg.auto_scan and st.capabilities.can_scan),
+        protegido=lambda equipo: devices_router.motivo_no_bloqueable(st, equipo),
     )
     st.health_service = DeviceHealthService(
         db, online_ttl=cfg.online_ttl,
@@ -591,6 +592,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             "config": {
                 "host": cfg.host, "port": cfg.port,
                 "scan_interval": cfg.scan_interval, "online_ttl": cfg.online_ttl,
+                "health_interval": cfg.health_interval,
                 "exposed_on_lan": cfg.exposed_on_lan,
                 # Configurado en config.ini; si el equipo no puede escanear (falta
                 # Npcap o privilegios) lo dice capabilities.can_scan.

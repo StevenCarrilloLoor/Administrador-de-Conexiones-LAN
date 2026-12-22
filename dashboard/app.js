@@ -493,6 +493,7 @@ function prepareDevices(list) {
 }
 
 function setDevices(list) {
+  state.carga = "lista";
   state.devices = prepareDevices(list || []);
   state.byId = new Map(state.devices.map((d) => [d.id, d]));
   // La selección no puede apuntar a equipos que ya no existen.
@@ -519,6 +520,14 @@ async function loadStatus() {
   try {
     state.status = await api("/api/status");
     renderStatus();
+    // Lo mismo que llega por el WebSocket, para cuando no conecta o cuando se apaga
+    // la vigilancia de internet, que entonces ya no difunde nada.
+    if ("internet" in state.status) ponerInternet(state.status.internet);
+    // Un escaneo que falla no difunde cambios: sin volver a pedir la lista, todos
+    // seguirían «En línea» para siempre.
+    const parado = escaneoParado();
+    if (parado || state.escaneoParado) loadDevices();
+    state.escaneoParado = parado;
     // El contador de sin leer cambió (alerta de la defensa ARP, otra pestaña que
     // marcó leídas...) y lo cargado es anterior: bandeja y portada se ponen al día.
     const ahora = unackFromStatus();
@@ -531,8 +540,25 @@ async function loadStatus() {
     }
   } catch (e) { console.error("status", e); }
 }
+function ponerInternet(actual) {
+  const antes = state.internet && state.internet.status;
+  state.internet = actual;
+  if (state.view === "resumen" && antes !== (actual && actual.status)) renderOverview();
+}
+/* El mismo margen con el que el servidor deja de fiarse de lo último que vio. */
+function escaneoParado() {
+  const s = state.status.scanner || {}, c = state.status.config || {};
+  if (s.last_error) return true;
+  const espera = (c.online_ttl || 90) + 2 * (s.interval_seconds || 30);
+  return !!(c.auto_scan && s.last_scan_at) && Date.now() - toDate(s.last_scan_at) > espera * 1000;
+}
 async function loadDevices() {
-  try { setDevices(await api("/api/devices")); } catch (e) { console.error("devices", e); }
+  try {
+    setDevices(await api("/api/devices"));
+  } catch (e) {
+    console.error("devices", e);
+    if (state.carga !== "lista") { state.carga = "fallo"; renderView(); }
+  }
 }
 
 const ALERT_PAGE = 500;   // lo máximo que GET /api/alerts entrega por petición
@@ -633,6 +659,10 @@ function noteLocalAck(alerts) {
 async function loadRules() {
   try {
     state.rules = await api("/api/rules");
+    if (state.editingRule != null && !state.rules.some((r) => r.id === state.editingRule)) {
+      stopEditRule();
+      toast("La regla que estabas cambiando ya no existe.", "warn");
+    }
     if (state.view === "reglas") renderRulesView();
     if (state.drawerId != null) {
       renderDrawerHead();   // la marca "Bloqueo pendiente" depende de las reglas
@@ -1413,11 +1443,12 @@ function renderOverview() {
   } else {
     // «Actual» es de los últimos minutos: al abrir la app tras dos meses, aquí salían
     // las mediciones de entonces hasta la primera ronda nueva.
-    const reciente = (d) => !d.metric_at || Date.now() - toDate(d.metric_at) < 15 * 60e3;
+    const cada = ((state.status && state.status.config) || {}).health_interval || 60;
+    const reciente = (d) => !d.metric_at || Date.now() - toDate(d.metric_at) < Math.max(15 * 60, 3 * cada) * 1e3;
     const medidos = online.filter((d) => reciente(d) && (d.metric_at || d.latency_ms != null));
     const vals = medidos.map((d) => d.latency_ms).filter((v) => v != null);
     latV = median(vals);
-    latNote = vals.length ? `Mediana actual de ${plural(vals.length, "equipo", "equipos")} que responden`
+    latNote = vals.length ? `Mediana actual de ${plural(vals.length, "equipo que responde", "equipos que responden")}`
       : medidos.length ? "Ningún equipo contesta ahora" : "Todavía sin mediciones recientes";
   }
 
@@ -1429,7 +1460,7 @@ function renderOverview() {
     </button>`;
   paint($("#kpis"), [
     kpi("seg:online", "En línea", online.length, `de ${devs.length} registrados`,
-      redesOnline.size === 1 ? `Todos en ${[...redesOnline][0]}` : (redesOnline.size ? `En ${redesOnline.size} redes` : "Ninguno ahora")),
+      redesOnline.size === 1 ? `Todos en ${[...redesOnline][0]}` : (redesOnline.size ? `En ${redesOnline.size} redes` : nadieSeSabe() ? "No se sabe ahora" : "Ninguno ahora")),
     kpi("seg:new", "Nuevos · 24 h", nuevos.length, "",
       nuevos.length ? (nuevosPrivados ? (nuevosPrivados === nuevos.length ? `Los ${nuevos.length === 1 ? "" : nuevos.length + " "}con MAC privada`.replace("Los con", "Con") : `${nuevosPrivados} con MAC privada`) : "Con MAC de fábrica") : "Ninguno"),
     kpi("seg:watched", "Vigilados", vigilados.length, "",
@@ -1447,11 +1478,15 @@ function renderOverview() {
   renderNetworks();
 }
 
-/* ¿Se sabe algo de la red? Sin un solo escaneo terminado, «nada pendiente» sería
-   un «no lo sé» pintado de verde. Con un servidor que no lo informa, se supone que sí. */
+/* ¿Se sabe algo de la red? Sin la lista cargada o sin un solo escaneo terminado,
+   «nada pendiente» sería un «no lo sé» pintado de verde. Devuelve qué falta, o "".
+   Con un servidor que no informa del escaneo, se supone que ya terminó alguno. */
 function sinDatosAun() {
+  if (state.carga === "fallo") return "No se pudo leer la lista de equipos. Se vuelve a intentar sola en unos segundos.";
+  if (!state.carga) return "Cargando los equipos…";
   const esc_ = state.overview && state.overview.scanner;
-  return !!esc_ && !esc_.last_scan_at && !state.devices.some((d) => d.online);
+  return !!esc_ && !esc_.last_scan_at && !state.devices.some((d) => d.online)
+    ? "Todavía no hay datos: la aplicación no ha terminado ningún escaneo de la red." : "";
 }
 const FALLO_INTERNET = ["sin_red", "router", "proveedor", "sin_distinguir", "dns", "portal", "vpn"];
 function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread }) {
@@ -1550,9 +1585,10 @@ function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread
   }
 
   $("#att-count").textContent = items.length || "";
-  if (!items.length && sinDatosAun()) {
+  const falta = items.length ? "" : sinDatosAun();
+  if (falta) {
     paint($("#attention"), `<li class="all-clear"><span class="att-ico info">${icon("scan")}</span>
-      <span>Todavía no hay datos: la aplicación no ha terminado ningún escaneo de la red.</span></li>`);
+      <span>${esc(falta)}</span></li>`);
     return;
   }
   if (!items.length) {
@@ -1610,7 +1646,8 @@ function renderOnlineNow(online) {
   const list = [...online].sort((a, b) => ipSortKey(a.ip) - ipSortKey(b.ip));
   $("#online-count").textContent = list.length || "";
   if (!list.length) {
-    paint($("#online-now"), `<li class="more-row muted">Ningún equipo en línea en este momento.</li>`);
+    const motivo = nadieSeSabe();
+    paint($("#online-now"), `<li class="more-row muted">${motivo ? `No se sabe quién está conectado: ${esc(motivo)}.` : "Ningún equipo en línea en este momento."}</li>`);
     return;
   }
   const max = 10;
@@ -1801,6 +1838,10 @@ function visibleDevices() {
 /* «No se sabe» no es «no está»: con la app sin escanear o esta PC en otra red, un
    equipo encendido salía igual que uno apagado. El motivo lo da el servidor. */
 function sinSaber(d) { return !d.online && !!d.presence_unknown; }
+/* Si de NINGÚN equipo se sabe si está, el motivo; "" si de alguno sí. */
+function nadieSeSabe() {
+  return state.devices.length && state.devices.every(sinSaber) ? state.devices[0].presence_unknown : "";
+}
 function ausente(d) { return !d.online && !d.presence_unknown; }
 function statusCell(d) {
   if (d.is_blocked) return `<span class="st blk"><i></i>Bloqueado</span>`;
@@ -3346,6 +3387,7 @@ async function identifyDevice(id) {
 }
 function scheduleFor(id) {
   const d = state.byId.get(id);
+  stopEditRule();   // con otra regla a medio editar, «Crear» cambiaba la de ese otro equipo
   navigate("reglas");
   const sel = $("#rule-target");
   if (d && [...sel.options].some((o) => o.value === `dev:${id}`)) sel.value = `dev:${id}`;
@@ -3555,15 +3597,22 @@ function describeAlertGroup(g) {
     const nueva = m ? m[3].toUpperCase() : "";
     const propia = nueva && localMacs().has(nueva);
     const propietario = nueva ? state.devices.find((d) => (d.mac || "").toUpperCase() === nueva) : null;
+    // El servidor añade tras las dos MAC lo que comprobó. Si es una prueba, no se
+    // puede decir «es normal» ni ofrecer dar por bueno a quien suplanta.
+    const visto = m ? g.message.slice(m.index + m[0].length).replace(/^[.\s]+/, "") : "";
+    const probado = /se hace pasar por|un equipo de tu red/.test(visto);
     return {
-      title: propia ? "Esta PC se vio a sí misma como router" : "Algo podría estar haciéndose pasar por tu router",
+      title: propia ? "Esta PC se vio a sí misma como router"
+        : probado ? "Otro equipo se hace pasar por tu router" : "Algo podría estar haciéndose pasar por tu router",
       lead: m ? `Cambió la MAC del gateway ${gw}: pasó de ${m[2]} a ${m[3]}${propia ? ", que es un adaptador de este mismo equipo" : propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
       explain: propia
         ? "La dirección nueva pertenece a este mismo equipo, así que no apunta a un intruso en la red. Una suplantación real mostraría la de otro dispositivo."
+        : probado ? visto
         : "Esta PC ve ahora otro aparato donde antes estaba tu router. Si acabas de cambiar de router, es normal. Si no, no escribas contraseñas ni entres al banco desde esta red hasta aclararlo.",
       device: propietario,
       gateway: gw,
       suplantacion: !propia,
+      probado,
     };
   }
   if (g.tipo === "device_down") {
@@ -3732,8 +3781,8 @@ function renderAlertDetail(g) {
   if (g.unreadIds.length) actions.push(`<button type="button" class="btn btn-primary" data-ack="${esc(g.key)}">Marcar ${plural(g.unreadIds.length, "como leída", "como leídas")}</button>`);
   if (info.device) actions.push(`<button type="button" class="btn" data-dev="${info.device.id}">Ver ${esc(info.device.display_name)}</button>`);
   if (info.suplantacion) {
-    actions.push(`<button type="button" class="btn" data-router-nuevo="${esc(g.key)}">Cambié de router</button>
-      <button type="button" class="btn btn-danger-ghost" data-router-no="${esc(g.key)}">No lo cambié: qué hago</button>`);
+    actions.push(`${info.probado ? "" : `<button type="button" class="btn" data-router-nuevo="${esc(g.key)}">Cambié de router</button>`}
+      <button type="button" class="btn btn-danger-ghost" data-router-no="${esc(g.key)}">${info.probado ? "Qué hago" : "No lo cambié: qué hago"}</button>`);
   }
   if (g.tipo === "arp_spoof_detected") actions.push(`<button type="button" class="inline-link" data-go="settings:aj-defensa">Detalle técnico</button>`);
   if (g.tipo === "device_down" && info.device && info.device.is_watched) actions.push(`<button type="button" class="btn" data-unwatch="${info.device.id}">Dejar de vigilar</button>`);
@@ -3788,8 +3837,11 @@ async function routerNuevo(key) {
   const ok = await dialogo({ titulo: "¿Cambiaste de router?", confirmar: "Sí, es mi router",
     texto: "A partir de ahora se tomará como bueno el router que contesta en este momento, y se avisará si vuelve a cambiar.\n\nSi no lo cambiaste tú, cancela." });
   if (!ok) return;
+  const g = groupAlerts(state.alerts).find((x) => x.key === key);
+  const gateway = g && describeAlertGroup(g).gateway;
   try {
-    await api("/api/defense/baseline", { method: "POST" });
+    // El router de ESTA alerta: con cable y Wi‑Fi a la vez, el primero puede ser otro.
+    await api("/api/defense/baseline", { method: "POST", body: JSON.stringify(gateway && gateway !== "?" ? { gateway } : {}) });
     await ackGroup(key);
     toast("Router nuevo reconocido", "good");
   } catch (e) { toast("No se pudo guardar: " + e.message, "bad"); }
@@ -3846,12 +3898,18 @@ function populateRuleTargets() {
   const router = (state.subnets || []).map((s) => s.gateway).filter(Boolean);
   const devs = state.devices.filter((d) => !isSelf(d) && !(d.online && router.includes(d.ip)))
     .sort((a, b) => Number(!!b.online) - Number(!!a.online) || ipSortKey(a.ip) - ipSortKey(b.ip));
+  // La regla que se edita puede ser de un grupo ya vacío o de un equipo que hoy no
+  // se ofrece: sin su opción el destino quedaba en blanco y no se podía guardar.
+  const editada = state.editingRule != null && state.rules.find((r) => r.id === state.editingRule);
+  const falta = editada && !(editada.device_group ? groups.includes(editada.device_group) : devs.some((d) => d.id === editada.device_id));
   const html = `<option value="">Elige un equipo o un grupo…</option>` +
+    (falta ? `<option value="${esc(ruleTargetValue(editada))}">${esc(ruleTargetLabel(editada))}</option>` : "") +
     (groups.length ? `<optgroup label="Grupos">${groups.map((g) => `<option value="group:${esc(g)}">Grupo ${esc(g)} · ${plural(counts.get(g), "equipo", "equipos")}</option>`).join("")}</optgroup>` : "") +
     `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.owner ? ` · ${esc(d.owner)}` : ""}${d.online ? "" : sinSaber(d) ? " (no se sabe si está)" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
   paint(sel, html);
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
+function ruleTargetValue(r) { return r.device_group ? `group:${r.device_group}` : `dev:${r.device_id}`; }
 function parseDays(s) {
   if (s == null || s === "") return [];
   return String(s).split(",").map((x) => parseInt(x, 10)).filter((n) => n >= 0 && n <= 6);
@@ -3932,7 +3990,8 @@ function renderRulePreview() {
   const quien = r.target.startsWith("group:")
     ? `los ${plural(targets.length, "equipo", "equipos")} del grupo <b>${esc(r.target.slice(6))}</b>`
     : `<b>${esc(targets[0] ? targets[0].display_name : "el equipo")}</b>`;
-  const enLinea = targets.length > 1 ? ` Ahora mismo ${online === 1 ? "hay 1 en línea" : `hay ${online} en línea`}.` : (targets[0] && !targets[0].online ? " Ahora mismo está sin conexión." : "");
+  const enLinea = targets.length > 1 ? ` Ahora mismo ${online === 1 ? "hay 1 en línea" : `hay ${online} en línea`}.` : (!targets[0] || targets[0].online ? ""
+    : sinSaber(targets[0]) ? " Ahora mismo no se sabe si está conectado." : " Ahora mismo está sin conexión.");
   if (r.mode === "block") {
     box.className = "preview bad";
     paint(box, `${icon("ban")}<p>${quien.charAt(0).toUpperCase() + quien.slice(1)} se ${targets.length > 1 ? "quedarán" : "quedará"} sin internet
@@ -4041,10 +4100,11 @@ function ruleRow(r) {
       <button type="button" class="btn btn-sm" data-del-rule="${r.id}">Borrar</button></div>
   </div>`;
 }
-async function patchRule(id, cambios, hecho) {
+async function patchRule(id, cambios, avisar) {
   try {
     const r = await api(`/api/rules/${id}`, { method: "PATCH", body: JSON.stringify(cambios) });
-    toast(hecho, "good");
+    const aviso = avisar(r || {});
+    toast(aviso.text, aviso.kind);
     await Promise.all([loadDevices(), loadRules(), loadStatus()]);
     return r;
   } catch (e) { toast("No se pudo cambiar la regla: " + e.message, "bad"); return null; }
@@ -4053,7 +4113,18 @@ function pauseRule(id) {
   const r = state.rules.find((x) => x.id === id);
   if (!r) return null;
   const parar = r.active !== false;
-  return patchRule(id, { active: !parar }, parar ? `${ruleTargetLabel(r)}: regla en pausa, tiene internet` : `${ruleTargetLabel(r)}: regla activa otra vez`);
+  return patchRule(id, { active: !parar }, (nueva) => (parar ? rulePausedNotice(r, nueva.enforcement)
+    : ruleCreatedNotice(nueva, nueva.enforcement, r.rule_type === "schedule" ? "Horario reanudado" : "Regla reanudada")));
+}
+/* Pausar ESTA regla no devuelve internet si otra sigue cortando al mismo equipo. */
+function rulePausedNotice(rule, enforcement) {
+  const activos = (enforcement && enforcement.active_device_ids) || [];
+  const targets = ruleTargets(rule);
+  const siguen = targets.filter((d) => activos.includes(d.id)).length;
+  const quien = ruleTargetLabel(rule);
+  if (!siguen) return { text: `${quien}: regla en pausa, ${targets.length > 1 ? "tienen" : "tiene"} internet`, kind: "good" };
+  return { text: targets.length > 1 ? `${quien}: regla en pausa, pero ${siguen} de ${targets.length} siguen sin internet por otra regla`
+    : `${quien}: regla en pausa, pero sigue sin internet por otra regla`, kind: "warn" };
 }
 /* Editar un horario reutiliza el formulario de crear, con el equipo fijo. */
 function editRule(id) {
@@ -4061,7 +4132,7 @@ function editRule(id) {
   if (!r || r.rule_type !== "schedule") return;
   state.editingRule = id;
   populateRuleTargets();
-  $("#rule-target").value = r.device_group ? `group:${r.device_group}` : `dev:${r.device_id}`;
+  $("#rule-target").value = ruleTargetValue(r);
   $('input[name="rule-mode"][value="schedule"]').checked = true;
   $("#rule-start").value = r.schedule_start || "";
   $("#rule-end").value = r.schedule_end || "";
@@ -4126,28 +4197,29 @@ function renderCalendar() {
 /* Aviso tras crear una regla: qué pasó con ESA regla. Antes se mostraba el
    resumen global del servidor, y al crear un horario fuera de su franja salía
    "No hay reglas de bloqueo activas." justo después de crearla. */
-function ruleCreatedNotice(created, enforcement) {
+function ruleCreatedNotice(created, enforcement, hecho) {
   const rule = created || {};
   const enf = enforcement || {};
   const esHorario = rule.rule_type === "schedule";
-  if (rule.id == null || !enf.status) return { text: esHorario ? "Horario creado." : "Regla creada.", kind: "good" };
+  hecho = hecho || (esHorario ? "Horario creado" : "Regla creada");
+  if (rule.id == null || !enf.status) return { text: `${hecho}.`, kind: "good" };
   const motivo = pendingReasonText(rule, enf);
   const targets = ruleTargets(rule);
   const activos = Array.isArray(enf.active_device_ids) ? enf.active_device_ids : [];
   let aplicados = targets.filter((d) => activos.includes(d.id)).length;
   if (esHorario) {
     const sch = Array.isArray(enf.schedules) ? enf.schedules.find((s) => s.rule_id === rule.id) : null;
-    if (!sch) return { text: "Horario creado.", kind: "good" };
+    if (!sch) return { text: `${hecho}.`, kind: "good" };
     if (!sch.currently_blocking) {
       const next = sch.next_change_at && sch.next_change_blocks !== false ? toDate(sch.next_change_at) : null;
-      return { text: next ? `Horario creado. Empieza ${esHoy(next) ? "hoy" : `el ${DOW_LARGO[(next.getDay() + 6) % 7]}`} a las ${FMT_HORA.format(next)}.`
-        : "Horario creado.", kind: "good" };
+      return { text: next ? `${hecho}. Empieza ${esHoy(next) ? "hoy" : `el ${DOW_LARGO[(next.getDay() + 6) % 7]}`} a las ${FMT_HORA.format(next)}.`
+        : `${hecho}.`, kind: "good" };
     }
     if (Array.isArray(sch.applied_device_ids)) aplicados = sch.applied_device_ids.length;
     const total = Math.max(targets.length, aplicados);
-    if (aplicados && aplicados >= total) return { text: "Horario creado: ya está bloqueando.", kind: "good" };
-    if (aplicados) return { text: `Horario creado: bloqueando ${aplicados} de ${total}.${motivo ? ` ${motivo}` : ""}`, kind: "warn" };
-    return { text: `Horario creado, pero ahora no se está bloqueando${motivo ? `: ${motivo}` : "."}`, kind: "warn" };
+    if (aplicados && aplicados >= total) return { text: `${hecho}: ya está bloqueando.`, kind: "good" };
+    if (aplicados) return { text: `${hecho}: bloqueando ${aplicados} de ${total}.${motivo ? ` ${motivo}` : ""}`, kind: "warn" };
+    return { text: `${hecho}, pero ahora no se está bloqueando${motivo ? `: ${motivo}` : "."}`, kind: "warn" };
   }
   if (aplicados && aplicados >= targets.length) {
     return { text: aplicados > 1 ? `Internet bloqueado para ${aplicados} equipos.` : "Internet bloqueado.", kind: "good" };
@@ -4170,7 +4242,8 @@ async function createRule(ev) {
     body.days_of_week = r.days.join(",");
     if (state.editingRule != null) {
       const { schedule_start, schedule_end, days_of_week } = body;
-      const hecha = await patchRule(state.editingRule, { schedule_start, schedule_end, days_of_week }, "Horario cambiado");
+      const hecha = await patchRule(state.editingRule, { schedule_start, schedule_end, days_of_week },
+        (nueva) => ruleCreatedNotice(nueva, nueva.enforcement, "Horario cambiado"));
       if (hecha) stopEditRule();
       return;
     }
@@ -4816,6 +4889,7 @@ async function loadNotif() {
     fillNotifEmail(c.email);
     // «Activo» solo si puede avisar de verdad: un Telegram sin token no avisa.
     const falta = r.missing || {};
+    state.avisosFalta = falta;
     const estado = (on, configurado, texto, canal) => on && falta[canal] ? { t: `No puede avisar: ${falta[canal].toLowerCase()}`, on: false }
       : on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
     const sets = [
@@ -4914,9 +4988,11 @@ async function testNotif() {
     const ok = results.filter((x) => x.ok).length;
     const malos = results.filter((x) => !x.ok);
     const CANAL = { telegram: "Telegram", ntfy: "ntfy", email: "Correo" };
-    if (malos.length) {
-      toast(malos.map((x) => `${CANAL[x.backend || x.channel || x.name] || "Canal"}: ${x.reason || x.detail || "no se pudo enviar"}`).join(" · ") +
-        (ok ? ` (los otros ${ok} sí)` : ""), "bad");
+    // Un canal activado pero a medio configurar ni se intenta: también es un fallo.
+    const fallos = [...malos.map((x) => `${CANAL[x.backend || x.channel || x.name] || "Canal"}: ${x.reason || x.detail || "no se pudo enviar"}`),
+      ...Object.entries(state.avisosFalta || {}).map(([c, t]) => `${CANAL[c] || c}: ${t.charAt(0).toLowerCase()}${t.slice(1)}`)];
+    if (fallos.length) {
+      toast(fallos.join(" · ") + (ok ? ` (${ok === 1 ? "el otro canal sí llegó" : `los otros ${ok} sí llegaron`})` : ""), "bad");
     } else toast(results.length ? `Prueba enviada: ${ok} de ${results.length} canales correctos` : "No hay ningún canal activado", ok ? "good" : "warn");
   } catch (e) { toast("No se pudo enviar la prueba: " + e.message, "bad"); }
 }
@@ -5093,9 +5169,7 @@ function connectWS() {
       state.deltaSeen = true;
       applyDevicesDelta(msg.data);
     } else if (msg.type === "internet" && msg.data) {
-      const antes = state.internet && state.internet.status;
-      state.internet = msg.data;
-      if (state.view === "resumen" && antes !== msg.data.status) renderOverview();
+      ponerInternet(msg.data);
     } else if (msg.type === "devices" || msg.type === "alerts" || msg.type === "rules") {
       scheduleRefresh();
     }
