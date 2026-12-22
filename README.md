@@ -446,6 +446,15 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/wifi/signal` | ✅ solo la señal de ahora, para medir caminando por la casa |
 | GET / POST | `/api/wifi/spots` | ✅ sitios medidos (`{"place": "Cocina"}`): señal y latencia al router en cada uno |
 | DELETE | `/api/wifi/spots/{id}` | ✅ borra un sitio medido |
+| GET | `/api/people` | ✅ quién está en casa según el móvil o reloj de cada dueño; `state` null = no se sabe, con su motivo |
+| GET | `/api/digest` | ✅ el resumen del día línea a línea (el que se envía a la hora elegida si se activa) |
+| GET | `/api/security` | ✅ lo expuesto en la red con lo que ya se sabe, por gravedad y con qué hacer; no pregunta nada a nadie |
+| POST | `/api/security/check` | ✅ pregunta además al router por UPnP, solo lectura: puertos abiertos a internet, IP pública y doble router |
+| POST | `/api/security/accept` | ✅ da por bueno un punto (`{"key": …}`): deja de contar, sin borrarse |
+| POST | `/api/security/reopen` | ✅ vuelve a contar un punto que se dio por bueno |
+| GET | `/api/router/traffic` | ✅ consumo total de internet de la casa, si el router lo cuenta por UPnP y se activó en ajustes. Por equipo no se puede saber desde una PC |
+| GET | `/api/devices/{id}/changes` | ✅ qué cambió en un equipo: marca, modelo, tipo y puertos que abrió |
+| POST | `/api/devices/{id}/diagnose` | ✅ «¿qué le pasa?»: mide el equipo y el router a la vez y dice de quién es la culpa |
 | GET / PUT | `/api/preferences` | ✅ preferencias de la app (vigilancia de internet, plan contratado, pruebas de velocidad programadas, resumen diario…) |
 | GET / PUT | `/api/settings` | ✅ los ajustes de `config.ini` que se pueden cambiar desde el panel, con su ayuda y sus límites. Lo que abre la app a la red solo se cambia desde la propia PC y nunca sin contraseña |
 | GET / PUT | `/api/startup` | ✅ si la app se abre al iniciar Windows (solo en la versión `.exe` y desde la propia PC) |

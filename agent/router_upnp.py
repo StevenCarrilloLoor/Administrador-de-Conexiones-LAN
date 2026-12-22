@@ -1,0 +1,197 @@
+"""Lo que el router cuenta de si mismo por UPnP (IGD), en SOLO LECTURA.
+
+Que puertos tiene abiertos a internet y hacia que equipo, su IP publica, cuanto
+lleva conectado y cuanto trafico ha pasado en total. No abre, cierra ni cambia
+nada: `ACCIONES` es la lista cerrada de lo que se le puede preguntar.
+
+Todo viaja solo al router: la direccion que anuncia tiene que ser la suya.
+"""
+from __future__ import annotations
+
+import http.client
+import ipaddress
+import logging
+import threading
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from html import escape
+from typing import Callable, Optional
+from urllib.parse import urljoin, urlparse
+
+from .http_fingerprint import HardDeadline, read_bounded
+
+log = logging.getLogger("lanmanager.upnp")
+
+ACCIONES = frozenset({"GetExternalIPAddress", "GetStatusInfo", "GetGenericPortMappingEntry",
+                      "GetCommonLinkProperties", "GetTotalBytesReceived", "GetTotalBytesSent"})
+_CONEXION = ("WANIPConnection", "WANPPPConnection")
+_COMUN = "WANCommonInterfaceConfig"
+MAX_PUERTOS = 128
+_LIMITE = 256 * 1024
+
+
+@dataclass(frozen=True)
+class Servicio:
+    tipo: str
+    control: str
+
+
+def _pedir(ip: str, metodo: str, url: str, cuerpo: bytes = b"", cabeceras: Optional[dict] = None,
+           espera: float = 3.0) -> tuple[int, bytes]:
+    """Una peticion HTTP al router y a nadie mas. Lanza OSError/ValueError."""
+    destino = urlparse(url)
+    if destino.scheme != "http" or destino.hostname != ip or not ipaddress.ip_address(ip).is_private:
+        raise ValueError(f"direccion fuera del router: {destino.hostname}")
+    conexion = http.client.HTTPConnection(ip, destino.port or 80, timeout=espera)
+    limite = time.monotonic() + espera
+    try:
+        with HardDeadline(conexion, espera):
+            conexion.request(metodo, (destino.path or "/") + (f"?{destino.query}" if destino.query else ""),
+                             body=cuerpo or None, headers={"Connection": "close",
+                                                           "Accept-Encoding": "identity", **(cabeceras or {})})
+            respuesta = conexion.getresponse()
+            datos = read_bounded(respuesta, _LIMITE, limite)
+            return respuesta.status, datos
+    finally:
+        conexion.close()
+
+
+def servicios(xml: bytes, base: str) -> dict[str, Servicio]:
+    """{nombre corto: Servicio} de la descripcion del router."""
+    raiz = ET.fromstring(xml)
+    declarada = (raiz.findtext("{*}URLBase") or "").strip() or base
+    salida: dict[str, Servicio] = {}
+    for nodo in raiz.iterfind(".//{*}service"):
+        tipo = (nodo.findtext("{*}serviceType") or "").strip()
+        control = (nodo.findtext("{*}controlURL") or "").strip()
+        for nombre in (*_CONEXION, _COMUN):
+            if f":{nombre}:" in tipo and control:
+                salida.setdefault(nombre, Servicio(tipo, urljoin(declarada, control)))
+    return salida
+
+
+def _entero(v: Optional[str]) -> Optional[int]:
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def descubrir(router_ip: str) -> list[str]:
+    """Direcciones de descripcion que anuncia ese router (pregunta por multicast)."""
+    from .identity_service import SSDP_GROUP, _multicast_exchange, parse_ssdp_headers
+    peticion = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\n"
+                "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:{v}\r\n\r\n")
+    urls = []
+    for datos, origen in _multicast_exchange([peticion.format(v=v).encode() for v in (1, 2)], SSDP_GROUP, 1.5):
+        url = parse_ssdp_headers(datos).get("location")
+        if origen[0] == router_ip and url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+class RouterUpnp:
+    def __init__(self, *, pedir: Callable = _pedir, buscar: Callable[[str], list[str]] = descubrir):
+        self._pedir, self._buscar = pedir, buscar
+        self._servicios: dict[str, dict[str, Servicio]] = {}
+        self._candado = threading.Lock()
+
+    def _de(self, ip: str, *, renovar: bool = False) -> dict[str, Servicio]:
+        with self._candado:
+            if ip in self._servicios and not renovar:
+                return self._servicios[ip]
+        hallados: dict[str, Servicio] = {}
+        for url in self._buscar(ip):
+            try:
+                estado, xml = self._pedir(ip, "GET", url)
+                if estado == 200:
+                    hallados = servicios(xml, url)
+            except Exception as exc:
+                log.debug("Descripcion UPnP del router no disponible: %s", exc)
+            if hallados:
+                break
+        with self._candado:
+            self._servicios[ip] = hallados
+        return hallados
+
+    def _preguntar(self, ip: str, servicio: Servicio, accion: str, **datos) -> Optional[dict]:
+        """La respuesta de una accion de lectura; None si el router no la da."""
+        if accion not in ACCIONES:
+            raise ValueError(f"accion no permitida: {accion}")
+        campos = "".join(f"<{k}>{escape(str(v))}</{k}>" for k, v in datos.items())
+        cuerpo = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                  's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                  f'<u:{accion} xmlns:u="{escape(servicio.tipo)}">{campos}</u:{accion}></s:Body></s:Envelope>')
+        try:
+            estado, xml = self._pedir(ip, "POST", servicio.control, cuerpo.encode(), {
+                "Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{servicio.tipo}#{accion}"'})
+            if estado != 200:
+                return None
+            nodo = next((n for n in ET.fromstring(xml).iter() if n.tag.endswith(f"{accion}Response")), None)
+            return None if nodo is None else {h.tag.split("}")[-1]: (h.text or "").strip() for h in nodo}
+        except (OSError, ValueError, ET.ParseError, http.client.HTTPException) as exc:
+            log.debug("El router no contesto a %s: %s", accion, exc)
+            return None
+
+    def leer(self, ip: str) -> dict:
+        """Todo lo que el router cuenta. `available` False = no tiene UPnP o esta apagado."""
+        s = self._de(ip, renovar=True)
+        conexion = next((s[n] for n in _CONEXION if n in s), None)
+        if conexion is None:
+            return {"available": False, "router_ip": ip, "mappings": [], "external_ip": None,
+                    "uptime_seconds": None, "wan_status": None, "complete": True}
+        estado = self._preguntar(ip, conexion, "GetStatusInfo") or {}
+        externa = (self._preguntar(ip, conexion, "GetExternalIPAddress") or {}).get("NewExternalIPAddress")
+        puertos, completo = [], False
+        for i in range(MAX_PUERTOS):
+            r = self._preguntar(ip, conexion, "GetGenericPortMappingEntry", NewPortMappingIndex=i)
+            if r is None:
+                completo = True               # el router dice asi que no hay mas
+                break
+            puertos.append({
+                "external_port": _entero(r.get("NewExternalPort")), "protocol": r.get("NewProtocol") or "TCP",
+                "internal_ip": r.get("NewInternalClient") or "", "internal_port": _entero(r.get("NewInternalPort")),
+                "description": (r.get("NewPortMappingDescription") or "")[:80],
+                "enabled": r.get("NewEnabled", "1") != "0", "remote": r.get("NewRemoteHost") or "",
+                "lease_seconds": _entero(r.get("NewLeaseDuration"))})
+        return {"available": True, "router_ip": ip, "mappings": puertos, "external_ip": externa or None,
+                "wan_status": estado.get("NewConnectionStatus"), "complete": completo,
+                "uptime_seconds": _entero(estado.get("NewUptime"))}
+
+    def contadores(self, ip: str) -> Optional[tuple[int, int]]:
+        """(bytes recibidos, bytes enviados) de internet desde que arranco el router."""
+        comun = self._de(ip).get(_COMUN)
+        if comun is None:
+            return None
+        rx = _entero((self._preguntar(ip, comun, "GetTotalBytesReceived") or {}).get("NewTotalBytesReceived"))
+        tx = _entero((self._preguntar(ip, comun, "GetTotalBytesSent") or {}).get("NewTotalBytesSent"))
+        return None if rx is None or tx is None else (rx, tx)
+
+
+def avance(antes: int, ahora: int, segundos: float) -> Optional[int]:
+    """Bytes entre dos lecturas del contador; None si no se puede saber.
+
+    Muchos routers cuentan en 32 bits y dan la vuelta a los 4 GB. Si baja, o dio
+    la vuelta o el router se reinicio: solo se acepta la vuelta si el resultado es
+    posible (menos de 2,5 Gb/s sostenidos).
+    """
+    if ahora >= antes:
+        return ahora - antes
+    vuelta = ahora + 2 ** 32 - antes
+    if antes < 2 ** 32 and 0 <= vuelta <= max(segundos, 1.0) * 312_500_000 and antes > 2 ** 31:
+        return vuelta
+    return None
+
+
+def tipo_de_ip(ip: Optional[str]) -> Optional[str]:
+    """'publica' | 'cgnat' | 'privada' (doble router); None si no se sabe."""
+    try:
+        d = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return None
+    if d.version == 4 and d in ipaddress.ip_network("100.64.0.0/10"):
+        return "cgnat"
+    if d.is_unspecified:
+        return None
+    return "privada" if d.is_private else "publica"
