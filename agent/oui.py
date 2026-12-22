@@ -1,8 +1,8 @@
-"""Resolucion de fabricante por OUI (los primeros 24 bits de la MAC).
+"""Resolucion de fabricante por el prefijo de la MAC (24, 28 o 36 bits).
 
-Usa una base de datos IEEE MA-L real, incluida en `data/oui.csv` y consultada
-100% sin conexion. El CSV se genera a partir del registro oficial de la IEEE
-(mismo dato que distribuye la libreria `netaddr`). No hay mapeos inventados.
+Usa los registros oficiales de la IEEE (MA-L, MA-M y MA-S), incluidos en
+`data/oui.csv` y consultados 100% sin conexion. El CSV lo genera
+`tools/actualizar_fabricantes.py`. No hay mapeos inventados.
 """
 from __future__ import annotations
 
@@ -93,11 +93,10 @@ def _cargar_manuf() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """Prefijos de 28 y 36 bits (MA-M / MA-S) de la base que ya trae scapy, y los
     de 24 (unos 400 mas nuevos que el CSV: Apple, Samsung, Espressif...).
 
-    La app guarda `data/oui.csv` con los 24 bits (MA-L), pero la IEEE cede
-    muchos bloques en trozos de 28 y 36 bits a sub-fabricantes, y sin ellos un
-    equipo sale como "IEEE Registration Authority". scapy incluye esos trozos
-    (`scapy.libs.manuf`), ya es dependencia y viaja dentro del .exe, asi que se
-    aprovecha sin descargar nada. Devuelve ({7 hex: fabricante}, {9 hex: ...}, {6 hex: ...}).
+    La IEEE cede muchos bloques en trozos de 28 y 36 bits a sub-fabricantes, y sin
+    ellos un equipo sale como "IEEE Registration Authority". `data/oui.csv` trae
+    los vigentes; scapy (`scapy.libs.manuf`, que ya viaja en el .exe) añade los
+    del registro antiguo (IAB), que la IEEE publica aparte. Devuelve ({7 hex: fabricante}, {9 hex: ...}, {6 hex: ...}).
     """
     mam: dict[str, str] = {}
     mas: dict[str, str] = {}
@@ -117,7 +116,7 @@ def _cargar_manuf() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
         if "/" not in campos[0]:
             clave, vendor = _mac_hex(campos[0]), campos[-1].strip()
             # Con el bit "local" puesto no es un fabricante: seria una MAC aleatoria.
-            if len(clave) == 6 and vendor and not int(clave[:2], 16) & 2:
+            if len(clave) == 6 and vendor and vendor.casefold() != "private" and not int(clave[:2], 16) & 2:
                 mal.setdefault(clave, vendor)
             continue
         prefijo, mascara = campos[0].split("/", 1)
@@ -128,8 +127,8 @@ def _cargar_manuf() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
         clave = _mac_hex(prefijo)[: bits // 4]
         # El nombre completo (3er campo) es mas util que el corto (2o campo).
         vendor = (campos[2] if len(campos) >= 3 else campos[1]).strip()
-        if not vendor:
-            continue
+        if not vendor or vendor.casefold() == "private":
+            continue                      # el dueño pidio no publicarse: no es un nombre
         if bits == 28 and len(clave) == 7:
             mam.setdefault(clave, vendor)
         elif bits == 36 and len(clave) == 9:
@@ -154,7 +153,7 @@ class OUILookup:
         if self._loaded:
             return self
         # Dos hilos que piden el primer lookup a la vez (escaneo y API) leian
-        # el CSV de 35 000 filas dos veces.
+        # el CSV de 55 000 filas dos veces.
         with self._load_lock:
             if self._loaded:
                 return self
@@ -166,9 +165,11 @@ class OUILookup:
                     for row in reader:
                         if len(row) >= 2 and row[0]:
                             table[row[0].strip().upper()] = row[1].strip()
-            self._table = table
+            self._table = {k: v for k, v in table.items() if len(k) == 6}
             if self._usar_largos:
                 self._mam, self._mas, mal = _cargar_manuf()
+                self._mam.update((k, v) for k, v in table.items() if len(k) == 7)
+                self._mas.update((k, v) for k, v in table.items() if len(k) == 9)
                 # Un CSV propio manda en sus 24 bits: solo se completa el de la app.
                 self._mal = mal if self.csv_path == _OUI_CSV else {}
             self._loaded = True
@@ -176,8 +177,8 @@ class OUILookup:
 
     @property
     def size(self) -> int:
-        """Numero de prefijos de 24 bits (MA-L); la cifra que conoce la gente."""
-        return len(self._table)
+        """Numero de prefijos que se reconocen, de cualquier largo."""
+        return len(self._table) + len(self._mam) + len(self._mas)
 
     def lookup(self, mac: str) -> Optional[str]:
         if not self._loaded:
@@ -214,7 +215,7 @@ _MARCAS = (
     ("tp-link", "TP-Link"), ("tplink", "TP-Link"), ("d-link", "D-Link"),
     ("mercusys", "Mercusys"), ("netgear", "NETGEAR"), ("ubiquiti", "Ubiquiti"),
     ("mikrotik", "MikroTik"), ("cisco", "Cisco"), ("aruba", "Aruba"),
-    ("zyxel", "Zyxel"), ("technicolor", "Technicolor"), ("arris", "ARRIS"),
+    ("zyxel", "Zyxel"), ("technicolor", "Technicolor"), ("arris", "ARRIS"), ("commscope", "CommScope"),
     ("sagemcom", "Sagemcom"), ("askey", "Askey"), ("zte", "ZTE"),
     ("apple", "Apple"), ("samsung", "Samsung"), ("xiaomi", "Xiaomi"),
     ("oneplus", "OnePlus"), ("motorola", "Motorola"), ("google", "Google"),

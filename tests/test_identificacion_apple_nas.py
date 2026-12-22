@@ -68,7 +68,8 @@ def test_icono_del_panel(js, equipo, kind):  # noqa: F811
 
 def test_fabricantes_de_24_bits_que_el_csv_no_trae():
     o = OUILookup().load()
-    assert o.lookup("04:41:A5:11:22:33") == "Apple, Inc." and "0441A5" not in o._table
+    o._table.pop("0441A5", None)          # como si la lista se hubiera quedado vieja
+    assert o.lookup("04:41:A5:11:22:33") == "Apple, Inc."
     assert len(o._mal) > 34000 and not any(is_locally_administered(k) for k in o._mal)
     # Una MAC aleatoria no gana fabricante por parecerse a un registro antiguo.
     assert "aleatoria" in o.lookup("0A:2A:33:11:22:33")
