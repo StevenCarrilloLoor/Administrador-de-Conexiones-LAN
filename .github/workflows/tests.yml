@@ -7,7 +7,9 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # La app es solo de Windows, y las pruebas de copias usan bloqueos de archivo de Windows de verdad.
+    runs-on: windows-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -30,4 +32,4 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Run test suite
-        run: pytest -q
+        run: python -m pytest -q -p no:cacheprovider
