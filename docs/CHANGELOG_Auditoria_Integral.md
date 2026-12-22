@@ -1441,6 +1441,67 @@ pidió «dale con lo que falta y compila el exe». Encargo: `docs/ENCARGO_DISENO
   «en línea» se forzaron en la copia; los motivos reales (`mac_privada_sin_senales`,
   `no_responde`…) se verán con el exe nuevo escaneando.
 
+## 6.quindecies Decimoquinta entrega: si la red sirve, quién está, qué está abierto (22-dic-2026)
+
+**Qué es:** la app sabía quién está en la red, no si la red funciona ni si algo está expuesto. **Pedido del dueño:**
+perfeccionar las funciones, añadir las que traen las aplicaciones parecidas, mejorar la lógica y la identificación, y
+detectar puertos abiertos para repararlos a mano. **Estado:** EN PAUSA con 15 fallos por arreglar (`docs/PENDIENTES.md`); de las pantallas nuevas falta el lienzo
+(`docs/ENCARGO_DISENO_pantallas_nuevas.md`). El porqué completo de cada punto está en su commit.
+
+| Commit | Qué |
+|---|---|
+| `3a6ad2b` | Vigilancia de internet por capas (PC, router, internet, nombres) y lectura del Wi‑Fi. Esquema v8 |
+| `cf2348e` | Montadas en la app: cortes con causa, velocidad con historial, ajustes desde la API, abrir con Windows |
+| `34e7c8e` | Vigilados por estado y no por transición; «no se sabe» frente a «sin conexión»; pausar y editar reglas |
+| `e604af8` | Identificación: aparatos de Apple por su identificador, NAS, 475 fabricantes más |
+| `fe1acc0` | Quién está en casa, revisión de seguridad, resumen del día, «¿qué le pasa?», router por UPnP |
+| `56057d3` | Panel: tercer estado, ausencias con duración, reglas que se pausan |
+| `0709b52` | Pruebas para los 13 mutantes que sobrevivían |
+| `5921228` | Reglas imposibles, eventos legibles y textos claros |
+| `8967bf1` | Mediciones viejas y huecos antiguos, vistos en el navegador |
+| `ad919db` | 15 fallos del motor (revisión en contexto limpio) |
+| `bf415c1` | 14 fallos del panel y la API (otra revisión en contexto limpio) |
+| `f8379bf` | La clave que firma las sesiones deja de estar en claro |
+| `9babc1a` | Revisión visual: 21 hallazgos, arreglados los que no piden rediseño |
+| `33f81e7` | El resumen del día ya no cuenta como crítica la confusión con esta PC |
+| `71b3f41` | Volver a una copia y salir de una contraseña olvidada |
+| `d6c19d7` | Revisión de puertos |
+| `ee0d3a8`, `d688bfd` | Botón para revisar un equipo a mano en su ficha, y lo que salió al verlo en el navegador |
+| `be59258` | El autotest del `.exe` ya no sale a internet |
+
+### Revisión de puertos: decisiones que no se ven en el código
+- **Qué hace y qué no:** abre y cierra la conexión y lee el saludo que llega solo. No prueba contraseñas ni busca
+  fallos: dice qué puerta está abierta, no que se pueda forzar. Solo TCP: un servicio UDP no sale.
+- **78 puertos por equipo y no 65 535:** los que importan en una casa. Los 65 535 se piden a mano y de uno en uno.
+- **Esta PC no se revisa a sí misma:** desde dentro, su cortafuegos no actúa y saldrían abiertos puertos que los demás
+  no ven.
+- **Automática apagada y solo para lo registrado a mano:** decisión del dueño.
+
+### Se nota al abrir esta versión
+- Hay que volver a entrar una vez (la clave de sesiones se cambia sola).
+- La vigilancia de internet nace encendida: dos conexiones mínimas cada 30 s. Se apaga en las preferencias.
+- Al identificar se miran 5 puertos más por equipo (21, 23, 5555, 5900, 37777).
+- Un vigilado que ya faltaba al abrir avisa pasados 10 minutos.
+- Nacen apagados: resumen diario, consumo del router, velocidad programada y revisión de puertos semanal.
+- La espera para dar a alguien por ido no puede ser menor que el intervalo de búsqueda más 30 s.
+
+### Verificación
+- **Suite completa:** 2175 pruebas en verde sobre `be59258` (1602 → 2175).
+- **Navegador, sobre una copia de la base real:** revisar, parar, resultado, «Ya lo cerré», equipo callado y apagado;
+  a 1280 px en oscuro y a 375 px en claro, sin desbordes.
+- **Ejecutables recompilados** (`AdministradorLAN.exe`, 37.659.465 bytes, 22-dic 13:37): `tools\verify_bundle.py`, panel
+  idéntico al del repositorio y 24 módulos. El de prueba abrió una copia recién tomada de la base real: esquema 6 → 8,
+  integridad correcta, ninguna fila perdida y ninguna conexión a internet.
+- **La base real no cambió** (SHA-256 `b41ff3968060ef43…` antes y después).
+- **Revisión en contexto limpio de los puertos y de volver a una copia: 15 fallos reproducidos y SIN ARREGLAR**, siete
+  de ellos importantes. Están en `docs/PENDIENTES.md`: esta entrega no se da por terminada hasta cerrarlos.
+
+### Lo que queda fuera, dicho claramente
+- **Sin probar en la red real:** ni la vigilancia de internet, ni el UPnP del router del dueño, ni una revisión de
+  puertos contra un aparato de verdad. Las sondas se midieron en esta máquina (127.0.0.1) y el resto, con dobles.
+- **Pantallas:** Internet, Wi‑Fi, Seguridad, En casa, copias y ajustes tienen API y no pantalla.
+- **Base de fabricantes del IEEE:** descargarla pide permiso del dueño.
+
 ---
 
 ## 7. Cómo se verificó

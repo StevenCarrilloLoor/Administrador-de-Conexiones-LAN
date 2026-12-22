@@ -58,6 +58,11 @@ Para **cerrar** el programa: ícono de la bandeja → **Salir**.
   modelo, servicios, huellas HTTP/TLS y salud de cada equipo. Toda conclusión incluye
   confianza y fuente. En el panel del router puedes sincronizar opcionalmente su lista
   DHCP: solo relaciona MAC exactas y la contraseña se conserva únicamente en memoria.
+- **Puertos abiertos**: en el panel de detalle de un equipo, **Revisar puertos** dice qué
+  puertas tiene abiertas, cuáles son un riesgo y cómo cerrarlas. Cuando arregles una, pulsa
+  **Ya lo cerré, compruébalo**. El equipo tiene que estar encendido y en tu red.
+- **Internet**: la aplicación comprueba cada 30 segundos si internet funciona (dos conexiones
+  mínimas) y te avisa si se cae, diciendo si es el router o el proveedor.
 - **Hora e historial de conexión**: haz clic en un equipo de la lista para abrir su panel de
   detalle. La pestaña **Actividad** muestra la sesión actual, la primera detección, la última
   desconexión, cuántas veces se conectó (24 h, 7 días y total) y la lista de sesiones; el

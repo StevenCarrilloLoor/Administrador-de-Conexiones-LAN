@@ -1,9 +1,10 @@
-# Encargo de diseño: portada nueva, Internet, Wi‑Fi, Seguridad, En casa y ajustes
+# Encargo de diseño: portada nueva, Internet, Wi‑Fi, Seguridad y puertos, En casa y ajustes
 
 **Qué es:** el material para `/design` de todo lo que el servidor ya sabe hacer y todavía no tiene pantalla.
 **Cuándo leerlo:** antes de tocar la portada, de añadir una vista o de diseñar cualquiera de las piezas de abajo.
-**Estado:** PENDIENTE DE LIENZO (escrito el 22-dic-2026). La parte del servidor está hecha y probada; no hay ni una
-línea de interfaz de esto, salvo la primera cifra de la portada («Internet · Funciona») y el aviso de corte.
+**Estado:** PENDIENTE DE LIENZO (escrito el 22-dic-2026). La parte del servidor está hecha y probada. De interfaz solo
+hay la primera cifra de la portada («Internet · Funciona»), el aviso de corte y, en la ficha, «Puertos abiertos» con su
+botón, hecho con piezas que ya existían (`renderDrawerPorts` en `dashboard/app.js`): funciona, falta su diseño.
 **Guía que se sigue:** `C:\Users\steve\.claude\prompts\diseno-de-interfaces.md` entera. No es un escaparate: es una
 herramienta de uso diario, pero con color e identidad.
 
@@ -36,7 +37,7 @@ no dicen nada; cifras sin decir de cuándo son; un «100 %» o un «0» cuando n
 | **Resumen** | Estado de internet en grande → «Requiere atención» → «En casa» → resumen de hoy → el resto |
 | **Internet** (nueva) | Ahora y «¿Qué falla?» · línea de tiempo y cortes · velocidad · Wi‑Fi · consumo de la casa · informe |
 | **Dispositivos** | Lo de hoy, más el modo «revisar uno tras otro». En la ficha: «¿Qué le pasa?» y «Qué cambió» |
-| **Análisis** | Lo de hoy, con **Seguridad** como primer apartado |
+| **Análisis** | Lo de hoy, con **Seguridad** (y dentro, **Puertos**) como primer apartado |
 | **Ajustes** | Apartado nuevo **General** arriba; asistente de avisos; copias |
 
 La barra inferior del móvil tiene seis botones y no caben siete con letra de 12 px: decidir qué pasa a «Más».
@@ -67,6 +68,16 @@ Las rutas y formas exactas están en la sección 3. «No se sabe» se pinta siem
 8. **Seguridad.** Lista por gravedad (alta, media, baja, para saber), cada punto con qué pasa y qué hacer, y «Está
    bien así» que lo aparta sin borrarlo. Decir qué se miró y qué no: el router solo se consulta al pulsar «Comprobar».
    Estado limpio: «Nada que arreglar en lo que se pudo mirar», con lo que quedó sin mirar.
+
+   **8b. Seguridad › puertos.** Un puerto abierto es una puerta: qué equipo la tiene, si es un riesgo y cómo se cierra.
+   - De toda la red: botón «Revisar la red» con avance por equipos («3 de 12») y «Parar»; equipos con el peor primero.
+   - De un equipo, en su ficha (lo que más control da: **el dueño pidió este botón expresamente**): revisar, parar,
+     los 65 535, y en cada riesgo «Ya lo cerré, compruébalo» con sus tres respuestas: cerrado, sigue abierto, no se sabe.
+   - Estados: sin revisar · en marcha · nada abierto · con riesgos · **no contestó a nada (no se sabe, no es «limpio»)** ·
+     no se puede ahora y por qué (apagado, otra red, es esta PC) · falló · hay otra revisión en marcha.
+   - Lo abierto que no es un riesgo se ve sin alarma. «Se llega desde internet» es lo más grave que puede salir.
+   - Revisión automática semanal: interruptor apagado de fábrica, que diga que solo cubre los equipos registrados a mano
+     (`automatic_covers`) y, si son 0, qué falta (dar nombre a los tuyos y hacer una revisión a mano).
 9. **En casa.** Una persona por dueño: en casa desde las…, fuera desde las…, o no se sabe y por qué. «Avísame cuando
    llegue o se vaya» por persona. Si nadie tiene dueño puesto: cómo empezar. Aclarar que se deduce de su móvil.
 10. **Resumen de hoy.** De tres a siete líneas con su nivel. Activar que llegue cada noche a una hora.
@@ -75,14 +86,18 @@ Las rutas y formas exactas están en la sección 3. «No se sabe» se pinta siem
     deshacer y teclado (1 a 4). También en lote desde la lista.
 12. **Ficha › «¿Qué le pasa?».** Tarda unos 10 s: router, equipo y servicios, cada uno con su resultado, y un veredicto
     con qué hacer. Seis veredictos (sección 3.4).
-13. **Ficha › «Qué cambió».** Línea de tiempo: cambió de fabricante, modelo o tipo, o abrió un puerto nuevo.
+13. **Ficha › «Qué cambió».** Línea de tiempo: cambió de fabricante, modelo o tipo, o abrió o cerró un puerto.
 14. **Ajustes › General.** Los 13 ajustes en sus cuatro grupos, con ayuda, unidad y límites; «se aplica al reiniciar»
     cuando `pending`; abrir con Windows; vigilar internet; ver desde el móvil.
 15. **Asistente de avisos.** Paso a paso, ntfy primero: instalar la app, tema secreto generado, código QR, enviar
     prueba y confirmar que llegó. Telegram y correo como alternativas.
 16. **Primera vez.** Tres pasos que se marcan solos: di cuáles son tuyos, elige qué vigilar, pon avisos.
-17. **Copias.** Lista con fecha y tamaño y «Volver a esta», que guarda antes la actual. **El servidor aún no sabe
-    restaurar**: diseñarlo, y se hará con la implementación.
+17. **Copias.** Lista con fecha, tamaño y qué lleva dentro (equipos, con nombre, reglas), y «Volver a esta». Se aplica al
+    cerrar y abrir la app, guarda antes la base de hoy y **no cambia la contraseña**. Estados: ninguna copia, copia que no
+    vale (con su motivo), vuelta pendiente (con «Cancelar»), hecha y fallida. Solo se puede desde esta PC: desde el móvil,
+    decirlo.
+18. **Contraseña olvidada.** En la pantalla de entrar, una línea: se quita desde el icono junto al reloj de la PC donde
+    corre la app («Olvidé la contraseña…»). Desde otro equipo no se puede, y hay que decir por qué.
 
 ### Pendiente de la revisión anterior, para resolver aquí
 - Palabras: «Gateway» → «Router»; «MAC privada» → «Dirección cambiante»; «Latencia en la LAN» → algo que se entienda.
@@ -142,22 +157,33 @@ Textos ya redactados: `title`, `explanation`/`text` y `action` se enseñan tal c
 - `GET /api/digest` → `label` y `lines[] {key, level (bad|warn|info|ok|none), text}`.
 - `GET /api/security` → `findings[] {key, severity (alta|media|baja|info), title, text, action, device_id}`,
   `accepted[]`, `counts`, `checked {devices, router (null = no se le preguntó), wifi}`. `POST …/check`, `…/accept`,
-  `…/reopen` (`key`).
+  `…/reopen` (`key`). Además `ports_reviewed`: a cuántos equipos se les han mirado los puertos.
+- `GET /api/ports` → `devices[]` (peor primero), `counts {alta,media,baja}`, `never_reviewed`, `automatic`,
+  `automatic_covers`, `router_read`, `known_ports` (78) y `review {running, level, total, done, current[] {device_id,
+  name, checked, total}, failed[] {name, reason}, skipped[], cancelled}`.
+- Equipo: `can_review`, `why_not`, `reviewed_at`, `level` (`rapida`|`completa`), `answered` (`null` nunca, `false` no
+  contestó), `worst`, `ports[] {port, service, severity (alta|media|baja|null), action, internet (true|false|null),
+  banner, accepted, security_key, open_url, first_seen, last_open}`, `closed[] {port, service, closed_at}`.
+- `POST /api/ports/review` (`device_id`, `level`) → 202, o 409 con el motivo. `DELETE` la para. El avance llega por
+  WebSocket (`port_review`). `GET /api/devices/{id}/ports` trae un equipo y `review`.
+- `POST /api/devices/{id}/ports/{port}/check` → `fixed` (`true`|`false`|`null` = no contestó). Hasta 4 s.
 
 ### 3.4 Equipos
 - `POST /api/devices/{id}/diagnose` → `verdict`, `title`, `text`, `action`, `steps[] {name, ok (true|false|null),
   detail}`. Veredictos: `ok` se conecta bien · `equipo` el problema es suyo · `pc` está entre esta PC y el router ·
   `ausente` no está en la red · `mudo` está y no contesta (no significa que falle) · `no_se_sabe` es de otra red.
-- `GET /api/devices/{id}/changes` → `changes[] {timestamp, kind (manufacturer|model|type|port_open), before, after}`.
+- `GET /api/devices/{id}/changes` → `changes[] {timestamp, kind (manufacturer|model|type|port_open|port_closed), before, after}`.
 - `PATCH /api/devices/{id}`: `custom_name`, `owner`, `trust`, `custom_type`. `GET /api/devices` trae lo demás.
 
 ### 3.5 Ajustes
 - `GET|PUT /api/settings`: `settings[] {key, group (Acceso|Vigilancia|Avisos|Historial), label, help, kind
   (choice|int|bool), value, running, default, pending, locked, unit, minimum, maximum, choices}`.
 - `GET|PUT /api/preferences`: `internet_monitor`, `passive_dhcp`, `plan_down_mbps`, `plan_up_mbps`, `speedtest_auto`,
-  `router_traffic`, `daily_digest`, `daily_digest_time`, `notify_people`. Se aplican al momento.
+  `router_traffic`, `port_review_auto`, `daily_digest`, `daily_digest_time`, `notify_people`. Se aplican al momento.
 - `GET|PUT /api/startup` → `{supported, enabled, stale, detail}`. `GET|POST /api/backup` → `{enabled, keep, count,
-  last, last_error}`. `GET /api/notifications` → `{enabled, config {telegram, ntfy, email}, missing}`.
+  last, last_error, restore}`. `GET /api/backup/copies` → `copies[] {file, kind
+  (diaria|olvido|actualizacion|antes_de_volver), at, size, devices, named, rules, usable, problem}`;
+  `POST|DELETE /api/backup/restore` (`file`) prepara la vuelta o la cancela. `GET /api/notifications` → `{enabled, config {telegram, ntfy, email}, missing}`.
 
 **Técnica:** HTML, CSS y JavaScript puros, sin librerías; CSP `script-src 'self'` (nada en línea ni de un CDN);
 gráficos en SVG propio; el código QR lo dibuja el propio panel.
@@ -168,8 +194,8 @@ gráficos en SVG propio; el código QR lo dibuja el propio panel.
 semana, 52 sin identificar, 4 vigilados, 198 alertas sin leer y ninguna crítica. Internet: responde en 21 ms, router
 en 3 ms, 0 % de pérdida, por Wi‑Fi. Señal 94 %, «excelente», canal 116, Wi‑Fi 6. Hallazgo real de seguridad: «20
 equipos de esta semana sin revisar» / «Todavía no dijiste si son tuyos, de casa o de visita. Un intruso se escondería
-ahí.» Resumen real: «2 alertas críticas sin leer.», «Internet: hoy no hay mediciones.», «Vigilados: no se miró la red,
-así que no se sabe cómo están.»
+ahí.» Resumen real: «Internet: hoy no hay mediciones.», «Vigilados: no se miró la red, así que no se sabe cómo están.»
+**Aún no hay ninguna revisión de puertos hecha en la casa:** los puertos del lienzo se rotulan como ejemplo.
 
 **De ejemplo, con la forma real** (la vigilancia aún no ha corrido en la casa: no hay cortes ni velocidades medidas;
 en el lienzo se rotulan como ejemplo):
@@ -178,6 +204,8 @@ en el lienzo se rotulan como ejemplo):
   apagó la vigilancia.»
 - Velocidad: «Llegan 212 de los 300 Mbps contratados (71 %). La prueba se hizo por Wi‑Fi: repítela por cable antes de
   reclamar, porque el Wi‑Fi también limita.»
+- Puertos: «Cámara patio»: 23 Telnet (alta, dice «BusyBox v1.12.1 telnetd»), 554 vídeo en directo (baja), 80 página web
+  (sin riesgo, con enlace); ya cerrado: 5900. «Teléfono · .39»: no contestó a nada. «PC sala»: 445 y 3389 (media).
 - Sitios: Sala 88 % excelente, Cocina 61 % buena, Dormitorio 34 % mala.
 
 **Casos densos:** 0 y 12 personas; 0 y 40 cortes en 30 días; nombre de equipo de 120 letras; 25 hallazgos; línea de
@@ -188,11 +216,12 @@ tiempo entera sin datos; primer arranque, con todo vacío.
 1. Portada: todo bien, corte de internet y «no se sabe»; 1280 px oscuro y claro, y 375 px.
 2. Internet completa a 1280 px (oscuro y claro) y a 375 px; con corte en marcha y con «¿Qué falla?» midiendo.
 3. Wi‑Fi con sitios medidos, y sin Wi‑Fi.
-4. Seguridad con hallazgos y limpia.
+4. Seguridad con hallazgos y limpia. Puertos: red a medio revisar, y la ficha de un equipo con riesgos, sin contestar y
+   recién arreglado.
 5. En casa y resumen de hoy: con gente, vacío y «no se sabe».
 6. Revisar uno tras otro, a 1280 y 375 px.
 7. Ficha con «¿Qué le pasa?» en curso y terminado, y «Qué cambió».
-8. Ajustes › General, asistente de avisos, copias y primera vez.
+8. Ajustes › General, asistente de avisos, copias (con una vuelta pendiente), primera vez y contraseña olvidada.
 9. Caso denso.
 
 Si hay que elegir, el orden de prioridad es 1, 2, 5, 6, 4, 7, 8, 3.
@@ -208,4 +237,4 @@ errores; pruebas del panel con el arnés de Node (`tests/test_panel_*`, `tests/t
 
 Pegar en el chat el prompt que empieza por `/design` (el completo lo escribe la sesión en la conversación). Versión
 corta: `/design Lee docs/ENCARGO_DISENO_pantallas_nuevas.md y C:\Users\steve\.claude\prompts\diseno-de-interfaces.md y
-diseña la portada nueva y las pantallas de Internet, Wi‑Fi, Seguridad, En casa y Ajustes del Administrador LAN`
+diseña la portada nueva y las pantallas de Internet, Wi‑Fi, Seguridad y puertos, En casa y Ajustes del Administrador LAN`

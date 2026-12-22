@@ -84,6 +84,19 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
 - **Equipos detrás de un segundo router** (opcional): comprueba la presencia de equipos ya
   conocidos en una LAN enrutada mediante una ruta IPv4 temporal que se retira al salir. No
   descubre equipos nuevos ni extiende el bloqueo fuera del propio segmento (ver §5.5).
+- **Puertos abiertos por equipo**: en la ficha de cada equipo, «Revisar puertos» mira los 78 que
+  importan en una casa (o los 65 535, si se pide) y dice qué es cada uno, qué riesgo tiene y
+  cómo se cierra; «Ya lo cerré, compruébalo» vuelve a mirarlo. Avisa si un equipo conocido abre
+  una puerta peligrosa. Solo comprueba si el puerto acepta la conexión: no prueba contraseñas.
+- **Vigilancia de internet por capas**: esta PC, el router, el proveedor y los nombres de
+  páginas. La portada dice si internet funciona y, si falla, qué parte y qué hacer.
+- **«No se sabe» no es «no está»**: lo que la aplicación no puede mirar (otra red, escáner
+  parado) se muestra aparte, con su motivo.
+- **Contraseña olvidada**: se quita desde el icono junto al reloj, sin tocar archivos ni perder
+  los equipos.
+- **Disponible por la API y todavía sin pantalla**: cortes e informe para el proveedor, historial
+  de velocidad, Wi‑Fi, quién está en casa, revisión de seguridad de toda la red, resumen del día,
+  diagnóstico de un equipo, consumo que cuenta el router, ajustes, y volver a una copia (§8).
 - **Manejo explícito de errores**: si falta Npcap o privilegios de administrador,
   la app lo detecta y lo explica; no falla en silencio.
 
@@ -363,6 +376,10 @@ Administrador de Conexiones LAN/
 │   ├── routed_presence.py # presencia en redes enrutadas (ruta temporal)
 │   ├── arp_cutter.py, rule_enforcer.py, arp_defense.py  # bloqueo y defensa
 │   ├── notifier.py, wol.py, speedtest.py, router_integration.py
+│   ├── internet_monitor.py, connectivity_service.py, internet_report.py  # vigilancia de internet
+│   ├── wifi_info.py       # Wi-Fi de esta PC (wlanapi)
+│   ├── port_review.py, security_review.py  # puertos abiertos y revisión de seguridad
+│   ├── watch_guard.py, household.py, device_diagnosis.py  # vigilados, quién está en casa, diagnóstico
 │   ├── platform_checks.py # detección de Npcap / administrador
 │   ├── scanner_service.py # escaneo periódico + eventos/alertas
 │   └── cli.py             # inventario por consola
@@ -370,7 +387,8 @@ Administrador de Conexiones LAN/
 │   ├── app.py             # app: rutas, WebSocket, panel estático
 │   ├── middleware.py      # GZip para la LAN, ETag, HEAD, tope del cuerpo y origen
 │   ├── config.py, auth.py, logging_setup.py, models.py, ws.py
-│   └── routers/           # devices, overview, alerts, rules, network, tools, auth
+│   └── routers/           # devices, overview, alerts, rules, network, tools, auth, home,
+│                          # internet, wifi, ports, settings
 ├── dashboard/             # Panel (HTML + CSS + JS vanilla, sin compilación)
 │   ├── index.html         # estructura: navegación, seis secciones, detalle, diálogos
 │   ├── styles.css         # sistema visual: tokens, temas claro/oscuro, responsive
@@ -532,8 +550,8 @@ modelo especificado, con extensiones documentadas en `devices`
 (`device_type` para el tipo inferido, `is_random_mac` para MAC aleatoria) e índices
 para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 
-El esquema está **versionado** (`PRAGMA user_version`, actualmente 6: la v6 añade las notas
-libres de cada equipo) y se migra solo al
+El esquema está **versionado** (`PRAGMA user_version`, actualmente 8: la v8 añade las tablas de
+internet, velocidad, Wi‑Fi, vigilados, cambios y puertos de cada equipo) y se migra solo al
 iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
 
 **Copias de seguridad.** Con la aplicación abierta se hace una copia al día de la base en
@@ -546,7 +564,9 @@ no pisa la copia que tenía al anterior). Cada copia se
 hace con la API de copia de SQLite (es consistente aunque el escáner esté escribiendo), queda
 en un solo archivo, se comprueba con `quick_check` y solo entonces sustituye a la anterior.
 Ajustes › Datos y exportación muestra la última y permite hacer una al momento. Para
-**restaurar**: cierra la aplicación, pon la copia en lugar de `lanmanager.db` (borrando
+**restaurar**: `POST /api/backup/restore` desde esta PC y cerrar y abrir la aplicación; guarda
+antes la base de hoy y conserva la contraseña actual. Si la aplicación no abre, a mano: ciérrala,
+pon la copia en lugar de `lanmanager.db` (borrando
 `lanmanager.db-wal` y `lanmanager.db-shm` si existen) y vuelve a abrirla. Las copias llevan
 los mismos datos que la base, incluidos los secretos cifrados con DPAPI, que solo se pueden
 descifrar con tu usuario de Windows.
@@ -575,6 +595,9 @@ Los secretos (token de Telegram, contraseña SMTP, clave de firma de sesiones) s
   casos la aplicación conserva la última evidencia válida, muestra su antigüedad y no
   inventa un nombre/modelo. SNMP solo aporta datos cuando el propio equipo expone el
   grupo `system` con la comunidad pública de lectura.
+- La **revisión de puertos** solo mira TCP (un servicio UDP no sale), no se mira a sí misma (desde
+  dentro, el cortafuegos de esta PC no actúa) ni a equipos detrás de otro router. Dice qué puerta
+  está abierta, no si se puede forzar. Un equipo que no contesta a nada queda en «no se sabe».
 - La **presencia por día** solo registra mientras la aplicación está abierta y escaneando:
   el resto del tiempo es "sin datos", no ausencia. Los días anteriores a la versión que la
   estrena son una estimación del historial, y en redes enrutadas solo se cuentan los
