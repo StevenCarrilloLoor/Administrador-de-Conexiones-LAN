@@ -20,6 +20,7 @@ from ..logging_setup import audit
 from . import devices as devices_router
 from .devices import (compute_online, current_networks, es_router_actual, network_context,
                       network_identity, presence_gaps, presence_unknown, visible_name)
+from .ports import de_quien_es
 
 router = APIRouter(tags=["home"])
 
@@ -47,8 +48,9 @@ def filas_con_dueno(st: Any) -> list[dict]:
 
 def revision(st: Any, *, avisos_wifi: list[dict] | None = None) -> dict:
     filas, perfiles = st.device_repo.all(), st.profile_repo.map_all()
-    # A quién pertenece AHORA cada IP: la fila vista más recientemente.
-    por_ip = {f["ip"]: f for f in sorted(filas, key=lambda f: f.get("last_seen") or "") if f.get("ip")}
+    # A quién pertenece AHORA cada IP, con la misma regla que la revisión de puertos.
+    por_id = {int(f["id"]): f for f in filas}
+    por_ip = {ip: por_id[i] for ip, i in de_quien_es(filas, current_networks(None, state=st)).items() if i is not None}
     r = security_review.revisar(
         filas, perfiles, now=datetime.now(timezone.utc), igd=st.router_service.ultima, por_ip=por_ip,
         nombre=lambda f: visible_name(f, perfiles.get(int(f["id"]))), avisos_wifi=avisos_wifi,

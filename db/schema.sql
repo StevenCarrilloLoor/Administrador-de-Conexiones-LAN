@@ -372,6 +372,12 @@ CREATE TABLE IF NOT EXISTS port_networks (
     network      TEXT PRIMARY KEY,
     reviewed_at  DATETIME NOT NULL
 ) WITHOUT ROWID;
+-- Equipos que alguien reviso A MANO: el repaso los sigue comprobando aunque no esten
+-- registrados. A los que solo miro la automatica, no: dejan de mirarse al quitarles el nombre.
+CREATE TABLE IF NOT EXISTS port_by_hand (
+    device_id    INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    reviewed_at  DATETIME NOT NULL
+);
 -- Cuando le toca otra vez a cada equipo la revision automatica.
 CREATE TABLE IF NOT EXISTS port_schedule (
     device_id  INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,

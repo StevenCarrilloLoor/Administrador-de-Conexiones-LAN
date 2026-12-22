@@ -14,6 +14,7 @@ import atexit
 import json
 import logging
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -22,6 +23,8 @@ from typing import Callable, Optional
 log = logging.getLogger("lanmanager.arp_defense")
 
 _ARP_LINE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9A-Fa-f]{2}(?:[-:][0-9A-Fa-f]{2}){5})")
+# "Interfaz: 192.168.1.10 --- 0x5": desde ahi, la tabla de ese adaptador.
+_ARP_IFACE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})\s+-+\s+0x[0-9A-Fa-f]+")
 
 
 def _no_window_kwargs() -> dict:
@@ -85,26 +88,53 @@ def local_interface_macs() -> set[str]:
     return macs
 
 
-def read_arp_table() -> dict[str, str]:
-    """Lee la tabla ARP local (`arp -a`). Devuelve {ip: MAC_normalizada}."""
+def read_arp_tables() -> dict[str, dict[str, str]]:
+    """{IP de esta PC: {ip: MAC}}: una tabla por adaptador (`arp -a`).
+
+    Con cable y Wi-Fi (o una VPN) en dos redes distintas que usan el mismo
+    192.168.1.1, cada una tiene su router: juntarlas confunde uno con otro.
+    """
     try:
         out = subprocess.run(["arp", "-a"], capture_output=True, text=True,
                              errors="replace", timeout=10, **_no_window_kwargs())
-        table: dict[str, str] = {}
+        tables: dict[str, dict[str, str]] = {}
+        local = ""
         for line in (out.stdout or "").splitlines():
             m = _ARP_LINE.search(line)
             if m:
-                ip = m.group(1)
-                mac = m.group(2).replace("-", ":").upper()
-                table[ip] = mac
-        return table
+                tables.setdefault(local, {})[m.group(1)] = m.group(2).replace("-", ":").upper()
+            elif i := _ARP_IFACE.search(line):
+                local = i.group(1)
+                tables.setdefault(local, {})
+        return tables
     except Exception as exc:
         log.warning("No se pudo leer la tabla ARP: %s", exc)
         return {}
 
 
+def read_arp_table() -> dict[str, str]:
+    """La tabla ARP de todos los adaptadores junta: {ip: MAC_normalizada}."""
+    return {ip: mac for table in read_arp_tables().values() for ip, mac in table.items()}
+
+
+def _local_ip_towards(ip: str) -> Optional[str]:
+    """La IP de esta PC por la que Windows saldria hacia `ip`. No envia nada: solo consulta las rutas."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((ip, 9))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
 def gateway_mac(gateway_ip: str) -> Optional[str]:
-    return read_arp_table().get(gateway_ip)
+    tables = read_arp_tables()
+    seen = {local: table[gateway_ip] for local, table in tables.items() if gateway_ip in table}
+    if len(set(seen.values())) > 1:
+        # Dos redes con la misma IP de router: vale la del adaptador por el que se sale.
+        # Leer la otra parecia una suplantacion.
+        return seen.get(_local_ip_towards(gateway_ip) or "") or list(seen.values())[-1]
+    return next(iter(seen.values()), None)
 
 
 # --------------------------------------------------------------------------- #

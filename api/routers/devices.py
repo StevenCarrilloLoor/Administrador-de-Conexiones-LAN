@@ -92,12 +92,13 @@ class TtlCache:
         self._at = 0.0
         self._value: Any = None
 
-    def get(self, producer: Callable[[], Any]) -> Any:
+    def get(self, producer: Callable[[], Any], ttl: float | None = None) -> Any:
+        """`ttl`: con cuanta antiguedad vale esta vez (0 = calcularlo ahora)."""
         # El calculo va DENTRO del candado: peticiones simultaneas esperan al
         # mismo resultado en vez de enumerar los adaptadores N veces a la vez.
         with self._lock:
             if (self._source is producer and self._value is not None
-                    and time.monotonic() - self._at < self.ttl):
+                    and time.monotonic() - self._at < (self.ttl if ttl is None else ttl)):
                 return self._value
             value = producer()
             self._source, self._value, self._at = producer, value, time.monotonic()
@@ -167,12 +168,12 @@ def local_mac_addresses() -> frozenset[str]:
         return frozenset()
 
 
-def _physical_subnets() -> list[ActiveSubnet]:
-    return _networks_cache.get(list_active_subnets)
+def _physical_subnets(max_age: float | None = None) -> list[ActiveSubnet]:
+    return _networks_cache.get(list_active_subnets, max_age)
 
 
 def current_networks(request: Request | None = None, *,
-                     state: Any = None) -> list[ActiveSubnet]:
+                     state: Any = None, max_age: float | None = None) -> list[ActiveSubnet]:
     """Interfaces físicas y redes enrutadas activas para presentación.
 
     Las redes remotas se añaden solo a este contexto visual. No entran en
@@ -182,9 +183,12 @@ def current_networks(request: Request | None = None, *,
     `state` permite llamarla sin peticion HTTP (saludo del WebSocket,
     diferencias en vivo): antes esos caminos omitian las redes enrutadas y un
     equipo remoto aparecia como "Red anterior" hasta el siguiente refresco.
+
+    `max_age`: segundos que puede tener la lista. Para pintar vale la de hace
+    15 s; para decidir a quien se llama hay que saber en que red se esta AHORA.
     """
     try:
-        networks = list(_physical_subnets())
+        networks = list(_physical_subnets(max_age))
         if state is None:
             state = getattr(getattr(request, "app", None), "state", None)
         service = getattr(state, "routed_presence", None)

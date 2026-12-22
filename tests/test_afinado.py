@@ -460,7 +460,7 @@ async def test_en_otra_red_con_el_mismo_rango_los_de_casa_no_salen_como_actuales
     tiempo = _Tiempo(monkeypatch)
     svc = _servicio(app.state.db)
     monkeypatch.setattr(app.state, "scanner", svc)
-    monkeypatch.setattr(d, "_physical_subnets", lambda: [CASA])
+    monkeypatch.setattr(d, "_physical_subnets", lambda *a: [CASA])
 
     _red(monkeypatch, [ROUTER, TV])                  # en casa: la TV queda anotada
     svc.scan_once()

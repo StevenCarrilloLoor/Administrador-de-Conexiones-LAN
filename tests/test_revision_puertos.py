@@ -444,11 +444,12 @@ def test_la_semanal_nace_apagada_y_nunca_mira_una_red_que_nadie_reviso(db, repos
 def red(app, seed, monkeypatch):
     """Una camara encendida en la red de esta PC, y el router que contesta en ella."""
     from agent.interfaces import ActiveSubnet
-    from api.routers import devices, ports
+    from api.routers import devices, home, ports
     subred = [ActiveSubnet(iface="Wi-Fi", local_ip="192.168.1.2", cidr="192.168.1.0/24", gateway="192.168.1.1",
                            host_count=254, description="Wi-Fi")]
     monkeypatch.setattr(devices, "current_networks", lambda *a, **k: subred)
     monkeypatch.setattr(ports, "current_networks", lambda *a, **k: subred)
+    monkeypatch.setattr(home, "current_networks", lambda *a, **k: subred)
     propias = frozenset({"A4:00:00:00:00:02"})
     monkeypatch.setattr(devices, "local_mac_addresses", lambda: propias)
     monkeypatch.setattr(ports, "local_mac_addresses", lambda: propias)
