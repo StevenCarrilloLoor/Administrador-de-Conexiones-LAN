@@ -31,6 +31,10 @@ Mientras la nota este pendiente, la copia elegida ni se rota ni se rehace.
 Con la base de hoy danada tambien se vuelve (`esta_danada` la distingue de una
 ocupada): se aparta entera, con su -wal, y se sigue. Si ni siquiera abre, el
 lanzador ofrece `ultima_copia_buena` y la aplica con `recuperar_base`.
+
+El cambio aguanta un corte en cualquier paso: la copia se prepara al lado
+(`<base>.volver`, ya con la cuenta de hoy) y, si la luz se va con la danada
+apartada y la nueva sin poner, el arranque siguiente lo termina.
 """
 from __future__ import annotations
 
@@ -40,6 +44,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -57,6 +62,8 @@ RESTORE_KEEP = 5
 _MAX_PATH = 250
 # Ajuste donde la base recuerda la ultima vuelta que se le aplico.
 _APLICADA = "restore_applied"
+# Un antivirus abre un archivo recien escrito y lo suelta enseguida: se insiste.
+_INTENTOS, _ESPERA = 10, 0.3
 
 
 def backup_dir_for(db_path: str | Path) -> Path:
@@ -79,6 +86,14 @@ def _tipos(prefijo: str) -> tuple:
 
 class _NoPasaLaRevision(sqlite3.DatabaseError):
     """Se copio entera, pero `quick_check` encuentra danos."""
+
+
+class BaseVacia(sqlite3.DatabaseError):
+    """El archivo se quedo en 0 bytes. SQLite lo tomaria por una base nueva."""
+
+
+class VueltaAMedias(RuntimeError):
+    """La copia esta lista y no se deja poner en su sitio: el arranque siguiente lo termina."""
 
 
 def copy_database(source: sqlite3.Connection, dest: Path) -> int:
@@ -119,6 +134,10 @@ class CopiaNoValida(ValueError):
     """Esa copia no existe, esta danada o es de una version mas nueva."""
 
 
+class CopiaOcupada(CopiaNoValida):
+    """Puede estar bien, pero ahora la tiene abierta otro programa."""
+
+
 def _solo_lectura(ruta: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{ruta.resolve().as_uri()}?mode=ro", uri=True)
 
@@ -138,7 +157,7 @@ def _revisar_copia(ruta: Path, *, version_maxima: int, a_fondo: bool) -> dict:
             con.close()
     except (sqlite3.Error, OSError) as exc:
         if _codigo(exc) & 0xFF == sqlite3.SQLITE_CANTOPEN or isinstance(exc, OSError):
-            raise CopiaNoValida(f"No se pudo abrir la copia {ruta.name}. Puede tenerla otro programa.") from exc
+            raise CopiaOcupada(f"No se pudo abrir la copia {ruta.name}. Puede tenerla otro programa.") from exc
         raise CopiaNoValida(f"La copia {ruta.name} está dañada y no se puede usar.") from exc
     if not sana:
         raise CopiaNoValida(f"La copia {ruta.name} está dañada y no se puede usar.")
@@ -173,7 +192,7 @@ def _codigo(exc: BaseException) -> int:
 
 def esta_danada(exc: BaseException) -> bool:
     """Ese error dice que el archivo de la base esta roto (no que este ocupada)."""
-    if isinstance(exc, _NoPasaLaRevision):
+    if isinstance(exc, (_NoPasaLaRevision, BaseVacia)):
         return True
     codigo = _codigo(exc)
     return isinstance(exc, sqlite3.Error) and (
@@ -183,14 +202,50 @@ def esta_danada(exc: BaseException) -> bool:
 def _no_se_puede_leer(ruta: Path) -> bool:
     """El disco no devuelve el archivo entero (sectores malos)."""
     try:
-        with open(ruta, "rb") as f:
-            while f.read(1 << 20):
-                pass
-        return False
+        f = open(ruta, "rb")
     except PermissionError:
         return False            # lo tiene otro programa: no es un disco roto
     except OSError:
         return True
+    with f:
+        try:
+            while _leer_trozo(f):
+                pass
+            return False
+        except OSError as exc:
+            # Un sector malo tambien llega como PermissionError (Windows: 23, CRC).
+            # Solo el 33 dice que otro programa tiene bloqueado ese trozo.
+            return getattr(exc, "winerror", None) != 33
+
+
+def _leer_trozo(f) -> bytes:
+    """Como f.read(1 MB), pero conservando el codigo de error de Windows."""
+    if os.name != "nt":
+        return f.read(1 << 20)
+    import _winapi
+    import msvcrt
+    return _winapi.ReadFile(msvcrt.get_osfhandle(f.fileno()), 1 << 20)[0]
+
+
+def base_rota(exc: BaseException, db_path: str | Path) -> bool:
+    """¿La base no se puede usar y hay que ofrecer una copia? (No si esta ocupada.)"""
+    return esta_danada(exc) or (
+        _codigo(exc) & 0xFF == sqlite3.SQLITE_IOERR and _no_se_puede_leer(Path(db_path)))
+
+
+def se_quedo_vacia(db_path: str | Path) -> bool:
+    """0 bytes donde habia una base: quedan copias, o su diario. Una recien creada no tiene nada de eso."""
+    base = Path(db_path)
+    try:
+        if base.stat().st_size:
+            return False
+        wal = base.with_name(base.name + "-wal")
+        if wal.exists() and wal.stat().st_size:
+            return True
+        tipos = _tipos(backup_prefix(base))
+        return any(patron.match(p.name) for p in backup_dir_for(base).iterdir() for _, patron in tipos)
+    except OSError:
+        return False
 
 
 def _por_que_fallo(exc: BaseException) -> str:
@@ -201,6 +256,9 @@ def _por_que_fallo(exc: BaseException) -> str:
         return "No hay espacio en el disco para hacer el cambio. Libera espacio e inténtalo de nuevo."
     if isinstance(exc, PermissionError) or codigo in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
         return ("La base de datos está en uso. Cierra todas las ventanas de la aplicación e inténtalo de nuevo.")
+    if codigo == sqlite3.SQLITE_READONLY:
+        return ("Windows no deja escribir en la base de datos. Comprueba en sus Propiedades que no esté marcada como "
+                "«Solo lectura» e inténtalo de nuevo.")
     return f"No se pudo leer o escribir en el disco ({exc}). Inténtalo de nuevo."
 
 
@@ -214,9 +272,9 @@ def _anotar(db_path: str | Path, datos: dict) -> None:
 
 def _vuelta_aplicada(base: Path) -> dict:
     """Lo que la propia base recuerda de la ultima vuelta: {} si nada."""
-    if not base.exists():
-        return {}
     try:
+        if not base.stat().st_size:      # ni abrirla: SQLite borraria su -wal
+            return {}
         con = _solo_lectura(base)
         try:
             fila = con.execute("SELECT value FROM settings WHERE key = ?", (_APLICADA,)).fetchone()
@@ -251,9 +309,12 @@ def _guardar_la_de_hoy(base: Path, antes: Path) -> tuple[bool, Optional[list]]:
         try:
             copy_database(actual, antes)
         except (sqlite3.Error, OSError) as exc:
-            if not esta_danada(exc) and not (_codigo(exc) & 0xFF == sqlite3.SQLITE_IOERR and _no_se_puede_leer(base)):
+            if not base_rota(exc, base):
                 raise
             log.warning("La base de hoy esta danada (%s): se aparta tal cual", exc)
+            sana = False
+        if sana and not actual.execute("SELECT 1 FROM sqlite_master WHERE name = 'settings'").fetchone():
+            log.warning("La base de hoy no tiene tablas: se aparta tal cual")
             sana = False
         try:
             cuenta = actual.execute("SELECT key, value FROM settings WHERE key LIKE 'auth\\_%' ESCAPE '\\'").fetchall()
@@ -266,9 +327,13 @@ def _guardar_la_de_hoy(base: Path, antes: Path) -> tuple[bool, Optional[list]]:
             modo = actual.execute("PRAGMA journal_mode = DELETE").fetchone()
             if str(modo[0]).lower() != "delete":
                 raise PermissionError("otro programa tiene abierta la base")
-        return sana, cuenta
     finally:
         actual.close()
+    if sana and base.with_name(base.name + "-wal").exists():
+        # SQLite dice «delete» aunque no haya podido borrarlo, y ese diario se le
+        # aplicaria a la base nueva: una mezcla de las dos.
+        raise PermissionError("otro programa tiene abierto el diario de la base")
+    return sana, cuenta
 
 
 def _apartar(base: Path, antes: Path) -> None:
@@ -292,6 +357,61 @@ def _apartar(base: Path, antes: Path) -> None:
         raise
 
 
+def _devolver(base: Path, antes: Path) -> bool:
+    """Deshace `_apartar`: la base danada vuelve a su sitio con su -wal."""
+    try:
+        os.replace(antes, base)
+        su_wal = antes.with_name(antes.name + "-wal")
+        if su_wal.exists():
+            os.replace(su_wal, base.with_name(base.name + "-wal"))
+    except OSError as exc:
+        log.error("No se pudo devolver la base a su sitio: %s", exc)
+    return base.exists()
+
+
+def _poner(nueva: Path, base: Path) -> None:
+    for quedan in reversed(range(_INTENTOS)):
+        try:
+            os.replace(nueva, base)
+            return
+        except PermissionError:
+            if not quedan:
+                raise
+            time.sleep(_ESPERA)
+
+
+def _a_medias(exc: BaseException) -> VueltaAMedias:
+    log.error("La copia esta lista pero no se pudo poner en su sitio: %s", exc)
+    return VueltaAMedias(
+        "La copia está lista, pero otro programa (un antivirus o uno de copias) tiene abierto el archivo y no deja "
+        "ponerla en su sitio. Espera un minuto y vuelve a abrir la aplicación: se terminará sola. No se ha perdido nada.")
+
+
+def _terminar_la_cortada(db_path: str | Path, base: Path, nueva: Path) -> bool:
+    """La luz se fue con la base danada ya apartada y la nueva sin poner: se pone ahora."""
+    if base.exists() or not (hecha := _vuelta_aplicada(nueva)) or not hecha.get("file"):
+        return False
+    try:
+        con = _solo_lectura(nueva)
+        try:
+            if str(con.execute("PRAGMA quick_check").fetchone()[0]).lower() != "ok":
+                return False
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+    try:
+        _poner(nueva, base)
+    except OSError as exc:
+        raise _a_medias(exc) from exc
+    nota = _leer_nota(db_path) or {}
+    if nota.get("requested_at") != hecha.get("requested_at"):
+        nota = {}
+    log.warning("Se termino la vuelta a la copia %s, que se habia cortado", hecha["file"])
+    _anotar(db_path, {**nota, **hecha, "state": "hecha"})
+    return True
+
+
 def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
     """Cambia la base por la copia pedida. Se llama al arrancar, ANTES de abrirla.
 
@@ -302,6 +422,14 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
     """
     from .database import BASE_SCHEMA_VERSION
     base = Path(db_path)
+    nueva = base.with_name(base.name + ".volver")
+    if _terminar_la_cortada(db_path, base, nueva):
+        return True
+    if base.exists():
+        try:
+            nueva.unlink(missing_ok=True)       # resto de un intento que no se hizo
+        except OSError:
+            pass
     nota = nota or _leer_nota(db_path)
     if not nota or nota["state"] != "pendiente":
         return False
@@ -310,33 +438,39 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
         # Ya se hizo, pero no se pudo anotar: repetirla se llevaria lo de despues.
         _anotar(db_path, {**nota, **aplicada, "state": "hecha"})
         return False
-    nueva = base.with_name(base.name + ".volver")
+    habia, lista = base.exists(), False
     try:
         copia = backup_dir_for(db_path) / Path(str(nota["file"])).name
         if not copia.is_file():
             raise CopiaNoValida(f"La copia {copia.name} ya no está en la carpeta de copias. Elige otra.")
         _revisar_copia(copia, version_maxima=BASE_SCHEMA_VERSION, a_fondo=True)
-        antes, habia = _nombre_antes(db_path), base.exists()
+        antes = _nombre_antes(db_path)
         origen = _solo_lectura(copia)
         try:
             copy_database(origen, nueva)
         finally:
             origen.close()
-        sana, cuenta = _guardar_la_de_hoy(base, antes) if habia else (False, None)
-        hecha = {"requested_at": nota.get("requested_at"), "previous": antes.name if habia else None,
+        # Con 0 bytes ni se abre: SQLite la daria por buena y borraria su -wal.
+        sana, cuenta = _guardar_la_de_hoy(base, antes) if habia and base.stat().st_size else (False, None)
+        hecha = {"file": copia.name, "requested_at": nota.get("requested_at"), "previous": antes.name if habia else None,
                  "applied_at": datetime.now(timezone.utc).isoformat(), "account_lost": cuenta is None}
         destino = sqlite3.connect(str(nueva))
         try:
+            destino.execute("PRAGMA journal_mode = MEMORY")      # sin un -journal que otro intento heredaria
             with destino:
                 destino.execute("DELETE FROM settings WHERE key LIKE 'auth\\_%' ESCAPE '\\' OR key = ?", (_APLICADA,))
                 destino.executemany("INSERT INTO settings (key, value) VALUES (?, ?)",
                                     [*(cuenta or []), (_APLICADA, json.dumps(hecha))])
         finally:
             destino.close()
+        lista = True
         if not sana:
             _apartar(base, antes)
-        os.replace(nueva, base)
+        _poner(nueva, base)
     except (CopiaNoValida, sqlite3.Error, OSError) as exc:
+        # Nunca se sigue sin base: la aplicacion crearia una vacia en su lugar.
+        if lista and not base.exists() and not (habia and _devolver(base, antes)):
+            raise _a_medias(exc) from exc
         try:
             nueva.unlink(missing_ok=True)
         except OSError:
@@ -346,7 +480,8 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
         return False
     log.info("Se volvio a la copia %s; la base anterior queda en %s", copia.name, hecha["previous"])
     _anotar(db_path, {**nota, **hecha, "state": "hecha"})
-    viejas = sorted(backup_dir_for(db_path).glob(f"{backup_prefix(db_path)}-antes-de-volver-*.db"))[:-RESTORE_KEEP]
+    patron = dict(_tipos(backup_prefix(db_path)))["antes_de_volver"]
+    viejas = sorted(p for p in backup_dir_for(db_path).iterdir() if patron.match(p.name))[:-RESTORE_KEEP]
     for vieja in viejas:
         for archivo in (vieja, vieja.with_name(vieja.name + "-wal")):
             try:
@@ -357,9 +492,11 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
 
 
 def ultima_copia_buena(db_path: str | Path) -> Optional[dict]:
-    """La copia mas reciente que se puede usar: {file, at, devices, named, rules}.
+    """La copia mas reciente que se puede usar: {file, at, devices, named, rules, busy}.
 
     Las de «antes de volver» van al final: son lo que alguien decidio dejar atras.
+    `busy`: hora de una mas reciente que ahora tiene abierta otro programa. Si solo
+    hay de esas, `file` es None: no se sabe si sirven, que no es que no haya.
     """
     from .database import BASE_SCHEMA_VERSION
     candidatas = []
@@ -374,13 +511,23 @@ def ultima_copia_buena(db_path: str | Path) -> Optional[dict]:
                 candidatas.append((tipo != "antes_de_volver", ruta.stat().st_mtime, ruta.name, ruta))
         except OSError:
             continue
+    ocupada, intentos = None, _INTENTOS
     for _, hora, nombre, ruta in sorted(candidatas, reverse=True):
-        try:
-            dentro = _revisar_copia(ruta, version_maxima=BASE_SCHEMA_VERSION, a_fondo=True)
-        except CopiaNoValida:
-            continue
-        return {"file": nombre, "at": datetime.fromtimestamp(hora, timezone.utc).isoformat(), **dentro}
-    return None
+        cuando = datetime.fromtimestamp(hora, timezone.utc).isoformat()
+        while True:
+            try:
+                dentro = _revisar_copia(ruta, version_maxima=BASE_SCHEMA_VERSION, a_fondo=True)
+                return {"file": nombre, "at": cuando, "busy": ocupada, **dentro}
+            except CopiaOcupada:
+                if intentos > 1:              # entre todas, unos tres segundos
+                    intentos -= 1
+                    time.sleep(_ESPERA)
+                    continue
+                ocupada = ocupada or cuando
+            except CopiaNoValida:
+                pass
+            break
+    return {"file": None, "at": None, "busy": ocupada} if ocupada else None
 
 
 def recuperar_base(db_path: str | Path, file: Optional[str]) -> Optional[str]:
@@ -397,8 +544,11 @@ def recuperar_base(db_path: str | Path, file: Optional[str]) -> Optional[str]:
             log.error("No se pudo apartar la base danada: %s", exc)
             return _por_que_fallo(exc)
     nota = {"state": "pendiente", "file": file, "requested_at": datetime.now(timezone.utc).isoformat()}
-    if aplicar_vuelta(db_path, nota):
-        return None
+    try:
+        if aplicar_vuelta(db_path, nota):
+            return None
+    except VueltaAMedias as exc:
+        return str(exc)
     return (_leer_nota(db_path) or {}).get("error") or "No se pudo volver a esa copia."
 
 
@@ -642,9 +792,10 @@ class BackupService:
         ruta = self.directory / nombre
         if not any(patron.match(nombre) for _, patron in self._tipos) or not ruta.is_file():
             raise CopiaNoValida("Esa copia ya no existe. Elige una de la lista.")
-        dentro = _revisar_copia(ruta, version_maxima=self.db.schema_version(), a_fondo=True)
-        _escribir_nota(self.db.path, {"state": "pendiente", "file": nombre, **dentro,
-                                      "requested_at": datetime.now(timezone.utc).isoformat()})
+        with self._lock:        # si se esta rehaciendo ahora mismo, se elige la que quede
+            dentro = _revisar_copia(ruta, version_maxima=self.db.schema_version(), a_fondo=True)
+            _escribir_nota(self.db.path, {"state": "pendiente", "file": nombre, **dentro,
+                                          "requested_at": datetime.now(timezone.utc).isoformat()})
         return self.status()
 
     def cancelar_vuelta(self) -> dict:

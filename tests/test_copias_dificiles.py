@@ -274,9 +274,6 @@ def test_un_corte_de_luz_antes_del_cambio_no_deja_la_base_a_medias(casa, monkeyp
     copias.preparar_vuelta(AYER)
     db.close()
 
-    class Corte(BaseException):
-        pass
-
     def corte(origen, destino):
         if Path(destino).name == "lanmanager.db":
             raise Corte()
@@ -424,3 +421,353 @@ def test_una_base_vacia_o_de_una_version_nueva_no_es_una_base_danada():
     with pytest.raises(sqlite3.DatabaseError) as e:
         sqlite3.connect(":memory:").execute("SELECT * FROM no_existe")
     assert not bk.esta_danada(e.value) and not bk.esta_danada(OSError("x")) and issubclass(CopiaNoValida, ValueError)
+
+
+# -- lo que encontró la revisión en contexto limpio ---------------------------------- #
+def _no_deja_poner(monkeypatch, veces, tambien_la_danada=False):
+    """Otro programa tiene abierta la base recién puesta: `os.replace` falla `veces` veces."""
+    real, fallos = bk.os.replace, []
+
+    def reemplazar(origen, destino):
+        es_la_nueva = Path(origen).name.endswith(".volver")
+        if Path(destino).name == "lanmanager.db" and (es_la_nueva or tambien_la_danada) and len(fallos) < veces:
+            fallos.append(destino)
+            raise PermissionError(13, "lo tiene abierto el antivirus")
+        return real(origen, destino)
+    monkeypatch.setattr(bk, "_ESPERA", 0)
+    monkeypatch.setattr(bk.os, "replace", reemplazar)
+    return fallos
+
+
+def test_si_no_se_puede_poner_la_copia_la_danada_vuelve_a_su_sitio(casa, monkeypatch):
+    """Antes se quedaba SIN base: el arranque siguiente creaba una vacía y todo parecía perdido."""
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    db.close()
+    basura = ilegible(carpeta)
+    (carpeta / "lanmanager.db-wal").write_bytes(b"diario")
+    fallos = _no_deja_poner(monkeypatch, 10**6)
+    assert aplicar_vuelta(db.path) is False and len(fallos) == bk._INTENTOS
+    assert (carpeta / "lanmanager.db").read_bytes() == basura
+    assert (carpeta / "lanmanager.db-wal").read_bytes() == b"diario" and not apartadas(carpeta)
+    assert copias.status()["restore"]["state"] == "fallo" and not (carpeta / "lanmanager.db.volver").exists()
+
+
+def test_preparar_la_copia_no_deja_un_diario_suelto(casa, monkeypatch):
+    """Tras un corte, el intento siguiente se lo aplicaría a otra copia."""
+    db, copias, carpeta = casa
+    AuthService(SettingsRepository(db)).setup("duena", "ClaveDeAyer1")
+    copias.backup_now(AHORA)
+    copias.preparar_vuelta(HOY)
+    db.close()
+    real, vistos = bk.json.dumps, []
+
+    def dumps(*a, **k):          # se llama con el cambio de cuenta ya empezado
+        vistos.append(sorted(p.name for p in carpeta.glob("lanmanager.db.volver*")))
+        return real(*a, **k)
+    monkeypatch.setattr(bk.json, "dumps", dumps)
+    assert aplicar_vuelta(db.path) is True and vistos[0] == ["lanmanager.db.volver"]
+
+
+def test_un_antivirus_que_suelta_el_archivo_enseguida_no_estropea_la_vuelta(casa, monkeypatch):
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    db.close()
+    ilegible(carpeta)
+    fallos = _no_deja_poner(monkeypatch, 3)
+    assert aplicar_vuelta(db.path) is True and _contar(db.path) == 1 and len(fallos) == 3
+
+
+def test_si_no_se_puede_ni_poner_ni_devolver_no_se_abre_una_vacia_y_despues_se_termina(casa, monkeypatch):
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    db.close()
+    basura = ilegible(carpeta)
+    with monkeypatch.context() as m:
+        _no_deja_poner(m, 10**6, tambien_la_danada=True)
+        with pytest.raises(bk.VueltaAMedias, match="terminará sola"):
+            aplicar_vuelta(db.path)
+        with pytest.raises(bk.VueltaAMedias):
+            aplicar_vuelta(db.path)
+    assert not (carpeta / "lanmanager.db").exists() and apartadas(carpeta)[0].read_bytes() == basura
+    assert aplicar_vuelta(db.path) is True and _contar(db.path) == 1
+    nota = copias.status()["restore"]
+    assert nota["state"] == "hecha" and nota["file"] == AYER and nota["previous"] == apartadas(carpeta)[0].name
+
+
+class Corte(BaseException):
+    """Se va la luz: no hay except ni finally que valga."""
+
+
+@pytest.mark.parametrize("desde_el_lanzador", [False, True])
+def test_un_corte_con_la_danada_ya_apartada_se_termina_al_volver_a_abrir(casa, monkeypatch, desde_el_lanzador):
+    """El arranque siguiente no veía ninguna base y creaba una vacía."""
+    db, copias, carpeta = casa
+    if not desde_el_lanzador:
+        copias.preparar_vuelta(AYER)
+    db.close()
+    ilegible(carpeta)
+    real = bk.os.replace
+
+    def corte(origen, destino):
+        if Path(destino).name == "lanmanager.db":
+            raise Corte()
+        return real(origen, destino)
+    with monkeypatch.context() as m:
+        m.setattr(bk.os, "replace", corte)
+        with pytest.raises(Corte):
+            bk.recuperar_base(db.path, AYER) if desde_el_lanzador else aplicar_vuelta(db.path)
+    assert not (carpeta / "lanmanager.db").exists()
+    assert aplicar_vuelta(db.path) is True and _contar(db.path) == 1
+    nota = copias.status()["restore"]
+    assert (nota["state"], nota["file"], nota["previous"]) == ("hecha", AYER, apartadas(carpeta)[0].name)
+    assert aplicar_vuelta(db.path) is False, "y no se repite"
+
+
+def test_un_resto_de_otro_intento_no_se_toma_por_una_vuelta_cortada(casa):
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    db.close()
+    assert aplicar_vuelta(db.path) is True
+    resto = carpeta / "lanmanager.db.volver"
+    resto.write_bytes((carpeta / "lanmanager.db").read_bytes())
+    assert aplicar_vuelta(db.path) is False and not resto.exists()
+    # Uno a medio escribir tampoco vale, aunque no haya base.
+    resto.write_bytes(b"a medias" * 600)
+    (carpeta / "lanmanager.db").unlink()
+    assert aplicar_vuelta(db.path) is False and not (carpeta / "lanmanager.db").exists()
+
+
+def test_con_el_diario_abierto_por_otro_no_se_mezclan_las_dos_bases(casa):
+    """SQLite decía que sí, dejaba el -wal, y al abrir se lo aplicaba a la copia: una mezcla corrupta."""
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    db.close()
+    ruta, wal = carpeta / "lanmanager.db", carpeta / "lanmanager.db-wal"
+    otra = sqlite3.connect(str(ruta))
+    otra.execute("UPDATE devices SET custom_name = 'De hoy'")
+    otra.commit()
+    guardado, diario = ruta.read_bytes(), wal.read_bytes()
+    otra.close()
+    ruta.write_bytes(guardado)
+    wal.write_bytes(diario)
+    with open(wal, "rb"):
+        assert aplicar_vuelta(db.path) is False
+    assert "en uso" in copias.status()["restore"]["error"]
+    con = sqlite3.connect(db.path)
+    assert con.execute("SELECT COUNT(*) FROM devices WHERE custom_name = 'De hoy'").fetchone()[0] == 3
+    assert con.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    con.close()
+    copias.preparar_vuelta(AYER)
+    db.close()
+    assert aplicar_vuelta(db.path) is True and _contar(db.path) == 1
+
+
+# -- una base de 0 bytes --------------------------------------------------------------- #
+def vaciar(carpeta: Path, diario: bytes = b"") -> None:
+    ilegible(carpeta)
+    (carpeta / "lanmanager.db").write_bytes(b"")
+    if diario:
+        (carpeta / "lanmanager.db-wal").write_bytes(diario)
+
+
+def test_una_base_de_cero_bytes_es_una_base_danada_y_no_una_nueva(casa):
+    """Tras un corte de luz el archivo puede quedar en 0 bytes: abría vacía, sin decir nada."""
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    db.close()
+    vaciar(carpeta, b"diario de hoy")
+    with pytest.raises(bk.BaseVacia) as e:
+        Database(db.path).init()
+    assert bk.base_rota(e.value, db.path) and (carpeta / "lanmanager.db-wal").read_bytes() == b"diario de hoy"
+    assert aplicar_vuelta(db.path) is True and _contar(db.path) == 1
+    antes = apartadas(carpeta)[0]
+    assert antes.with_name(antes.name + "-wal").read_bytes() == b"diario de hoy"
+    assert copias.status()["restore"]["account_lost"] is True, "su cuenta no se pudo leer, y se dice"
+
+
+def test_un_archivo_vacio_recien_creado_se_estrena_como_siempre(tmp_path):
+    ruta = tmp_path / "lanmanager.db"
+    ruta.write_bytes(b"")
+    db = Database(str(ruta))
+    db.init()
+    assert db.integrity_ok()
+    db.close()
+    ruta.write_bytes(b"")
+    (tmp_path / "lanmanager.db-wal").write_bytes(b"diario")
+    assert bk.se_quedo_vacia(ruta), "con su diario al lado ya no es una recién creada"
+
+
+def test_una_base_sin_tablas_no_impide_volver(casa):
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    db.close()
+    ilegible(carpeta)
+    (carpeta / "lanmanager.db").unlink()
+    con = sqlite3.connect(db.path)
+    con.execute("CREATE TABLE otra (x)")
+    con.commit()
+    con.close()
+    assert aplicar_vuelta(db.path) is True and _contar(db.path) == 1
+
+
+def test_el_lanzador_ofrece_la_copia_tambien_con_la_base_en_cero_bytes(lanzador):
+    avisos, abierta, _, carpeta, _ = lanzador
+    vaciar(carpeta)
+    assert launcher.main() == 0 and abierta == [1] and "con 1 equipo." in avisos[0]
+
+
+# -- sectores malos ---------------------------------------------------------------------- #
+def _de_lectura():
+    e = sqlite3.OperationalError("disk I/O error")
+    e.sqlite_errorcode = sqlite3.SQLITE_IOERR_READ
+    return e
+
+
+@pytest.mark.parametrize("winerror, roto", [(23, True), (1117, True), (33, False)])
+def test_un_sector_malo_no_es_un_archivo_ocupado(casa, monkeypatch, winerror, roto):
+    """Windows da los dos como «permiso denegado»: con el disco roto se decía «está en uso»."""
+    db, _, _ = casa
+
+    def leer(f):
+        raise OSError(None, "de Windows", None, winerror)
+    monkeypatch.setattr(bk, "_leer_trozo", leer)
+    assert bk.base_rota(_de_lectura(), db.path) is roto
+
+
+def test_un_trozo_bloqueado_de_verdad_por_otro_no_es_un_disco_roto(casa):
+    import msvcrt
+    db, _, carpeta = casa
+    db.close()
+    ruta = carpeta / "lanmanager.db"
+    assert bk._no_se_puede_leer(ruta) is False
+    with open(ruta, "r+b") as f:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 4096)
+        assert bk._no_se_puede_leer(ruta) is False
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 4096)
+
+
+def test_con_sectores_malos_el_lanzador_tambien_ofrece_la_copia(lanzador, monkeypatch):
+    avisos, abierta, _, carpeta, _ = lanzador
+    servidor, veces = launcher.start_server, []
+
+    def primero_falla(cfg, **k):
+        veces.append(1)
+        if len(veces) == 1:
+            raise _de_lectura()
+        return servidor(cfg, **k)
+    monkeypatch.setattr(launcher, "start_server", primero_falla)
+    monkeypatch.setattr(bk, "_no_se_puede_leer", lambda ruta: True)
+    assert launcher.main() == 0 and abierta == [1] and "dañad" in avisos[0]
+
+
+# -- la copia está ocupada, no rota ---------------------------------------------------------- #
+def en_exclusiva(ruta: Path):
+    """Como un programa de copias: nadie más puede abrirla."""
+    import _winapi
+    mano = _winapi.CreateFile(str(ruta), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+    return lambda: _winapi.CloseHandle(mano)
+
+
+def test_con_la_unica_copia_ocupada_no_se_ofrece_empezar_de_cero(lanzador, monkeypatch):
+    """Decía «no hay ninguna copia que sirva» y proponía una base vacía."""
+    avisos, abierta, _, carpeta, basura = lanzador
+    monkeypatch.setattr(bk, "_ESPERA", 0)
+    soltar = en_exclusiva(carpeta / "backups" / AYER)
+    try:
+        assert launcher.main() == 1
+    finally:
+        soltar()
+    assert abierta == [] and (carpeta / "lanmanager.db").read_bytes() == basura and not apartadas(carpeta)
+    assert len(avisos) == 1 and "la tiene abierta otro programa" in avisos[0] and "vacía" not in avisos[0]
+    assert launcher.main() == 0 and abierta == [1], "en cuanto la suelta, se ofrece"
+
+
+def test_si_la_mas_reciente_esta_ocupada_se_dice_y_se_ofrece_la_anterior(lanzador, monkeypatch):
+    avisos, abierta, respuesta, carpeta, _ = lanzador
+    monkeypatch.setattr(bk, "_ESPERA", 0)
+    respuesta[0] = launcher.IDNO
+    hoy = carpeta / "backups" / HOY
+    hoy.write_bytes((carpeta / "backups" / AYER).read_bytes())
+    soltar = en_exclusiva(hoy)
+    try:
+        assert launcher.main() == 1
+    finally:
+        soltar()
+    assert "Hay otra más reciente" in avisos[0] and "responde No" in avisos[0] and abierta == []
+
+
+def test_una_copia_que_se_suelta_enseguida_se_usa(casa, monkeypatch):
+    db, copias, _ = casa
+    copias.backup_now(AHORA)
+    real, veces = bk._revisar_copia, []
+
+    def revisar(ruta, **k):
+        if ruta.name == HOY and len(veces) < 3:
+            veces.append(1)
+            raise bk.CopiaOcupada("ocupada")
+        return real(ruta, **k)
+    monkeypatch.setattr(bk, "_ESPERA", 0)
+    monkeypatch.setattr(bk, "_revisar_copia", revisar)
+    buena = ultima_copia_buena(db.path)
+    assert (buena["file"], buena["devices"], buena["busy"]) == (HOY, 3, None)
+
+
+def test_elegir_la_de_hoy_mientras_se_rehace_no_cambia_lo_elegido(casa, monkeypatch):
+    """Se elegía con 3 equipos y, al terminar la copia en marcha, tenía otra cosa."""
+    import threading
+    db, copias, carpeta = casa
+    copias.backup_now(AHORA)
+    _equipo(db, 4)
+    dentro, sigue, real = threading.Event(), threading.Event(), bk.copy_database
+
+    def lenta(*a):
+        dentro.set()
+        assert sigue.wait(20)
+        return real(*a)
+    monkeypatch.setattr(bk, "copy_database", lenta)
+    copiando = threading.Thread(target=copias.backup_now, args=(AHORA,))
+    elegida = []
+    eligiendo = threading.Thread(target=lambda: elegida.append(copias.preparar_vuelta(HOY)["restore"]["devices"]))
+    copiando.start()
+    assert dentro.wait(20)
+    eligiendo.start()
+    eligiendo.join(0.3)
+    sigue.set()
+    copiando.join(20)
+    eligiendo.join(20)
+    assert elegida == [4] and _contar(carpeta / "backups" / HOY) == 4, "lo que se dijo es lo que hay"
+
+
+# -- la aplicación entera ----------------------------------------------------------------------- #
+def test_con_los_ajustes_danados_la_app_suelta_la_base_y_se_puede_recuperar(casa, monkeypatch):
+    """La base abría, fallaba después, y la recuperación decía siempre «está en uso»."""
+    from api.app import create_app
+    from api.config import Config
+    db, _, carpeta = casa
+    db.close()
+    ruta = carpeta / "lanmanager.db"
+    con = sqlite3.connect(str(ruta))
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    tam = con.execute("PRAGMA page_size").fetchone()[0]
+    paginas = [f[0] for f in con.execute("SELECT rootpage FROM sqlite_master WHERE tbl_name = 'settings'")]
+    con.close()
+    datos = bytearray(ruta.read_bytes())
+    for p in paginas:
+        datos[(p - 1) * tam:p * tam] = b"\xff" * tam
+    ruta.write_bytes(bytes(datos))
+    cfg = Config(db_path=str(ruta), log_dir=str(carpeta / "logs"))
+    with pytest.raises(sqlite3.DatabaseError) as e:
+        create_app(cfg)
+    assert bk.base_rota(e.value, ruta)
+    assert bk.recuperar_base(ruta, AYER) is None and _contar(ruta) == 1
+
+
+def test_el_lanzador_explica_una_vuelta_a_medias(lanzador, monkeypatch):
+    avisos, _, _, _, _ = lanzador
+
+    def a_medias(cfg, **k):
+        raise bk.VueltaAMedias("La copia está lista, pero no se pudo poner.")
+    monkeypatch.setattr(launcher, "start_server", a_medias)
+    assert launcher.main() == 1 and avisos == ["La copia está lista, pero no se pudo poner."]
