@@ -41,11 +41,15 @@ echo Instalando dependencias ... >> "%LOG%"
 python -m pip install -r requirements.txt >> "%LOG%" 2>&1
 set "PIPRC=%ERRORLEVEL%"
 
-rem --- Chart.js para uso offline (opcional, no critico) ---
+rem --- Chart.js (grafica de latencia del detalle) ---
+rem Va incluido en el proyecto (dashboard\vendor). Solo se intenta recuperar si
+rem el archivo faltara. El panel NUNCA lo carga de un CDN: su politica de
+rem seguridad (script-src 'self') lo impide; sin el archivo, esa grafica dice
+rem "Grafica no disponible" y el resto del panel funciona igual.
 if not exist "dashboard\vendor" mkdir "dashboard\vendor"
 if not exist "dashboard\vendor\chart.umd.min.js" (
-  echo Descargando Chart.js para uso offline (opcional) ... >> "%LOG%"
-  powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js' -OutFile 'dashboard\vendor\chart.umd.min.js'; Write-Output 'Chart.js OK'}catch{Write-Output ('Chart.js omitido (se usara CDN): ' + $_.Exception.Message)}" >> "%LOG%" 2>&1
+  echo Falta dashboard\vendor\chart.umd.min.js: intentando descargarlo ... >> "%LOG%"
+  powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js' -OutFile 'dashboard\vendor\chart.umd.min.js'; Write-Output 'Chart.js OK'}catch{Write-Output ('Chart.js NO se pudo descargar: la grafica de latencia no se dibujara hasta copiar el archivo a dashboard\vendor. Detalle: ' + $_.Exception.Message)}" >> "%LOG%" 2>&1
 )
 
 echo. >> "%LOG%"

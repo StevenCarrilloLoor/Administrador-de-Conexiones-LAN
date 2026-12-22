@@ -5,12 +5,17 @@ Genera un unico ejecutable onefile con FastAPI + dashboard + base OUI embebidos.
 
 Dos variantes segun la variable de entorno ACL_BUILD_TEST:
   * (sin definir)  -> AdministradorLAN.exe      : windowed + requireAdministrator (entrega real)
-  * ACL_BUILD_TEST -> AdministradorLAN-test.exe : consola + sin elevacion (para verificacion)
+  * ACL_BUILD_TEST -> AdministradorLAN-test.exe : windowed + sin elevacion (para verificacion)
 """
 import os
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 TEST = bool(os.environ.get("ACL_BUILD_TEST"))
+# Permite producir una variante paralela cuando Windows mantiene bloqueado un
+# ejecutable elevado que sigue abierto. El build normal no define esta variable.
+OUTPUT_NAME = os.environ.get("ACL_BUILD_NAME") or (
+    "AdministradorLAN-test" if TEST else "AdministradorLAN"
+)
 
 datas = [
     ("dashboard", "dashboard"),
@@ -32,6 +37,9 @@ for pkg in ("uvicorn", "scapy", "apscheduler", "tzdata", "pystray", "fastapi",
     hiddenimports += h
 
 hiddenimports += collect_submodules("uvicorn")
+# Modulos propios cargados con importlib (PyInstaller no ve el import por texto):
+# sin esta linea, "probablemente el mismo equipo" desaparece del .exe sin error.
+hiddenimports += ["agent.identity_links"]
 hiddenimports += [
     "anyio", "h11", "click", "websockets", "httptools", "pydantic",
     "pydantic_core", "PIL.Image", "PIL.ImageDraw",
@@ -57,7 +65,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name=("AdministradorLAN-test" if TEST else "AdministradorLAN"),
+    name=OUTPUT_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

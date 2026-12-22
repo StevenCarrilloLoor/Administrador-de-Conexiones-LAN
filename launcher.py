@@ -5,16 +5,18 @@ Flujo al iniciar (el .exe pide elevacion via manifiesto requireAdministrator):
   2. Si falta: descargar el instalador OFICIAL de npcap.com y lanzarlo; esperar a
      que el usuario complete los 2-3 clics estandar y continuar automaticamente.
   3. Arrancar el servidor FastAPI (API + WebSocket + dashboard) en un hilo.
-  4. Abrir el navegador en http://localhost:8080 cuando el servidor este listo.
-  5. Mostrar un icono en la bandeja del sistema con 'Abrir dashboard' y 'Salir'.
+  4. Abrir el navegador en http://localhost:18765 cuando el servidor este listo.
+  5. Mostrar un icono en la bandeja del sistema con 'Abrir el panel', 'Olvidé la contraseña…' y 'Salir'.
 
 Modo de prueba no interactivo:  AdministradorLAN.exe --selftest
-  (o python launcher.py --selftest): arranca el servidor, comprueba /api/status y
+  (o python launcher.py --selftest): arranca el servidor, comprueba /api/auth/status y
   sale con codigo 0/1, sin dialogos, sin navegador y sin bandeja.
 """
 from __future__ import annotations
 
 import logging
+import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -37,11 +39,15 @@ log = logging.getLogger("lanmanager.launcher")
 # --------------------------------------------------------------------------- #
 MB_OK = 0x0
 MB_OKCANCEL = 0x1
+MB_YESNO = 0x4
 MB_ICONERROR = 0x10
 MB_ICONQUESTION = 0x20
 MB_ICONWARNING = 0x30
 MB_ICONINFO = 0x40
 IDOK = 1
+IDCANCEL = 2
+IDYES = 6
+IDNO = 7
 
 
 def message_box(text: str, title: str = "Administrador de Conexiones LAN",
@@ -71,7 +77,20 @@ def ensure_std_streams() -> None:
         return
     stream = None
     try:
-        stream = open(apppaths.log_dir() / "console.log", "a", encoding="utf-8", buffering=1)
+        console_path = apppaths.log_dir() / "console.log"
+        # [EM6] console.log se abre en modo append y no rota: en el .exe crecia sin
+        # techo (duplica app.log/audit.log y recoge Uvicorn y tracebacks). Rotar a
+        # console.log.1 al superar ~1 MB le pone un limite sencillo sin perder lo
+        # ultimo. app.log/audit.log ya estan acotados por RotatingFileHandler.
+        try:
+            if console_path.exists() and console_path.stat().st_size > 1_000_000:
+                backup = console_path.with_name("console.log.1")
+                if backup.exists():
+                    backup.unlink()
+                console_path.rename(backup)
+        except Exception:
+            pass
+        stream = open(console_path, "a", encoding="utf-8", buffering=1)
     except Exception:
         try:
             import os
@@ -112,19 +131,19 @@ def ensure_npcap() -> bool:
         return True
 
     r = message_box(
-        "Este programa necesita Npcap, el driver de captura de red de Windows "
-        "(el mismo que usa Wireshark).\n\n"
-        "Se descargara el instalador OFICIAL desde npcap.com y se abrira. "
-        "Segui los 2-3 pasos del instalador de Npcap y DEJA MARCADA la opcion "
-        "'Install Npcap in WinPcap API-compatible Mode'.\n\n"
-        "El programa continuara solo cuando termine la instalacion.\n\n"
-        "Descargar e instalar Npcap ahora?",
+        "Para ver los equipos de tu red hace falta Npcap, un programa gratuito que "
+        "también usa Wireshark.\n\n"
+        "Se descargará el instalador oficial de npcap.com y se abrirá. Pulsa "
+        "«I Agree», «Install» y «Finish», con la casilla «Install Npcap in WinPcap "
+        "API-compatible Mode» marcada.\n\n"
+        "Esta aplicación seguirá sola cuando termines.\n\n"
+        "¿Descargar e instalar Npcap ahora?",
         style=MB_OKCANCEL | MB_ICONQUESTION,
     )
     if r != IDOK:
         message_box(
-            "Se continuara SIN Npcap. El panel se abrira igual, pero no podra escanear "
-            "la red hasta instalar Npcap (podes hacerlo despues desde https://npcap.com).",
+            "Se abrirá sin Npcap: verás el panel, pero no podrá buscar equipos en la red "
+            "hasta que lo instales. Puedes hacerlo después desde https://npcap.com.",
             style=MB_ICONWARNING,
         )
         return False
@@ -138,8 +157,8 @@ def ensure_npcap() -> bool:
     except Exception as exc:
         log.exception("Fallo la descarga de Npcap")
         message_box(
-            "No se pudo descargar Npcap automaticamente.\n\n"
-            "Instalalo manualmente desde https://npcap.com/#download y volve a abrir el programa.\n\n"
+            "No se pudo descargar Npcap.\n\n"
+            "Instálalo desde https://npcap.com/#download y vuelve a abrir esta aplicación.\n\n"
             f"Detalle: {exc}",
             style=MB_ICONERROR,
         )
@@ -151,28 +170,28 @@ def ensure_npcap() -> bool:
     if not ok_sig:
         message_box(
             "No se pudo verificar la firma digital del instalador de Npcap "
-            f"({detail}).\n\nPor seguridad NO se ejecutara automaticamente. "
-            "Instalalo manualmente desde https://npcap.com/#download.",
+            f"({detail}).\n\nPor seguridad no se va a abrir. "
+            "Descárgalo e instálalo desde https://npcap.com/#download.",
             style=MB_ICONERROR,
         )
         return False
 
     message_box(
-        "Se abrira el instalador de Npcap. Completá los pasos (Aceptar la licencia -> "
-        "Install -> Finish) dejando marcada la opcion 'WinPcap API-compatible Mode'.\n\n"
-        "Cuando termines, este programa seguira automaticamente.",
+        "Se va a abrir el instalador de Npcap. Pulsa «I Agree», «Install» y «Finish», "
+        "con la casilla «Install Npcap in WinPcap API-compatible Mode» marcada.\n\n"
+        "Cuando termines, esta aplicación seguirá sola.",
         style=MB_ICONINFO,
     )
     ok = nb.launch_installer_and_wait(installer)
     if ok:
         log.info("Npcap instalado correctamente.")
-        message_box("Npcap se instalo correctamente. El panel ya podra escanear la red.",
+        message_box("Npcap ya está instalado. El panel puede buscar equipos en la red.",
                     style=MB_ICONINFO)
     else:
         log.warning("Npcap no quedo instalado tras la espera.")
         message_box(
-            "No se detecto Npcap instalado. Se continuara sin escaneo de red. "
-            "Podes reintentar cerrando y volviendo a abrir el programa.",
+            "Npcap no quedó instalado, así que no se podrán buscar equipos en la red. "
+            "Para intentarlo otra vez, cierra esta aplicación y vuelve a abrirla.",
             style=MB_ICONWARNING,
         )
     return ok
@@ -181,21 +200,47 @@ def ensure_npcap() -> bool:
 # --------------------------------------------------------------------------- #
 # Servidor
 # --------------------------------------------------------------------------- #
-def start_server(cfg):
+def start_server(cfg, *, watch_internet: bool = True):
     import uvicorn
     from api.app import create_app
 
     app = create_app(cfg)
+    app.state.watch_internet = watch_internet
     server = uvicorn.Server(uvicorn.Config(
         app, host=cfg.host, port=cfg.port, log_level="info",
+        # El ejecutable es windowed: el access logger de Uvicorn intenta escribir
+        # en un pseudo-stdout de Windows que puede invalidarse al cerrar la consola.
+        # app.log/audit.log conservan los eventos utiles sin esa salida fragil.
+        access_log=False,
     ))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     return server, thread
 
 
+def _probe_host(cfg) -> str:
+    """Direccion a la que sondear el servidor que Uvicorn enlaza en cfg.host. [EM5]
+
+    Uvicorn enlaza cfg.host; sondear siempre 127.0.0.1 daba por 'caido' un
+    servidor que escuchaba en una IP concreta de la LAN (p. ej. host=192.168.0.15),
+    lo apagaba tras 40 s y mostraba 'El servidor no respondio a tiempo'. Las
+    direcciones comodin (0.0.0.0, ::, vacio, localhost) si son accesibles por el
+    loopback; una IP concreta hay que sondearla tal cual.
+    """
+    from api.config import url_host
+
+    host = (getattr(cfg, "host", "") or "").strip()
+    if host in ("", "0.0.0.0", "localhost"):
+        return "127.0.0.1"
+    if host == "::":
+        return "[::1]"
+    # Va dentro de una URL: una IPv6 concreta (::1) necesita corchetes.
+    return url_host(host)
+
+
 def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
-    url = f"http://127.0.0.1:{cfg.port}/api/status"
+    """Espera el endpoint publico; /api/status requiere sesion en Fase 3."""
+    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"  # NOSONAR(S5332) es esta misma PC
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -207,12 +252,49 @@ def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
     return False
 
 
+def existing_instance(cfg) -> bool:
+    """Distingue una instancia de AdministradorLAN de cualquier otro servicio."""
+    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"  # NOSONAR(S5332) es esta misma PC
+    try:
+        with urllib.request.urlopen(url, timeout=1.5) as resp:
+            if resp.status != 200:
+                return False
+            import json
+            payload = json.loads(resp.read().decode("utf-8"))
+            return "configured" in payload and "auth_required" in payload
+    except Exception:
+        return False
+
+
+def free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def loopback_port_in_use(cfg) -> bool:
+    """Comprueba conflictos antes de lanzar Uvicorn y evita una bandeja sin servidor.
+
+    Sondea la misma direccion a la que Uvicorn enlazara (cfg.host), no siempre el
+    loopback: asi detecta una instancia ya abierta en una IP concreta de la LAN. [EM5]
+    """
+    host = _probe_host(cfg).strip("[]")
+    try:
+        with socket.create_connection((host, int(cfg.port)), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
 def dashboard_url(cfg) -> str:
+    from api.config import url_host
+
     # 0.0.0.0 / :: no son direccionables por el navegador: usar localhost para abrir. [M11]
     host = cfg.host
     if host in ("0.0.0.0", "::", ""):
         host = "localhost"
-    return f"http://{host}:{cfg.port}/"
+    # Con host = ::1 salia "http://::1:puerto/", que el navegador rechaza.
+    return f"http://{url_host(host)}:{cfg.port}/"  # NOSONAR(S5332) es esta misma PC
 
 
 # --------------------------------------------------------------------------- #
@@ -229,7 +311,106 @@ def make_tray_image():
     return img
 
 
-def run_tray(cfg, server) -> None:
+def shutdown_server(server, thread, timeout: float = 12.0) -> bool:
+    """Detiene Uvicorn y ESPERA a que termine su apagado.
+
+    Es imprescindible esperar: el `lifespan` de la app corre en ese hilo y es
+    quien detiene el planificador y llama a `RuleEnforcer.stop_all()`, que
+    restaura las entradas ARP de los dispositivos bloqueados. Si el proceso
+    terminara antes (el hilo de Uvicorn es daemon), un equipo bloqueado se
+    quedaria sin internet hasta que su cache ARP expirara. [cierre seguro]
+    """
+    server.should_exit = True
+    if thread is None:
+        return True
+    thread.join(timeout=timeout)
+    if thread.is_alive():
+        log.warning("El servidor no termino en %.0fs; se fuerza la restauracion ARP.", timeout)
+        return False
+    log.info("Servidor detenido de forma ordenada.")
+    return True
+
+
+def emergency_restore() -> None:
+    """Ultima linea de defensa: deshace TODO lo que la aplicacion cambio fuera de si.
+
+    Son dos efectos que sobreviven al proceso si nadie los revierte: los bloqueos
+    ARP (dejarian a un equipo sin internet) y las rutas IPv4 temporales de las
+    redes enrutadas (desviarian trafico hacia un gateway que ya no las atiende).
+    """
+    try:
+        from agent.arp_cutter import restore_all_sessions
+        restored = restore_all_sessions()
+        if restored:
+            log.info("Restauracion de emergencia: %d bloqueo(s) ARP revertido(s).", restored)
+    except Exception:
+        log.exception("Fallo la restauracion de emergencia de los bloqueos ARP")
+    try:
+        from agent.routed_presence import remove_all_routes
+        limpiados = remove_all_routes()
+        if limpiados:
+            log.info("Retirada de emergencia: rutas temporales de %d servicio(s).", limpiados)
+    except Exception:
+        log.exception("Fallo la retirada de emergencia de las rutas temporales")
+    # [CI2] Entradas ARP estaticas fijadas por la defensa: tambien sobreviven al
+    # proceso si nadie las quita y pueden dejar este equipo sin salida.
+    try:
+        from agent.arp_defense import remove_all_pins
+        retiradas = remove_all_pins()
+        if retiradas:
+            log.info("Retirada de emergencia: %d entrada(s) ARP fijada(s).", retiradas)
+    except Exception:
+        log.exception("Fallo la retirada de emergencia de las entradas ARP fijadas")
+
+
+def install_console_close_handler(on_close) -> None:
+    """Atiende el cierre de la consola/sesion de Windows para restaurar la red.
+
+    Cerrar la ventana de `run_server.bat` con la X envia CTRL_CLOSE_EVENT: sin
+    manejador, Windows mata el proceso y los bloqueos ARP quedan aplicados.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+        def _handler(event):  # CTRL_C=0 CTRL_BREAK=1 CTRL_CLOSE=2 LOGOFF=5 SHUTDOWN=6
+            if event in (0, 1, 2, 5, 6):
+                try:
+                    on_close()
+                except Exception:
+                    pass
+            return False  # dejar que el manejador por defecto siga su curso
+
+        # Referencia global: si se recolecta, Windows llamaria a memoria liberada.
+        global _CONSOLE_HANDLER
+        _CONSOLE_HANDLER = handler_type(_handler)
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(_CONSOLE_HANDLER, True)
+    except Exception:
+        log.debug("No se pudo instalar el manejador de cierre de consola", exc_info=True)
+
+
+_CONSOLE_HANDLER = None
+
+
+def restablecer_contrasena(auth, abrir) -> None:
+    """La salida de quien olvido la contraseña: solo desde la bandeja de esta PC."""
+    if auth.is_configured() and message_box(
+            "Se quitará la contraseña del panel y se cerrarán todas las sesiones abiertas.\n"
+            "Tus equipos, nombres, reglas e historial no se tocan.\n\n"
+            "Al aceptar se abre el panel para que crees una contraseña nueva.",
+            style=MB_OKCANCEL | MB_ICONWARNING) != IDOK:
+        return
+    if auth.is_configured():
+        auth.olvidar_cuenta()
+        log.warning("Contraseña del panel restablecida desde la bandeja de esta PC.")
+    abrir()
+
+
+def run_tray(cfg, server, thread=None) -> None:
     try:
         import pystray
     except Exception:
@@ -238,31 +419,84 @@ def run_tray(cfg, server) -> None:
             while not server.should_exit:
                 time.sleep(1)
         except KeyboardInterrupt:
-            server.should_exit = True
+            pass
+        shutdown_server(server, thread)
         return
 
     def on_open(icon, item):
         webbrowser.open(dashboard_url(cfg))
 
+    def on_forgot(icon, item):
+        try:
+            restablecer_contrasena(server.config.app.state.auth, lambda: on_open(icon, item))
+        except Exception:
+            log.exception("No se pudo restablecer la contraseña")
+            message_box("No se pudo quitar la contraseña. Revisa logs\\launcher.log.", style=MB_ICONERROR)
+
     def on_quit(icon, item):
         log.info("Cerrando por peticion del usuario (bandeja).")
-        server.should_exit = True
+        # Detener el icono primero para que la ventana desaparezca de inmediato y
+        # el usuario no crea que la app se colgo mientras se restaura la red.
         icon.stop()
 
     menu = pystray.Menu(
-        pystray.MenuItem("Abrir dashboard", on_open, default=True),
+        pystray.MenuItem("Abrir el panel", on_open, default=True),
+        pystray.MenuItem("Olvidé la contraseña…", on_forgot),
         pystray.MenuItem("Salir", on_quit),
     )
     icon = pystray.Icon("AdministradorLAN", make_tray_image(),
                         "Administrador de Conexiones LAN", menu)
     icon.run()
+    # icon.run() vuelve cuando el usuario elige "Salir": recien aqui se apaga el
+    # servidor y se espera a que termine de restaurar la red.
+    shutdown_server(server, thread)
 
 
 # --------------------------------------------------------------------------- #
 # Modos de ejecucion
 # --------------------------------------------------------------------------- #
+def ofrecer_recuperacion(cfg) -> bool:
+    """La base no se puede leer: ofrece la ultima copia buena, o empezar de cero.
+
+    Sin esto la aplicacion no abria y las copias habia que ponerlas a mano. Nada
+    se borra: lo danado se queda en la carpeta de copias.
+    """
+    from datetime import datetime
+
+    from db.backup import recuperar_base, ultima_copia_buena
+    copia = ultima_copia_buena(cfg.db_path)
+    cuando = lambda iso: f"{datetime.fromisoformat(iso).astimezone():%d/%m/%Y a las %H:%M}"  # noqa: E731
+    if copia and not copia["file"]:
+        message_box("La base de datos está dañada y no se puede abrir.\n\n"
+                    f"Hay una copia del {cuando(copia['busy'])}, pero ahora la tiene abierta otro programa (un "
+                    "antivirus o uno de copias). Espera un minuto y vuelve a abrir la aplicación.", style=MB_ICONWARNING)
+        return False
+    otra = (f"\n\nHay otra más reciente, del {cuando(copia['busy'])}, pero ahora la tiene abierta otro programa. Para "
+            "usar esa, responde No, espera un minuto y vuelve a abrir la aplicación." if copia and copia["busy"] else "")
+    apartada = "\n\nEl archivo dañado no se borra: se guarda en la carpeta «backups»."
+    if copia:
+        n = copia["devices"]
+        pregunta = ("La base de datos está dañada y no se puede abrir.\n\n"
+                    f"La última copia buena es del {cuando(copia['at'])}, con {n} "
+                    f"equipo{'' if n == 1 else 's'}. Lo que cambió después de esa hora no está en ella."
+                    f"{otra}{apartada}\n\n¿Volver a esa copia y abrir la aplicación?")
+    else:
+        pregunta = ("La base de datos está dañada y no se puede abrir, y no hay ninguna copia que sirva."
+                    f"{apartada}\n\n¿Empezar con una base vacía? Tendrás que crear la contraseña y poner otra vez "
+                    "los nombres.")
+    if message_box(pregunta, style=MB_YESNO | MB_ICONWARNING) != IDYES:
+        log.warning("La base esta danada y se eligio no recuperarla ahora.")
+        return False
+    motivo = recuperar_base(cfg.db_path, copia["file"] if copia else None)
+    if motivo:
+        message_box(f"No se pudo recuperar la base de datos.\n\n{motivo}", style=MB_ICONERROR)
+        return False
+    log.warning("Base recuperada: %s", copia["file"] if copia else "vacia")
+    return True
+
+
 def selftest() -> int:
-    """Prueba no interactiva: arranca el servidor y verifica /api/status."""
+    """Prueba no interactiva: arranca el servidor y verifica el endpoint publico."""
     try:
         return _selftest_inner()
     except Exception as exc:  # registrar cualquier fallo de arranque para diagnostico
@@ -280,20 +514,22 @@ def selftest() -> int:
 def _selftest_inner() -> int:
     from api.config import Config
     cfg = Config.load()
+    cfg.host = "127.0.0.1"
+    cfg.port = free_loopback_port()
     cfg.auto_scan = False
     _safe_print(f"[selftest] arrancando servidor en 127.0.0.1:{cfg.port} ...")
-    server, _ = start_server(cfg)
+    server, thread = start_server(cfg, watch_internet=False)
     ok = wait_until_ready(cfg, timeout=40)
     _safe_print(f"[selftest] servidor listo: {ok}")
     if ok:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{cfg.port}/api/status", timeout=3) as r:
-                _safe_print(f"[selftest] /api/status -> {r.status}")
+            with urllib.request.urlopen(f"http://127.0.0.1:{cfg.port}/api/auth/status", timeout=3) as r:
+                _safe_print(f"[selftest] /api/auth/status -> {r.status}")
         except Exception as e:
             _safe_print(f"[selftest] error consultando status: {e}")
             ok = False
     server.should_exit = True
-    time.sleep(1)
+    thread.join(timeout=5)
     result = "RESULTADO SELFTEST: " + ("OK" if ok else "ERROR")
     _safe_print(result)
     # Escribir tambien a archivo (util cuando el .exe es windowed y no hay consola)
@@ -320,27 +556,74 @@ def main() -> int:
         cfg = Config.load()
         log.info("Iniciando AdministradorLAN (host=%s port=%s)", cfg.host, cfg.port)
 
+        if existing_instance(cfg):
+            log.info("Ya existe una instancia en el puerto %s; abriendo su dashboard.", cfg.port)
+            webbrowser.open(dashboard_url(cfg))
+            return 0
+        if loopback_port_in_use(cfg):
+            message_box(
+                f"El puerto {cfg.port} ya esta siendo usado por otro programa.\n\n"
+                "Cierra ese programa o cambia el puerto en config.ini y vuelve a intentarlo.",
+                style=MB_ICONERROR,
+            )
+            log.error("Puerto %s ocupado por un servicio que no es AdministradorLAN.", cfg.port)
+            return 1
+
         ensure_npcap()
 
-        server, _ = start_server(cfg)
+        try:
+            server, thread = start_server(cfg)
+        except sqlite3.DatabaseError as exc:
+            from db.backup import base_rota
+            if not base_rota(exc, cfg.db_path):
+                raise
+            log.error("La base de datos esta danada: %s", exc)
+            if not ofrecer_recuperacion(cfg):
+                return 1
+            server, thread = start_server(cfg)
+        # Cerrar la consola o la sesion de Windows tambien debe devolver la red.
+        install_console_close_handler(lambda: shutdown_server(server, thread, timeout=4.0))
         if wait_until_ready(cfg):
             log.info("Servidor listo; abriendo navegador.")
             webbrowser.open(dashboard_url(cfg))
         else:
+            shutdown_server(server, thread, timeout=5.0)
             message_box(
                 "El servidor no respondio a tiempo. Revisa logs\\launcher.log y logs\\app.log "
                 "junto al ejecutable.",
                 style=MB_ICONWARNING,
             )
+            return 1
 
-        run_tray(cfg, server)
+        run_tray(cfg, server, thread)
         return 0
     except Exception as exc:
+        from db.backup import VueltaAMedias
+        if isinstance(exc, VueltaAMedias):
+            message_box(str(exc), style=MB_ICONWARNING)
+            return 1
+        try:
+            from api.config import ConfigError
+            es_config = isinstance(exc, ConfigError)
+        except Exception:  # pragma: no cover - el propio import fallo
+            es_config = False
+        if es_config:
+            # config.ini mal escrito: no es un fallo del programa y el mensaje ya
+            # dice que clave y que valor. Sin traza en el registro.
+            log.error("Configuracion no valida: %s", exc)
+            message_box(f"Error de configuración en config.ini:\n\n{exc}\n\n"
+                        "Corrígelo y vuelve a abrir el programa.",
+                        style=MB_ICONERROR)
+            return 1
         log.exception("Error fatal en el launcher")
         message_box(f"Error inesperado al iniciar:\n\n{exc}\n\n"
                     "Revisa logs\\launcher.log junto al ejecutable.",
                     style=MB_ICONERROR)
         return 1
+    finally:
+        # Pase lo que pase (salida normal, excepcion o cierre abrupto atendido),
+        # ningun dispositivo puede quedar bloqueado tras cerrar la aplicacion.
+        emergency_restore()
 
 
 if __name__ == "__main__":
