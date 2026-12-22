@@ -30,7 +30,7 @@ def test_una_base_v6_gana_las_columnas_v7_sin_perder_nada(tmp_path):
     nueva.init()
     nueva.init()   # idempotente
 
-    assert BASE_SCHEMA_VERSION == 7 and nueva.schema_version() == 7
+    assert BASE_SCHEMA_VERSION == 8 and nueva.schema_version() == 8
     cols = _cols(nueva, "devices")
     assert {"custom_type", "owner", "trust"} <= cols
     fila = DeviceRepository(nueva).get(dev)
@@ -62,6 +62,6 @@ def test_borrar_un_equipo_borra_sus_anclas(tmp_path):
 def test_base_nueva_nace_en_v7_con_las_columnas(tmp_path):
     db = Database(str(tmp_path / "nueva.db"))
     db.init()
-    assert db.schema_version() == 7
+    assert db.schema_version() == 8
     assert {"custom_type", "owner", "trust"} <= _cols(db, "devices")
     assert "device_anchors" in _cols_tables(db)
