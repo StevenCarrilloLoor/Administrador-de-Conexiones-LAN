@@ -20,7 +20,7 @@
 1. Verifica si Npcap está instalado. Si falta, te guía para instalarlo (punto 2 de arriba).
 2. Levanta el servidor local.
 3. **Abre el navegador automáticamente** en `http://localhost:18765`.
-4. Deja un **ícono en la bandeja del sistema** (junto al reloj) con dos opciones: **“Abrir dashboard”** y **“Salir”**. Así no dependés de ninguna ventana de consola.
+4. Deja un **ícono en la bandeja del sistema** (junto al reloj) con tres opciones: **“Abrir el panel”**, **“Olvidé la contraseña…”** (quita la contraseña y te deja crear otra; no toca tus equipos) y **“Salir”**. Así no dependés de ninguna ventana de consola.
 
 Para **cerrar** el programa: ícono de la bandeja → **Salir**.
 

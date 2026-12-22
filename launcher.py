@@ -6,7 +6,7 @@ Flujo al iniciar (el .exe pide elevacion via manifiesto requireAdministrator):
      que el usuario complete los 2-3 clics estandar y continuar automaticamente.
   3. Arrancar el servidor FastAPI (API + WebSocket + dashboard) en un hilo.
   4. Abrir el navegador en http://localhost:18765 cuando el servidor este listo.
-  5. Mostrar un icono en la bandeja del sistema con 'Abrir dashboard' y 'Salir'.
+  5. Mostrar un icono en la bandeja del sistema con 'Abrir el panel', 'Olvidé la contraseña…' y 'Salir'.
 
 Modo de prueba no interactivo:  AdministradorLAN.exe --selftest
   (o python launcher.py --selftest): arranca el servidor, comprueba /api/auth/status y
@@ -43,6 +43,7 @@ MB_ICONQUESTION = 0x20
 MB_ICONWARNING = 0x30
 MB_ICONINFO = 0x40
 IDOK = 1
+IDCANCEL = 2
 
 
 def message_box(text: str, title: str = "Administrador de Conexiones LAN",
@@ -390,6 +391,20 @@ def install_console_close_handler(on_close) -> None:
 _CONSOLE_HANDLER = None
 
 
+def restablecer_contrasena(auth, abrir) -> None:
+    """La salida de quien olvido la contraseña: solo desde la bandeja de esta PC."""
+    if auth.is_configured() and message_box(
+            "Se quitará la contraseña del panel y se cerrarán todas las sesiones abiertas.\n"
+            "Tus equipos, nombres, reglas e historial no se tocan.\n\n"
+            "Al aceptar se abre el panel para que crees una contraseña nueva.",
+            style=MB_OKCANCEL | MB_ICONWARNING) != IDOK:
+        return
+    if auth.is_configured():
+        auth.olvidar_cuenta()
+        log.warning("Contraseña del panel restablecida desde la bandeja de esta PC.")
+    abrir()
+
+
 def run_tray(cfg, server, thread=None) -> None:
     try:
         import pystray
@@ -406,6 +421,13 @@ def run_tray(cfg, server, thread=None) -> None:
     def on_open(icon, item):
         webbrowser.open(dashboard_url(cfg))
 
+    def on_forgot(icon, item):
+        try:
+            restablecer_contrasena(server.config.app.state.auth, lambda: on_open(icon, item))
+        except Exception:
+            log.exception("No se pudo restablecer la contraseña")
+            message_box("No se pudo quitar la contraseña. Revisa logs\\launcher.log.", style=MB_ICONERROR)
+
     def on_quit(icon, item):
         log.info("Cerrando por peticion del usuario (bandeja).")
         # Detener el icono primero para que la ventana desaparezca de inmediato y
@@ -413,7 +435,8 @@ def run_tray(cfg, server, thread=None) -> None:
         icon.stop()
 
     menu = pystray.Menu(
-        pystray.MenuItem("Abrir dashboard", on_open, default=True),
+        pystray.MenuItem("Abrir el panel", on_open, default=True),
+        pystray.MenuItem("Olvidé la contraseña…", on_forgot),
         pystray.MenuItem("Salir", on_quit),
     )
     icon = pystray.Icon("AdministradorLAN", make_tray_image(),

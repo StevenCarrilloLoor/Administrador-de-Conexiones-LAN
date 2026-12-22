@@ -793,6 +793,42 @@ def backup_now(request: Request):
     return estado
 
 
+class CopiaIn(BaseModel):
+    file: str = Field(min_length=1, max_length=200)
+
+
+@router.get("/api/backup/copies")
+def backup_copies(request: Request):
+    """Todas las copias que hay, con cuantos equipos, nombres y reglas lleva cada una."""
+    return {"copies": request.app.state.backup.listar()}
+
+
+@router.post("/api/backup/restore")
+def backup_restore(body: CopiaIn, request: Request):
+    """Vuelve a una copia. Se aplica al cerrar y abrir la aplicacion; lo de hoy se
+    guarda antes y la contraseña sigue siendo la actual."""
+    from db.backup import CopiaNoValida
+
+    from .settings import _solo_local
+    _solo_local(request)
+    try:
+        estado = request.app.state.backup.preparar_vuelta(body.file)
+    except CopiaNoValida as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"No se pudo preparar: {exc}") from exc
+    audit("backup_restore_requested", file=body.file)
+    return estado
+
+
+@router.delete("/api/backup/restore")
+def backup_restore_cancel(request: Request):
+    from .settings import _solo_local
+    _solo_local(request)
+    audit("backup_restore_cancelled")
+    return request.app.state.backup.cancelar_vuelta()
+
+
 # --------------------------------------------------------------------------- #
 # Estado de la base de datos
 # --------------------------------------------------------------------------- #

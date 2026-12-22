@@ -20,11 +20,16 @@ rotacion, y no ocupa "la copia de hoy" de la buena.
 Cada copia se hace con la API de copia de SQLite (consistente aunque el escaner
 este escribiendo), se convierte a un solo archivo (sin -wal), se comprueba con
 `quick_check` y solo entonces sustituye a la anterior: una copia a medias nunca
-pisa una buena. Para restaurar: cerrar la aplicacion, renombrar la copia a
-`lanmanager.db` en lugar de la actual (borrando sus `-wal`/`-shm`) y abrirla.
+pisa una buena.
+
+Volver a una copia (`preparar_vuelta`) no toca nada con la aplicacion abierta: deja
+una nota (`<prefijo>-volver.json`) y el cambio se hace al abrirla la proxima vez
+(`aplicar_vuelta`, antes de abrir la base). La base de hoy se guarda antes como
+`<prefijo>-antes-de-volver-AAAAMMDD-HHMMSS.db`, asi que tambien se puede deshacer.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -39,6 +44,8 @@ log = logging.getLogger("lanmanager.backup")
 DEFAULT_KEEP = 7
 # Copias previas a olvidar equipos que se conservan (rotan aparte de las diarias).
 FORGET_KEEP = 5
+# Copias de "antes de volver a otra copia" que se conservan (tambien aparte).
+RESTORE_KEEP = 5
 # Limite de ruta para las copias. MAX_PATH de Windows es 260 con el nulo
 # final, pero SQLite falla ya desde 255 caracteres ("unable to open database
 # file", medido por la revision); se deja margen.
@@ -88,6 +95,118 @@ def copy_database(source: sqlite3.Connection, dest: Path) -> int:
     return dest.stat().st_size
 
 
+class CopiaNoValida(ValueError):
+    """Esa copia no existe, esta danada o es de una version mas nueva."""
+
+
+def _solo_lectura(ruta: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{ruta.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def _revisar_copia(ruta: Path, *, version_maxima: int, a_fondo: bool) -> dict:
+    """{devices, named, rules}: que hay dentro. CopiaNoValida si no se puede usar."""
+    try:
+        con = _solo_lectura(ruta)
+        try:
+            version = con.execute("PRAGMA user_version").fetchone()[0]
+            cuenta = lambda q: int(con.execute(q).fetchone()[0])  # noqa: E731
+            dentro = {"devices": cuenta("SELECT COUNT(*) FROM devices"),
+                      "named": cuenta("SELECT COUNT(*) FROM devices WHERE COALESCE(custom_name, '') != ''"),
+                      "rules": cuenta("SELECT COUNT(*) FROM rules WHERE active = 1")}
+            sana = not a_fondo or str(con.execute("PRAGMA quick_check").fetchone()[0]).lower() == "ok"
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        raise CopiaNoValida(f"La copia {ruta.name} está dañada y no se puede usar.") from exc
+    if not sana:
+        raise CopiaNoValida(f"La copia {ruta.name} está dañada y no se puede usar.")
+    if version > version_maxima:
+        raise CopiaNoValida(f"La copia {ruta.name} es de una versión más nueva de la aplicación. "
+                            "Actualízala para poder usarla.")
+    return dentro
+
+
+def _nota(db_path: str | Path) -> Path:
+    return backup_dir_for(db_path) / f"{backup_prefix(db_path)}-volver.json"
+
+
+def _leer_nota(db_path: str | Path) -> Optional[dict]:
+    try:
+        datos = json.loads(_nota(db_path).read_text(encoding="utf-8"))
+        return datos if isinstance(datos, dict) and datos.get("state") and datos.get("file") else None
+    except (OSError, ValueError):
+        return None
+
+
+def _escribir_nota(db_path: str | Path, datos: dict) -> None:
+    nota = _nota(db_path)
+    tmp = nota.with_name(nota.name + ".tmp")
+    tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, nota)
+
+
+def aplicar_vuelta(db_path: str | Path) -> bool:
+    """Cambia la base por la copia pedida. Se llama al arrancar, ANTES de abrirla.
+
+    Si algo falla, la base de hoy se queda como esta y la nota dice por que: no
+    se reintenta en cada arranque.
+    """
+    from .database import BASE_SCHEMA_VERSION
+    base = Path(db_path)
+    nota = _leer_nota(db_path)
+    if not nota or nota["state"] != "pendiente" or not base.exists():
+        return False
+    carpeta, prefijo = backup_dir_for(db_path), backup_prefix(db_path)
+    nueva = base.with_name(base.name + ".volver")
+    ahora = datetime.now()
+    try:
+        copia = carpeta / Path(str(nota["file"])).name
+        _revisar_copia(copia, version_maxima=BASE_SCHEMA_VERSION, a_fondo=True)
+        antes = carpeta / f"{prefijo}-antes-de-volver-{ahora:%Y%m%d-%H%M%S}.db"
+        origen = _solo_lectura(copia)
+        try:
+            copy_database(origen, nueva)
+        finally:
+            origen.close()
+        actual = sqlite3.connect(str(base), timeout=2)
+        try:
+            copy_database(actual, antes)
+            # La cuenta es la de HOY: volver a una copia no puede dejarte fuera ni
+            # hacer valer otra vez una contrasena que ya cambiaste.
+            cuenta = actual.execute("SELECT key, value FROM settings WHERE key LIKE 'auth\\_%' ESCAPE '\\'").fetchall()
+            # Falla si otro programa la tiene abierta: entonces no se cambia nada.
+            modo = actual.execute("PRAGMA journal_mode = DELETE").fetchone()
+            if str(modo[0]).lower() != "delete":
+                raise sqlite3.OperationalError("la base esta en uso")
+        finally:
+            actual.close()
+        destino = sqlite3.connect(str(nueva))
+        try:
+            with destino:
+                destino.execute("DELETE FROM settings WHERE key LIKE 'auth\\_%' ESCAPE '\\'")
+                destino.executemany("INSERT INTO settings (key, value) VALUES (?, ?)", cuenta)
+        finally:
+            destino.close()
+        os.replace(nueva, base)
+    except (CopiaNoValida, sqlite3.Error, OSError) as exc:
+        nueva.unlink(missing_ok=True)
+        motivo = str(exc) if isinstance(exc, CopiaNoValida) else (
+            "La base de datos está en uso o no se pudo escribir. Cierra todas las ventanas de la aplicación e "
+            "inténtalo de nuevo.")
+        log.error("No se pudo volver a la copia %s: %s", nota["file"], exc)
+        _escribir_nota(db_path, {**nota, "state": "fallo", "error": motivo})
+        return False
+    log.info("Se volvio a la copia %s; la base anterior queda en %s", copia.name, antes.name)
+    _escribir_nota(db_path, {**nota, "state": "hecha", "previous": antes.name,
+                             "applied_at": datetime.now(timezone.utc).isoformat()})
+    for vieja in sorted(carpeta.glob(f"{prefijo}-antes-de-volver-*.db"))[:-RESTORE_KEEP]:
+        try:
+            vieja.unlink()
+        except OSError as exc:
+            log.warning("No se pudo retirar la copia antigua %s: %s", vieja, exc)
+    return True
+
+
 class BackupDisabled(RuntimeError):
     """Las copias estan desactivadas (backup_keep = 0)."""
 
@@ -105,6 +224,10 @@ class BackupService:
         self._forget_re = re.compile(
             rf"^{re.escape(self.prefix)}-olvido-(\d{{8}}-\d{{6}})(?:-(\d+))?\.db$")
         self._tmp_re = re.compile(rf"^{re.escape(self.prefix)}-.+\.db\.tmp$")
+        p, sello = re.escape(self.prefix), r"\d{8}-\d{6}"
+        self._tipos = (("diaria", self._daily_re), ("olvido", self._forget_re),
+                       ("actualizacion", re.compile(rf"^{p}-v\d+-previa-{sello}\.db$")),
+                       ("antes_de_volver", re.compile(rf"^{p}-antes-de-volver-{sello}\.db$")))
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
 
@@ -275,7 +398,52 @@ class BackupService:
             "count": len(copias),
             "last": ultima,
             "last_error": self.last_error,
+            "restore": _leer_nota(self.db.path),
         }
+
+    # -- volver a una copia ----------------------------------------------------
+    def listar(self) -> list[dict]:
+        """Todas las copias, de la mas reciente a la mas antigua, con lo que hay dentro.
+
+        kind: 'diaria' | 'olvido' (antes de olvidar equipos) | 'actualizacion' |
+        'antes_de_volver'. `usable` es falso si esta danada o es de otra version.
+        """
+        copias = []
+        try:
+            archivos = list(self.directory.iterdir())
+        except OSError:
+            return []
+        version = self.db.schema_version()
+        for ruta in archivos:
+            tipo = next((t for t, patron in self._tipos if patron.match(ruta.name)), None)
+            if tipo is None:
+                continue
+            try:
+                info = ruta.stat()
+            except OSError:
+                continue
+            try:
+                dentro = {**_revisar_copia(ruta, version_maxima=version, a_fondo=False), "usable": True}
+            except CopiaNoValida as exc:
+                dentro = {"devices": None, "named": None, "rules": None, "usable": False, "problem": str(exc)}
+            copias.append({"file": ruta.name, "kind": tipo, "size": info.st_size,
+                           "at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(), **dentro})
+        return sorted(copias, key=lambda c: (c["at"], c["file"]), reverse=True)
+
+    def preparar_vuelta(self, file: str) -> dict:
+        """Deja apuntado que al abrir la aplicacion se vuelva a esa copia."""
+        nombre = str(file or "")
+        ruta = self.directory / nombre
+        if not any(patron.match(nombre) for _, patron in self._tipos) or not ruta.is_file():
+            raise CopiaNoValida("Esa copia ya no existe. Elige una de la lista.")
+        dentro = _revisar_copia(ruta, version_maxima=self.db.schema_version(), a_fondo=True)
+        _escribir_nota(self.db.path, {"state": "pendiente", "file": nombre, **dentro,
+                                      "requested_at": datetime.now(timezone.utc).isoformat()})
+        return self.status()
+
+    def cancelar_vuelta(self) -> dict:
+        _nota(self.db.path).unlink(missing_ok=True)
+        return self.status()
 
 
 def backup_before_migration(conn: sqlite3.Connection, db_path: str | Path,
