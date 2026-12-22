@@ -316,6 +316,17 @@ class AuthService:
         self.settings.set(_K_HASH, hash_password(password))
         self._secret()  # generar clave de firma
 
+    def olvidar_cuenta(self) -> None:
+        """Quita la cuenta para poder crear otra: la salida de una contraseña olvidada.
+
+        Solo la llama la bandeja de esta PC, y la cuenta nueva solo se puede crear
+        desde localhost. Cambiar la clave de firma cierra todas las sesiones.
+        """
+        with self._secret_lock:
+            self.settings.set_secret(_K_SECRET, secrets.token_hex(32))
+        self.settings.set(_K_HASH, "")
+        self.settings.set(_K_USER, "")
+
     def change_password(self, old_password: str, new_password: str) -> None:
         if not self.verify_credentials(self.username() or "", old_password):
             raise ValueError("La contraseña actual no coincide.")

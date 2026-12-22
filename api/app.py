@@ -39,7 +39,7 @@ from agent.router_integration import RouterIdentityService
 from agent.router_service import RouterService
 from agent.routed_presence import RoutedPresenceService, parse_routed_subnets
 from agent.virtual_networks import VirtualNetworks
-from db.backup import BackupService
+from db.backup import BackupService, aplicar_vuelta
 from db.anchors import DeviceAnchorRepository
 from db.database import Database
 from db.repositories import (
@@ -194,6 +194,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     setup_logging(cfg.log_dir)
     log.info("Iniciando Administrador de Conexiones LAN")
 
+    aplicar_vuelta(cfg.db_path)      # si se pidio volver a una copia, antes de abrir la base
     db = Database(cfg.db_path)
     db.init()
     oui = shared_lookup()

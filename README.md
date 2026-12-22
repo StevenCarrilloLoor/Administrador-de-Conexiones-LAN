@@ -479,6 +479,9 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/maintenance/database/check` | ✅ comprueba la integridad (`PRAGMA quick_check`) y dice cuánto tardó |
 | GET | `/api/backup` | ✅ estado de las copias de seguridad: activadas, cuántas se conservan, carpeta, la última (archivo, hora y tamaño) y el último fallo |
 | POST | `/api/backup` | ✅ rehace ahora la copia de hoy (409 si `backup_keep = 0`) |
+| GET | `/api/backup/copies` | ✅ todas las copias, con cuántos equipos, nombres y reglas lleva cada una y si se puede usar |
+| POST | `/api/backup/restore` | ✅ vuelve a una copia al cerrar y abrir la aplicación: guarda antes la base de hoy y conserva la contraseña actual (solo desde esta PC) |
+| DELETE | `/api/backup/restore` | ✅ cancela la vuelta pendiente (solo desde esta PC) |
 | GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
 | POST | `/api/notifications/test` | ✅ envía una notificación de prueba por los canales activos (400 si no hay ninguno) |
 | GET | `/api/defense` | ✅ defensa ARP de esta PC: MAC de referencia y actual del gateway, si hay suplantación (`spoofed`) y si la entrada está fijada (`pinned`, `pinned_mac`) |
@@ -616,7 +619,7 @@ auditables, con marca de tiempo).
 La aplicación **no se instala como servicio de Windows ni se registra para arrancar sola**:
 ni el código ni el `.exe` crean servicios, tareas programadas o entradas de inicio.
 `AdministradorLAN.exe` es una aplicación de **bandeja del sistema** (un icono junto al reloj
-con "Abrir dashboard" y "Salir") que funciona mientras tu sesión de Windows está abierta. Si
+con "Abrir el panel", "Olvidé la contraseña…" y "Salir") que funciona mientras tu sesión de Windows está abierta. Si
 quieres que arranque al iniciar sesión, crea la tarea a mano:
 
 1. Abre el **Programador de tareas** → *Crear tarea…* (no "Crear tarea básica").
