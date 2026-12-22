@@ -409,9 +409,14 @@ def create_app(config: Config | None = None) -> FastAPI:
     )
     st.identity_service.after_refresh = BlockedReturns(
         db, notify=st.scanner.queue_notification).revisar
+    def _router_actual():
+        """Que router es: "rango@MAC", la misma clave que usa la vigilancia de internet."""
+        from agent.interfaces import list_active_subnets
+        red = next((s for s in list_active_subnets() if s.gateway), None)
+        return st.connectivity.red(red.cidr) if red else None
     st.router_service = RouterService(
         db, router_ip=_active_gateway, activo=lambda: bool(st.preferences.get("router_traffic")),
-        retention_days=cfg.metrics_retention_days)
+        clave=_router_actual, retention_days=cfg.metrics_retention_days)
     st.people = PeopleService(
         st.settings_repo, filas=lambda: home_router.filas_con_dueno(st),
         mirando=lambda ahora: mirando_desde(db, ahora, 3 * cfg.scan_interval + 90),

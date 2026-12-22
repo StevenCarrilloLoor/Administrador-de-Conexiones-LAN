@@ -53,6 +53,8 @@ CONFIRMAR = 2             # mediciones malas seguidas para declarar un corte
 HUECO_MAX = 120.0
 # Un corte mas breve queda en el historial, pero no genera alerta ni aviso.
 AVISO_MINIMO = 60.0
+REINICIO_MAX = 900.0      # sin red menos que esto en pleno corte: reinicio del router
+RELOJ_ATRAS = 30.0        # un retroceso mayor es una correccion de hora, no ruido
 PORTAL_CADA = 600.0       # comprobacion de portal cautivo (hoteles, cafeterias)
 
 # Tres operadores distintos: que falle uno no es "no hay internet".
@@ -162,13 +164,16 @@ _TEXTOS = {
 
 
 def explicar(estado: str, *, medium: Optional[str] = None,
-             signal_pct: Optional[int] = None) -> dict:
+             signal_pct: Optional[int] = None, dns_ok: Optional[bool] = True) -> dict:
     """{title, explanation, action} del estado, afinado con lo que se sabe del Wi-Fi."""
     titulo, porque, hacer = _TEXTOS.get(estado, _TEXTOS[SIN_DISTINGUIR])
     if estado == ROUTER and medium == "wifi" and signal_pct is not None and signal_pct < 40:
         porque = (f"La señal Wi‑Fi de esta PC está en {int(signal_pct)} %, muy baja: lo más probable es que "
                   "estés demasiado lejos del router.")
         hacer = "Acércate al router o conecta la PC por cable y mira si vuelve."
+    if estado == OK and dns_ok is None:
+        porque = ("Esta PC llega al router y a internet. Si los nombres de las páginas funcionan no se "
+                  "pudo comprobar.")
     return {"title": titulo, "explanation": porque, "action": hacer}
 
 
@@ -211,11 +216,13 @@ class Corte:
     network: str
     started_at: datetime
     last_bad_at: datetime
-    last_ok_at: Optional[datetime]
+    last_ok_at: Optional[datetime] = None
     causas: Counter = field(default_factory=Counter)
     orden: list = field(default_factory=list)
     ended_at: Optional[datetime] = None
     unknown_end: bool = False
+    end_reason: Optional[str] = None
+    back_by: Optional[datetime] = None
     id: Optional[int] = None
     alert_id: Optional[int] = None
 
@@ -239,7 +246,9 @@ class Corte:
 class SeguimientoCortes:
     """Convierte mediciones sueltas en cortes confirmados.
 
-    `procesar` devuelve lo que paso: [("abierto"|"sigue"|"cerrado", Corte)].
+    `procesar` devuelve lo que paso: [("abierto"|"sigue"|"cerrado"|"volvio"|"reabierto", Corte)].
+    "volvio" llega despues de un "cerrado" sin final conocido: la primera medicion
+    buena, que acota por arriba cuando volvio internet (`Corte.back_by`).
     """
 
     def __init__(self, *, confirmar: int = CONFIRMAR, hueco_max: float = HUECO_MAX):
@@ -249,32 +258,69 @@ class SeguimientoCortes:
         self.racha: list[Muestra] = []
         self._previa: Optional[Muestra] = None
         self._ultimo_ok: Optional[datetime] = None
+        self.sin_final: Optional[Corte] = None
 
-    def _hueco(self, m: Muestra) -> bool:
+    def _hueco(self, m: Muestra) -> Optional[str]:
+        """Por que esta medicion no continua la anterior; None si la continua."""
         previa = self._previa
         if previa is None:
-            return False
+            return None
+        if m.status == SIN_RED:
+            return SIN_RED
+        if (m.ts - previa.ts).total_seconds() < -RELOJ_ATRAS:
+            return "reloj"        # con la hora corregida, restar daria tiempo negativo
         # El mayor de los dos relojes: el monotono puede no contar la suspension
         # y el de pared puede haberse corregido. Un falso hueco solo hace que un
         # corte se cierre como "no se sabe cuando volvio".
         separacion = max(m.mono - previa.mono, (m.ts - previa.ts).total_seconds())
-        return separacion > self.hueco_max or m.network != previa.network
+        if separacion > self.hueco_max:
+            return "app"
+        # Tras un "sin red" la medicion anterior no tiene red con la que comparar, y
+        # "rango" pasa a "rango@MAC" cuando se averigua que router es: no es otra.
+        cambio = previa.network and m.network != previa.network \
+            and not m.network.startswith(previa.network + "@")
+        return "otra_red" if cambio else None
 
-    def _cerrar_sin_final(self) -> list[tuple[str, Corte]]:
+    def cerrar_sin_final(self, motivo: str) -> list[tuple[str, Corte]]:
         corte, self.corte = self.corte, None
+        self.racha, self._ultimo_ok = [], None
         if corte is None:
             return []
         corte.ended_at, corte.unknown_end = corte.last_bad_at, True
+        corte.end_reason = None if motivo == "app" else motivo
+        self.sin_final = corte
         return [("cerrado", corte)]
+
+    def _acotar_final(self, m: Muestra) -> list[tuple[str, Corte]]:
+        """Primera medicion tras un corte sin final, si es de la misma red: buena, ya se
+        sabe que volvio ANTES de ahora; mala tras reiniciar el router, es el mismo
+        corte y no otro."""
+        corte, self.sin_final = self.sin_final, None
+        if corte is None or m.network != corte.network or m.ts < corte.last_bad_at:
+            return []                       # otra red, o un reloj que fue hacia atras
+        if m.status in MALOS:
+            if corte.end_reason != SIN_RED or (m.ts - corte.last_bad_at).total_seconds() > REINICIO_MAX:
+                return []
+            corte.ended_at, corte.unknown_end, corte.end_reason = None, False, None
+            corte.anotar(m.status, m.ts)
+            self.corte = corte
+            return [("reabierto", corte)]
+        corte.back_by = m.ts
+        return [("volvio", corte)]
 
     def procesar(self, m: Muestra) -> list[tuple[str, Corte]]:
         eventos: list[tuple[str, Corte]] = []
-        if self._hueco(m) or m.status == SIN_RED:
-            eventos += self._cerrar_sin_final()
-            self.racha, self._ultimo_ok = [], None
+        motivo = self._hueco(m) or (SIN_RED if m.status == SIN_RED else None)
+        if motivo:
+            eventos += self.cerrar_sin_final(motivo)
         self._previa = m
         if m.status == SIN_RED:
             return eventos
+        eventos += self._acotar_final(m)
+        if eventos and eventos[-1][0] == "reabierto":
+            return eventos
+        if self.corte is not None:
+            self.corte.network = m.network
         if m.status in MALOS:
             if self.corte is not None:
                 self.corte.anotar(m.status, m.ts)
@@ -457,9 +503,24 @@ def frase_corte(corte: dict, tz=None) -> str:
         return f"Desde las {local(desde)}, y sigue: {causa}."
     dura = duracion((hasta - desde).total_seconds())
     if corte.get("unknown_end"):
-        return (f"Desde las {local(desde)}, al menos {dura}: {causa}. No se sabe cuándo volvió, porque "
-                "la PC o la aplicación se detuvo antes.")
+        motivo = _SIN_FINAL.get(corte.get("end_reason") or "", "la PC o la aplicación se detuvo antes")
+        frase = (f"Desde las {local(desde)}, al menos {dura}: {causa}. No se sabe cuándo volvió, porque "
+                 f"{motivo}.")
+        vuelta = parse_iso(corte.get("back_by"))
+        # Al dia siguiente, la hora suelta ya no acota nada.
+        if vuelta and timedelta(0) <= vuelta - hasta < timedelta(hours=12):
+            frase += f" A las {local(vuelta)} ya había internet."
+        return frase
     return f"De {local(desde)} a {local(hasta)} ({dura}): {causa}."
+
+
+# Por que no se sabe cuando volvio. Sin motivo guardado, la app o la PC se detuvo.
+_SIN_FINAL = {
+    SIN_RED: "esta PC se quedó sin red (por ejemplo, al reiniciar el router)",
+    "otra_red": "esta PC se cambió a otra red",
+    "reloj": "se corrigió la hora de esta PC",
+    "apagada": "se apagó la vigilancia",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -470,6 +531,19 @@ _WIFI_RE = re.compile(r"wi-?fi|wireless|wlan|802\.11|inal[aá]mbric", re.I)
 
 def medio_de(descripcion: object, iface: object = "") -> str:
     return "wifi" if _WIFI_RE.search(f"{descripcion or ''} {iface or ''}") else "cable"
+
+
+def _tarjeta(iface: object) -> object:
+    """El adaptador de una ruta. scapy >= 2.6 da su NOMBRE (\\Device\\NPF_{...}), y
+    un texto no tiene ni DNS ni descripcion: hay que buscar el objeto."""
+    from scapy.all import conf
+    if hasattr(iface, "nameservers"):
+        return iface
+    try:
+        return conf.ifaces.dev_from_networkname(str(iface))
+    except Exception:
+        log.debug("Adaptador desconocido: %s", iface)
+        return iface
 
 
 def leer_entorno() -> dict:
@@ -485,12 +559,13 @@ def leer_entorno() -> dict:
     try:
         # La ruta REAL hacia fuera: con cable y Wi-Fi a la vez, la de menor metrica.
         iface, origen, _ = conf.route.route(OBJETIVOS[0][0])
+        tarjeta = _tarjeta(iface)
         propia = next((s for s in redes if s.local_ip == str(origen)), None)
         if propia is not None:
             elegida = propia
         else:
-            via_vpn = is_virtual_description(getattr(iface, "description", "") or str(iface))
-        servidores = [str(d) for d in (getattr(iface, "nameservers", None) or [])]
+            via_vpn = is_virtual_description(getattr(tarjeta, "description", "") or str(iface))
+        servidores = [str(d) for d in (getattr(tarjeta, "nameservers", None) or [])]
     except Exception:
         log.debug("No se pudo leer la ruta a internet", exc_info=True)
         servidores = []
@@ -648,14 +723,35 @@ class InternetMonitor:
         self._despierta = threading.Event()
         self._hilo: Optional[threading.Thread] = None
         self._error: Optional[str] = None
+        # Cierres que la base no dejo escribir: se reintentan en cada medicion.
+        self._sin_guardar: list[tuple[str, Corte]] = []
+        self._resumido: Optional[str] = None     # ultimo dia al que llego rollup()
 
     # -- ciclo de vida ----------------------------------------------------------
+    def _cerrar_colgados(self) -> None:
+        """Cortes que quedaron abiertos al cerrarse la app: final desconocido.
+
+        Tambien se corrige su alerta, que si no diria «y sigue» para siempre."""
+        colgados = self.repo.open_outages()
+        self.repo.close_dangling()
+        for fila in colgados:
+            corte = Corte(fila["network"], parse_iso(fila["started_at"]), parse_iso(fila["last_bad_at"]),
+                          id=fila["id"], alert_id=fila["alert_id"], ended_at=parse_iso(fila["last_bad_at"]),
+                          unknown_end=True)
+            corte.anotar(fila["cause"], corte.last_bad_at)
+            self.cortes.sin_final = corte
+            log.info("El corte de las %s quedo abierto al cerrarse la app", corte.started_at.isoformat())
+            if corte.alert_id is not None:
+                self._avisar("cerrado", corte)
+
     def start(self) -> None:
-        if self._hilo is not None:
+        if self._hilo is not None and self._hilo.is_alive():
             return
-        cerrados = self.repo.close_dangling()
-        if cerrados:
-            log.info("%d corte(s) quedaron abiertos al cerrarse la app: final desconocido", cerrados)
+        try:
+            self._cerrar_colgados()
+        except Exception as exc:
+            self._error = str(exc)
+            log.exception("No se pudieron cerrar los cortes de la sesion anterior")
         self._stop.clear()
         self._hilo = threading.Thread(target=self._bucle, name="lanmanager-internet", daemon=True)
         self._hilo.start()
@@ -674,7 +770,8 @@ class InternetMonitor:
 
     @property
     def running(self) -> bool:
-        return self._hilo is not None and not self._stop.is_set() and bool(self._enabled())
+        return (self._hilo is not None and self._hilo.is_alive() and not self._stop.is_set()
+                and bool(self._enabled()))
 
     def espera(self) -> float:
         if self.cortes.dudando:
@@ -683,15 +780,23 @@ class InternetMonitor:
 
     def _bucle(self) -> None:
         while not self._stop.is_set():
-            if self._enabled():
-                try:
-                    self.tick()
-                    self._error = None
-                except Exception as exc:
-                    self._error = str(exc)
-                    log.exception("Fallo una medicion de internet")
+            self._vuelta()
             self._despierta.wait(self.espera())
             self._despierta.clear()
+
+    def _vuelta(self) -> None:
+        """Una vuelta del hilo. Nada de lo que falle aqui dentro puede matarlo."""
+        try:
+            if self._enabled():
+                self.tick()
+            elif self.cortes.corte is not None or self._sin_guardar:
+                with self._tick_lock:           # se apago en pleno corte
+                    self._guardar(self.cortes.cerrar_sin_final("apagada"), self._now())
+                    self.cortes.sin_final = None
+            self._error = None
+        except Exception as exc:
+            self._error = str(exc)
+            log.exception("Fallo una medicion de internet")
 
     # -- medir ------------------------------------------------------------------
     def _conocido(self, network: str) -> bool:
@@ -759,10 +864,13 @@ class InternetMonitor:
             m = self.medir(paso)
             if self._stop.is_set():
                 return None
-            self.repo.add_sample(m.ts, m.como_fila())
-            for evento, corte in self.cortes.procesar(m):
-                self._guardar_corte(evento, corte, m)
+            # Lo que se ve no depende de que la base deje escribir.
             self._ultima = m
+            eventos = self.cortes.procesar(m)
+            try:
+                self.repo.add_sample(m.ts, m.como_fila())
+            finally:
+                self._guardar(eventos, m.ts)
         if self._on_sample is not None:
             try:
                 self._on_sample(self.current())
@@ -781,7 +889,7 @@ class InternetMonitor:
             repetida = hacer(paso) or m
             confirmado = repetida.status in MALOS
             m = repetida
-        texto = explicar(m.status, medium=m.medium, signal_pct=m.signal_pct)
+        texto = explicar(m.status, medium=m.medium, signal_pct=m.signal_pct, dns_ok=m.dns_ok)
         if not confirmado and m.status == OK:
             texto["explanation"] += (" La primera comprobación falló y la segunda no: fue un parpadeo. Si "
                                      "se repite, mira el historial de cortes.")
@@ -817,30 +925,44 @@ class InternetMonitor:
                         "Sin comprobar" if en_red else "")},
         ]
 
-    def _guardar_corte(self, evento: str, corte: Corte, m: Muestra) -> None:
-        if evento == "abierto":
+    def _guardar(self, eventos: list[tuple[str, Corte]], ahora: datetime) -> None:
+        """Escribe lo que paso. Un cierre que no se pudo escribir se queda en cola: sin
+        eso el corte seguiria abierto en la base para siempre."""
+        eventos = self._sin_guardar + eventos
+        self._sin_guardar = [e for e in eventos if e[0] in ("cerrado", "volvio")]
+        for par in eventos:
+            self._guardar_corte(*par, ahora)
+            self._sin_guardar = [e for e in self._sin_guardar if e is not par]
+
+    def _guardar_corte(self, evento: str, corte: Corte, ahora: datetime) -> None:
+        if corte.id is None:                    # nuevo, o la base fallo al abrirlo
             corte.id = self.repo.open_outage(
                 network=corte.network, cause=corte.cause, started_at=corte.started_at,
                 last_bad_at=corte.last_bad_at, last_ok_at=corte.last_ok_at)
             log.info("Corte de internet desde %s (%s)", corte.started_at.isoformat(), corte.cause)
         else:
             self.repo.touch_outage(corte.id, last_bad_at=corte.last_bad_at, cause=corte.cause)
-            if evento == "cerrado":
-                self.repo.close_outage(corte.id, ended_at=corte.ended_at,
-                                       unknown_end=corte.unknown_end)
-                log.info("Internet volvio tras %s (%s)", duracion(corte.segundos()), corte.cause)
+        if evento == "reabierto":
+            self.repo.reopen_outage(corte.id)
+        elif evento in ("cerrado", "volvio"):
+            self.repo.close_outage(corte.id, ended_at=corte.ended_at, unknown_end=corte.unknown_end,
+                                   reason=corte.end_reason, back_by=corte.back_by)
+            log.info("Corte cerrado tras %s (%s)", duracion(corte.segundos()), corte.cause)
         # Los microcortes quedan en el historial, pero no despiertan a nadie.
-        if self._on_outage is None or corte.segundos(m.ts) < AVISO_MINIMO:
+        if corte.segundos(ahora) >= AVISO_MINIMO:
+            self._avisar(evento, corte)
+
+    def _avisar(self, evento: str, corte: Corte) -> None:
+        if self._on_outage is None:
             return
         try:
             alerta = self._on_outage(evento, self.outage_dict(corte))
+            if alerta and corte.alert_id is None:
+                corte.alert_id = int(alerta)
+                self.repo.touch_outage(corte.id, last_bad_at=corte.last_bad_at,
+                                       cause=corte.cause, alert_id=corte.alert_id)
         except Exception:
             log.exception("Fallo al avisar de un corte de internet")
-            return
-        if alerta and corte.alert_id is None:
-            corte.alert_id = int(alerta)
-            self.repo.touch_outage(corte.id, last_bad_at=corte.last_bad_at,
-                                   cause=corte.cause, alert_id=corte.alert_id)
 
     @staticmethod
     def outage_dict(corte: Corte) -> dict:
@@ -848,7 +970,9 @@ class InternetMonitor:
                 "started_at": corte.started_at.isoformat(),
                 "last_bad_at": corte.last_bad_at.isoformat(),
                 "ended_at": corte.ended_at.isoformat() if corte.ended_at else None,
-                "unknown_end": corte.unknown_end, "alert_id": corte.alert_id}
+                "unknown_end": corte.unknown_end, "end_reason": corte.end_reason,
+                "back_by": corte.back_by.isoformat() if corte.back_by else None,
+                "alert_id": corte.alert_id}
 
     # -- consultar --------------------------------------------------------------
     def current(self) -> dict:
@@ -869,7 +993,8 @@ class InternetMonitor:
         # Una mala medicion suelta no cambia el estado: se esta confirmando.
         confirmando = self.cortes.dudando
         estado = OK if confirmando else m.status
-        texto = explicar(estado, medium=m.medium, signal_pct=m.signal_pct)
+        texto = explicar(estado, medium=m.medium, signal_pct=m.signal_pct,
+                         dns_ok=True if confirmando else m.dns_ok)
         return {
             **base, "status": estado, "checking": confirmando, **texto,
             "measured_at": m.ts.isoformat(), "network": m.network, "gateway": m.gateway,
@@ -885,8 +1010,7 @@ class InternetMonitor:
                network: Optional[str] = None) -> dict:
         ahora = self._now()
         if network is None:
-            ultima = self.repo.last_sample()
-            network = ultima["network"] if ultima else None
+            network = self.repo.last_network()
         desde = ahora - timedelta(hours=max(1, int(hours)))
         muestras = self.repo.samples(desde, ahora, network)
         cortes = self.repo.outages(desde, ahora, network=network)
@@ -900,6 +1024,7 @@ class InternetMonitor:
             "summary": resumir(muestras, cortes, desde, ahora, ahora=ahora),
             "timeline": cubetas(muestras, cortes, desde, ahora, cuantas=buckets, ahora=ahora),
             "outages": [{**c, "text": frase_corte(c, self.local_tz)} for c in historial],
+            "outage_counts": self.repo.count_outages(inicio_mes, ahora, network=network),
             "daily": self.repo.daily(primero, hoy, network) if network is not None else [],
             "criteria": {
                 "availability_pct": "Tiempo con internet dividido entre el tiempo que se pudo medir. "
@@ -915,9 +1040,11 @@ class InternetMonitor:
         if primera is None:
             return 0
         hoy = local_day(ahora, self.local_tz)
-        # Solo hoy y ayer una vez puesto al dia; al arrancar, todo lo pendiente.
-        dia = local_day(primera, self.local_tz) if not getattr(self, "_al_dia", False) \
-            else max(local_day(primera, self.local_tz), shift_day(hoy, -1))
+        # Al arrancar, todo lo pendiente; despues, desde el ultimo dia resumido, que
+        # pudo quedar a medias. «Ayer» no basta: la PC pudo dormir varios dias.
+        dia = local_day(primera, self.local_tz)
+        if self._resumido is not None:
+            dia = max(dia, min(self._resumido, shift_day(hoy, -1)))
         filas = []
         while dia <= hoy:
             t0, t1 = day_bounds(dia, self.local_tz)
@@ -933,8 +1060,9 @@ class InternetMonitor:
                               "latency_p95_ms": r["latency_p95_ms"],
                               "loss_avg_pct": r["loss_avg_pct"]})
             dia = shift_day(dia, 1)
-        self._al_dia = True
-        return self.repo.upsert_daily(filas)
+        guardadas = self.repo.upsert_daily(filas)
+        self._resumido = hoy
+        return guardadas
 
     def prune(self) -> dict:
         """Resume SIEMPRE antes de borrar: una muestra borrada ya no se agrega."""

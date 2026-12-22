@@ -252,6 +252,10 @@ CREATE TABLE IF NOT EXISTS internet_outages (
     last_bad_at  DATETIME NOT NULL,
     ended_at     DATETIME,
     unknown_end  INTEGER NOT NULL DEFAULT 0,
+    -- Por que no se sabe el final: 'sin_red', 'otra_red', 'reloj', 'apagada' o
+    -- NULL (la app o la PC se detuvo). back_by: primera medicion buena despues.
+    end_reason   TEXT,
+    back_by      DATETIME,
     alert_id     INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_outages_start ON internet_outages(started_at DESC);

@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import logging
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -28,6 +29,10 @@ ACCIONES = frozenset({"GetExternalIPAddress", "GetStatusInfo", "GetGenericPortMa
 _CONEXION = ("WANIPConnection", "WANPPPConnection")
 _COMUN = "WANCommonInterfaceConfig"
 MAX_PUERTOS = 128
+# Codigos UPnP con los que un router dice "no hay mas entradas" (713/714; algunos
+# contestan 402, argumento no valido). Cualquier otro error no es el final.
+FIN_DE_LISTA = frozenset({"713", "714", "402"})
+REBUSCAR = 600.0           # como mucho una busqueda por la red cada diez minutos
 _LIMITE = 256 * 1024
 
 
@@ -92,15 +97,28 @@ def descubrir(router_ip: str) -> list[str]:
 
 
 class RouterUpnp:
-    def __init__(self, *, pedir: Callable = _pedir, buscar: Callable[[str], list[str]] = descubrir):
-        self._pedir, self._buscar = pedir, buscar
+    def __init__(self, *, pedir: Callable = _pedir, buscar: Callable[[str], list[str]] = descubrir,
+                 mono: Callable[[], float] = time.monotonic):
+        self._pedir, self._buscar, self._mono = pedir, buscar, mono
         self._servicios: dict[str, dict[str, Servicio]] = {}
+        self._buscado: dict[str, float] = {}       # {ip: cuando se pregunto a la red}
         self._candado = threading.Lock()
+
+    def _caducar(self, ip: str) -> None:
+        """El router dejo de contestar ahi (al reiniciarse puede cambiar de direccion
+        interna): la proxima vez se vuelve a buscar."""
+        with self._candado:
+            if self._mono() - self._buscado.get(ip, float("-inf")) >= REBUSCAR:
+                self._servicios.pop(ip, None)
 
     def _de(self, ip: str, *, renovar: bool = False) -> dict[str, Servicio]:
         with self._candado:
-            if ip in self._servicios and not renovar:
-                return self._servicios[ip]
+            sabido = self._servicios.get(ip)
+            # Una busqueda vacia no vale para siempre: pudo perderse el paquete.
+            vieja = self._mono() - self._buscado.get(ip, float("-inf")) >= REBUSCAR
+            if not renovar and sabido is not None and (sabido or not vieja):
+                return sabido
+            self._buscado[ip] = self._mono()
         hallados: dict[str, Servicio] = {}
         for url in self._buscar(ip):
             try:
@@ -117,6 +135,10 @@ class RouterUpnp:
 
     def _preguntar(self, ip: str, servicio: Servicio, accion: str, **datos) -> Optional[dict]:
         """La respuesta de una accion de lectura; None si el router no la da."""
+        return self._respuesta(ip, servicio, accion, **datos)[0]
+
+    def _respuesta(self, ip: str, servicio: Servicio, accion: str, **datos) -> tuple[Optional[dict], Optional[str]]:
+        """(respuesta, None) o (None, codigo de error UPnP). (None, None): no contesto."""
         if accion not in ACCIONES:
             raise ValueError(f"accion no permitida: {accion}")
         campos = "".join(f"<{k}>{escape(str(v))}</{k}>" for k, v in datos.items())
@@ -127,12 +149,14 @@ class RouterUpnp:
             estado, xml = self._pedir(ip, "POST", servicio.control, cuerpo.encode(), {
                 "Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{servicio.tipo}#{accion}"'})
             if estado != 200:
-                return None
+                fallo = re.search(rb"<errorCode>\s*(\d+)\s*</", xml)
+                return None, fallo.group(1).decode() if fallo else None
             nodo = next((n for n in ET.fromstring(xml).iter() if n.tag.endswith(f"{accion}Response")), None)
-            return None if nodo is None else {h.tag.split("}")[-1]: (h.text or "").strip() for h in nodo}
+            return (None if nodo is None else
+                    {h.tag.split("}")[-1]: (h.text or "").strip() for h in nodo}), None
         except (OSError, ValueError, ET.ParseError, http.client.HTTPException) as exc:
             log.debug("El router no contesto a %s: %s", accion, exc)
-            return None
+            return None, None
 
     def leer(self, ip: str) -> dict:
         """Todo lo que el router cuenta. `available` False = no tiene UPnP o esta apagado."""
@@ -145,9 +169,10 @@ class RouterUpnp:
         externa = (self._preguntar(ip, conexion, "GetExternalIPAddress") or {}).get("NewExternalIPAddress")
         puertos, completo = [], False
         for i in range(MAX_PUERTOS):
-            r = self._preguntar(ip, conexion, "GetGenericPortMappingEntry", NewPortMappingIndex=i)
+            r, error = self._respuesta(ip, conexion, "GetGenericPortMappingEntry", NewPortMappingIndex=i)
             if r is None:
-                completo = True               # el router dice asi que no hay mas
+                # Solo el router puede decir que no hay mas: un silencio no lo dice.
+                completo = error in FIN_DE_LISTA
                 break
             puertos.append({
                 "external_port": _entero(r.get("NewExternalPort")), "protocol": r.get("NewProtocol") or "TCP",
@@ -166,7 +191,10 @@ class RouterUpnp:
             return None
         rx = _entero((self._preguntar(ip, comun, "GetTotalBytesReceived") or {}).get("NewTotalBytesReceived"))
         tx = _entero((self._preguntar(ip, comun, "GetTotalBytesSent") or {}).get("NewTotalBytesSent"))
-        return None if rx is None or tx is None else (rx, tx)
+        if rx is None or tx is None:
+            self._caducar(ip)
+            return None
+        return rx, tx
 
 
 def avance(antes: int, ahora: int, segundos: float) -> Optional[int]:

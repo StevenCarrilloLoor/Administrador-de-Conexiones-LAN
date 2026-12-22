@@ -40,7 +40,10 @@ class RouterFalso:
                  "GetTotalBytesSent": lambda: {"NewTotalBytesSent": self.bytes[1]},
                  "GetGenericPortMappingEntry": lambda: self._puerto(cuerpo)}[accion]()
         if datos is None:
-            return 500, b"<x/>"
+            # Lo que contesta un router de verdad al acabarse la lista (UPnP 713).
+            return 500, (b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault>'
+                         b"<detail><UPnPError><errorCode>713</errorCode></UPnPError></detail>"
+                         b"</s:Fault></s:Body></s:Envelope>")
         campos = "".join(f"<{k}>{v}</{k}>" for k, v in datos.items())
         return 200, (f'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:{accion}Response '
                      f'xmlns:u="{WANIP}">{campos}</u:{accion}Response></s:Body></s:Envelope>').encode()
@@ -145,7 +148,8 @@ def test_reinicio_del_router_no_inventa_consumo(db):
     falso.bytes = (100, 100)
     s.muestrear()
     c = s.consumo()
-    assert c["down_bytes"] == 0 and c["now"] is None and all(p["down_bytes"] is None for p in c["points"])
+    # Ningun tramo se pudo restar: no se sabe cuanto fue, y eso no es cero.
+    assert c["down_bytes"] is None and c["now"] is None and all(p["down_bytes"] is None for p in c["points"])
 
 
 def test_apagado_no_pregunta_nada(db):

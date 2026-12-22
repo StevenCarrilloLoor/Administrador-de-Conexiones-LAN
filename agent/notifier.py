@@ -59,6 +59,9 @@ def motivo(backend: str, detalle: str) -> str:
 
 class Notifier(ABC):
     name = "base"
+    # Bytes que caben en un mensaje; None = sin limite. Lo que pase de ahi se pierde
+    # (Telegram, ntfy), asi que los atrasados se mandan en tandas que quepan.
+    max_bytes: Optional[int] = None
 
     @abstractmethod
     def send(self, title: str, message: str) -> tuple[bool, str]:
@@ -67,6 +70,7 @@ class Notifier(ABC):
 
 class TelegramNotifier(Notifier):
     name = "telegram"
+    max_bytes = 3400
 
     def __init__(self, token: str, chat_id: str):
         self.token = token
@@ -89,6 +93,7 @@ class TelegramNotifier(Notifier):
 
 class NtfyNotifier(Notifier):
     name = "ntfy"
+    max_bytes = 3800
 
     def __init__(self, server: str, topic: str):
         self.server = (server or "https://ntfy.sh").rstrip("/")
@@ -189,17 +194,35 @@ class NotificationManager:
             cola = self._pendientes.pop(backend.name, [])
         if not cola:
             return
-        texto = "\n\n".join(f"{hora:%d/%m %H:%M} · {titulo}\n{mensaje}" for hora, titulo, mensaje in cola)
+        tandas = self._tandas(cola, backend.max_bytes)
         titulo = ("Un aviso que no pudo salir a tiempo" if len(cola) == 1
                   else f"{len(cola)} avisos que no pudieron salir a tiempo")
-        try:
-            ok, _ = backend.send(titulo, texto)
-        except Exception:
-            ok = False
-        if not ok:
+        enviados = 0
+        for i, (cuantos, texto) in enumerate(tandas, 1):
+            parte = f" ({i} de {len(tandas)})" if len(tandas) > 1 else ""
+            try:
+                ok, _ = backend.send(titulo + parte, texto)
+            except Exception:
+                ok = False
+            if not ok:
+                break
+            enviados += cuantos
+        if enviados < len(cola):                # solo sale de la cola lo que llego
             with self._pendientes_lock:
-                nueva = cola + self._pendientes.get(backend.name, [])
+                nueva = cola[enviados:] + self._pendientes.get(backend.name, [])
                 self._pendientes[backend.name] = nueva[-self.MAX_PENDIENTES:]
+
+    @staticmethod
+    def _tandas(cola: list[tuple[datetime, str, str]], limite: Optional[int]) -> list[tuple[int, str]]:
+        """[(cuantos avisos, texto)]: agrupados sin pasar de `limite` bytes por mensaje."""
+        tandas: list[tuple[int, str]] = []
+        for hora, titulo, mensaje in cola:
+            uno = f"{hora:%d/%m %H:%M} · {titulo}\n{mensaje}"
+            if tandas and (limite is None or len(f"{tandas[-1][1]}\n\n{uno}".encode()) <= limite):
+                tandas[-1] = (tandas[-1][0] + 1, f"{tandas[-1][1]}\n\n{uno}")
+            else:
+                tandas.append((1, uno))
+        return tandas
 
     def _guardar_pendiente(self, backend: "Notifier", title: str, message: str, detail: str) -> None:
         if any(pista in detail for pista in _DEFINITIVOS):

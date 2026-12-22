@@ -141,6 +141,16 @@ def _lista(nombres: list[str], tope: int = 4) -> str:
     return " y ".join([", ".join(muestra[:-1]), muestra[-1]]) if len(muestra) > 1 else "".join(muestra)
 
 
+def cobertura(c, desde: datetime, hasta: datetime) -> float:
+    """Que parte del periodo se estuvo mirando la red (0-100), por los tramos de escaneo."""
+    visto = 0.0
+    for r in c.execute("SELECT started_at, last_cycle_at FROM scan_runs"
+                       " WHERE last_cycle_at > ? AND started_at < ?", (iso(desde), iso(hasta))):
+        a, b = parse_iso(r["started_at"]), parse_iso(r["last_cycle_at"])
+        visto += max(0.0, (min(b, hasta) - max(a, desde)).total_seconds())
+    return min(100.0, 100.0 * visto / max(1.0, (hasta - desde).total_seconds()))
+
+
 def resumen_del_dia(c, *, desde: datetime, hasta: datetime, nombre: Callable[[int], str],
                     internet: Optional[dict] = None, seguridad: Optional[dict] = None) -> list[dict]:
     """Lineas del resumen: [{"key", "level", "text"}], lo importante primero.
@@ -151,6 +161,9 @@ def resumen_del_dia(c, *, desde: datetime, hasta: datetime, nombre: Callable[[in
     from .internet_monitor import duracion
     a, b = iso(desde), iso(hasta)
     lineas: list[dict] = []
+    # Lo que nadie miro no se da por bueno: ni «no se cayo» ni «ninguno nuevo».
+    mirado = cobertura(c, desde, hasta)
+    en_parte = f" en el {round(mirado)} % del día que se miró la red" if mirado < 90 else ""
 
     def linea(key: str, level: str, text: str) -> None:
         lineas.append({"key": key, "level": level, "text": text})
@@ -181,19 +194,27 @@ def resumen_del_dia(c, *, desde: datetime, hasta: datetime, nombre: Callable[[in
         hoy = [r["device_id"] for r in c.execute(
             "SELECT DISTINCT device_id FROM watch_incidents WHERE kind = 'caida' AND alert_id IS NOT NULL"
             " AND detected_at >= ? AND detected_at < ?", (a, b))]
-        vigilados = c.execute("SELECT COUNT(*) FROM devices WHERE is_watched = 1").fetchone()[0]
+        filas = c.execute("SELECT id, last_seen FROM devices WHERE is_watched = 1 ORDER BY id").fetchall()
+        vigilados = len(filas)
+        sin_ver = [r["id"] for r in filas if not r["last_seen"] or r["last_seen"] < a]
         if hoy:
             linea("vigilados", "warn", f"Se cayeron y ya volvieron: {_lista([nombre(i) for i in hoy])}.")
+        elif vigilados and mirado < 1:
+            linea("vigilados", "none", "Vigilados: no se miró la red, así que no se sabe cómo están.")
+        elif sin_ver:
+            linea("vigilados", "info", f"Vigilados que no se vieron en todo el día: {_lista([nombre(i) for i in sin_ver])}.")
         elif vigilados:
             linea("vigilados", "ok", f"{'El equipo vigilado' if vigilados == 1 else f'Los {vigilados} vigilados'}"
-                                     f"{' no se cayó' if vigilados == 1 else ' no se cayeron'}.")
+                                     f"{' no se cayó' if vigilados == 1 else ' no se cayeron'}{en_parte}.")
     nuevos = [r["id"] for r in c.execute(
         "SELECT id FROM devices WHERE first_seen >= ? AND first_seen < ? ORDER BY first_seen DESC", (a, b))]
     if nuevos:
         linea("nuevos", "info", f"{len(nuevos)} equipo{'s' if len(nuevos) > 1 else ''} "
                                 f"nuevo{'s' if len(nuevos) > 1 else ''}: {_lista([nombre(i) for i in nuevos])}.")
+    elif mirado < 1:
+        linea("nuevos", "none", "Equipos nuevos: no se miró la red, no hay datos.")
     else:
-        linea("nuevos", "ok", "Ningún equipo nuevo.")
+        linea("nuevos", "ok", f"Ningún equipo nuevo{en_parte}.")
     if seguridad and seguridad["counts"].get("alta"):
         n = seguridad["counts"]["alta"]
         linea("seguridad", "bad", f"Seguridad: {n} {'punto' if n == 1 else 'puntos'} de gravedad alta por revisar.")

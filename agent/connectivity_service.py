@@ -48,6 +48,7 @@ class ConnectivityService:
         self._gateways = gateways
         self._now = now
         self.local_tz = local_tz
+        self._redes: dict[str, str] = {}         # {rango: "rango@MAC" mas reciente}
         self._probando = threading.Lock()
         self.fase: Optional[dict] = None
         self._auto_intentado: Optional[datetime] = None
@@ -68,17 +69,35 @@ class ConnectivityService:
 
     def red(self, cidr: str) -> str:
         """"cidr@MAC-del-router": dos casas con el mismo rango no se mezclan."""
-        mac = (self._gateways() or {}).get(str(cidr))
-        return f"{cidr}@{str(mac).upper()}" if mac else str(cidr)
+        cidr = str(cidr)
+        mac = (self._gateways() or {}).get(cidr)
+        previa = self._redes.get(cidr)
+        if mac:
+            self._redes[cidr] = f"{cidr}@{str(mac).upper()}"
+            if previa == cidr:
+                self.monitor.repo.rename_network(cidr, self._redes[cidr])
+        elif previa is None:
+            # Recien abierta, o el router no contesta: que calle no lo convierte en
+            # otro. Se sigue en la ultima red de ese rango hasta ver otra MAC.
+            self._redes[cidr] = self.monitor.repo.last_network(cidr) or cidr
+        return self._redes[cidr]
 
     # -- cortes -----------------------------------------------------------------
     def _al_cortarse(self, evento: str, corte: dict) -> Optional[int]:
         frase = im.frase_corte(corte, self.local_tz)
         alerta = corte.get("alert_id")
-        if evento != "cerrado":
+        if evento == "volvio":                   # se cerro sin saber el final, y ya hay internet
             if alerta:
-                return alerta
-            return self.alerts.add(ALERTA_INTERNET, f"Sin internet. {frase}", severity="warning")
+                self.alerts.update_message(alerta, f"Volvió internet. {frase}")
+                if corte.get("end_reason") == im.SIN_RED:
+                    self._notify("Volvió internet", frase)
+            return alerta
+        if evento != "cerrado":
+            if not alerta:
+                return self.alerts.add(ALERTA_INTERNET, f"Sin internet. {frase}", severity="warning")
+            if evento == "reabierto":
+                self.alerts.update_message(alerta, f"Sin internet. {frase}")
+            return alerta
         texto = frase if corte.get("unknown_end") else f"Volvió internet. {frase}"
         if alerta:
             self.alerts.update_message(alerta, texto)

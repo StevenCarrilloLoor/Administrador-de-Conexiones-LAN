@@ -119,6 +119,8 @@ def test_mirando_desde_solo_vale_si_sigue_mirando(db):
 def lineas(db, **kw):
     kw.setdefault("internet", {"outages": 0, "down_seconds": 0, "coverage_pct": 100})
     with db.connect() as c:
+        c.execute("INSERT INTO scan_runs (started_at, last_cycle_at) VALUES (?, ?)",
+                  (iso(T0 - timedelta(hours=20)), iso(T0)))       # la app miro todo el dia
         return {x["key"]: (x["level"], x["text"]) for x in resumen_del_dia(
             c, desde=T0 - timedelta(hours=20), hasta=T0, nombre=lambda i: f"Equipo {i}", **kw)}
 
