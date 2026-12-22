@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -38,12 +39,15 @@ log = logging.getLogger("lanmanager.launcher")
 # --------------------------------------------------------------------------- #
 MB_OK = 0x0
 MB_OKCANCEL = 0x1
+MB_YESNO = 0x4
 MB_ICONERROR = 0x10
 MB_ICONQUESTION = 0x20
 MB_ICONWARNING = 0x30
 MB_ICONINFO = 0x40
 IDOK = 1
 IDCANCEL = 2
+IDYES = 6
+IDNO = 7
 
 
 def message_box(text: str, title: str = "Administrador de Conexiones LAN",
@@ -451,6 +455,39 @@ def run_tray(cfg, server, thread=None) -> None:
 # --------------------------------------------------------------------------- #
 # Modos de ejecucion
 # --------------------------------------------------------------------------- #
+def ofrecer_recuperacion(cfg) -> bool:
+    """La base no se puede leer: ofrece la ultima copia buena, o empezar de cero.
+
+    Sin esto la aplicacion no abria y las copias habia que ponerlas a mano. Nada
+    se borra: lo danado se queda en la carpeta de copias.
+    """
+    from datetime import datetime
+
+    from db.backup import recuperar_base, ultima_copia_buena
+    copia = ultima_copia_buena(cfg.db_path)
+    apartada = "\n\nEl archivo dañado no se borra: se guarda en la carpeta «backups»."
+    if copia:
+        hecha = datetime.fromisoformat(copia["at"]).astimezone()
+        n = copia["devices"]
+        pregunta = ("La base de datos está dañada y no se puede abrir.\n\n"
+                    f"La última copia buena es del {hecha:%d/%m/%Y a las %H:%M}, con {n} "
+                    f"equipo{'' if n == 1 else 's'}. Lo que cambió después de esa hora no está en ella."
+                    f"{apartada}\n\n¿Volver a esa copia y abrir la aplicación?")
+    else:
+        pregunta = ("La base de datos está dañada y no se puede abrir, y no hay ninguna copia que sirva."
+                    f"{apartada}\n\n¿Empezar con una base vacía? Tendrás que crear la contraseña y poner otra vez "
+                    "los nombres.")
+    if message_box(pregunta, style=MB_YESNO | MB_ICONWARNING) != IDYES:
+        log.warning("La base esta danada y se eligio no recuperarla ahora.")
+        return False
+    motivo = recuperar_base(cfg.db_path, copia["file"] if copia else None)
+    if motivo:
+        message_box(f"No se pudo recuperar la base de datos.\n\n{motivo}", style=MB_ICONERROR)
+        return False
+    log.warning("Base recuperada: %s", copia["file"] if copia else "vacia")
+    return True
+
+
 def selftest() -> int:
     """Prueba no interactiva: arranca el servidor y verifica el endpoint publico."""
     try:
@@ -527,7 +564,16 @@ def main() -> int:
 
         ensure_npcap()
 
-        server, thread = start_server(cfg)
+        try:
+            server, thread = start_server(cfg)
+        except sqlite3.DatabaseError as exc:
+            from db.backup import esta_danada
+            if not esta_danada(exc):
+                raise
+            log.error("La base de datos esta danada: %s", exc)
+            if not ofrecer_recuperacion(cfg):
+                return 1
+            server, thread = start_server(cfg)
         # Cerrar la consola o la sesion de Windows tambien debe devolver la red.
         install_console_close_handler(lambda: shutdown_server(server, thread, timeout=4.0))
         if wait_until_ready(cfg):
