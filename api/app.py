@@ -21,8 +21,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from agent import internet_monitor, wifi_info
 from agent.arp_defense import ArpDefense
 from agent.arp_cutter import ArpCutController
+from agent.connectivity_service import ConnectivityService
 from agent.notifier import NotificationManager
 from agent.oui import shared_lookup
 from agent.platform_checks import check_capabilities
@@ -51,6 +53,7 @@ from db.repositories import (
 from .auth import COOKIE_NAME, AuthService, LoginThrottle
 from .config import Config
 from .logging_setup import audit, setup_logging
+from .preferences import Preferencias
 from .middleware import (
     BodySizeLimitMiddleware,
     ETagMiddleware,
@@ -61,10 +64,13 @@ from .middleware import (
 from .routers import alerts as alerts_router
 from .routers import auth as auth_router
 from .routers import devices as devices_router
+from .routers import internet as internet_router
 from .routers import network as network_router
 from .routers import overview as overview_router
 from .routers import rules as rules_router
+from .routers import settings as settings_router
 from .routers import tools as tools_router
+from .routers import wifi as wifi_router
 from .ws import ConnectionManager, DeviceDeltaTracker
 
 # Rutas publicas (accesibles sin sesion): endpoints de auth, la pagina de login y
@@ -199,11 +205,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         app.state.scanner.start(scan_enabled=scan_enabled)
         # Escucha pasiva de DHCP (frente P): solo si el dueno la activo
         # (scan.passive_dhcp) y hay captura. No envia nada.
-        if cfg.passive_dhcp and app.state.capabilities.can_scan:
+        if app.state.preferences.get("passive_dhcp") and app.state.capabilities.can_scan:
             try:
                 app.state.passive_listener.start()
             except Exception:
                 log.exception("No se pudo iniciar la escucha pasiva de DHCP")
+        try:
+            app.state.connectivity.start()
+        except Exception:
+            log.exception("No se pudo iniciar la vigilancia de internet")
         if scan_enabled:
             log.info("Escaneo automatico iniciado")
         elif cfg.auto_scan:
@@ -219,6 +229,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                 app.state.passive_listener.stop()
             except Exception:
                 log.exception("Fallo al detener la escucha pasiva")
+            try:
+                app.state.connectivity.stop()
+            except Exception:
+                log.exception("Fallo al detener la vigilancia de internet")
             app.state.scanner.stop()
             # [CI1] scanner.stop() detiene el planificador sin esperar al ciclo en
             # vuelo, que puede terminar DESPUES y llamar a reconcile(). shutdown()
@@ -273,6 +287,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.alert_repo = AlertRepository(db)
     st.rule_repo = RuleRepository(db)
     st.settings_repo = SettingsRepository(db)
+    # config.ini da el valor de partida de lo que tambien se cambia en el panel.
+    st.preferences = Preferencias(st.settings_repo,
+                                  por_defecto={"passive_dhcp": bool(cfg.passive_dhcp)})
     st.auth = AuthService(st.settings_repo)
     st.login_throttle = LoginThrottle()
     st.notifier = NotificationManager(st.settings_repo)
@@ -377,6 +394,19 @@ def create_app(config: Config | None = None) -> FastAPI:
         daily_retention_days=cfg.daily_retention_days,
         backup_service=st.backup,
     )
+
+    st.connectivity = ConnectivityService(
+        db, preferencias=st.preferences.get, notify=st.scanner.queue_notification,
+        broadcast=st.ws.broadcast_state_threadsafe,
+        gateways=lambda: st.scanner.current_gateways,
+        sondas=internet_monitor.Sondas(senal=wifi_info.senal_pct),
+        samples_retention_days=cfg.metrics_retention_days,
+        outages_retention_days=cfg.daily_retention_days,
+    )
+    st.scanner.extra_jobs += [
+        ("internet_retention", st.connectivity.prune, 6 * 3600, 330),
+        ("speedtest_auto", st.connectivity.prueba_programada, 300, 240),
+    ]
 
     for msg in st.capabilities.messages:
         (log.warning if not st.capabilities.can_scan else log.info)("Capacidad: %s", msg)
@@ -508,6 +538,9 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(network_router.router)
     app.include_router(overview_router.router)
     app.include_router(tools_router.router)
+    app.include_router(internet_router.router)
+    app.include_router(wifi_router.router)
+    app.include_router(settings_router.router)
 
     @app.get("/api/status", tags=["status"])
     def status():
@@ -522,6 +555,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             "identity": st.identity_service.status,
             "router_identity": st.router_identity.status,
             "health": st.health_service.status,
+            "internet": st.connectivity.monitor.current(),
             "counts": {
                 "devices": st.device_repo.count(),
                 "alerts_unack": st.alert_repo.unack_count(),
@@ -537,7 +571,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "auto_scan": bool(cfg.auto_scan),
                 # Escucha pasiva de DHCP (scan.passive_dhcp, apagada por defecto) y
                 # si de verdad esta escuchando: el panel la propone cuando no lo esta.
-                "passive_dhcp": bool(cfg.passive_dhcp),
+                "passive_dhcp": bool(st.preferences.get("passive_dhcp")),
                 "passive_dhcp_running": bool(st.passive_listener.status.get("running")),
                 "auth_enabled": bool(cfg.auth_required),
                 "auth_configured": st.auth.is_configured(),
@@ -595,6 +629,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "scanner": st.scanner.status,
                 "rev": st.device_delta.rev,
             }})
+            st.ws.mark_greeted(ws)
             while True:
                 # Latido: el cliente envia "ping" periodicamente y necesita una
                 # respuesta para distinguir un servidor vivo de una conexion que

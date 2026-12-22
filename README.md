@@ -435,7 +435,19 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/alerts/{id}/ack` | ✅ marca una alerta como vista |
 | POST | `/api/network/scan` | ✅ fuerza un escaneo |
 | GET | `/api/network/subnets` | ✅ subredes físicas activas y redes enrutadas configuradas (solo lectura) |
-| POST | `/api/network/speedtest` | ✅ mide latencia, descarga y subida |
+| POST | `/api/network/speedtest` | ✅ mide latencia, descarga y subida (lo mismo que `POST /api/internet/speedtest`; se conserva por compatibilidad) |
+| GET | `/api/internet` | ✅ estado de internet ahora por capas (esta PC, router, internet, DNS, portal de acceso), cortes con su causa, disponibilidad por día y latencia. Lo que no se midió va como «sin datos», nunca como corte |
+| POST | `/api/internet/check` | ✅ comprueba ahora cada capa y dice cuál falla y qué hacer; cada resultado llega también por `/ws/live` (`internet_check`) |
+| GET | `/api/internet/speedtests` | ✅ pruebas de velocidad guardadas |
+| POST | `/api/internet/speedtest` | ✅ mide descarga, subida, latencia y cuánto sube la latencia con la línea ocupada; se guarda y se compara con el plan contratado. 409 si ya hay una en curso |
+| GET | `/api/internet/report.txt` | ✅ informe en texto con los cortes y las velocidades, para mandarlo al proveedor |
+| GET | `/api/wifi` | ✅ el Wi-Fi de esta PC (señal, banda, canal, seguridad), las redes vecinas y el canal menos ocupado; `?scan=true` pide a Windows un barrido nuevo. Si Windows no deja leerlo, dice por qué |
+| GET | `/api/wifi/signal` | ✅ solo la señal de ahora, para medir caminando por la casa |
+| GET / POST | `/api/wifi/spots` | ✅ sitios medidos (`{"place": "Cocina"}`): señal y latencia al router en cada uno |
+| DELETE | `/api/wifi/spots/{id}` | ✅ borra un sitio medido |
+| GET / PUT | `/api/preferences` | ✅ preferencias de la app (vigilancia de internet, plan contratado, pruebas de velocidad programadas, resumen diario…) |
+| GET / PUT | `/api/settings` | ✅ los ajustes de `config.ini` que se pueden cambiar desde el panel, con su ayuda y sus límites. Lo que abre la app a la red solo se cambia desde la propia PC y nunca sin contraseña |
+| GET / PUT | `/api/startup` | ✅ si la app se abre al iniciar Windows (solo en la versión `.exe` y desde la propia PC) |
 | POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
 | GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo |
 | POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |

@@ -35,6 +35,8 @@ class ConnectionManager:
         self._clients: set[WebSocket] = set()
         # Sesion con la que se abrio cada conexion (None sin autenticacion).
         self._sessions: dict[WebSocket, str | None] = {}
+        # Conexiones que ya recibieron su saludo (ver broadcast_state_threadsafe).
+        self._greeted: set[WebSocket] = set()
         self._lock = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -56,6 +58,7 @@ class ConnectionManager:
     async def disconnect(self, ws: WebSocket) -> None:
         async with self._lock:
             self._clients.discard(ws)
+            self._greeted.discard(ws)
             self._sessions.pop(ws, None)
             total = len(self._clients)
         log.info("Cliente WS desconectado (total=%d)", total)
@@ -72,6 +75,7 @@ class ConnectionManager:
                        if sessions is None or self._sessions.get(ws) in sessions]
             for ws in victims:
                 self._clients.discard(ws)
+                self._greeted.discard(ws)
                 self._sessions.pop(ws, None)
         for ws in victims:
             try:
@@ -122,13 +126,19 @@ class ConnectionManager:
         except Exception:
             pass
 
-    async def _broadcast(self, message: dict[str, Any]) -> None:
-        if not self._clients:
+    def mark_greeted(self, ws: WebSocket) -> None:
+        """El saludo de esta conexion ya salio: puede recibir avisos de estado."""
+        if ws in self._clients:
+            self._greeted.add(ws)
+
+    async def _broadcast(self, message: dict[str, Any], solo_saludados: bool = False) -> None:
+        destino = self._greeted if solo_saludados else self._clients
+        if not destino:
             return
         # Se serializa UNA vez para todos los clientes (send_json lo hacia por
         # cliente) y se envia en paralelo.
         text = encode(message)
-        clients = list(self._clients)
+        clients = list(destino)
         results = await asyncio.gather(
             *(self._send(ws, text) for ws in clients), return_exceptions=True,
         )
@@ -137,18 +147,29 @@ class ConnectionManager:
             async with self._lock:
                 for ws in dead:
                     self._clients.discard(ws)
+                    self._greeted.discard(ws)
                     self._sessions.pop(ws, None)
             for ws in dead:
                 await self._close_quietly(ws)
             log.info("Clientes WS descartados por no responder: %d", len(dead))
 
-    def broadcast_threadsafe(self, message: dict[str, Any]) -> None:
+    def broadcast_state_threadsafe(self, message: dict[str, Any]) -> None:
+        """Difunde un aviso de ESTADO (internet, velocidad) a quien ya fue saludado.
+
+        El saludo es siempre lo primero que recibe un cliente. Un cambio del
+        inventario no se puede perder y por eso va a todos; un estado se repite
+        solo y el panel lo pide al conectar.
+        """
+        self.broadcast_threadsafe(message, solo_saludados=True)
+
+    def broadcast_threadsafe(self, message: dict[str, Any], *,
+                             solo_saludados: bool = False) -> None:
         """Difunde desde un hilo distinto al del loop (lo usa el scanner)."""
         loop = self._loop
         if loop is None or loop.is_closed():
             return
         try:
-            asyncio.run_coroutine_threadsafe(self._broadcast(message), loop)
+            asyncio.run_coroutine_threadsafe(self._broadcast(message, solo_saludados), loop)
         except RuntimeError:
             # El loop ya se detuvo (apagado): no hay a quien difundir.
             pass

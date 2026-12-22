@@ -858,6 +858,20 @@ class AlertRepository:
                 out[str(row["severity"])] = int(row["n"])
         return out
 
+    def update_message(self, alert_id: int, message: str, *,
+                       reopen: bool = False) -> bool:
+        """Cambia el texto de una alerta (p. ej. «y volvió a las 21:17»).
+
+        No la marca como nueva salvo `reopen`: quien ya la leyo no vuelve a verla.
+        """
+        if not storable_id(alert_id):
+            return False
+        with self.db.connect() as c:
+            return c.execute(
+                "UPDATE alerts SET message = ?"
+                + (", acknowledged = 0" if reopen else "") + " WHERE id = ?",
+                (message, int(alert_id))).rowcount > 0
+
     def acknowledge(self, alert_id: int) -> bool:
         if not storable_id(alert_id):
             return False

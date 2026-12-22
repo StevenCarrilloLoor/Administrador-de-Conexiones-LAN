@@ -770,6 +770,53 @@ class InternetMonitor:
                 log.exception("Fallo al difundir el estado de internet")
         return m
 
+    def diagnosticar(self, paso: Optional[Callable[[str, dict], None]] = None) -> dict:
+        """«¿Que falla?» a peticion: mide ya y, si sale mal, repite para confirmar.
+
+        Con la vigilancia apagada se mide igual, sin guardar nada."""
+        hacer = self.tick if self._enabled() else self.medir
+        m = hacer(paso) or self.medir(paso)
+        confirmado = True
+        if m.status in MALOS:
+            repetida = hacer(paso) or m
+            confirmado = repetida.status in MALOS
+            m = repetida
+        texto = explicar(m.status, medium=m.medium, signal_pct=m.signal_pct)
+        if not confirmado and m.status == OK:
+            texto["explanation"] += (" La primera comprobación falló y la segunda no: fue un parpadeo. Si "
+                                     "se repite, mira el historial de cortes.")
+        return {"status": m.status, **texto, "measured_at": m.ts.isoformat(),
+                "blip": not confirmado, "layers": self.capas(m),
+                "quality": calidad(m.internet_ms, m.loss_pct) if m.status == OK else None}
+
+    @staticmethod
+    def capas(m: Muestra) -> list[dict]:
+        """PC → router → internet → nombres. ok: true, false o null (no se sabe)."""
+        medio = {"wifi": "por Wi‑Fi", "cable": "por cable", "vpn": "por VPN"}.get(m.medium or "", "")
+        en_red = m.status != SIN_RED
+        # Un router que filtra el ping pero deja pasar internet funciona.
+        router = True if (m.router_ok or m.internet_ok) else (
+            False if m.status == ROUTER else None)
+        return [
+            {"layer": "pc", "label": "Esta PC", "ok": en_red,
+             "detail": (f"Conectada {medio}".strip() + (f", señal {m.signal_pct} %"
+                        if m.signal_pct is not None else "")) if en_red else "Sin red"},
+            {"layer": "router", "label": "Router", "ok": router if en_red else None,
+             "detail": (f"Responde en {m.router_ms:g} ms" if m.router_ok and m.router_ms is not None else
+                        "Responde" if m.router_ok else
+                        "No contesta al ping, pero deja pasar internet" if m.internet_ok else
+                        "No contesta" if en_red else "")},
+            {"layer": "internet", "label": "Internet", "ok": m.internet_ok if en_red else None,
+             "detail": ("Pide iniciar sesión en su página" if m.status == PORTAL else
+                        f"Responde en {m.internet_ms:g} ms" if m.internet_ok and m.internet_ms is not None
+                        else "Responde" if m.internet_ok else "Nadie de fuera contesta" if en_red else "")
+                       + (f", se pierde el {m.loss_pct:g} %" if m.loss_pct else "")},
+            {"layer": "dns", "label": "Nombres de páginas", "ok": m.dns_ok if en_red else None,
+             "detail": (f"Se traducen en {m.dns_ms:g} ms" if m.dns_ok and m.dns_ms is not None else
+                        "Funciona" if m.dns_ok else "Falla" if m.dns_ok is False else
+                        "Sin comprobar" if en_red else "")},
+        ]
+
     def _guardar_corte(self, evento: str, corte: Corte, m: Muestra) -> None:
         if evento == "abierto":
             corte.id = self.repo.open_outage(

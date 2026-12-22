@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Iterable, Optional
 
 from .database import Database
-from .repositories import iso, utcnow
+from .repositories import iso, storable_id, utcnow
 
 _COLUMNAS_MUESTRA = ("network", "status", "router_ok", "router_ms", "internet_ok",
                      "internet_ms", "loss_pct", "dns_ok", "dns_ms", "medium", "signal_pct")
@@ -160,6 +160,34 @@ class InternetRepository:
             dias = c.execute("DELETE FROM internet_daily WHERE day < ?",
                              (days_before,)).rowcount
         return {"samples": muestras, "outages": cortes, "days": dias}
+
+
+class WifiSpotRepository:
+    """Medidor de cobertura: lo que dio el Wi-Fi en cada sitio de la casa."""
+    _COLUMNAS = ("place", "ssid", "bssid", "band", "channel", "signal_pct", "rssi_dbm",
+                 "rx_mbps", "tx_mbps", "router_ms", "loss_pct")
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, fila: dict, ts: Optional[datetime] = None) -> int:
+        with self.db.connect() as c:
+            cur = c.execute(
+                f"INSERT INTO wifi_spots (timestamp, {', '.join(self._COLUMNAS)})"
+                f" VALUES ({', '.join('?' * (len(self._COLUMNAS) + 1))})",
+                (iso(ts or utcnow()), *(fila.get(col) for col in self._COLUMNAS)))
+            return int(cur.lastrowid)
+
+    def all(self, limit: int = 300) -> list[dict]:
+        with self.db.connect() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT * FROM wifi_spots ORDER BY timestamp DESC, id DESC LIMIT ?", (int(limit),))]
+
+    def delete(self, spot_id: int) -> bool:
+        if not storable_id(spot_id):
+            return False
+        with self.db.connect() as c:
+            return c.execute("DELETE FROM wifi_spots WHERE id = ?", (int(spot_id),)).rowcount > 0
 
 
 class SpeedTestRepository:

@@ -499,59 +499,10 @@ class Config:
         # La misma regla que aplica load() a esta clave: lo que no podria leer
         # al arrancar tampoco se escribe.
         _sin_comentario(limpio, key="scan.routed_interface")
-
         # Misma lectura que load(): con BOM, la primera cabecera llegaba como
         # BOM + "[scan]", no se reconocia y se añadia una seccion [scan] repetida.
         texto, tenia_bom = _read_config_text()
-        lineas: list[str] = texto.splitlines()
-
-        seccion = None
-        indice_clave = None
-        fin_de_scan = None
-        vio_scan = False
-        for numero, linea in enumerate(lineas):
-            desnuda = linea.strip()
-            # Un comentario que contenga la clave no es la clave.
-            if not desnuda or desnuda.startswith((";", "#")):
-                continue
-            # Cabeceras y claves con las MISMAS expresiones que configparser.
-            # Antes solo contaba una cabecera terminada en ']' y una clave con
-            # '=': "[scan] ; ajustes" o "routed_interface: 12" (validas para
-            # configparser) no se veian y se añadia una seccion o una clave
-            # repetida que impedia el siguiente arranque.
-            cabecera = configparser.ConfigParser.SECTCRE.match(desnuda)
-            if cabecera:
-                if seccion == "scan" and fin_de_scan is None:
-                    fin_de_scan = numero
-                seccion = cabecera.group("header").strip().lower()
-                if seccion == "scan":
-                    vio_scan = True
-                continue
-            clave = configparser.ConfigParser.OPTCRE.match(desnuda)
-            if (clave and seccion == "scan"
-                    and clave.group("option").strip().lower() == "routed_interface"):
-                indice_clave = numero
-
-        if indice_clave is not None:
-            lineas[indice_clave] = f"routed_interface = {limpio}"
-        elif seccion is not None or lineas:
-            nueva = f"routed_interface = {limpio}"
-            if fin_de_scan is not None:
-                lineas.insert(fin_de_scan, nueva)
-            elif vio_scan:
-                # [scan] ya existe (aunque se escribiera "[ scan ]") y es la ultima
-                # seccion: la clave va al final, DENTRO de ella. Compararla como
-                # texto literal "[scan]" añadia una seccion repetida que luego
-                # hacia abortar el arranque.
-                lineas.append(nueva)
-            else:
-                if lineas and lineas[-1].strip():
-                    lineas.append("")
-                lineas.extend(["[scan]", nueva])
-        else:
-            lineas = ["[scan]", f"routed_interface = {limpio}"]
-        nuevo = chr(10).join(lineas) + chr(10)
-
+        nuevo = cls._con_linea(texto, "scan", "routed_interface", limpio)
         # Antes de sustituir el archivo, el texto nuevo se lee con el mismo
         # cargador que Config.load y se comprueba que [scan] da la interfaz
         # pedida. Si no, no se escribe nada: un config.ini que no carga impide
@@ -572,3 +523,82 @@ class Config:
                 "anterior). El archivo no se ha modificado; revisa esa seccion a mano."
             )
         return nuevo, tenia_bom
+
+    @classmethod
+    def save_values(cls, cambios: dict[tuple[str, str], str]) -> None:
+        """Guarda varias claves en config.ini conservando comentarios y notas.
+
+        Todo o nada: el texto nuevo se lee con el cargador del arranque ANTES de
+        sustituir el archivo. Un ajuste desde el panel no puede dejar la app sin
+        poder abrirse.
+        """
+        texto, tenia_bom = _read_config_text()
+        for (seccion, clave), valor in cambios.items():
+            limpio = str(valor).strip()
+            _sin_comentario(limpio, key=f"{seccion}.{clave}")
+            texto = cls._con_linea(texto, seccion, clave, limpio)
+        try:
+            leido = _load_parser(texto)
+        except ConfigError as exc:
+            raise ConfigError(f"No se guardó: {CONFIG_FILE.name} quedaría sin poder leerse ({exc}). "
+                              "El archivo no se ha modificado.") from exc
+        for (seccion, clave), valor in cambios.items():
+            if leido.get(seccion, clave, fallback=None) != str(valor).strip():
+                raise ConfigError(f"No se guardó «{clave}»: revisa a mano la sección [{seccion}] de "
+                                  f"{CONFIG_FILE.name}. El archivo no se ha modificado.")
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
+        temp.write_text(texto, encoding="utf-8-sig" if tenia_bom else "utf-8")
+        temp.replace(CONFIG_FILE)
+
+    @staticmethod
+    def _con_linea(texto: str, seccion_: str, clave_: str, valor: str) -> str:
+        """`texto` con `clave_ = valor` en su seccion; el resto, intacto."""
+        nueva = f"{clave_} = {valor}"
+        lineas: list[str] = texto.splitlines()
+
+        seccion = None
+        indice_clave = None
+        fin_de_seccion = None
+        vista = False
+        for numero, linea in enumerate(lineas):
+            desnuda = linea.strip()
+            # Un comentario que contenga la clave no es la clave.
+            if not desnuda or desnuda.startswith((";", "#")):
+                continue
+            # Cabeceras y claves con las MISMAS expresiones que configparser.
+            # Antes solo contaba una cabecera terminada en ']' y una clave con
+            # '=': "[scan] ; ajustes" o "routed_interface: 12" (validas para
+            # configparser) no se veian y se añadia una seccion o una clave
+            # repetida que impedia el siguiente arranque.
+            cabecera = configparser.ConfigParser.SECTCRE.match(desnuda)
+            if cabecera:
+                if seccion == seccion_ and fin_de_seccion is None:
+                    fin_de_seccion = numero
+                seccion = cabecera.group("header").strip().lower()
+                if seccion == seccion_:
+                    vista = True
+                continue
+            clave = configparser.ConfigParser.OPTCRE.match(desnuda)
+            if (clave and seccion == seccion_
+                    and clave.group("option").strip().lower() == clave_):
+                indice_clave = numero
+
+        if indice_clave is not None:
+            lineas[indice_clave] = nueva
+        elif seccion is not None or lineas:
+            if fin_de_seccion is not None:
+                lineas.insert(fin_de_seccion, nueva)
+            elif vista:
+                # [scan] ya existe (aunque se escribiera "[ scan ]") y es la ultima
+                # seccion: la clave va al final, DENTRO de ella. Compararla como
+                # texto literal "[scan]" añadia una seccion repetida que luego
+                # hacia abortar el arranque.
+                lineas.append(nueva)
+            else:
+                if lineas and lineas[-1].strip():
+                    lineas.append("")
+                lineas.extend([f"[{seccion_}]", nueva])
+        else:
+            lineas = [f"[{seccion_}]", nueva]
+        return chr(10).join(lineas) + chr(10)

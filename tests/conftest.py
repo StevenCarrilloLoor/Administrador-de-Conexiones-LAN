@@ -41,6 +41,34 @@ def _sin_red_de_windows(monkeypatch):
     discovery.reanudar_barridos()
 
 
+@pytest.fixture(autouse=True)
+def _sin_sondas_de_internet(monkeypatch):
+    """La vigilancia de internet y el Wi-Fi leen y sondean de verdad: en la suite,
+    una app montada entera ve una PC sin red. Quien los prueba pasa sus sondas."""
+    import agent.internet_monitor as im
+    import agent.wifi_info as wifi
+    reales = im.Sondas
+
+    def sin_red(**sondas):
+        if "entorno" in sondas:
+            return reales(**sondas)
+        return reales(entorno=lambda: {"gateway": None, "cidr": None, "medium": None,
+                                       "iface": None, "dns": []},
+                      router=lambda ip: (False, None), internet=lambda: (False, None),
+                      perdida=lambda: None, dns=lambda s: (None, None), portal=lambda: None)
+    monkeypatch.setattr(im, "Sondas", sin_red)
+    monkeypatch.setattr(wifi, "_Wlan", _WlanAusente)
+
+
+class _WlanAusente:
+    def __enter__(self):
+        from agent.wifi_info import WifiError
+        raise WifiError("no_windows")
+
+    def __exit__(self, *_):
+        return False
+
+
 @pytest.fixture
 def db(tmp_path):
     from db.database import Database
