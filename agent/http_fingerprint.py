@@ -241,8 +241,8 @@ def classify_http_fingerprint(metadata: dict, body: bytes = b"",
 def contexto_de_aparato() -> ssl.SSLContext:
     """TLS con un aparato de casa. Su certificado es propio y no hay con quien comprobarlo:
     solo se lee lo que ensena, y nunca se le manda una clave."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False  # NOSONAR(S5527) ver arriba
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # NOSONAR(S5527) ver arriba
+    context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE  # NOSONAR(S4830) ver arriba
     return context
 
