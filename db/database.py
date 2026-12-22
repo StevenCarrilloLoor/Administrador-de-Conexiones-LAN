@@ -75,7 +75,7 @@ def _desde_la_marca(conn: sqlite3.Connection, marca: str) -> None:
     EXISTS y tener dos copias del mismo esquema es la forma de que se separen.
     """
     texto = SCHEMA_PATH.read_text(encoding="utf-8")
-    conn.executescript(texto[texto.index(marca):])  # NOSONAR: es el schema.sql del propio programa
+    conn.executescript(texto[texto.index(marca):])  # NOSONAR(S3649) es el schema.sql del propio programa
 
 
 # Cada migracion es SQL (executescript) o una funcion que recibe la conexion.

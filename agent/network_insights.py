@@ -499,7 +499,7 @@ class RouterMonitor:
             gateway = str(subnet.gateway)
             info = {
                 "status": "detected", "router_ip": gateway,
-                "admin_url": f"http://{gateway}/",  # NOSONAR: el router de casa no tiene certificado
+                "admin_url": f"http://{gateway}/",  # NOSONAR(S5332) el router de casa no tiene certificado
                 "connection": (
                     "Ethernet/LAN"
                     if "ether" in f"{subnet.description} {subnet.iface}".lower()

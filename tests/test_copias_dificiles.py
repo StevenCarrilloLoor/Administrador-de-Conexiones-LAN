@@ -19,11 +19,14 @@ from tests.test_volver_a_una_copia import AHORA, AYER, _contar, _equipo, casa  #
 HOY = "lanmanager-2026-12-22.db"
 
 
-@pytest.fixture(autouse=True, params=[
+pytestmark = pytest.mark.usefixtures("con_y_sin_setconfig")
+
+
+@pytest.fixture(params=[
     pytest.param(True, id="", marks=pytest.mark.skipif(not bk._CON_SETCONFIG, reason="Python 3.11")),
     pytest.param(False, id="como_en_python_3.11"),
 ])
-def _con_y_sin_setconfig(request, monkeypatch):
+def con_y_sin_setconfig(request, monkeypatch):
     """Los dos caminos de `_guardar_la_de_hoy`: el de 3.11 solo se rompia en el CI."""
     monkeypatch.setattr(bk, "_CON_SETCONFIG", request.param)
 
