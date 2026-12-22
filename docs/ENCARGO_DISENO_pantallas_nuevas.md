@@ -76,6 +76,8 @@ Las rutas y formas exactas están en la sección 3. «No se sabe» se pinta siem
    - Estados: sin revisar · en marcha · nada abierto · con riesgos · **no contestó a nada (no se sabe, no es «limpio»)** ·
      no se puede ahora y por qué (apagado, otra red, es esta PC) · falló · hay otra revisión en marcha.
    - Lo abierto que no es un riesgo se ve sin alarma. «Se llega desde internet» es lo más grave que puede salir.
+   - **El mismo riesgo se repite en equipos iguales** (visto en una red real: varias cámaras de una marca, todas con el
+     mismo aviso). Se agrupa por riesgo, «Control de cámaras: 4 equipos», con la solución una vez y la lista dentro.
    - Revisión automática semanal: interruptor apagado de fábrica, que diga que solo cubre los equipos registrados a mano
      (`automatic_covers`) y, si son 0, qué falta (dar nombre a los tuyos y hacer una revisión a mano).
 9. **En casa.** Una persona por dueño: en casa desde las…, fuera desde las…, o no se sabe y por qué. «Avísame cuando
@@ -167,7 +169,7 @@ Textos ya redactados: `title`, `explanation`/`text` y `action` se enseñan tal c
   banner, accepted, security_key, open_url, first_seen, last_open}`, `closed[] {port, service, closed_at}`.
 - `POST /api/ports/review` (`device_id`, `level`) → 202, o 409 con el motivo. `DELETE` la para. El avance llega por
   WebSocket (`port_review`). `GET /api/devices/{id}/ports` trae un equipo y `review`.
-- `POST /api/devices/{id}/ports/{port}/check` → `fixed` (`true`|`false`|`null` = no contestó). Hasta 4 s.
+- `POST /api/devices/{id}/ports/{port}/check` → `fixed` (`true`|`false`|`null` = no contestó). Hasta 7 s.
 
 ### 3.4 Equipos
 - `POST /api/devices/{id}/diagnose` → `verdict`, `title`, `text`, `action`, `steps[] {name, ok (true|false|null),
@@ -196,7 +198,7 @@ semana, 52 sin identificar, 4 vigilados, 198 alertas sin leer y ninguna crítica
 en 3 ms, 0 % de pérdida, por Wi‑Fi. Señal 94 %, «excelente», canal 116, Wi‑Fi 6. Hallazgo real de seguridad: «20
 equipos de esta semana sin revisar» / «Todavía no dijiste si son tuyos, de casa o de visita. Un intruso se escondería
 ahí.» Resumen real: «Internet: hoy no hay mediciones.», «Vigilados: no se miró la red, así que no se sabe cómo están.»
-**Aún no hay ninguna revisión de puertos hecha en la casa:** los puertos del lienzo se rotulan como ejemplo.
+Los puertos del lienzo se rotulan como ejemplo.
 
 **De ejemplo, con la forma real** (la vigilancia aún no ha corrido en la casa: no hay cortes ni velocidades medidas;
 en el lienzo se rotulan como ejemplo):

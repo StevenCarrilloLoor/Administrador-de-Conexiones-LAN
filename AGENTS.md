@@ -7,8 +7,7 @@ FastAPI + SQLite, panel JS puro, empaquetada como `.exe` con PyInstaller.
 **Fuente de verdad:** el código; el porqué de cada cambio está en `docs/CHANGELOG_Auditoria_Integral.md`
 por entregas (no hay `CAMBIOS.md`).
 
-**Dónde se paró:** EN PAUSA desde el 22-dic-2026 con 15 fallos conocidos sin arreglar en la revisión de puertos y en
-volver a una copia. Empezar por `docs/PENDIENTES.md`, que trae el orden para retomar.
+**Dónde se paró y qué falta:** `docs/PENDIENTES.md`. Leerlo antes de empezar.
 
 ## Operar (comandos exactos)
 
@@ -40,6 +39,13 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   Administrador de credenciales de Windows (ver `Aplicaciones propias\Claves API\AGENTS.md`).
 - **`git add` por ruta** (nunca `git add -A`); un commit por frente, mensaje en español con el
   porqué y la línea `Co-Authored-By`. No tocar lo que el dueño no pidió.
+- **La lista de redes puede tener 15 s (`current_networks`):** vale para pintar. Para decidir a quién se llama se pide
+  con `max_age` (0 = ahora), y la tabla de Windows se lee POR ADAPTADOR (`ports.leer_arp(ip_local)`,
+  `arp_defense.read_arp_tables`): con cable y VPN puede haber dos `192.168.1.1` distintos.
+- **De quién es una IP lo decide `ports.de_quien_es`,** y puede contestar «no se sabe» (None). No ordenar por
+  `last_seen` a mano: dos equipos vistos en el mismo barrido empatan.
+- **Lo que vio la identificación se apunta ANTES que lo nuevo** (`PortReviewService._identificado`), y todo se guarda con
+  la hora en que se EMPEZÓ a mirar: si no, un puerto recién cerrado sigue en rojo y luego avisa de que «se abrió».
 - **La revisión de puertos es defensiva y solo de la red propia:** abre y cierra la conexión y lee el saludo que
   llega solo. No se le añade probar contraseñas, enviar datos a un servicio ni mirar direcciones de fuera.
 - **Toda interfaz pasa por `/design`** (la lanza el dueño, no la IA). El material y la orden exacta
@@ -90,10 +96,13 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **`mudo` no es `cerrado`:** si el equipo no contesta a nada no se cierra ni se da por arreglado nada. Romperlo
   haría decir «ya está cerrado» de un equipo apagado.
 - **La automática nace apagada y solo cubre lo registrado a mano** (nombre, dueño, confianza o vigilado) en una red
-  que alguien revisó a mano (`port_networks`: rango y MAC del router). El repaso de cada 10 min cumple lo mismo. Lo decidió el dueño: mirar a todo el que se conecte pesa, y el portátil entra en
-  redes ajenas.
+  que alguien revisó a mano (`port_networks`: rango y MAC del router). El repaso de cada 10 min cumple lo mismo, y
+  además sigue a los que alguien revisó con el botón (`port_by_hand`). Lo decidió el dueño: mirar a todo el que se
+  conecte pesa, y el portátil entra en redes ajenas.
 - Un puerto nuevo solo avisa si la última revisión que contestó también lo miró (`answered_at`).
 - En Windows un puerto cerrado tarda 2,03 s en saberse si no se quitan los reintentos (`_sin_reintentos`: 0,3 ms).
+- **Lo que el router deja entrar desde internet se gradúa en un solo sitio** (`security_review.desde_fuera`), con una
+  sola clave para aceptarlo. Puertos y Seguridad la usan las dos: si se separan, aceptar en una no vale en la otra.
 - En las pruebas nadie contesta (`tests/conftest.py`, `_sin_llamar_a_puertos`).
 
 ## Lista de fabricantes (`data/oui.csv`)
@@ -111,6 +120,9 @@ Sale con 0 y dice cuántos prefijos quedan; si una lista llegó mal, con 1 y sin
 **418** («Request Rejected») a quien se hace pasar por un navegador: curl se identifica como curl y de una en una.
 
 ## Trampas ya pisadas
+
+- **`current_networks` captura cualquier excepción y devuelve una lista vacía.** Un doble con la firma antigua no da
+  error: la prueba pasa sin comprobar nada. Al cambiar una firma, buscar todos sus dobles.
 
 - **El repositorio es público y `revisar_secretos.py` no ve los datos de la casa.** El 22-dic-2026 había 25 MAC, nombres
   de equipos y un número de serie reales en pruebas y bitácora. Los ejemplos se inventan (mismo fabricante, resto
