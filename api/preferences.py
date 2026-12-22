@@ -61,6 +61,9 @@ DEFINICION: dict[str, tuple[Any, Callable[[Any], Any]]] = {
     "speedtest_auto": ("off", _frecuencia),
     # Preguntar al router cada minuto cuanto trafico ha pasado (UPnP, solo lectura).
     "router_traffic": (False, _si_no),
+    # Revisar los puertos cada semana, solo de los equipos registrados a mano. Apagada:
+    # son unas 80 conexiones por equipo.
+    "port_review_auto": (False, _si_no),
     # Resumen del dia por el canal de avisos configurado.
     "daily_digest": (False, _si_no),
     "daily_digest_time": ("20:30", _hora),

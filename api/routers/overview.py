@@ -37,6 +37,7 @@ ALERT_TITLES = {
     "ip_conflict": "Dos equipos con la misma dirección",
     "blocked_returned": "Un equipo bloqueado ha vuelto",
     "network_changed": "Esta PC cambió de red",
+    "risky_port": "Puerto peligroso abierto",
 }
 _MAC_EN_TEXTO = re.compile(r"\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\b")
 

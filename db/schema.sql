@@ -333,6 +333,29 @@ CREATE TABLE IF NOT EXISTS watch_incidents (
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_device ON watch_incidents(device_id, kind, ended_at);
 
+-- Puertos de cada equipo (agent/port_review.py). state: 'abierto' | 'cerrado' (lo
+-- rechaza) | 'mudo' (el equipo contesta, ese puerto no). closed_at = arreglado.
+CREATE TABLE IF NOT EXISTS device_ports (
+    device_id     INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    port          INTEGER NOT NULL,
+    state         TEXT NOT NULL,
+    first_seen    DATETIME NOT NULL,
+    last_open     DATETIME NOT NULL,
+    last_checked  DATETIME NOT NULL,
+    closed_at     DATETIME,
+    banner        TEXT,                      -- lo que dice al conectarse, sin pedirselo
+    PRIMARY KEY (device_id, port)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS port_reviews (
+    device_id    INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    level        TEXT NOT NULL,              -- 'rapida' | 'completa'
+    reviewed_at  DATETIME NOT NULL,
+    checked      INTEGER NOT NULL,
+    answered     INTEGER NOT NULL,           -- 0: no contesto a nada, no se sabe
+    answered_at  DATETIME,                   -- la ultima que si contesto: con ella se compara
+    complete     INTEGER NOT NULL
+);
+
 -- Puntos debiles que el dueno ya reviso y acepta (clave estable del hallazgo).
 CREATE TABLE IF NOT EXISTS security_accepted (
     key          TEXT PRIMARY KEY,

@@ -34,6 +34,7 @@ from agent.scanner_service import ScannerService
 from agent.rule_enforcer import RuleEnforcer
 from agent.identity_service import IdentityService
 from agent.passive_listener import PassiveListener
+from agent.port_review import PortReviewService
 from agent.network_insights import DeviceHealthService, RouterMonitor
 from agent.router_integration import RouterIdentityService
 from agent.router_service import RouterService
@@ -71,6 +72,7 @@ from .routers import home as home_router
 from .routers import internet as internet_router
 from .routers import network as network_router
 from .routers import overview as overview_router
+from .routers import ports as ports_router
 from .routers import rules as rules_router
 from .routers import settings as settings_router
 from .routers import tools as tools_router
@@ -238,6 +240,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 app.state.connectivity.stop()
             except Exception:
                 log.exception("Fallo al detener la vigilancia de internet")
+            app.state.port_review.detener()
             app.state.scanner.stop()
             # [CI1] scanner.stop() detiene el planificador sin esperar al ciclo en
             # vuelo, que puede terminar DESPUES y llamar a reconcile(). shutdown()
@@ -426,7 +429,14 @@ def create_app(config: Config | None = None) -> FastAPI:
     st.digest = DigestService(
         st.settings_repo, preferencias=st.preferences.get, notify=st.scanner.queue_notification,
         construir=lambda desde, hasta: home_router.lineas_del_dia(st, desde, hasta))
+    st.port_review = PortReviewService(
+        db, objetivos=lambda ids: ports_router.objetivos(st, ids), perfiles=st.profile_repo.map_all,
+        automatica=lambda: bool(st.preferences.get("port_review_auto")),
+        avisar=lambda equipo, riesgos: ports_router.avisar(st, equipo, riesgos),
+        difundir=st.ws.broadcast_state_threadsafe)
     st.scanner.extra_jobs += [
+        ("ports_recheck", st.port_review.repasar, 600, 420),
+        ("ports_weekly", st.port_review.semanal, 1800, 900),
         ("internet_retention", st.connectivity.prune, 6 * 3600, 330),
         ("speedtest_auto", st.connectivity.prueba_programada, 300, 240),
         ("router_traffic", st.router_service.muestrear, 60, 45),
@@ -564,6 +574,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(alerts_router.router)
     app.include_router(network_router.router)
     app.include_router(overview_router.router)
+    app.include_router(ports_router.router)
     app.include_router(tools_router.router)
     app.include_router(internet_router.router)
     app.include_router(wifi_router.router)

@@ -453,6 +453,11 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/security/check` | ✅ pregunta además al router por UPnP, solo lectura: puertos abiertos a internet, IP pública y doble router |
 | POST | `/api/security/accept` | ✅ da por bueno un punto (`{"key": …}`): deja de contar, sin borrarse |
 | POST | `/api/security/reopen` | ✅ vuelve a contar un punto que se dio por bueno |
+| GET | `/api/ports` | ✅ puertos abiertos conocidos por equipo, el peor primero: qué es, qué riesgo tiene, cómo cerrarlo y si se llega desde internet; no pregunta nada a nadie |
+| POST | `/api/ports/review` | ✅ revisa los puertos de toda la red, o de un equipo (`device_id`); `level: completa` mira los 65535 de uno. 409 si ya hay una en marcha o no se le puede mirar |
+| DELETE | `/api/ports/review` | ✅ para la revisión en marcha; lo ya revisado se queda |
+| GET | `/api/devices/{device_id}/ports` | ✅ los puertos de un equipo: abiertos, cerrados desde entonces y si se puede revisar ahora |
+| POST | `/api/devices/{device_id}/ports/{port}/check` | ✅ «ya lo cerré»: pregunta otra vez por ese puerto (`fixed: null` = el equipo no contestó, no se sabe) |
 | GET | `/api/router/traffic` | ✅ consumo total de internet de la casa, si el router lo cuenta por UPnP y se activó en ajustes. Por equipo no se puede saber desde una PC |
 | GET | `/api/devices/{id}/changes` | ✅ qué cambió en un equipo: marca, modelo, tipo y puertos que abrió |
 | POST | `/api/devices/{id}/diagnose` | ✅ «¿qué le pasa?»: mide el equipo y el router a la vez y dice de quién es la culpa |

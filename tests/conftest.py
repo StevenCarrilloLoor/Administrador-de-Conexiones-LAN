@@ -42,6 +42,14 @@ def _sin_red_de_windows(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _sin_llamar_a_puertos(monkeypatch):
+    """La revision de puertos se conecta de verdad a los equipos: en la suite, nadie contesta."""
+    import agent.port_review as pr
+    monkeypatch.setattr(pr, "probar_puertos", lambda ip, puertos, **k: {int(p): pr.MUDO for p in puertos})
+    monkeypatch.setattr(pr, "leer_saludo", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _sin_sondas_de_internet(monkeypatch):
     """La vigilancia de internet y el Wi-Fi leen y sondean de verdad: en la suite,
     una app montada entera ve una PC sin red. Quien los prueba pasa sus sondas."""

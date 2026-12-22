@@ -93,7 +93,7 @@ class DeviceChangeRepository:
         limite = iso(datetime.now(timezone.utc) - timedelta(days=days))
         with self.db.connect() as c:
             # Los puertos vistos se conservan: son la memoria de "ya lo tenia".
-            return c.execute("DELETE FROM device_changes WHERE timestamp < ? AND kind != 'port_open'",
+            return c.execute("DELETE FROM device_changes WHERE timestamp < ? AND kind NOT IN ('port_open', 'port_closed')",
                              (limite,)).rowcount
 
 

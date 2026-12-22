@@ -52,7 +52,8 @@ def revision(st: Any, *, avisos_wifi: list[dict] | None = None) -> dict:
     r = security_review.revisar(
         filas, perfiles, now=datetime.now(timezone.utc), igd=st.router_service.ultima, por_ip=por_ip,
         nombre=lambda f: visible_name(f, perfiles.get(int(f["id"]))), avisos_wifi=avisos_wifi,
-        aceptados=AceptadosRepository(st.db).todos())
+        aceptados=AceptadosRepository(st.db).todos(), puertos=st.port_review.repo.registro(),
+        revisados=st.port_review.repo.revisiones())
     igd = st.router_service.ultima
     return {**r, "router": igd and {k: igd[k] for k in ("available", "router_ip", "external_ip", "wan_status",
                                                         "uptime_seconds", "read_at", "mappings", "complete")}}
