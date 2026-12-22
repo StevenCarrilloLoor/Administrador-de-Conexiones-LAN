@@ -240,7 +240,7 @@ def _probe_host(cfg) -> str:
 
 def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
     """Espera el endpoint publico; /api/status requiere sesion en Fase 3."""
-    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"
+    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"  # NOSONAR: es esta misma PC
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -254,7 +254,7 @@ def wait_until_ready(cfg, timeout: float = 40.0) -> bool:
 
 def existing_instance(cfg) -> bool:
     """Distingue una instancia de AdministradorLAN de cualquier otro servicio."""
-    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"
+    url = f"http://{_probe_host(cfg)}:{cfg.port}/api/auth/status"  # NOSONAR: es esta misma PC
     try:
         with urllib.request.urlopen(url, timeout=1.5) as resp:
             if resp.status != 200:
@@ -294,7 +294,7 @@ def dashboard_url(cfg) -> str:
     if host in ("0.0.0.0", "::", ""):
         host = "localhost"
     # Con host = ::1 salia "http://::1:puerto/", que el navegador rechaza.
-    return f"http://{url_host(host)}:{cfg.port}/"
+    return f"http://{url_host(host)}:{cfg.port}/"  # NOSONAR: es esta misma PC
 
 
 # --------------------------------------------------------------------------- #

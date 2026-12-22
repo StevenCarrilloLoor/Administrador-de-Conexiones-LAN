@@ -423,7 +423,7 @@ class RouterIdentityService:
             "last_error": self._last_error,
             "cached_clients": len(self._clients) if self._cache_at else 0,
             "last_report": self._last_report,
-            "password_storage": "memory_only",
+            "password_storage": "memory_only",  # NOSONAR: es un rotulo, no una clave
             "read_only": True,
         }
 

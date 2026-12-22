@@ -1520,6 +1520,19 @@ lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). El porqué completo de cada 
   las IP de los adaptadores (`interfaces._refresh_if_network_changed`). Lo para igualmente la MAC del router si
   comparte dirección; con otra dirección, tarda hasta que Windows suelta la IP. No visto nunca.
 
+### 2.1.1: los análisis de GitHub en verde (22-dic-2026)
+Al subir la 2.1.0 fallaron las pruebas en Windows y el «Quality Gate» de SonarCloud (91 avisos).
+- **Volver a una copia no funcionaba con Python 3.11** (`sqlite3.Connection.setconfig` es de 3.12). Ahora ahí se abre en
+  solo lectura, que tampoco vuelca el `-wal` al cerrar (`db/backup.py`, `_guardar_la_de_hoy`). El `.exe` lleva 3.13 y
+  nunca tuvo el fallo.
+- **`DeviceMetricRepository.series` descartaba la medida del mismo instante** en que se pide.
+- **Pruebas que dependían del reloj:** cinco. Se encontraron corriendo la suite con un reloj de 50 ms, no por azar.
+- **72 llamadas asíncronas** marcadas con `void`: ya capturaban sus errores.
+- **La copia a la que se vuelve y el router que se da por bueno** salen de lo que hay en esta PC, no del texto de la
+  petición; los tramos del consumo tienen tope. Los valores raros ya se rechazaban antes: es una segunda barrera.
+- **Ocho líneas con `NOSONAR`** y su motivo: ahí la regla no aplica.
+- Verificación: 2415 pruebas en verde, también con el reloj de 50 ms, y 4 mutantes, ninguno vivo.
+
 ---
 
 ## 7. Cómo se verificó

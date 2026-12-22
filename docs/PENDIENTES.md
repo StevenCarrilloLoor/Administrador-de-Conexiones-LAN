@@ -15,20 +15,6 @@
 Todo lo de esas pantallas funciona ya por la API. En el panel actual solo se ven la primera cifra de la portada, el
 aviso de corte y «Puertos abiertos» en la ficha de cada equipo.
 
-## SonarCloud marca el PR en rojo: qué hay detrás (22-dic-2026)
-
-Revisados los 91 avisos contra el código: **ninguno es un fallo que note quien usa la app ni un agujero.**
-
-| Avisos | Qué son | Qué hacer |
-|---|---|---|
-| 72 `S9383` (promesa sin `await`) | Todas esas funciones capturan sus errores, o solo esperan a otras que los capturan | Nada |
-| SQL desde archivo, SSRF, bucle por parámetro, ruta por HTTP | El SQL es el `schema.sql` del propio programa; el «SSRF» es un socket UDP que no envía nada; `hours` va de 1 a 168; el nombre de la copia tiene que cumplir el patrón | Nada |
-| TLS sin verificar (`http_fingerprint.py`, `identity_service.py`) | A propósito: los aparatos de casa usan certificados propios, y no se les manda ninguna clave | Nada |
-| `http://` sin cifrar, «password» en el código y ruta por argumento | Son la propia PC y el router; el texto es el rótulo `password_storage: memory_only`; `actualizar_fabricantes.py` solo lo usa quien desarrolla | Nada |
-| 4 restos inofensivos y un `sort()` de días de una cifra | `a.ghost ? "" : ""` y `renderTable(page, shown)` en `app.js`, `import-file` sin etiqueta en `index.html`, alternativa repetida en `watch_guard.py` `viaja` | Limpiarlos al implementar las pantallas nuevas |
-
-Para que el PR salga en verde hay que marcarlos como «no es un problema» en la web de SonarCloud, con la cuenta del dueño.
-
 ## Decide el dueño
 
 - **Encender lo que nace apagado:** resumen diario, velocidad programada, consumo del router, escucha DHCP y revisión

@@ -796,13 +796,16 @@ class BackupService:
 
     def preparar_vuelta(self, file: str) -> dict:
         """Deja apuntado que al abrir la aplicacion se vuelva a esa copia."""
-        nombre = str(file or "")
-        ruta = self.directory / nombre
-        if not any(patron.match(nombre) for _, patron in self._tipos) or not ruta.is_file():
+        try:        # la ruta sale de mirar la carpeta, no del nombre que llega en la peticion
+            ruta = next((p for p in self.directory.iterdir() if p.name == file and p.is_file()
+                         and any(patron.match(p.name) for _, patron in self._tipos)), None)
+        except OSError:
+            ruta = None
+        if ruta is None:
             raise CopiaNoValida("Esa copia ya no existe. Elige una de la lista.")
         with self._lock:        # si se esta rehaciendo ahora mismo, se elige la que quede
             dentro = _revisar_copia(ruta, version_maxima=self.db.schema_version(), a_fondo=True)
-            _escribir_nota(self.db.path, {"state": "pendiente", "file": nombre, **dentro,
+            _escribir_nota(self.db.path, {"state": "pendiente", "file": ruta.name, **dentro,
                                           "requested_at": datetime.now(timezone.utc).isoformat()})
         return self.status()
 

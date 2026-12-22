@@ -36,7 +36,7 @@ _VIAJA = re.compile(r"m[oó]vil|tel[eé]fono|celular|smartphone|iphone|ipad|tabl
 def viaja(tipo: object, mac_privada: object = False) -> bool:
     """Si el equipo sale de casa con alguien: que no este no es una averia."""
     texto = str(tipo or "")
-    if re.search(r"telefono ip|tel[eé]fono ip|voip|videoportero", texto, re.I):
+    if re.search(r"tel[eé]fono ip|voip|videoportero", texto, re.I):
         return False
     return bool(_VIAJA.search(texto)) or (bool(mac_privada) and not texto.strip())
 

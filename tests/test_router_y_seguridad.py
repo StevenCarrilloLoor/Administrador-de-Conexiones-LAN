@@ -152,6 +152,13 @@ def test_reinicio_del_router_no_inventa_consumo(db):
     assert c["down_bytes"] is None and c["now"] is None and all(p["down_bytes"] is None for p in c["points"])
 
 
+@pytest.mark.parametrize("pedidos, salen", [(12, 12), (336, 336), (10**7, 336)])
+def test_el_numero_de_tramos_tiene_tope(db, pedidos, salen):
+    s, _ = servicio(db, RouterFalso())
+    r = s.consumo(hours=24, buckets=pedidos)
+    assert len(r["points"]) == salen and r["bucket_seconds"] == 24 * 3600 / salen
+
+
 def test_apagado_no_pregunta_nada(db):
     falso = RouterFalso()
     s, _ = servicio(db, falso, activo=False)

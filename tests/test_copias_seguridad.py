@@ -258,7 +258,7 @@ def test_el_panel_muestra_las_copias_al_abrir_ajustes():
     html = (raiz / "index.html").read_text(encoding="utf-8")
     js = (raiz / "app.js").read_text(encoding="utf-8")
     assert 'id="backup-btn"' in html and 'id="backup-text"' in html
-    assert "loadRoutedInterface(); loadBackup();" in js
+    assert "void loadRoutedInterface(); void loadBackup();" in js
     assert 'api("/api/backup", { method: "POST" })' in js
 
 
