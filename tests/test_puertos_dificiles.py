@@ -533,7 +533,7 @@ def router(red, monkeypatch):  # noqa: F811
     r = {"escaner": CASA_MAC, "arp": CASA_MAC, "anotada": CASA_MAC}
     monkeypatch.setattr(ports, "network_identity",
                         lambda st, *a: ({red: r["anotada"]}, {"192.168.1.0/24": r["escaner"]} if r["escaner"] else {}))
-    monkeypatch.setattr(ports, "leer_arp", lambda: {"192.168.1.1": r["arp"]} if r["arp"] else {})
+    monkeypatch.setattr(ports, "leer_arp", lambda *a: {"192.168.1.1": r["arp"]} if r["arp"] else {})
     return r
 
 

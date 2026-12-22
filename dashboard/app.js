@@ -511,6 +511,12 @@ function prepareDevices(list) {
 
 function setDevices(list) {
   state.carga = "lista";
+  // Si el equipo abierto se enciende o cambia de dirección, ya se le puede (o no) revisar.
+  const alcance = () => {
+    const d = state.byId.get(state.drawerId);
+    return d && [d.online, d.presence_unknown, d.ip, d.network_active].join("|");
+  };
+  const antes = alcance();
   state.devices = prepareDevices(list || []);
   state.byId = new Map(state.devices.map((d) => [d.id, d]));
   // La selección no puede apuntar a equipos que ya no existen.
@@ -520,8 +526,10 @@ function setDevices(list) {
   renderChrome();
   renderView();
   if (state.drawerId != null) {
-    if (state.byId.has(state.drawerId)) renderDrawerHead();
-    else closeDrawer();
+    if (state.byId.has(state.drawerId)) {
+      renderDrawerHead();
+      if (antes !== alcance()) cargarPuertos(state.drawerId);
+    } else closeDrawer();
   }
 }
 
@@ -2780,9 +2788,10 @@ async function cargarPuertos(id) {
     datos = await api(`/api/devices/${id}/ports`);
     if (datos.review && datos.review.running) otraVez = 1500;
   } catch (e) {
-    // Un fallo suelto no borra lo que se veía ni deja de preguntar.
+    // Un fallo suelto no borra lo que se veía ni deja de preguntar. Que el equipo ya no exista, sí.
     const previos = state.drawerPorts;
-    datos = previos && previos.id === id && !previos.error ? { ...previos, sinActualizar: e.message } : { error: e.message };
+    const conserva = e.status !== 404 && previos && previos.id === id && !previos.error;
+    datos = conserva ? { ...previos, sinActualizar: e.message } : { error: e.message };
     if (e.status !== 404) otraVez = 4000;
   }
   if (state.drawerId !== id) return;   // ya se abrió otro equipo
@@ -2793,19 +2802,23 @@ async function cargarPuertos(id) {
   if (otraVez) puertosEspera = setTimeout(() => { if (state.drawerId === id) cargarPuertos(id); }, otraVez);
   if (!estaba || p.error || puertosEnCurso(p)) return;
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
+  // Guardado antes de que empezara esta revisión = de este equipo no llegó a haber resultado nuevo.
+  const terminada = p.reviewed_at && p.reviewed_at >= (p.review.started_at || "");
   if (p.review.failed.some((f) => f.device_id === id)) toast(`${quien}: no se pudieron revisar los puertos`, "bad");
-  else if (p.review.cancelled) toast("Revisión parada", "");
+  else if (!terminada && p.review.cancelled) toast("Revisión parada", "");
+  else if (!terminada) toast(`${quien}: la revisión no llegó a terminar`, "warn");
   else if (!p.answered) toast(`${quien}: no contestó, así que no se sabe qué tiene abierto`, "warn");
   else if (!p.complete) toast(`${quien}: dejó de contestar a la mitad, así que no se sabe todo lo que tiene abierto`, "warn");
   else {
     const malos = p.ports.filter((x) => x.severity && !x.accepted).length;
-    toast(`${quien}: ${p.ports.length ? plural(p.ports.length, "puerto abierto", "puertos abiertos") : "ningún puerto abierto"}` +
+    toast(`${quien}: ${p.ports.length ? plural(p.ports.length, "puerto abierto", "puertos abiertos") : `ninguno de los ${p.checked} puertos que se miraron está abierto`}` +
       (malos ? `, ${malos} con riesgo` : ""), malos ? "warn" : "good");
   }
 }
 async function revisarPuertos(id, nivel) {
+  const quien = (state.byId.get(id) || {}).display_name || "Equipo";
   try { await api("/api/ports/review", { method: "POST", body: JSON.stringify({ device_id: id, level: nivel }) }); }
-  catch (e) { toast(e.message, "bad"); }
+  catch (e) { toast(`${quien}: ${e.message}`, "bad"); }
   await cargarPuertos(id);
 }
 async function pararPuertos(id) {
@@ -2850,7 +2863,8 @@ function renderDrawerPorts() {
   const marcha = p.review && p.review.running;
   const fallo = p.review && !marcha && p.review.failed.find((f) => f.device_id === p.id);
   let nota;
-  if (curso) nota = curso.total ? `Revisando… ${curso.checked} de ${curso.total} puertos.` : "Revisando…";
+  if (curso && p.review.cancelled) nota = "Parando…";
+  else if (curso) nota = curso.total ? `Revisando… ${curso.checked} de ${curso.total} puertos.` : "Revisando…";
   else if (marcha) nota = p.review.total > 1 ? `Hay una revisión de la red en marcha: ${p.review.done} de ${p.review.total} equipos.` : "Hay otra revisión en marcha.";
   else if (fallo) nota = `No se pudo revisar: ${fallo.reason}.`;
   else if (!p.reviewed_at) nota = p.ports.length ? "Esto es lo que se vio al identificarlo. La revisión mira muchos más." : "Todavía no se ha revisado este equipo.";
@@ -2867,7 +2881,7 @@ function renderDrawerPorts() {
     ${cerrados.length ? `<p class="dw-note">Ya cerrados: ${cerrados.map((c) => `${esc(c.port)}${c.service ? ` (${esc(c.service)})` : ""}, ${esc(cuando(c.closed_at))}`).join(" · ")}.</p>` : ""}
     <div class="btn-row">
       <button type="button" class="btn btn-sm" data-act="ports-review"${apagado ? " disabled" : ""}>${icon("search", "ico-sm")}${p.reviewed_at ? "Revisar otra vez" : "Revisar puertos"}</button>
-      ${curso ? '<button type="button" class="btn btn-sm" data-act="ports-stop">Parar</button>' : ""}
+      ${curso && !p.review.cancelled ? '<button type="button" class="btn btn-sm" data-act="ports-stop">Parar</button>' : ""}
       ${apagado ? "" : '<button type="button" class="inline-link" data-act="ports-full">Revisar los 65 535 (unos minutos)</button>'}
     </div>
     ${p.can_review ? "" : `<p class="dw-note">Ahora no se puede revisar: ${esc(p.why_not || "")}.</p>`}`);
@@ -3537,7 +3551,7 @@ async function identifyDevice(id) {
     const r = await api(`/api/network/identify?device_id=${id}`, { method: "POST" });
     toast(r.message || "Identificación actualizada", "good");
     await loadDevices();
-    if (state.drawerId === id) { state.drawerDetail = null; renderDrawerPanels(); fetchDrawerDetail(id); }
+    if (state.drawerId === id) { state.drawerDetail = null; renderDrawerPanels(); fetchDrawerDetail(id); cargarPuertos(id); }
   } catch (e) { toast("No se pudo identificar: " + e.message, "bad"); }
 }
 function scheduleFor(id) {

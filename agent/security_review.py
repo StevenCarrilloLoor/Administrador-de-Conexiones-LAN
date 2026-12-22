@@ -27,7 +27,26 @@ def _hallazgo(key: str, severity: str, title: str, text: str, action: str, *,
             "device_id": device_id, "seen_at": seen_at}
 
 
-def _de_equipos(filas: list[dict], perfiles: dict, nombre: Callable, now: datetime, puertos: dict) -> list[dict]:
+def _regla(m: dict) -> dict:
+    """{key, severity} de un puerto que el router deja entrar desde internet."""
+    serio = m["internal_port"] in SENSIBLES or m["external_port"] in SENSIBLES
+    return {"key": f"abierto:{m['protocol']}:{m['external_port']}:{m['internal_ip']}:{m['internal_port']}",
+            "severity": "alta" if serio else "media"}
+
+
+def desde_fuera(igd: Optional[dict]) -> Optional[dict[tuple[str, int], list[dict]]]:
+    """{(ip, puerto): reglas del router que llevan a el por TCP}. None = no se le ha podido preguntar."""
+    if not igd or not igd.get("available"):
+        return None
+    salida: dict[tuple[str, int], list[dict]] = {}
+    for m in igd["mappings"]:
+        if m["enabled"] and str(m["protocol"]).upper() == "TCP":
+            salida.setdefault((m["internal_ip"], int(m["internal_port"])), []).append(_regla(m))
+    return salida
+
+
+def _de_equipos(filas: list[dict], perfiles: dict, nombre: Callable, now: datetime, puertos: dict,
+                fuera: dict, por_ip: dict) -> list[dict]:
     salida = []
     for fila in filas:
         visto = parse_iso(fila.get("last_seen"))
@@ -37,7 +56,9 @@ def _de_equipos(filas: list[dict], perfiles: dict, nombre: Callable, now: dateti
         tipo = fila.get("custom_type") or perfil.get("detected_type") or fila.get("device_type")
         for puerto, abierto_el in abiertos(perfil, puertos.get(int(fila["id"]))).items():
             r = evaluar(puerto, tipo)
-            if r["severity"] is None:
+            suya = (por_ip.get(fila.get("ip")) or {}).get("id") == fila["id"]
+            # Si se entra desde internet ya sale con la regla del router: dos veces lo mismo confunde.
+            if r["severity"] is None or suya and (fila["ip"], puerto) in fuera:
                 continue
             # La clave lleva la MAC: aceptar el Telnet de un equipo no acepta el de otro.
             salida.append({**_hallazgo(f"puerto:{fila['mac']}:{puerto}", r["severity"],
@@ -61,16 +82,15 @@ def _del_router(igd: Optional[dict], por_ip: dict, nombre: Callable) -> list[dic
             continue
         fila = por_ip.get(m["internal_ip"])
         quien = nombre(fila) if fila else m["internal_ip"]
-        serio = m["internal_port"] in SENSIBLES or m["external_port"] in SENSIBLES
+        regla = _regla(m)
         pista = f" La abrió «{m['description']}»." if m["description"] else ""
         salida.append(_hallazgo(
-            f"abierto:{m['protocol']}:{m['external_port']}:{m['internal_ip']}:{m['internal_port']}",
-            "alta" if serio else "media",
+            regla["key"], regla["severity"],
             f"Desde internet se puede entrar a {quien} por el puerto {m['external_port']}",
             f"El router lleva el puerto {m['external_port']} ({m['protocol']}) al puerto {m['internal_port']} de "
             f"{m['internal_ip']}.{pista}",
             "Si no lo abriste tú, bórralo en la sección de puertos (NAT o UPnP) del router y revisa ese equipo."
-            if serio else "Los juegos y las videollamadas abren puertos así. Si no reconoces el programa, "
+            if regla["severity"] == "alta" else "Los juegos y las videollamadas abren puertos así. Si no reconoces el programa, "
             "bórralo en el router.",
             device_id=int(fila["id"]) if fila else None))
     if not igd.get("complete", True):
@@ -103,7 +123,7 @@ def revisar(filas: list[dict], perfiles: dict, *, now: datetime, nombre: Callabl
             puertos: Optional[dict] = None, revisados: Optional[dict] = None) -> dict:
     """{findings, accepted, counts, checked, ports_reviewed}. `igd` None = no se le pregunto al router.
     `puertos` y `revisados`: PortRepository.registro() y .revisiones()."""
-    hallazgos = _de_equipos(filas, perfiles, nombre, now, puertos or {})
+    hallazgos = _de_equipos(filas, perfiles, nombre, now, puertos or {}, desde_fuera(igd) or {}, por_ip or {})
     hallazgos += _del_router(igd, por_ip or {}, nombre)
     for a in avisos_wifi or []:
         hallazgos.append(_hallazgo(f"wifi:{a['key']}:{a.get('bssid') or ''}", a["severity"], a["title"],
