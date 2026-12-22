@@ -119,7 +119,7 @@ def test_huella_web_tolera_un_fallo_inesperado_en_un_puerto(monkeypatch):
 
 
 def test_probe_one_conserva_netbios_y_puertos_si_falla_la_huella_web(monkeypatch):
-    monkeypatch.setattr(identity, "netbios_name", lambda ip: "PRINCIPALTI")
+    monkeypatch.setattr(identity, "netbios_name", lambda ip: "RECEPCIONPC")
     monkeypatch.setattr(identity, "probe_open_ports", lambda ip: [80, 443])
     monkeypatch.setattr(identity, "snmp_system_info", lambda ip: {})
 
@@ -128,7 +128,7 @@ def test_probe_one_conserva_netbios_y_puertos_si_falla_la_huella_web(monkeypatch
 
     monkeypatch.setattr(identity, "fingerprint_web_services", roto)
     assert IdentityService._probe_one("192.168.0.100") == (
-        "PRINCIPALTI", [80, 443], {}, {},
+        "RECEPCIONPC", [80, 443], {}, {},
     )
 
 
@@ -570,7 +570,7 @@ def test_familia_del_modelo(modelo, contexto, esperado):
     ("host.docker.internal", None, None, False),
     ("Sala de estar", "KONKA", "TEKNO U4K Google TV", True),
     ("MARINA_LEGION", None, None, True),
-    ("PRINCIPALTI", None, None, True),
+    ("RECEPCIONPC", None, None, True),
     ("EC220-G5 AC1300 MU-MIMO Wi-Fi Router", "TP-Link", "EC220-G5", True),
     ("Huawei P30 de Ana", "Huawei", None, True),
 ])
@@ -821,10 +821,10 @@ def test_netbios_ignora_respuestas_ajenas_y_espera_la_buena(monkeypatch):
         lambda enviado: (_respuesta_netbios(txid(enviado), b"INTRUSO"), ("192.168.0.66", 137)),
         # La IP buena, pero con otra transaccion.
         lambda enviado: (_respuesta_netbios(txid(enviado) ^ 1, b"VIEJO"), ("192.168.0.100", 137)),
-        lambda enviado: (_respuesta_netbios(txid(enviado), b"PRINCIPALTI"), ("192.168.0.100", 137)),
+        lambda enviado: (_respuesta_netbios(txid(enviado), b"RECEPCIONPC"), ("192.168.0.100", 137)),
     ])
     monkeypatch.setattr(identity, "_unicast_socket", lambda: sock)
-    assert identity.netbios_name("192.168.0.100") == "PRINCIPALTI"
+    assert identity.netbios_name("192.168.0.100") == "RECEPCIONPC"
     assert sock.enviado[1] == ("192.168.0.100", 137) and sock.cerrado
 
 

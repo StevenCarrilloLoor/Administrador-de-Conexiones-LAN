@@ -165,7 +165,7 @@ def test_router_con_wan_y_lan_por_mac_contigua():
     profiles = {
         74: _perfil(74, model="M1300", manufacturer="Cudy", type_="Router / Gateway",
                     type_source="SSDP/UPnP", type_conf=92),
-        47: _perfil(47, name="PRINCIPALTI", type_="PC / Servidor Windows", ports=(139, 445)),
+        47: _perfil(47, name="RECEPCIONPC", type_="PC / Servidor Windows", ports=(139, 445)),
         48: _perfil(48, model="M1300", manufacturer="Cudy"),
     }
     clusters = find_related(devices, profiles)

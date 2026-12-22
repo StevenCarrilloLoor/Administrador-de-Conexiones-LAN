@@ -521,14 +521,14 @@ def test_el_nombre_del_registro_gemelo_no_cuenta_como_repetido(js):
 @con_node
 def test_sugerencias_de_nombre_sin_repetir_y_sin_inventar(js):
     lista, grupo = _gemelos(90)
-    lista[1].update(detected_name="jps-phone", hostname="JPS-PHONE", detected_model=None)
+    lista[1].update(detected_name="ana-phone", hostname="ANA-PHONE", detected_model=None)
     r = js(f"""
         __equipos({json.dumps(lista)});
         const g = {json.dumps(grupo)};
         state.related = new Map([[1, g], [2, g]]);
         return sugerenciasNombre(state.byId.get(2));
     """)
-    assert [s["valor"] for s in r] == ["IPHONE MARINA", "jps-phone"]
+    assert [s["valor"] for s in r] == ["IPHONE MARINA", "ana-phone"]
     assert r[0]["motivo"] == "parece el mismo equipo"
 
 
