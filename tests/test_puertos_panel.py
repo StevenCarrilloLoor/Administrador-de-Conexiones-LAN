@@ -148,3 +148,11 @@ def test_si_se_abre_otro_equipo_la_respuesta_vieja_no_pinta(js):
         return state.drawerPorts;
     """)
     assert r == {"id": 8, "error": "lo del 8"}
+
+
+def test_la_explicacion_va_en_su_linea_y_el_numero_no_se_come_el_ancho():
+    """Salia pegada al titulo («cifrarQuien esté…»), tambien en «Cómo lo sabemos»."""
+    from tests.test_revision_panel import APP_JS, _regla_css
+    assert "display:block" in _regla_css(".evidence .ev-v .sub")
+    assert "grid-template-columns:48px minmax(0,1fr) auto" in _regla_css(".evidence.puertos li")
+    assert '<ul class="evidence puertos">' in APP_JS

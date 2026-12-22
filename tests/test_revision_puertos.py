@@ -492,6 +492,20 @@ async def test_de_la_revision_a_la_reparacion(client, app, red):
     assert not [h for h in (await client.get("/api/security")).json()["findings"] if h.get("port")]
 
 
+async def test_un_equipo_que_no_aparece_hace_meses_no_cuenta_aqui_ni_en_seguridad(client, app, red):
+    """Las dos pantallas hablan de lo mismo: no pueden dar cifras distintas."""
+    poner_sonda(app, Equipo({23: ABIERTO}))
+    await hacer(client, app, {})
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
+                  (iso(datetime.now(timezone.utc) - timedelta(days=40)), red))
+    r = (await client.get("/api/ports")).json()
+    assert r["counts"]["alta"] == 0 and r["devices"] == []
+    assert not [h for h in (await client.get("/api/security")).json()["findings"] if h.get("port")]
+    # En su ficha se sigue viendo lo ultimo que se supo.
+    assert (await client.get(f"/api/devices/{red}/ports")).json()["ports"][0]["port"] == 23
+
+
 async def test_dado_por_bueno_no_cuenta_pero_se_sigue_viendo(client, app, red):
     poner_sonda(app, Equipo({23: ABIERTO}))
     await hacer(client, app, {})

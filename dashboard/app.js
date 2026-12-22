@@ -2850,7 +2850,7 @@ function renderDrawerPorts() {
   const cerrados = p.closed.filter((c) => c.closed_at).sort((a, b) => String(b.closed_at).localeCompare(String(a.closed_at))).slice(0, 3);
   paint(box, `${titulo(p.reviewed_at ? `Revisado: ${cuando(p.reviewed_at)}` : "Sin revisar")}
     ${nota ? `<p class="dw-note" role="status">${esc(nota)}</p>` : ""}
-    ${p.ports.length ? `<ul class="evidence">${p.ports.map(puertoFila).join("")}</ul>` : ""}
+    ${p.ports.length ? `<ul class="evidence puertos">${p.ports.map(puertoFila).join("")}</ul>` : ""}
     ${cerrados.length ? `<p class="dw-note">Ya cerrados: ${cerrados.map((c) => `${esc(c.port)}${c.service ? ` (${esc(c.service)})` : ""}, ${esc(cuando(c.closed_at))}`).join(" · ")}.</p>` : ""}
     <div class="btn-row">
       <button type="button" class="btn btn-sm" data-act="ports-review"${apagado ? " disabled" : ""}>${icon("search", "ico-sm")}${p.reviewed_at ? "Revisar otra vez" : "Revisar puertos"}</button>
