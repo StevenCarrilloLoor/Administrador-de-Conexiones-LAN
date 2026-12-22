@@ -28,6 +28,13 @@ def test_new_device_creates_event_and_alert(db, monkeypatch):
     assert any(e["event_type"] == "connected" for e in evs)
 
 
+def _pasa_un_segundo(db):
+    """Con plazo 0, dos escaneos en el mismo tic del reloj (15 ms hasta Python 3.12) no dan a nadie por ido."""
+    from db.repositories import iso
+    with db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ?", (iso(datetime.now(timezone.utc) - timedelta(seconds=1)),))
+
+
 def test_reconnect_and_disconnect(db, monkeypatch):
     svc = ScannerService(db, online_ttl=0)
     d = _dev("AA:BB:CC:00:00:01", "192.168.0.5")
@@ -36,6 +43,7 @@ def test_reconnect_and_disconnect(db, monkeypatch):
     s2 = svc.scan_once()                 # sigue online -> sin reconnect
     assert s2["reconnected"] == [] and s2["new"] == []
     _patch_scan(monkeypatch, [])         # desaparece
+    _pasa_un_segundo(db)
     s3 = svc.scan_once()
     assert len(s3["disconnected"]) == 1
     _patch_scan(monkeypatch, [d])        # vuelve
@@ -135,6 +143,7 @@ def test_watched_device_down_alerts_and_notifies(db, monkeypatch):
     svc.devices.set_watched(dev["id"], True)  # marcar como vigilado
     notif.sent.clear()
     _patch_scan(monkeypatch, [])            # se cae
+    _pasa_un_segundo(db)
     svc.scan_once()
     # alerta device_down + notificacion
     alerts = svc.alerts.list_recent()
@@ -150,7 +159,8 @@ def test_unwatched_device_down_does_not_alert(db, monkeypatch):
     svc.scan_once()
     notif.sent.clear()
     _patch_scan(monkeypatch, [])
-    svc.scan_once()
+    _pasa_un_segundo(db)
+    assert len(svc.scan_once()["disconnected"]) == 1      # se fue de verdad: si no, esto no probaba nada
     alerts = svc.alerts.list_recent()
     assert not any(a["alert_type"] == "device_down" for a in alerts)
 

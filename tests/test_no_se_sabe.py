@@ -19,9 +19,10 @@ RED = ActiveSubnet(iface="Ethernet", cidr="192.168.1.0/24", local_ip="192.168.1.
 
 
 def test_un_reloj_atrasado_no_pone_a_todos_en_linea():
-    assert compute_online(iso(AHORA), 90) is True
-    assert compute_online(iso(AHORA + timedelta(hours=1)), 90) is False
-    assert compute_online(iso(AHORA + timedelta(seconds=20)), 90) is True      # desfase normal
+    ahora = datetime.now(timezone.utc)      # no AHORA: es de cuando se importo el archivo
+    assert compute_online(iso(ahora), 90) is True
+    assert compute_online(iso(ahora + timedelta(hours=1)), 90) is False
+    assert compute_online(iso(ahora + timedelta(seconds=20)), 90) is True      # desfase normal
 
 
 @pytest.mark.parametrize("ip, vista, espera", [
@@ -156,3 +157,17 @@ def test_la_latencia_dice_cuantas_mediciones_hay_detras(db, repos):
     m.add(i, reachable=True, latency_ms=5.0, packet_loss_pct=0.0)
     m.add(i, reachable=False, latency_ms=None, packet_loss_pct=None)
     assert m.series(i)["summary"]["latency_samples"] == 1
+
+
+@pytest.mark.parametrize("desfase_us, cuenta", [(0, 1), (-1, 1), (1, 0)])
+def test_la_medida_de_este_mismo_instante_entra_en_el_ultimo_tramo(db, repos, monkeypatch, desfase_us, cuenta):
+    # Hasta Python 3.12 el reloj de Windows avanza a saltos de 15 ms: medir y
+    # preguntar caen en la misma marca, y esa medida se descartaba.
+    import db.repositories as repo
+    ahora = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(repo, "utcnow", lambda: ahora)
+    i = _equipo(repos, 31)
+    m = DeviceMetricRepository(db)
+    m.add(i, reachable=True, latency_ms=5.0, packet_loss_pct=0.0, ts=ahora + timedelta(microseconds=desfase_us))
+    serie = m.series(i)
+    assert serie["summary"]["latency_samples"] == cuenta == serie["points"][-1]["samples"]

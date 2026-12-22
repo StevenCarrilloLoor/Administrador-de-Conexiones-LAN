@@ -481,11 +481,10 @@ class DeviceMetricRepository:
         todas_latencias: list[float] = []
         for row in rows:
             when = parse_iso(row["timestamp"])
-            if when is None:
+            if when is None or not start <= when <= end:
                 continue
-            index = int((when - start).total_seconds() // span) if span > 0 else 0
-            if index < 0 or index >= buckets:
-                continue
+            # La medida de este mismo instante cae justo en el borde: es del ultimo tramo.
+            index = min(buckets - 1, int((when - start).total_seconds() // span))
             slot = acc[index]
             slot["muestras"] += 1
             if row["reachable"]:

@@ -77,7 +77,8 @@ def test_resumen_de_salud_igual_a_la_fuerza_bruta(db):
     rnd = random.Random(11)
     muestras = []
     for device_id in ids[:3]:             # el cuarto no tiene mediciones
-        for minuto in range(0, 60 * 30, 20):   # 30 h: parte queda fuera de 24 h
+        # 30 h: parte queda fuera de 24 h, y ninguna justo en el limite.
+        for minuto in range(10, 60 * 30, 20):
             ok = rnd.random() > 0.2
             lat = round(rnd.uniform(1, 50), 2) if ok else None
             loss = 0.0 if ok else 100.0
