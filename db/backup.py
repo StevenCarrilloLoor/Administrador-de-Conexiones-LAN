@@ -138,8 +138,8 @@ class CopiaOcupada(CopiaNoValida):
     """Puede estar bien, pero ahora la tiene abierta otro programa."""
 
 
-def _solo_lectura(ruta: Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"{ruta.resolve().as_uri()}?mode=ro", uri=True)
+def _solo_lectura(ruta: Path, espera: float = 5) -> sqlite3.Connection:
+    return sqlite3.connect(f"{ruta.resolve().as_uri()}?mode=ro", uri=True, timeout=espera)
 
 
 def _revisar_copia(ruta: Path, *, version_maxima: int, a_fondo: bool) -> dict:
@@ -295,16 +295,21 @@ def _nombre_antes(db_path: str | Path) -> Path:
         momento += timedelta(seconds=1)
 
 
+# Python 3.12 o posterior. En 3.11 no existe y se abre en solo lectura (ver abajo).
+_CON_SETCONFIG = hasattr(sqlite3.Connection, "setconfig")
+
+
 def _guardar_la_de_hoy(base: Path, antes: Path) -> tuple[bool, Optional[list]]:
     """Copia la base de hoy en `antes` y lee su cuenta. (esta sana, cuenta o None).
 
     La cuenta es la de HOY: volver a una copia no puede dejarte fuera ni hacer
     valer otra vez una contrasena que ya cambiaste. None: no se ha podido leer.
     """
-    actual = sqlite3.connect(str(base), timeout=2)
+    # Si esta rota hay que guardarla como estaba: cerrar no debe volcarle el -wal.
+    actual = sqlite3.connect(str(base), timeout=2) if _CON_SETCONFIG else _solo_lectura(base, espera=2)
     try:
-        # Si esta rota hay que guardarla como estaba: cerrar no debe volcarle el -wal.
-        actual.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+        if _CON_SETCONFIG:
+            actual.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
         sana = True
         try:
             copy_database(actual, antes)
@@ -323,6 +328,9 @@ def _guardar_la_de_hoy(base: Path, antes: Path) -> tuple[bool, Optional[list]]:
                 raise
             cuenta = None
         if sana:
+            if not _CON_SETCONFIG:      # esta sana: ya se puede abrir para escribir
+                actual.close()
+                actual = sqlite3.connect(str(base), timeout=2)
             # Falla si otro programa la tiene abierta: entonces no se cambia nada.
             modo = actual.execute("PRAGMA journal_mode = DELETE").fetchone()
             if str(modo[0]).lower() != "delete":
