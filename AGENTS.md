@@ -53,7 +53,7 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   ONVIF, NetBIOS, SNMP, HTTP), `identity_rules`→`device_type.py` (tipo por fabricante/hostname),
   `identity_explain.py` (explicar en lenguaje llano), `identity_links.py` (mismo equipo),
   `passive_listener.py` (escucha pasiva de DHCP, apagada por defecto), `oui.py` (fabricante por MAC,
-  prefijo 36→28→24 bits), `routed_presence.py`, `virtual_networks.py`, `router_integration.py`.
+  prefijo 36→28→24 bits; ver «Lista de fabricantes»), `routed_presence.py`, `virtual_networks.py`, `router_integration.py`.
   Desde el 22-dic-2026: `internet_monitor.py` + `connectivity_service.py` (vigilancia por capas, cortes,
   velocidad en `speedtest.py`), `wifi_info.py` (wlanapi), `watch_guard.py` (vigilados por estado),
   `household.py` (quién está en casa y resumen del día), `security_review.py`, `port_review.py`,
@@ -61,8 +61,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
   tools, alerts, auth, home, internet, wifi, ports, settings), `models.py`, `config.py`, `auth.py`,
   `preferences.py` (lo que se cambia al momento) y `settings_spec.py` (lo de `config.ini`).
-- `db/` — `database.py` (esquema y migraciones versionadas, v8), `schema.sql` (lo de v8 va tras su marca
-  `-- v8:` y es lo que ejecuta la migración), `repositories.py`, `anchors.py` (anclas por MAC), `backup.py`
+- `db/` — `database.py` (esquema y migraciones versionadas, v9), `schema.sql` (lo de v8 y v9 va tras sus
+  marcas `-- v8:` y `-- v9:` y es lo que ejecuta cada migración; una versión ya entregada no se edita: se añade otra), `repositories.py`, `anchors.py` (anclas por MAC), `backup.py`
   (copias y volver a una: se aplica al arrancar, antes de abrir la base).
 - `dashboard/` — panel (JS puro, CSP estricta; `app.js`, `index.html`, `styles.css`).
 - `tests/` — pytest, sin Npcap ni red real.
@@ -73,9 +73,7 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   `devices.device_type`): la UI ya prefiere el perfil (`dashboard/app.js` `effectiveType`).
 - La señal rica corre en una ronda aparte cada 15 min (`IdentityService.refresh`), no en el ciclo
   de 30 s. «Esta PC» y el router se resuelven sin red (`reclassify_profile`).
-- Mejoras nuevas y su porqué: §6.terdecies del CHANGELOG. Plan completo (17 mejoras; queda abierta
-  la descarga del IEEE, pendiente de permiso): `scratchpad/ident/informes/05-plan.md` del árbol de
-  trabajo.
+- Mejoras nuevas y su porqué: §6.terdecies del CHANGELOG. Las 17 mejoras del plan están hechas.
 - **Panel de identidad** (lienzo aprobado el 2026-10-20, §6.quaterdecies; encargo en
   `docs/ENCARGO_DISENO_identificacion.md`): pestaña Identidad `renderDrawerIdentidad`, «parece el
   mismo equipo» y adoptar etiqueta `relatedBox`/`adoptarEtiqueta` (umbral `ADOPT_MIN` = 85, el mismo
@@ -92,13 +90,31 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **`mudo` no es `cerrado`:** si el equipo no contesta a nada no se cierra ni se da por arreglado nada. Romperlo
   haría decir «ya está cerrado» de un equipo apagado.
 - **La automática nace apagada y solo cubre lo registrado a mano** (nombre, dueño, confianza o vigilado) en una red
-  ya revisada (`cubiertos`). Lo decidió el dueño: mirar a todo el que se conecte pesa, y el portátil entra en
+  que alguien revisó a mano (`port_networks`: rango y MAC del router). El repaso de cada 10 min cumple lo mismo. Lo decidió el dueño: mirar a todo el que se conecte pesa, y el portátil entra en
   redes ajenas.
 - Un puerto nuevo solo avisa si la última revisión que contestó también lo miró (`answered_at`).
 - En Windows un puerto cerrado tarda 2,03 s en saberse si no se quitan los reintentos (`_sin_reintentos`: 0,3 ms).
 - En las pruebas nadie contesta (`tests/conftest.py`, `_sin_llamar_a_puertos`).
 
+## Lista de fabricantes (`data/oui.csv`)
+
+Sale de las tres listas oficiales de la IEEE (22-dic-2026). Para renovarla, en una carpeta nueva y vacía:
+
+```powershell
+curl.exe -sS -o mal.csv https://standards-oui.ieee.org/oui/oui.csv
+curl.exe -sS -o mam.csv https://standards-oui.ieee.org/oui28/mam.csv
+curl.exe -sS -o mas.csv https://standards-oui.ieee.org/oui36/oui36.csv
+.venv\Scripts\python.exe tools\actualizar_fabricantes.py <carpeta>
+```
+
+Sale con 0 y dice cuántos prefijos quedan; si una lista llegó mal, con 1 y sin tocar la que hay. La IEEE contesta
+**418** («Request Rejected») a quien se hace pasar por un navegador: curl se identifica como curl y de una en una.
+
 ## Trampas ya pisadas
+
+- **El repositorio es público y `revisar_secretos.py` no ve los datos de la casa.** El 22-dic-2026 había 25 MAC, nombres
+  de equipos y un número de serie reales en pruebas y bitácora. Los ejemplos se inventan (mismo fabricante, resto
+  cualquiera); lo copiado de la base real no se pega en una prueba, un comentario ni un commit.
 
 - **Mutación: el control se corre con las MISMAS pruebas que se van a mutar.** Una prueba que ya fallaba «mató» dos
   mutantes que en realidad seguían vivos.
