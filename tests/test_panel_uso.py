@@ -132,6 +132,34 @@ def test_la_ficha_dice_cuanto_duro_cada_caida(js):  # noqa: F811
     assert r[3] == "" and r[4] == "", "sin dato del servidor no se afirma nada"
 
 
+@con_node
+def test_un_hueco_mas_viejo_que_lo_consultado_no_se_calla(js):  # noqa: F811
+    r = js(f"""
+        const s = {J({**SESION, "disconnected_at": "2026-10-18T17:00:00+00:00"})};
+        const a = {{ ...{J(AUSENCIA)}, from: "2026-11-22T17:00:00+00:00", seconds: 2592000, clipped: true }};
+        return [ausenciaHtml(s, [{{ ...a, unknown_seconds: 2592000 }}], s), ausenciaHtml(s, [{{ ...a, unknown_seconds: 0 }}], s),
+          ausenciaHtml(s, [{{ ...a, unknown_seconds: 0 }}], null)];
+    """)
+    assert "No se sabe" in r[0] and "18 oct" in r[0]
+    assert "Sin conexión al menos 30 d" in r[1]
+    assert r[2] == "", "solo la ultima sesion anterior a la ventana"
+
+
+@con_node
+def test_la_mediana_actual_no_usa_mediciones_viejas(js):  # noqa: F811
+    r = js(f"""
+        const hace = (min) => new Date(Date.now() - min * 60e3).toISOString();
+        const caso = (min) => {{
+          __equipos([{{ ...{J(equipo(1, latency_ms=41.0))}, metric_at: hace(min) }}]);
+          renderOverview(); return __el("#kpis").innerHTML;
+        }};
+        return [caso(2), caso(90 * 24 * 60)];
+    """)
+    assert "41" in r[0], "el caso no prueba nada si no sale con una reciente"
+    assert "41" not in r[1]
+    assert "sin mediciones recientes" in r[1] and "contesta" not in r[1], "no medir no es no contestar"
+
+
 # --- recorrer la lista -------------------------------------------------------- #
 @con_node
 def test_siguiente_no_vuelve_atras_al_marcar_en_por_revisar(js):  # noqa: F811
