@@ -1530,8 +1530,13 @@ Al subir la 2.1.0 fallaron las pruebas en Windows y el «Quality Gate» de Sonar
 - **72 llamadas asíncronas** marcadas con `void`: ya capturaban sus errores.
 - **La copia a la que se vuelve y el router que se da por bueno** salen de lo que hay en esta PC, no del texto de la
   petición; los tramos del consumo tienen tope. Los valores raros ya se rechazaban antes: es una segunda barrera.
-- **Ocho líneas con `NOSONAR`** y su motivo: ahí la regla no aplica.
-- Verificación: 2415 pruebas en verde, también con el reloj de 50 ms, y 4 mutantes, ninguno vivo.
+- **Ocho líneas con `NOSONAR(regla) motivo`**: ahí la regla no aplica. Con dos puntos detrás, que es como se escribió
+  primero, el analizador no lo respeta.
+- Verificación: 2415 pruebas en verde, también con el reloj de 50 ms, y 4 mutantes, ninguno vivo. SonarCloud sobre
+  `3d87657`: puerta en verde, 0 fallos y 0 vulnerabilidades.
+- **Ejecutable publicado** (`AdministradorLAN.exe`, 37.910.055 bytes, 22-dic 16:10, SHA-256 `ff258b6a2519b7a1…`, Release
+  `v2.1.1`): sus 70 módulos son iguales a los de `3d87657`, panel idéntico, autotest y Defender sin avisos, y ningún dato
+  personal dentro. El de prueba abrió una copia de la base real: esquema 6 → 9 e integridad correcta.
 
 ---
 
