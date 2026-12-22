@@ -167,7 +167,7 @@ def test_si_no_se_puede_copiar_antes_de_migrar_la_app_abre_igual(tmp_path, monke
     monkeypatch.setattr(modulo, "copy_database", falla)
     nueva = Database(str(ruta))
     nueva.init()
-    assert nueva.schema_version() == 8
+    assert nueva.schema_version() == 9
 
 
 # --------------------------------------------------------------------------- #

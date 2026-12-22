@@ -31,7 +31,7 @@ SCHEMA_PATH = apppaths.resource_path("db", "schema.sql")
 # Versionado de esquema (M1). La version base (schema.sql) es la 1. Las futuras
 # migraciones incrementales van en MIGRATIONS: {version: "SQL"} y se aplican en orden
 # a las BD existentes. Se usa PRAGMA user_version para registrar el estado.
-BASE_SCHEMA_VERSION = 8
+BASE_SCHEMA_VERSION = 9
 
 
 def _add_column_if_missing(table: str, column: str, ddl: str) -> Callable:
@@ -68,14 +68,14 @@ def _migrate_v7(conn: sqlite3.Connection) -> None:
     """)
 
 
-def _migrate_v8(conn: sqlite3.Connection) -> None:
-    """v8: internet, Wi-Fi, velocidad y cambios por equipo. Solo tablas nuevas.
+def _desde_la_marca(conn: sqlite3.Connection, marca: str) -> None:
+    """v8 (internet, Wi-Fi, velocidad y cambios por equipo) y v9 (puertos). Solo tablas nuevas.
 
-    El SQL se lee de schema.sql desde su marca "v8:": todo es CREATE ... IF NOT
+    El SQL se lee de schema.sql desde su marca ("-- v8:"): todo es CREATE ... IF NOT
     EXISTS y tener dos copias del mismo esquema es la forma de que se separen.
     """
     texto = SCHEMA_PATH.read_text(encoding="utf-8")
-    conn.executescript(texto[texto.index("-- v8:"):])
+    conn.executescript(texto[texto.index(marca):])
 
 
 # Cada migracion es SQL (executescript) o una funcion que recibe la conexion.
@@ -168,7 +168,9 @@ MIGRATIONS: dict[int, Union[str, Callable]] = {
     # v8: vigilancia de internet (muestras, cortes y resumen por dia), historial
     # de velocidad, cobertura Wi-Fi por habitacion, cambios de cada equipo y
     # puntos debiles aceptados. No toca ninguna tabla anterior.
-    8: _migrate_v8,
+    8: lambda conn: _desde_la_marca(conn, "-- v8:"),
+    # v9: redes revisadas a mano, calendario de la revision de puertos y avisos por dar.
+    9: lambda conn: _desde_la_marca(conn, "-- v9:"),
 }
 
 

@@ -392,6 +392,8 @@ def test_comprobar_distingue_arreglado_de_apagado(db, repos):
 def test_el_repaso_confirma_solo_lo_que_la_identificacion_dejo_de_ver(db, repos):
     c = Casa(db, repos)
     i = c.ids[0]
+    c.revisar([c.ids[1]])                                          # en esta red ya se hizo una a mano
+    c.sonda.pedidos.clear()
     c.perfiles = {i: {"open_ports": [23, 80], "last_identified": iso(HOY)}}
     assert c.s.repasar() == 0 and c.sonda.pedidos == []            # recien visto: no hay nada que preguntar
     c.ahora += timedelta(minutes=15)

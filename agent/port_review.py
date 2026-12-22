@@ -240,7 +240,10 @@ class RespondeATodo(RuntimeError):
 def revisar_equipo(ip: str, nivel: str = "rapida", *, extra: Iterable[int] = (), probar: Optional[Callable] = None,
                    saludo: Optional[Callable] = None, seguir: Callable[[], bool] = lambda: True,
                    avance: Callable[[int, int], None] = lambda hechos, total: None) -> dict:
-    """{states, banners, answered, checked, complete, silent}."""
+    """{states, banners, answered, checked, complete, silent}.
+
+    answered y no complete: dejo de contestar a mitad; solo se cuenta lo que dijo.
+    """
     probar, saludo = probar or probar_puertos, saludo or leer_saludo
     primeros = sorted({*CONOCIDOS, *(int(p) for p in extra)})
     resto = [p for p in range(1, 65536) if p not in set(primeros)] if nivel == "completa" else []
@@ -263,11 +266,18 @@ def revisar_equipo(ip: str, nivel: str = "rapida", *, extra: Iterable[int] = (),
         if not callado and seguir():
             # Un Windows con cortafuegos calla en casi todos: de 32 en 32 serian 34 minutos; asi, unos dos.
             estados.update(probar(ip, resto[len(bajos):], espera=0.7, a_la_vez=400, seguir=seguir, avance=hechos))
+    # ¿Tapado o dormido? Si ya no contesta ni donde contestaba, los que callaron no dicen nada.
+    dormido = False
+    vivos = sorted((p for p, e in estados.items() if e != MUDO), key=lambda p: estados[p] != ABIERTO)[:3]
+    if vivos and len(vivos) < len(estados) and MUDO in estados.values() and seguir():
+        dormido = all(e == MUDO for e in probar(ip, vivos, espera=2.6, insistir=True, seguir=seguir).values())
+        if dormido:
+            estados = {p: e for p, e in estados.items() if e != MUDO}
     abiertos = [p for p, e in estados.items() if e == ABIERTO]
     saludos = {}
     for p in abiertos[:24]:
-        if seguir() and (texto := saludo(ip, p)):
-            saludos[p] = texto
+        if seguir():
+            saludos[p] = saludo(ip, p)    # None: se le escucho y no dijo nada
     return {"states": estados, "banners": saludos, "answered": contesta(), "checked": len(estados),
             "complete": seguir() and not callado and len(estados) == total, "silent": callado}
 
@@ -294,15 +304,50 @@ class PortRepository:
         with self.db.connect() as c:
             return {int(r["device_id"]): dict(r) for r in c.execute("SELECT * FROM port_reviews")}
 
-    def guardar(self, device_id: int, estados: dict[int, str], now: datetime, *, banners: dict[int, str] | None = None,
-                nivel: Optional[str] = None, contesta: Optional[bool] = None, completa: bool = False) -> list[int]:
+    # -- redes revisadas a mano, calendario y avisos por dar ---------------------
+    def redes(self) -> set[str]:
+        with self.db.connect() as c:
+            return {r["network"] for r in c.execute("SELECT network FROM port_networks")}
+
+    def anotar_red(self, network: str, now: datetime) -> None:
+        with self.db.connect() as c:
+            c.execute("INSERT OR REPLACE INTO port_networks (network, reviewed_at) VALUES (?, ?)", (network, iso(now)))
+
+    def proximas(self) -> dict[int, Optional[datetime]]:
+        """{equipo: cuando le toca otra vez a la automatica}."""
+        with self.db.connect() as c:
+            return {int(r["device_id"]): parse_iso(r["next_at"]) for r in c.execute("SELECT * FROM port_schedule")}
+
+    def programar(self, device_id: int, cuando: datetime) -> None:
+        with self.db.connect() as c:
+            c.execute("INSERT OR REPLACE INTO port_schedule (device_id, next_at) SELECT id, ? FROM devices WHERE id = ?",
+                      (iso(cuando), int(device_id)))
+
+    def por_avisar(self) -> dict[int, list[int]]:
+        salida: dict[int, list[int]] = {}
+        with self.db.connect() as c:
+            for r in c.execute("SELECT device_id, port FROM port_alerts ORDER BY device_id, port"):
+                salida.setdefault(int(r["device_id"]), []).append(int(r["port"]))
+        return salida
+
+    def avisado(self, device_id: int, puertos: Iterable[int]) -> None:
+        with self.db.connect() as c:
+            c.executemany("DELETE FROM port_alerts WHERE device_id = ? AND port = ?",
+                          [(int(device_id), int(p)) for p in puertos])
+
+    def guardar(self, device_id: int, estados: dict[int, str], now: datetime, *,
+                banners: dict[int, Optional[str]] | None = None, nivel: Optional[str] = None,
+                contesta: Optional[bool] = None, completa: bool = False, ahora: Optional[datetime] = None) -> list[int]:
         """Anota lo visto y devuelve los puertos que se han abierto DESDE la revision anterior.
 
         En la primera revision todo es nuevo para la app, no para el equipo: no
         se devuelve ninguno. Un equipo callado del todo no cierra nada, y lo visto
-        antes no corrige a lo comprobado despues.
+        antes (`now` es cuando se empezo a mirar) no corrige a lo comprobado
+        despues. `ahora` descarta las marcas del futuro que dejo un reloj mal puesto.
+        `banners`: lo que dijo cada puerto al que se escucho; None = no dijo nada.
         """
         device_id, marca, banners = int(device_id), iso(now), banners or {}
+        tope = iso(ahora) if ahora is not None else None
         contesta = any(e != MUDO for e in estados.values()) if contesta is None else contesta
         nuevos = []
         with self.db.connect() as c:
@@ -322,7 +367,7 @@ class PortRepository:
             previa = c.execute("SELECT * FROM port_reviews WHERE device_id = ?", (device_id,)).fetchone()
             for puerto, estado in estados.items():
                 fila = antes.get(puerto)
-                if fila is not None and fila["last_checked"] > marca:
+                if fila is not None and fila["last_checked"] > marca and (tope is None or fila["last_checked"] <= tope):
                     continue
                 if estado == ABIERTO:
                     seguia = fila is not None and fila["state"] == ABIERTO
@@ -332,17 +377,20 @@ class PortRepository:
                     if not seguia and (fila is not None or mirado):
                         nuevos.append(puerto)
                         cambio(puerto, "port_open", None, str(puerto))
+                        c.execute("INSERT OR IGNORE INTO port_alerts (device_id, port) VALUES (?, ?)", (device_id, puerto))
                     c.execute(
                         "INSERT INTO device_ports (device_id, port, state, first_seen, last_open, last_checked, banner)"
                         " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device_id, port) DO UPDATE SET state = excluded.state,"
                         " first_seen = CASE WHEN device_ports.state = 'abierto' THEN device_ports.first_seen"
                         " ELSE excluded.first_seen END, last_open = excluded.last_open,"
                         " last_checked = excluded.last_checked, closed_at = NULL,"
-                        " banner = COALESCE(excluded.banner, device_ports.banner)",
-                        (device_id, puerto, ABIERTO, marca, marca, marca, banners.get(puerto)))
+                        " banner = CASE WHEN ? OR device_ports.state != 'abierto' THEN excluded.banner"
+                        " ELSE device_ports.banner END",
+                        (device_id, puerto, ABIERTO, marca, marca, marca, banners.get(puerto), puerto in banners))
                 elif fila is not None and contesta:
                     if fila["state"] == ABIERTO:
                         cambio(puerto, "port_closed", str(puerto), None)
+                        c.execute("DELETE FROM port_alerts WHERE device_id = ? AND port = ?", (device_id, puerto))
                     # Cerrado o tapado: desde aqui ya no se puede entrar por el.
                     c.execute("UPDATE device_ports SET state = ?, last_checked = ?,"
                               " closed_at = CASE WHEN state = 'abierto' THEN ? ELSE closed_at END"
@@ -355,7 +403,7 @@ class PortRepository:
                           " answered = excluded.answered, complete = excluded.complete,"
                           " answered_at = COALESCE(excluded.answered_at, port_reviews.answered_at)",
                           (device_id, nivel, marca, len(estados), int(contesta), int(completa),
-                           marca if contesta else None))
+                           marca if contesta and completa else None))
         return sorted(nuevos)
 
 
@@ -379,6 +427,10 @@ class RevisionEnMarcha(RuntimeError):
     """Ya hay una revision en marcha."""
 
 
+class CambioDeRed(RuntimeError):
+    """Esa direccion ya no es, o ya no se sabe si es, la del equipo que se queria mirar."""
+
+
 def ip_de_casa(ip: object) -> bool:
     """Solo direcciones privadas: esto no es para mirar equipos de internet."""
     try:
@@ -388,29 +440,70 @@ def ip_de_casa(ip: object) -> bool:
     return d.version == 4 and d.is_private and not (d.is_loopback or d.is_link_local or d.is_unspecified or d.is_multicast)
 
 
+class _Guardia:
+    """El `seguir` de un equipo: cada pocos segundos comprueba que esta PC sigue donde estaba.
+
+    Una revision completa dura minutos. Si en ese rato la PC cambia de red, las
+    mismas direcciones son de otra gente; y si se suspende, todo lo que estaba
+    esperando respuesta pareceria callado.
+    """
+    CADA, DORMIDA = 5.0, 30.0           # segundos
+
+    def __init__(self, servicio: "PortReviewService", equipo: dict):
+        self._s, self._equipo = servicio, equipo
+        self.motivo: Optional[str] = None
+        self.de_la_pc = False
+        self._ultima = self._mirada = servicio._reloj()
+
+    def mirar(self) -> bool:
+        self._mirada = self._s._reloj()
+        if not self.motivo and (r := self._s._cambio(self._equipo)):
+            self.motivo, self.de_la_pc = r
+        return self.motivo is None
+
+    def __call__(self) -> bool:
+        ahora = self._s._reloj()
+        if not self.motivo and ahora - self._ultima > self.DORMIDA:
+            self.motivo, self.de_la_pc = "esta PC se suspendió a mitad", True
+        self._ultima = ahora
+        if self.motivo is None and ahora - self._mirada >= self.CADA:
+            self.mirar()
+        return self.motivo is None and self._s._sigue()
+
+
 class PortReviewService:
-    """Revisa equipos en segundo plano, recuerda el resultado y avisa de lo que se abre."""
+    """Revisa equipos en segundo plano, recuerda el resultado y avisa de lo que se abre.
+
+    Lo que hace sin que nadie lo pida (`repasar` y `semanal`) solo alcanza a los
+    equipos registrados o revisados a mano, y solo en redes revisadas a mano.
+    """
     EQUIPOS_A_LA_VEZ = 4
-    REPASO = timedelta(minutes=10)      # lo que la identificacion dejo de ver se vuelve a preguntar
-    SEMANA = timedelta(days=7)
+    CALLADO = timedelta(hours=1)        # a quien no contesta, el repaso no le insiste antes
+    MANANA, SEMANA = timedelta(days=1), timedelta(days=7)
 
     def __init__(self, db, *, objetivos: Callable[[Optional[list[int]]], tuple[list[dict], list[dict]]],
                  perfiles: Callable[[], dict], automatica: Callable[[], bool] = lambda: False,
                  avisar: Callable[[dict, list[dict]], None] = lambda equipo, riesgos: None,
                  difundir: Callable[[dict], None] = lambda m: None, revisar: Optional[Callable] = None,
                  probar: Optional[Callable] = None,
+                 cambio: Callable[[dict], Optional[tuple[str, bool]]] = lambda equipo: None,
+                 reloj: Callable[[], float] = time.monotonic,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         """`objetivos(ids)` -> (equipos, saltados): solo los que se pueden mirar ahora desde esta PC.
-        Equipo: {id, name, ip, type, network, registered}; saltado: {device_id, name, reason}."""
+        Equipo: {id, name, ip, type, network, registered}; saltado: {device_id, name, type, reason}.
+        `cambio(equipo)` -> None, o (por que ya no se le puede seguir mirando, es cosa de esta PC)."""
         self.repo = PortRepository(db)
         self._objetivos, self._perfiles, self._automatica = objetivos, perfiles, automatica
         self._avisar, self._difundir, self._now = avisar, difundir, now
         self._revisar, self._probar = revisar or revisar_equipo, probar or probar_puertos
+        self._cambio, self._reloj = cambio, reloj
+        self._repasando, self._callados = threading.Lock(), {}
         self._turno, self._parar, self._fin = threading.Lock(), threading.Event(), threading.Event()
         self._hilo: Optional[threading.Thread] = None
         self._candado = threading.Lock()
         self._estado: dict = {"running": False, "level": None, "total": 0, "done": 0, "current": [], "skipped": [],
-                              "started_at": None, "finished_at": None, "cancelled": False, "failed": []}
+                              "started_at": None, "finished_at": None, "cancelled": False, "failed": [],
+                              "automatic": False, "interrupted": None}
 
     # -- estado ------------------------------------------------------------------
     def estado(self) -> dict:
@@ -423,7 +516,7 @@ class PortReviewService:
         self._difundir({"type": "port_review", "data": self.estado()})
 
     # -- revisar -----------------------------------------------------------------
-    def iniciar(self, ids: Optional[list[int]] = None, nivel: str = "rapida") -> dict:
+    def iniciar(self, ids: Optional[list[int]] = None, nivel: str = "rapida", *, a_mano: bool = True) -> dict:
         if nivel not in NIVELES:
             raise ValueError("El nivel tiene que ser «rapida» o «completa».")
         if nivel == "completa" and (ids is None or len(set(ids)) != 1):
@@ -437,33 +530,52 @@ class PortReviewService:
             self._parar.clear()
             self._cambiar(running=bool(equipos), level=nivel, total=len(equipos), done=0, current=[], skipped=saltados,
                           started_at=iso(self._now()), finished_at=None if equipos else iso(self._now()),
-                          cancelled=False, failed=[])
+                          cancelled=False, failed=[], automatic=not a_mano, interrupted=None)
             if equipos:
-                self._hilo = hilo = threading.Thread(target=self._trabajar, args=(equipos, nivel), daemon=True,
-                                                     name="puertos")
+                hilo = threading.Thread(target=self._trabajar, args=(equipos, nivel, a_mano), daemon=True,
+                                        name="puertos")
+                self._hilo = hilo
                 hilo.start()
                 en_marcha = True
         finally:
             if not en_marcha:
+                self._hilo = None
+                if self.estado()["running"]:      # no se pudo crear el hilo
+                    self._cambiar(running=False, finished_at=iso(self._now()))
                 self._turno.release()
         return self.estado()
 
-    def _trabajar(self, equipos: list[dict], nivel: str) -> None:
+    def _trabajar(self, equipos: list[dict], nivel: str, a_mano: bool) -> None:
         try:
             registro = self.repo.registro()
             with ThreadPoolExecutor(max_workers=self.EQUIPOS_A_LA_VEZ) as pool:
-                list(pool.map(lambda e: self._uno(e, nivel, registro.get(int(e["id"]), {})), equipos))
+                hechos = list(pool.map(lambda e: self._uno(e, nivel, registro.get(int(e["id"]), {}), a_mano), equipos))
+            if self._parar.is_set() and not a_mano:
+                # La paro alguien: mañana se sigue, no dentro de media hora.
+                for equipo, hecho in zip(equipos, hechos):
+                    if not hecho:
+                        self.repo.programar(equipo["id"], self._now() + self.MANANA)
+        except Exception:
+            log.exception("La revision de puertos no pudo continuar")
+            self._cambiar(interrupted="algo falló; el detalle está en el registro de la aplicación")
         finally:
             self._cambiar(running=False, current=[], cancelled=self._parar.is_set(), finished_at=iso(self._now()))
             self._hilo = None
             self._turno.release()
 
     def _sigue(self) -> bool:
-        return not (self._parar.is_set() or self._fin.is_set())
+        return not (self._parar.is_set() or self._fin.is_set() or self._estado["interrupted"])
 
-    def _uno(self, equipo: dict, nivel: str, previos: dict[int, dict]) -> None:
+    def _falla(self, equipo: dict, motivo: str) -> None:
+        with self._candado:
+            self._estado["failed"].append({"device_id": int(equipo["id"]), "name": equipo["name"], "reason": motivo})
+
+    def _uno(self, equipo: dict, nivel: str, previos: dict[int, dict], a_mano: bool) -> bool:
+        """Revisa un equipo. Falso si se quedo sin mirar (se paro o cambio la red)."""
         if not self._sigue():
-            return
+            if self._estado["interrupted"]:
+                self._falla(equipo, self._estado["interrupted"])
+            return False
         ficha = {"device_id": int(equipo["id"]), "name": equipo["name"], "checked": 0, "total": None}
         with self._candado:
             self._estado["current"].append(ficha)
@@ -474,12 +586,29 @@ class PortReviewService:
             if time.monotonic() - ultimo[0] >= 1.0:
                 ultimo[0] = time.monotonic()
                 self._difundir({"type": "port_review", "data": self.estado()})
+        guardia, inicio = _Guardia(self, equipo), self._now()
         try:
-            r = self._revisar(equipo["ip"], nivel, extra=[p for p, f in previos.items() if f["state"] == ABIERTO],
-                              seguir=self._sigue, avance=avance)
-            if self._sigue():             # una revision a medias no prueba nada
-                self._anotar(equipo, r["states"], banners=r["banners"], nivel=nivel, contesta=r["answered"],
-                             completa=r["complete"])
+            r = guardia.mirar() and self._revisar(
+                equipo["ip"], nivel, extra=[p for p, f in previos.items() if f["state"] == ABIERTO],
+                seguir=guardia, avance=avance)
+            if not guardia.mirar():       # otra vez antes de guardar: lo ultimo pudo ser de otro
+                self._falla(equipo, guardia.motivo)
+                if guardia.de_la_pc:
+                    with self._candado:
+                        self._estado["interrupted"] = guardia.motivo
+                return False
+            if not self._sigue():         # una revision a medias no prueba nada
+                if self._estado["interrupted"]:
+                    self._falla(equipo, self._estado["interrupted"])
+                return False
+            # Con la hora de INICIO: si alguien comprueba un puerto mientras tanto, manda lo suyo.
+            self._anotar(equipo, r["states"], visto=inicio, banners=r["banners"], nivel=nivel, contesta=r["answered"],
+                         completa=r["complete"])
+            if a_mano and equipo.get("network"):
+                self.repo.anotar_red(equipo["network"], self._now())
+            entera = r["answered"] and r["complete"]
+            if entera or not a_mano:
+                self.repo.programar(equipo["id"], self._now() + (self.SEMANA if entera else self.MANANA))
         except Exception as exc:
             motivo = "falló a la mitad; el detalle está en el registro de la aplicación"
             if isinstance(exc, RespondeATodo):
@@ -487,20 +616,36 @@ class PortReviewService:
                           "se puede saber qué tiene abierto de verdad")
             else:
                 log.exception("La revision de puertos de %s fallo", equipo["ip"])
-            with self._candado:
-                self._estado["failed"].append({"device_id": ficha["device_id"], "name": ficha["name"],
-                                               "reason": motivo})
+            self._falla(equipo, motivo)
+            if not a_mano:
+                self.repo.programar(equipo["id"], self._now() + self.SEMANA)
         finally:
             with self._candado:
                 self._estado["current"].remove(ficha)
                 self._estado["done"] += 1
             self._difundir({"type": "port_review", "data": self.estado()})
+        return True
 
     def _anotar(self, equipo: dict, estados: dict[int, str], *, visto: Optional[datetime] = None, **kw) -> None:
-        nuevos = self.repo.guardar(int(equipo["id"]), estados, visto or self._now(), **kw)
-        riesgos = [r for p in nuevos if (r := evaluar(p, equipo.get("type")))["severity"] in ("alta", "media")]
-        if riesgos:
-            self._avisar(equipo, riesgos)
+        ahora = self._now()
+        if self.repo.guardar(int(equipo["id"]), estados, visto or ahora, ahora=ahora, **kw):
+            self._dar_avisos([equipo])
+
+    def _dar_avisos(self, equipos: Iterable[dict]) -> None:
+        """Los puertos recien abiertos se apuntan junto al resultado: si el aviso falla, se repite."""
+        pendientes = self.repo.por_avisar()
+        for equipo in equipos:
+            puertos = pendientes.get(int(equipo["id"]))
+            # Sin su ficha no se sabe que tipo de equipo es, ni por tanto que es normal en el.
+            if not puertos or "type" not in equipo:
+                continue
+            riesgos = [r for p in puertos if (r := evaluar(p, equipo["type"]))["severity"] in ("alta", "media")]
+            try:
+                if riesgos:
+                    self._avisar(equipo, riesgos)
+                self.repo.avisado(equipo["id"], puertos)
+            except Exception:
+                log.exception("No se pudo avisar de los puertos de %s; se intentara otra vez", equipo.get("name"))
 
     def cancelar(self) -> dict:
         self._parar.set()                 # iniciar() lo quita: no afecta a la siguiente
@@ -515,17 +660,25 @@ class PortReviewService:
     # -- un solo puerto: «ya lo cerre, compruebalo» ------------------------------
     def comprobar(self, equipo: dict, puerto: int) -> dict:
         """{port, state, answered, fixed}. fixed None = no contesto a nada: no se sabe."""
-        estados, contesta = self._preguntar(equipo["ip"], [int(puerto)])
+        estados, contesta = self._preguntar(equipo, [int(puerto)])
         self._anotar(equipo, estados, contesta=contesta)
         estado = estados.get(int(puerto), MUDO)
         return {"port": int(puerto), "state": estado, "answered": contesta,
                 "fixed": estado != ABIERTO if contesta else None}
 
-    def _preguntar(self, ip: str, puertos: list[int]) -> tuple[dict[int, str], bool]:
-        """Con paciencia. ¿Tapado o apagado? Antes de decir que esta arreglado se llama a otras puertas."""
+    def _preguntar(self, equipo: dict, puertos: list[int]) -> tuple[dict[int, str], bool]:
+        """Con paciencia. ¿Tapado o apagado? Antes de decir que esta arreglado se llama a otras puertas.
+
+        CambioDeRed si esa direccion ya no es la suya, antes de llamar o al acabar.
+        """
+        if r := self._cambio(equipo):
+            raise CambioDeRed(r[0])
+        ip = equipo["ip"]
         estados = self._probar(ip, puertos, espera=2.6, insistir=True)
         contesta = any(e != MUDO for e in estados.values()) or any(
             e != MUDO for e in self._probar(ip, [80, 443, 445, 22, 9]).values())
+        if r := self._cambio(equipo):
+            raise CambioDeRed(r[0])
         return estados, contesta
 
     # -- tareas periodicas ---------------------------------------------------------
@@ -534,48 +687,86 @@ class PortReviewService:
 
         Que un puerto falte en un sondeo no prueba que se cerrara: pudo perderse
         el paquete. Asi un arreglo de verdad se da por bueno solo, y uno falso no.
+        Solo se pregunta por los puertos que la identificacion mira y a los
+        equipos que alguien registro o reviso, en una red revisada a mano: los
+        demas quedan como estaban hasta que alguien los revise.
         """
-        fichas = {int(e["id"]): e for e in self._objetivos(None)[0]}
-        for device_id, perfil in self._perfiles().items():
-            if perfil.get("open_ports") and (visto := parse_iso(perfil.get("last_identified"))):
-                self._anotar(fichas.get(int(device_id), {"id": device_id}),
-                             {int(p): ABIERTO for p in perfil["open_ports"]}, visto=visto)
-        ahora, dudosos = self._now(), {}
-        for device_id, filas in self.repo.registro().items():
-            viejos = [p for p, f in filas.items() if f["state"] == ABIERTO
-                      and ahora - parse_iso(f["last_checked"]) >= self.REPASO]
-            if viejos:
-                dudosos[device_id] = viejos
-        if not dudosos or not self._turno.acquire(blocking=False):
+        if not self._repasando.acquire(blocking=False):
             return 0
         try:
-            equipos = [fichas[i] for i in dudosos if i in fichas and ip_de_casa(fichas[i]["ip"])]
-            for equipo in equipos:
-                if self._fin.is_set():
-                    break
-                estados, contesta = self._preguntar(equipo["ip"], dudosos[int(equipo["id"])])
-                self._anotar(equipo, estados, contesta=contesta)
-            return len(equipos)
+            return self._repasar()
         finally:
-            self._turno.release()
+            self._repasando.release()
+
+    def _repasar(self) -> int:
+        from .identity_service import COMMON_PORTS
+        ahora, perfiles = self._now(), self._perfiles()
+        fichas = {int(e["id"]): e for e in self._objetivos(None)[0]}
+        vistos: dict[int, datetime] = {}
+        for device_id, perfil in perfiles.items():
+            visto = parse_iso(perfil.get("last_identified"))
+            if visto is None or visto > ahora + timedelta(minutes=1):
+                continue                  # del futuro: el reloj estuvo mal puesto
+            vistos[int(device_id)] = visto
+            if perfil.get("open_ports"):
+                self._anotar(fichas.get(int(device_id), {"id": device_id}),
+                             {int(p): ABIERTO for p in perfil["open_ports"]}, visto=visto)
+        self._reintentar_avisos()
+        revisados, redes, registro = self.repo.revisiones(), self.repo.redes(), self.repo.registro()
+        preguntados = 0
+        for i, equipo in fichas.items():
+            if not (equipo.get("registered") or i in revisados) or equipo.get("network") not in redes:
+                continue
+            # Lo que la identificacion si vio lleva ya su fecha: lo anterior a ella es lo que echo en falta.
+            dudosos = [p for p, f in registro.get(i, {}).items() if f["state"] == ABIERTO and p in COMMON_PORTS
+                       and i in vistos and parse_iso(f["last_checked"]) < vistos[i]]
+            callado = self._callados.get(i)
+            if not dudosos or not ip_de_casa(equipo["ip"]) or (callado and ahora - callado < self.CALLADO):
+                continue
+            if self._fin.is_set() or self._turno.locked():
+                break                     # hay alguien esperando una revision: esto puede ir despues
+            try:
+                estados, contesta = self._preguntar(equipo, dudosos)
+            except CambioDeRed as exc:
+                log.info("Repaso de puertos detenido: %s", exc)
+                break
+            preguntados += 1
+            if not contesta:
+                self._callados[i] = ahora
+            self._anotar(equipo, estados, contesta=contesta)
+        return preguntados
+
+    def _reintentar_avisos(self) -> None:
+        pendientes = list(self.repo.por_avisar())
+        if pendientes:
+            si, no = self._objetivos(pendientes)
+            self._dar_avisos([*si, *({"id": n["device_id"], **n} for n in no)])
+
+    def red_revisada(self) -> bool:
+        """¿Alguien hizo ya una revision a mano en la red de ahora?"""
+        redes = self.repo.redes()
+        return any(e.get("network") in redes for e in self._objetivos(None)[0])
 
     def cubiertos(self) -> list[int]:
         """A quien mira la automatica: los equipos que su dueño registro a mano, y solo en
         una red donde ya hizo una revision. El portatil tambien se conecta a la de un cafe
         o la universidad, y mirar a todo el que aparezca seria pesado. Lo demas, a mano.
         """
-        hechas, presentes = self.repo.revisiones(), self._objetivos(None)[0]
-        conocidas = {e["network"] for e in presentes if int(e["id"]) in hechas and e.get("network")}
-        return [int(e["id"]) for e in presentes if e.get("registered") and e.get("network") in conocidas]
+        redes = self.repo.redes()
+        return [int(e["id"]) for e in self._objetivos(None)[0] if e.get("registered") and e.get("network") in redes]
 
     def semanal(self) -> bool:
-        """Revisa lo que cubre la automatica y lleva una semana sin revisar, si esta encendida."""
+        """Revisa lo que cubre la automatica y ya le toca, si esta encendida."""
         if not self._automatica():
             return False
-        hechas, ahora = self.repo.revisiones(), self._now()
-        toca = [i for i in self.cubiertos() if i not in hechas
-                or ahora - parse_iso(hechas[i]["reviewed_at"]) >= self.SEMANA]
+        proximas, ahora = self.repo.proximas(), self._now()
+
+        def toca(i: int) -> bool:
+            cuando = proximas.get(i)
+            # Mas de una semana por delante: lo apunto un reloj adelantado.
+            return cuando is None or cuando <= ahora or cuando - ahora > self.SEMANA + self.MANANA
+        ids = [i for i in self.cubiertos() if toca(i)]
         try:
-            return bool(toca and self.iniciar(toca)["total"])
+            return bool(ids and self.iniciar(ids, a_mano=False)["total"])
         except RevisionEnMarcha:
             return False

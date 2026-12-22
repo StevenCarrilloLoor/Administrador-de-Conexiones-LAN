@@ -47,6 +47,8 @@ def _sin_llamar_a_puertos(monkeypatch):
     import agent.port_review as pr
     monkeypatch.setattr(pr, "probar_puertos", lambda ip, puertos, **k: {int(p): pr.MUDO for p in puertos})
     monkeypatch.setattr(pr, "leer_saludo", lambda *a, **k: None)
+    from api.routers import ports
+    monkeypatch.setattr(ports, "leer_arp", lambda: {})      # la tabla de esta PC cambia de un dia a otro
 
 
 @pytest.fixture(autouse=True)

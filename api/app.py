@@ -435,6 +435,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         db, objetivos=lambda ids: ports_router.objetivos(st, ids), perfiles=st.profile_repo.map_all,
         automatica=lambda: bool(st.preferences.get("port_review_auto")),
         avisar=lambda equipo, riesgos: ports_router.avisar(st, equipo, riesgos),
+        cambio=lambda equipo: ports_router.cambio(st, equipo),
         difundir=st.ws.broadcast_state_threadsafe)
     st.scanner.extra_jobs += [
         ("ports_recheck", st.port_review.repasar, 600, 420),
