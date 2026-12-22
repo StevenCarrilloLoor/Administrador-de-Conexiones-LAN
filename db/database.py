@@ -294,6 +294,9 @@ class Database:
         schema.sql usa CREATE TABLE IF NOT EXISTS, asi que re-ejecutarlo es seguro.
         Si falla, no deja el archivo abierto: el lanzador puede tener que apartarlo.
         """
+        from .backup import BaseVacia, se_quedo_vacia
+        if se_quedo_vacia(self.path):
+            raise BaseVacia("el archivo de la base se quedó en 0 bytes")
         try:
             self._migrar()
         except sqlite3.Error:

@@ -131,6 +131,7 @@ def main() -> int:
 
     # Construye la app una sola vez (sin efectos secundarios al importar el modulo).
     from api.app import create_app
+    from db.backup import VueltaAMedias
     try:
         app = create_app(cfg)
     except ConfigError as exc:
@@ -139,6 +140,9 @@ def main() -> int:
         # archivo de datos danado, un defecto del programa) sigue saliendo con su
         # traza completa en vez de presentarse como "revisa config.ini".
         return _config_error(exc)
+    except VueltaAMedias as exc:
+        _say(f"ERROR al iniciar: {exc}")
+        return 2
     except (sqlite3.Error, OSError) as exc:
         # La base o la carpeta de registros no se pueden abrir (ruta sin
         # permisos, disco lleno, archivo dañado): se dice cual es y donde esta.

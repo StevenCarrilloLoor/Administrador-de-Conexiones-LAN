@@ -465,14 +465,21 @@ def ofrecer_recuperacion(cfg) -> bool:
 
     from db.backup import recuperar_base, ultima_copia_buena
     copia = ultima_copia_buena(cfg.db_path)
+    cuando = lambda iso: f"{datetime.fromisoformat(iso).astimezone():%d/%m/%Y a las %H:%M}"  # noqa: E731
+    if copia and not copia["file"]:
+        message_box("La base de datos está dañada y no se puede abrir.\n\n"
+                    f"Hay una copia del {cuando(copia['busy'])}, pero ahora la tiene abierta otro programa (un "
+                    "antivirus o uno de copias). Espera un minuto y vuelve a abrir la aplicación.", style=MB_ICONWARNING)
+        return False
+    otra = (f"\n\nHay otra más reciente, del {cuando(copia['busy'])}, pero ahora la tiene abierta otro programa. Para "
+            "usar esa, responde No, espera un minuto y vuelve a abrir la aplicación." if copia and copia["busy"] else "")
     apartada = "\n\nEl archivo dañado no se borra: se guarda en la carpeta «backups»."
     if copia:
-        hecha = datetime.fromisoformat(copia["at"]).astimezone()
         n = copia["devices"]
         pregunta = ("La base de datos está dañada y no se puede abrir.\n\n"
-                    f"La última copia buena es del {hecha:%d/%m/%Y a las %H:%M}, con {n} "
+                    f"La última copia buena es del {cuando(copia['at'])}, con {n} "
                     f"equipo{'' if n == 1 else 's'}. Lo que cambió después de esa hora no está en ella."
-                    f"{apartada}\n\n¿Volver a esa copia y abrir la aplicación?")
+                    f"{otra}{apartada}\n\n¿Volver a esa copia y abrir la aplicación?")
     else:
         pregunta = ("La base de datos está dañada y no se puede abrir, y no hay ninguna copia que sirva."
                     f"{apartada}\n\n¿Empezar con una base vacía? Tendrás que crear la contraseña y poner otra vez "
@@ -567,8 +574,8 @@ def main() -> int:
         try:
             server, thread = start_server(cfg)
         except sqlite3.DatabaseError as exc:
-            from db.backup import esta_danada
-            if not esta_danada(exc):
+            from db.backup import base_rota
+            if not base_rota(exc, cfg.db_path):
                 raise
             log.error("La base de datos esta danada: %s", exc)
             if not ofrecer_recuperacion(cfg):
@@ -591,6 +598,10 @@ def main() -> int:
         run_tray(cfg, server, thread)
         return 0
     except Exception as exc:
+        from db.backup import VueltaAMedias
+        if isinstance(exc, VueltaAMedias):
+            message_box(str(exc), style=MB_ICONWARNING)
+            return 1
         try:
             from api.config import ConfigError
             es_config = isinstance(exc, ConfigError)

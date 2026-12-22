@@ -198,7 +198,15 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     aplicar_vuelta(cfg.db_path)      # si se pidio volver a una copia, antes de abrir la base
     db = Database(cfg.db_path)
-    db.init()
+    try:
+        db.init()
+        return _montar(cfg, db)
+    except BaseException:
+        db.close()      # si la base esta rota, el lanzador tiene que poder apartarla
+        raise
+
+
+def _montar(cfg: Config, db: Database) -> FastAPI:
     oui = shared_lookup()
     log.info("Base OUI cargada: %d prefijos", oui.size)
 
