@@ -7,6 +7,9 @@ FastAPI + SQLite, panel JS puro, empaquetada como `.exe` con PyInstaller.
 **Fuente de verdad:** el código; el porqué de cada cambio está en `docs/CHANGELOG_Auditoria_Integral.md`
 por entregas (no hay `CAMBIOS.md`).
 
+**Dónde se paró:** EN PAUSA desde el 22-dic-2026 con 15 fallos conocidos sin arreglar en la revisión de puertos y en
+volver a una copia. Empezar por `docs/PENDIENTES.md`, que trae el orden para retomar.
+
 ## Operar (comandos exactos)
 
 | Para | Comando |
@@ -37,6 +40,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   Administrador de credenciales de Windows (ver `Aplicaciones propias\Claves API\AGENTS.md`).
 - **`git add` por ruta** (nunca `git add -A`); un commit por frente, mensaje en español con el
   porqué y la línea `Co-Authored-By`. No tocar lo que el dueño no pidió.
+- **La revisión de puertos es defensiva y solo de la red propia:** abre y cierra la conexión y lee el saludo que
+  llega solo. No se le añade probar contraseñas, enviar datos a un servicio ni mirar direcciones de fuera.
 - **Toda interfaz pasa por `/design`** (la lanza el dueño, no la IA). El material y la orden exacta
   para pegar quedan en un `docs/ENCARGO_DISENO_*.md`.
 
@@ -49,10 +54,16 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   `identity_explain.py` (explicar en lenguaje llano), `identity_links.py` (mismo equipo),
   `passive_listener.py` (escucha pasiva de DHCP, apagada por defecto), `oui.py` (fabricante por MAC,
   prefijo 36→28→24 bits), `routed_presence.py`, `virtual_networks.py`, `router_integration.py`.
+  Desde el 22-dic-2026: `internet_monitor.py` + `connectivity_service.py` (vigilancia por capas, cortes,
+  velocidad en `speedtest.py`), `wifi_info.py` (wlanapi), `watch_guard.py` (vigilados por estado),
+  `household.py` (quién está en casa y resumen del día), `security_review.py`, `port_review.py`,
+  `router_upnp.py` + `router_service.py` (solo lectura), `device_diagnosis.py`, `device_events.py`, `startup.py`.
 - `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
-  tools, alerts, auth), `models.py`, `config.py`, `auth.py`.
-- `db/` — `database.py` (esquema y migraciones versionadas, v7), `schema.sql`, `repositories.py`,
-  `anchors.py` (anclas por MAC), `backup.py`.
+  tools, alerts, auth, home, internet, wifi, ports, settings), `models.py`, `config.py`, `auth.py`,
+  `preferences.py` (lo que se cambia al momento) y `settings_spec.py` (lo de `config.ini`).
+- `db/` — `database.py` (esquema y migraciones versionadas, v8), `schema.sql` (lo de v8 va tras su marca
+  `-- v8:` y es lo que ejecuta la migración), `repositories.py`, `anchors.py` (anclas por MAC), `backup.py`
+  (copias y volver a una: se aplica al arrancar, antes de abrir la base).
 - `dashboard/` — panel (JS puro, CSP estricta; `app.js`, `index.html`, `styles.css`).
 - `tests/` — pytest, sin Npcap ni red real.
 
@@ -73,7 +84,24 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   manda el servidor (`identity_explain.py`): el panel no las inventa. Pruebas:
   `tests/test_panel_identidad.py` (arnés de Node con el `app.js` real).
 
+## Puertos abiertos (dónde mirar y qué no romper)
+
+- `agent/port_review.py`: tabla única `RIESGOS`/`NOMBRES` (gravedad, qué es, cómo se cierra, dónde es normal),
+  sondas, memoria (`device_ports`, `port_reviews`) y servicio. A quién se puede mirar lo decide
+  `api/routers/ports.py` (`objetivos`). Panel: `renderDrawerPorts`.
+- **`mudo` no es `cerrado`:** si el equipo no contesta a nada no se cierra ni se da por arreglado nada. Romperlo
+  haría decir «ya está cerrado» de un equipo apagado.
+- **La automática nace apagada y solo cubre lo registrado a mano** (nombre, dueño, confianza o vigilado) en una red
+  ya revisada (`cubiertos`). Lo decidió el dueño: mirar a todo el que se conecte pesa, y el portátil entra en
+  redes ajenas.
+- Un puerto nuevo solo avisa si la última revisión que contestó también lo miró (`answered_at`).
+- En Windows un puerto cerrado tarda 2,03 s en saberse si no se quitan los reintentos (`_sin_reintentos`: 0,3 ms).
+- En las pruebas nadie contesta (`tests/conftest.py`, `_sin_llamar_a_puertos`).
+
 ## Trampas ya pisadas
+
+- **Mutación: el control se corre con las MISMAS pruebas que se van a mutar.** Una prueba que ya fallaba «mató» dos
+  mutantes que en realidad seguían vivos.
 
 - **Heredoc de Git Bash se come las barras** (`\n`, rutas de Windows): los parches con escapes van
   en un fichero hecho con la herramienta Write, no incrustados en la línea de órdenes.
