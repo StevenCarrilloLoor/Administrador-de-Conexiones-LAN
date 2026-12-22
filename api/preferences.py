@@ -59,6 +59,8 @@ DEFINICION: dict[str, tuple[Any, Callable[[Any], Any]]] = {
     "plan_up_mbps": (None, _mbps),
     # Cada prueba gasta hasta 350 MB: apagada salvo que se pida.
     "speedtest_auto": ("off", _frecuencia),
+    # Preguntar al router cada minuto cuanto trafico ha pasado (UPnP, solo lectura).
+    "router_traffic": (False, _si_no),
     # Resumen del dia por el canal de avisos configurado.
     "daily_digest": (False, _si_no),
     "daily_digest_time": ("20:30", _hora),

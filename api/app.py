@@ -26,6 +26,7 @@ from agent.arp_defense import ArpDefense
 from agent.arp_cutter import ArpCutController
 from agent.connectivity_service import ConnectivityService
 from agent.device_events import BlockedReturns
+from agent.household import DigestService, PeopleService, mirando_desde
 from agent.notifier import NotificationManager
 from agent.oui import shared_lookup
 from agent.platform_checks import check_capabilities
@@ -35,6 +36,7 @@ from agent.identity_service import IdentityService
 from agent.passive_listener import PassiveListener
 from agent.network_insights import DeviceHealthService, RouterMonitor
 from agent.router_integration import RouterIdentityService
+from agent.router_service import RouterService
 from agent.routed_presence import RoutedPresenceService, parse_routed_subnets
 from agent.virtual_networks import VirtualNetworks
 from db.backup import BackupService
@@ -65,6 +67,7 @@ from .middleware import (
 from .routers import alerts as alerts_router
 from .routers import auth as auth_router
 from .routers import devices as devices_router
+from .routers import home as home_router
 from .routers import internet as internet_router
 from .routers import network as network_router
 from .routers import overview as overview_router
@@ -406,9 +409,23 @@ def create_app(config: Config | None = None) -> FastAPI:
     )
     st.identity_service.after_refresh = BlockedReturns(
         db, notify=st.scanner.queue_notification).revisar
+    st.router_service = RouterService(
+        db, router_ip=_active_gateway, activo=lambda: bool(st.preferences.get("router_traffic")),
+        retention_days=cfg.metrics_retention_days)
+    st.people = PeopleService(
+        st.settings_repo, filas=lambda: home_router.filas_con_dueno(st),
+        mirando=lambda ahora: mirando_desde(db, ahora, 3 * cfg.scan_interval + 90),
+        vigilar=lambda: st.preferences.get("notify_people"), notify=st.scanner.queue_notification)
+    st.digest = DigestService(
+        st.settings_repo, preferencias=st.preferences.get, notify=st.scanner.queue_notification,
+        construir=lambda desde, hasta: home_router.lineas_del_dia(st, desde, hasta))
     st.scanner.extra_jobs += [
         ("internet_retention", st.connectivity.prune, 6 * 3600, 330),
         ("speedtest_auto", st.connectivity.prueba_programada, 300, 240),
+        ("router_traffic", st.router_service.muestrear, 60, 45),
+        ("router_retention", st.router_service.prune, 6 * 3600, 360),
+        ("people", st.people.tick, 60, 75),
+        ("digest", st.digest.tick, 60, 100),
     ]
 
     for msg in st.capabilities.messages:
@@ -543,6 +560,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(tools_router.router)
     app.include_router(internet_router.router)
     app.include_router(wifi_router.router)
+    app.include_router(home_router.router)
     app.include_router(settings_router.router)
 
     @app.get("/api/status", tags=["status"])
