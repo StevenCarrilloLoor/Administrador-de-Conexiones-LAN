@@ -782,10 +782,10 @@ def backup_now(request: Request):
     """Rehace AHORA la copia de hoy (p. ej. antes de una importacion grande)."""
     import sqlite3
 
-    from db.backup import BackupDisabled
+    from db.backup import BackupDisabled, VueltaPendiente
     try:
         estado = request.app.state.backup.backup_now()
-    except BackupDisabled as exc:
+    except (BackupDisabled, VueltaPendiente) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except (sqlite3.Error, OSError) as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo hacer la copia: {exc}")

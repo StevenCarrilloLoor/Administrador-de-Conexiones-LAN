@@ -198,6 +198,15 @@ class Database:
         # distintos a lo largo de su vida, pero NUNCA a dos a la vez (se presta
         # en exclusiva durante el bloque `with`).
         conn = sqlite3.connect(self.path, timeout=30.0, check_same_thread=False)
+        try:
+            self._ajustar(conn)
+        except sqlite3.Error:
+            conn.close()        # una base ilegible no puede quedarse abierta: hay que poder apartarla
+            raise
+        return conn
+
+    @staticmethod
+    def _ajustar(conn: sqlite3.Connection) -> None:
         conn.row_factory = sqlite3.Row
         # PRAGMAs por conexion. `journal_mode` NO va aqui: es persistente en el
         # archivo y reaplicarlo en cada operacion pide un bloqueo exclusivo breve
@@ -210,7 +219,6 @@ class Database:
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA cache_size = -16000")   # ~16 MB de cache de paginas
         conn.execute("PRAGMA temp_store = MEMORY")
-        return conn
 
     def _acquire(self) -> sqlite3.Connection:
         with self._pool_lock:
@@ -282,7 +290,15 @@ class Database:
         - BD nueva (user_version=0): aplica schema.sql base y marca version 1.
         - BD existente: aplica las migraciones incrementales pendientes en orden.
         schema.sql usa CREATE TABLE IF NOT EXISTS, asi que re-ejecutarlo es seguro.
+        Si falla, no deja el archivo abierto: el lanzador puede tener que apartarlo.
         """
+        try:
+            self._migrar()
+        except sqlite3.Error:
+            self.close()
+            raise
+
+    def _migrar(self) -> None:
         with self.connect() as conn:
             self._ensure_journal(conn)
             current = int(conn.execute("PRAGMA user_version").fetchone()[0])
