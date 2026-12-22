@@ -262,7 +262,7 @@ def test_el_escaner_no_olvida_un_equipo_conectado(db):
 async def test_estado_de_la_base(client, app):
     _viejo(app, "4E:00:00:00:45:01", "10.0.45.1")
     r = (await client.get("/api/maintenance/database")).json()
-    assert r["schema_version"] == 7 and r["size"] > 0
+    assert r["schema_version"] == 8 and r["size"] > 0
     assert r["tables"]["devices"] == 1 and r["tables"]["connection_events"] == 2
     assert "sqlite_sequence" not in r["tables"]
     assert r["path"] == app.state.db.path and r["backup"]["keep"] == 7

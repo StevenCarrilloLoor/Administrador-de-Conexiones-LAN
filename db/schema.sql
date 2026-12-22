@@ -217,3 +217,108 @@ CREATE TABLE IF NOT EXISTS device_anchors (
     PRIMARY KEY (device_id, kind, value)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_anchors_kind_value ON device_anchors(kind, value);
+
+-- ---------------------------------------------------------------------------
+-- v8: la conexion a internet, el Wi-Fi y los cambios de cada equipo.
+-- ---------------------------------------------------------------------------
+-- Una medicion por capas cada 30 s (agent/internet_monitor.py). `status` es el
+-- veredicto; NULL en una columna = no se pudo saber, nunca "fallo".
+CREATE TABLE IF NOT EXISTS internet_samples (
+    id           INTEGER PRIMARY KEY,
+    timestamp    DATETIME NOT NULL,
+    network      TEXT NOT NULL DEFAULT '',   -- "cidr@MAC-del-router" (como scan_runs)
+    status       TEXT NOT NULL,
+    router_ok    INTEGER,
+    router_ms    REAL,
+    internet_ok  INTEGER,
+    internet_ms  REAL,
+    loss_pct     REAL,
+    dns_ok       INTEGER,
+    dns_ms       REAL,
+    medium       TEXT,                       -- 'wifi' | 'cable' | 'vpn'
+    signal_pct   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_internet_time ON internet_samples(timestamp);
+
+-- Cortes confirmados. `last_ok_at` acota el comienzo por debajo (empezo entre
+-- ese momento y started_at). `unknown_end` = 1: la PC se apago o cambio de red
+-- con el corte abierto, asi que no se sabe cuando volvio.
+CREATE TABLE IF NOT EXISTS internet_outages (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    network      TEXT NOT NULL DEFAULT '',
+    cause        TEXT NOT NULL,
+    last_ok_at   DATETIME,
+    started_at   DATETIME NOT NULL,
+    last_bad_at  DATETIME NOT NULL,
+    ended_at     DATETIME,
+    unknown_end  INTEGER NOT NULL DEFAULT 0,
+    alert_id     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_outages_start ON internet_outages(started_at DESC);
+
+-- Resumen por dia local y red: se conserva mucho mas que las muestras.
+CREATE TABLE IF NOT EXISTS internet_daily (
+    day             TEXT NOT NULL,
+    network         TEXT NOT NULL,
+    observed_ms     INTEGER NOT NULL DEFAULT 0,
+    down_ms         INTEGER NOT NULL DEFAULT 0,
+    outages         INTEGER NOT NULL DEFAULT 0,
+    samples         INTEGER NOT NULL DEFAULT 0,
+    latency_p50_ms  REAL,
+    latency_p95_ms  REAL,
+    loss_avg_pct    REAL,
+    PRIMARY KEY (day, network)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS speed_tests (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp          DATETIME NOT NULL,
+    network            TEXT NOT NULL DEFAULT '',
+    medium             TEXT,
+    signal_pct         INTEGER,
+    download_mbps      REAL,
+    upload_mbps        REAL,
+    latency_ms         REAL,
+    jitter_ms          REAL,
+    loaded_latency_ms  REAL,
+    truncated          INTEGER NOT NULL DEFAULT 0,
+    server             TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_speed_time ON speed_tests(timestamp DESC);
+
+-- Medidor de cobertura: lo que dio el Wi-Fi en cada sitio de la casa.
+CREATE TABLE IF NOT EXISTS wifi_spots (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp   DATETIME NOT NULL,
+    place       TEXT NOT NULL,
+    ssid        TEXT,
+    bssid       TEXT,
+    band        TEXT,
+    channel     INTEGER,
+    signal_pct  INTEGER,
+    rssi_dbm    INTEGER,
+    rx_mbps     REAL,
+    tx_mbps     REAL,
+    router_ms   REAL,
+    loss_pct    REAL
+);
+
+-- Que cambio en cada equipo (puerto nuevo, fabricante, tipo, dos MAC en su IP).
+CREATE TABLE IF NOT EXISTS device_changes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    timestamp  DATETIME NOT NULL,
+    kind       TEXT NOT NULL,
+    before     TEXT,
+    after      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_changes_device_time
+    ON device_changes(device_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_changes_time ON device_changes(timestamp);
+
+-- Puntos debiles que el dueno ya reviso y acepta (clave estable del hallazgo).
+CREATE TABLE IF NOT EXISTS security_accepted (
+    key          TEXT PRIMARY KEY,
+    accepted_at  DATETIME NOT NULL,
+    note         TEXT NOT NULL DEFAULT ''
+) WITHOUT ROWID;

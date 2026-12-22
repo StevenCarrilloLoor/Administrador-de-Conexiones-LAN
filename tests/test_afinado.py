@@ -574,7 +574,7 @@ def test_una_base_v5_existente_gana_la_columna_de_notas_sin_perder_nada(tmp_path
     nueva.init()
     nueva.init()                               # idempotente
 
-    assert BASE_SCHEMA_VERSION == 7 and nueva.schema_version() == 7
+    assert BASE_SCHEMA_VERSION == 8 and nueva.schema_version() == 8
     fila = DeviceRepository(nueva).get(dev)
     assert fila["notes"] == "" and fila["mac"] == "AA:00:00:00:00:31"
 
@@ -644,4 +644,4 @@ def test_la_migracion_de_notas_es_idempotente_si_se_corto_a_medias(tmp_path):
         c.execute("PRAGMA user_version = 5")
     otra = Database(ruta)
     otra.init()                                 # no debe lanzar
-    assert otra.schema_version() == 7
+    assert otra.schema_version() == 8
