@@ -17,7 +17,7 @@
 Guiones de apoyo, fuera del repositorio: `_local\retomar-20261222\` (reproducciones del revisor en `audit_puertos\`,
 suite en paralelo, mutación y prueba del `.exe` sobre una copia en `obra\`).
 
-## El `.exe` actual (22-dic-2026, 13:37, commit `be59258`) lleva estos fallos
+## El `.exe` actual (22-dic-2026, 13:37, commit `fd88890`) lleva estos fallos
 
 Los encontró un revisor en contexto limpio en la revisión de puertos y en volver a una copia. Los reprodujo todos con
 dobles, sin red. **Ninguno está arreglado.** La columna «Arreglo» es lo decidido, sin escribir todavía.
