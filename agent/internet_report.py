@@ -25,7 +25,9 @@ def informe_texto(informe: dict, velocidad: dict, *, dias: int, tz=None) -> str:
     medido = sum(d["observed_ms"] for d in diarios) / 1000
     caido = sum(d["down_ms"] for d in diarios) / 1000
     cortes = informe["outages"]
-    ajenos = [c for c in cortes if c["cause"] in (PROVEEDOR, SIN_DISTINGUIR)]
+    # La lista viene recortada; los totales, no.
+    cuantos = informe["outage_counts"]
+    total, ajenos = sum(cuantos.values()), sum(cuantos.get(c, 0) for c in (PROVEEDOR, SIN_DISTINGUIR))
     lineas = ["INFORME DE LA CONEXIÓN A INTERNET",
               f"Generado el {_fecha(parse_iso(informe['generated_at']), tz)}", ""]
     if medido <= 0:
@@ -38,7 +40,7 @@ def informe_texto(informe: dict, velocidad: dict, *, dias: int, tz=None) -> str:
         f"- Tiempo medido: {duracion(medido)}. Con la PC apagada no se mide.",
         f"- Tiempo sin internet: {duracion(caido)} "
         f"({100 * caido / medido:.2f} % de lo medido)." if caido else "- Sin tiempo de corte medido.",
-        f"- Cortes: {len(cortes)}; de ellos {len(ajenos)} con el fallo fuera de casa o sin poder descartarlo.",
+        f"- Cortes: {total}; de ellos {ajenos} con el fallo fuera de casa o sin poder descartarlo.",
         ""]
     if cortes:
         lineas.append("CORTES (del más reciente al más antiguo)")
@@ -50,8 +52,8 @@ def informe_texto(informe: dict, velocidad: dict, *, dias: int, tz=None) -> str:
                 marca = "al menos " if c.get("unknown_end") else ""
                 rango = f"{_fecha(desde, tz)}, {marca}{duracion((hasta - desde).total_seconds())}"
             lineas.append(f"- {rango}: {CAUSA_CORTA.get(c['cause'], c['cause'])}.")
-        if len(cortes) > 60:
-            lineas.append(f"- … y {len(cortes) - 60} más.")
+        if total > 60:
+            lineas.append(f"- … y {total - 60} más.")
         lineas.append("")
     pruebas = velocidad["tests"]
     if pruebas:

@@ -64,18 +64,24 @@ def _tiempo_servidor(respuesta) -> float:
     return float(m.group(1)) if m else 0.0
 
 
-def caudal_mbps(marcas: list[tuple[float, int]], *, arranque: float) -> Optional[float]:
-    """Mbps sostenidos: [(segundos desde el inicio, bytes de ese trozo)].
+def caudal_mbps(marcas: list[tuple], *, arranque: float) -> Optional[float]:
+    """Mbps sostenidos: [(segundos al acabar el trozo, bytes[, segundos al empezarlo])].
 
     Descarta el arranque si despues queda al menos un segundo medido; en una
-    prueba muy corta usa todo lo que hay (mejor eso que nada).
+    prueba muy corta usa todo lo que hay (mejor eso que nada). Un trozo grande que
+    empezo durante el arranque cuenta solo por su parte de despues: anotarlo entero
+    inflaba la subida un 20 % en lineas normales.
     """
     if not marcas:
         return None
     marcas = sorted(marcas)
     fin = marcas[-1][0]
     desde = arranque if fin - arranque >= 1.0 else 0.0
-    bytes_ = sum(n for t, n in marcas if t > desde)
+    bytes_ = 0.0
+    for t, n, *resto in marcas:
+        if t > desde:
+            inicio = resto[0] if resto else t
+            bytes_ += n * (t - max(desde, inicio)) / (t - inicio) if t > inicio else n
     duracion = fin - desde
     return round(bytes_ * 8 / 1e6 / duracion, 2) if duracion > 0 and bytes_ else None
 
@@ -158,11 +164,13 @@ class _Medidor:
             raise errores[0]
         return marcas
 
-    def _anotar(self, marcas: list, inicio: float, n: int, tope: int) -> bool:
+    def _anotar(self, marcas: list, inicio: float, n: int, tope: int,
+                empezo: Optional[float] = None) -> bool:
         """Anota un trozo; False si ya se llego al tope de bytes."""
         with self._candado:
-            marcas.append((time.monotonic() - inicio, n))
-            return sum(b for _, b in marcas) < tope
+            fin = time.monotonic() - inicio
+            marcas.append((fin, n) if empezo is None else (fin, n, empezo - inicio))
+            return sum(m[1] for m in marcas) < tope
 
     def bajada(self, total: int) -> list[tuple[float, int]]:
         trozo = min(TROZO_BAJADA, total)
@@ -183,8 +191,9 @@ class _Medidor:
 
         def trabajo(sesion, inicio, limite, marcas):
             while time.monotonic() < limite:
+                empezo = time.monotonic()
                 _revisar(sesion.post(f"{_ENDPOINT}/__up", data=datos, timeout=self.timeout))
-                if not self._anotar(marcas, inicio, len(datos), total):
+                if not self._anotar(marcas, inicio, len(datos), total, empezo):
                     return
         return self._repartir(trabajo, SEGUNDOS_SUBIDA)
 
@@ -248,7 +257,7 @@ def run_speedtest(download_bytes: int = TOPE_BAJADA,
         "ok": True, "latency_ms": latencia, "jitter_ms": jitter, "loaded_latency_ms": cargada,
         "bufferbloat": demora_por_carga(latencia, cargada),
         "download_mbps": mbps_bajada, "upload_mbps": mbps_subida,
-        "downloaded_bytes": sum(n for _, n in bajada), "uploaded_bytes": sum(n for _, n in subida),
+        "downloaded_bytes": sum(m[1] for m in bajada), "uploaded_bytes": sum(m[1] for m in subida),
         # La prueba acaba siempre por reloj: ya no hay medidas "a medias".
         "truncated": False, "server": _ENDPOINT,
     }
@@ -260,14 +269,17 @@ def frente_al_plan(resultado: dict, plan_bajada: Optional[float],
     if not plan_bajada or resultado.get("download_mbps") is None:
         return None
     pct = round(100.0 * resultado["download_mbps"] / float(plan_bajada))
-    por_wifi = resultado.get("medium") == "wifi"
     nivel = "bien" if pct >= 80 else "regular" if pct >= 50 else "mal"
     texto = f"Llegan {resultado['download_mbps']:g} de los {float(plan_bajada):g} Mbps contratados ({pct} %)."
     if nivel != "bien":
-        texto += (" La prueba se hizo por Wi‑Fi: repítela por cable antes de reclamar, porque el Wi‑Fi "
-                  "también limita." if por_wifi else
-                  " Se midió por cable, así que el límite no es tu Wi‑Fi: puedes reclamar al proveedor "
-                  "con esta cifra.")
+        texto += {
+            "cable": " Se midió por cable, así que el límite no es tu Wi‑Fi: puedes reclamar al proveedor "
+                     "con esta cifra.",
+            "wifi": " La prueba se hizo por Wi‑Fi: repítela por cable antes de reclamar, porque el Wi‑Fi "
+                    "también limita.",
+            "vpn": " La prueba salió por una VPN, que también limita: apágala y repítela por cable antes de "
+                   "reclamar.",
+        }.get(resultado.get("medium"), " Repítela con la PC conectada por cable antes de reclamar.")
     salida = {"level": nivel, "download_pct": pct, "text": texto}
     if plan_subida and resultado.get("upload_mbps") is not None:
         salida["upload_pct"] = round(100.0 * resultado["upload_mbps"] / float(plan_subida))

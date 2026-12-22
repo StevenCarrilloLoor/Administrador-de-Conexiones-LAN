@@ -86,7 +86,12 @@ def _del_router(igd: Optional[dict], por_ip: dict, nombre: Callable) -> list[dic
             if serio else "Los juegos y las videollamadas abren puertos así. Si no reconoces el programa, "
             "bórralo en el router.",
             device_id=int(fila["id"]) if fila else None))
-    if not salida:
+    if not igd.get("complete", True):
+        salida.append(_hallazgo(
+            "puertos_sin_leer", "info", "No se pudo leer entera la lista de puertos abiertos",
+            "El router dejó de contestar a mitad: puede haber puertos abiertos que no salen aquí.",
+            "Vuelve a comprobarlo dentro de un momento, o míralo en la sección de puertos (NAT o UPnP) del router."))
+    elif not salida:
         salida.append(_hallazgo(
             "upnp", "baja", "Los programas de tu red pueden abrir puertos del router",
             "El router tiene UPnP encendido. Ahora mismo no hay ningún puerto abierto así.",

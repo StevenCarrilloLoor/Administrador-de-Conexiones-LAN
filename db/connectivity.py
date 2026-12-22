@@ -54,6 +54,29 @@ class InternetRepository:
             ).fetchone()
         return dict(row) if row else None
 
+    def rename_network(self, antes: str, ahora: str) -> None:
+        """Lo medido antes de saber que router era pasa a la red ya identificada."""
+        with self.db.connect() as c:
+            for tabla in ("internet_samples", "internet_outages"):
+                c.execute(f"UPDATE {tabla} SET network = ? WHERE network = ?", (ahora, antes))
+
+    def last_network(self, cidr: Optional[str] = None) -> Optional[str]:
+        """La ultima red medida (de ese rango, con el router identificado).
+
+        Las mediciones "sin red" no cuentan: con el cable suelto, el historial
+        que se quiere ver es el de la red de antes. Si las muestras ya se
+        borraron, manda el resumen por dia, que dura mucho mas."""
+        filtro, valor = ("network <> ''", ()) if cidr is None else \
+            ("substr(network, 1, ?) = ?", (len(cidr) + 1, cidr + "@"))
+        with self.db.connect() as c:
+            for tabla, orden in (("internet_samples", "timestamp DESC, id DESC"),
+                                 ("internet_daily", "day DESC")):
+                fila = c.execute(f"SELECT network FROM {tabla} WHERE {filtro}"
+                                 f" ORDER BY {orden} LIMIT 1", valor).fetchone()
+                if fila:
+                    return fila[0]
+        return None
+
     def first_sample_at(self) -> Optional[str]:
         with self.db.connect() as c:
             return c.execute("SELECT MIN(timestamp) FROM internet_samples").fetchone()[0]
@@ -87,12 +110,24 @@ class InternetRepository:
                 " alert_id = COALESCE(?, alert_id) WHERE id = ?",
                 (iso(last_bad_at), cause, alert_id, int(outage_id)))
 
-    def close_outage(self, outage_id: int, *, ended_at: datetime,
-                     unknown_end: bool = False) -> None:
+    def close_outage(self, outage_id: int, *, ended_at: datetime, unknown_end: bool = False,
+                     reason: Optional[str] = None, back_by: Optional[datetime] = None) -> None:
         with self.db.connect() as c:
             c.execute(
-                "UPDATE internet_outages SET ended_at = ?, unknown_end = ? WHERE id = ?",
-                (iso(ended_at), int(unknown_end), int(outage_id)))
+                "UPDATE internet_outages SET ended_at = ?, unknown_end = ?, end_reason = ?,"
+                " back_by = ? WHERE id = ?",
+                (iso(ended_at), int(unknown_end), reason, iso(back_by) if back_by else None,
+                 int(outage_id)))
+
+    def reopen_outage(self, outage_id: int) -> None:
+        with self.db.connect() as c:
+            c.execute("UPDATE internet_outages SET ended_at = NULL, unknown_end = 0,"
+                      " end_reason = NULL, back_by = NULL WHERE id = ?", (int(outage_id),))
+
+    def open_outages(self) -> list[dict]:
+        with self.db.connect() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT * FROM internet_outages WHERE ended_at IS NULL ORDER BY id")]
 
     def close_dangling(self) -> int:
         """Cierra los cortes que quedaron abiertos al cerrarse la app.
@@ -104,9 +139,9 @@ class InternetRepository:
                 "UPDATE internet_outages SET ended_at = last_bad_at, unknown_end = 1"
                 " WHERE ended_at IS NULL").rowcount
 
-    def outages(self, start: Optional[datetime] = None, end: Optional[datetime] = None,
-                *, network: Optional[str] = None, limit: int = 200) -> list[dict]:
-        """Cortes que tocan [start, end), del mas reciente al mas antiguo."""
+    @staticmethod
+    def _filtro_cortes(start: Optional[datetime], end: Optional[datetime],
+                       network: Optional[str]) -> tuple[list[str], list]:
         condiciones, params = [], []
         if start is not None:
             condiciones.append("(ended_at IS NULL OR ended_at > ?)")
@@ -117,12 +152,28 @@ class InternetRepository:
         if network is not None:
             condiciones.append("network = ?")
             params.append(network)
+        return condiciones, params
+
+    def outages(self, start: Optional[datetime] = None, end: Optional[datetime] = None,
+                *, network: Optional[str] = None, limit: int = 200) -> list[dict]:
+        """Cortes que tocan [start, end), del mas reciente al mas antiguo."""
+        condiciones, params = self._filtro_cortes(start, end, network)
         q = "SELECT * FROM internet_outages"
         if condiciones:
             q += " WHERE " + " AND ".join(condiciones)
         with self.db.connect() as c:
             return [dict(r) for r in c.execute(
                 q + " ORDER BY started_at DESC, id DESC LIMIT ?", (*params, max(1, int(limit))))]
+
+    def count_outages(self, start: Optional[datetime] = None, end: Optional[datetime] = None,
+                      *, network: Optional[str] = None) -> dict[str, int]:
+        """{causa: cuantos}, sin el tope de la lista: un total recortado miente."""
+        condiciones, params = self._filtro_cortes(start, end, network)
+        q = "SELECT cause, COUNT(*) FROM internet_outages"
+        if condiciones:
+            q += " WHERE " + " AND ".join(condiciones)
+        with self.db.connect() as c:
+            return {causa: n for causa, n in c.execute(q + " GROUP BY cause", params)}
 
     # -- resumen por dia --------------------------------------------------------
     def upsert_daily(self, filas: Iterable[dict]) -> int:

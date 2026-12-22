@@ -21,12 +21,18 @@ HUECO_MAX = 300.0          # entre dos lecturas mas separadas no se reparte el c
 class RouterService:
     def __init__(self, db, *, router_ip: Callable[[], Optional[str]], activo: Callable[[], bool],
                  upnp: Optional[RouterUpnp] = None, retention_days: int = 7,
+                 clave: Optional[Callable[[], Optional[str]]] = None,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.db, self.upnp = db, upnp or RouterUpnp()
         self._router_ip, self._activo, self._now = router_ip, activo, now
+        # Que router es, no solo su IP: medio mundo usa 192.168.1.1 y restar los
+        # contadores de dos aparatos distintos inventa cientos de GB. Se guarda en
+        # la columna `router_ip` de las muestras.
+        self._clave = clave or router_ip
         self.retention_days = retention_days
         self._candado = threading.Lock()
         self._ultima: Optional[dict] = None
+        self._ultima_de: Optional[str] = None
 
     def router_ip(self) -> Optional[str]:
         return self._router_ip()
@@ -34,8 +40,7 @@ class RouterService:
     @property
     def ultima(self) -> Optional[dict]:
         """Ultima lectura completa, si es del router de ahora."""
-        u = self._ultima
-        return u if u and u["router_ip"] == self._router_ip() else None
+        return self._ultima if self._ultima and self._ultima_de == self._clave() else None
 
     def leer(self) -> dict:
         ip = self._router_ip()
@@ -43,6 +48,7 @@ class RouterService:
             return {"available": None, "router_ip": None, "mappings": [], "external_ip": None,
                     "read_at": None, "wan_status": None, "uptime_seconds": None, "complete": True}
         with self._candado:
+            self._ultima_de = self._clave()
             self._ultima = {**self.upnp.leer(ip), "read_at": iso(self._now())}
             return self._ultima
 
@@ -54,21 +60,22 @@ class RouterService:
         if datos:
             with self.db.connect() as c:
                 c.execute("INSERT INTO router_traffic_samples (timestamp, rx_bytes, tx_bytes, source, router_ip)"
-                          " VALUES (?, ?, ?, ?, ?)", (iso(self._now()), *datos, FUENTE, ip))
+                          " VALUES (?, ?, ?, ?, ?)", (iso(self._now()), *datos, FUENTE, self._clave()))
         return datos
 
     def consumo(self, hours: int = 24, buckets: int = 96) -> dict:
-        ahora, ip = self._now(), self._router_ip()
+        ahora, clave = self._now(), self._clave()
         inicio = ahora - timedelta(hours=hours)
         with self.db.connect() as c:
             filas = [dict(r) for r in c.execute(
                 "SELECT timestamp, rx_bytes, tx_bytes FROM router_traffic_samples"
                 " WHERE source = ? AND router_ip = ? AND timestamp >= ? ORDER BY timestamp",
-                (FUENTE, ip, iso(inicio)))]
+                (FUENTE, clave, iso(inicio)))]
         ancho = hours * 3600 / buckets
         cubos = [{"t": iso(inicio + timedelta(seconds=ancho * i)), "down_bytes": None, "up_bytes": None}
                  for i in range(buckets)]
-        total, actual = [0, 0], None
+        total: list[Optional[int]] = [None, None]     # None: ningun tramo se pudo restar
+        actual = None
         for a, b in zip(filas, filas[1:]):
             ta, tb = parse_iso(a["timestamp"]), parse_iso(b["timestamp"])
             seg = (tb - ta).total_seconds()
@@ -76,8 +83,7 @@ class RouterService:
             actual = None
             if seg <= 0 or baja is None or sube is None:
                 continue                       # el router se reinicio: ese tramo no se sabe
-            total[0] += baja
-            total[1] += sube
+            total = [(total[0] or 0) + baja, (total[1] or 0) + sube]
             if seg <= HUECO_MAX:
                 cubo = cubos[min(buckets - 1, int((tb - inicio).total_seconds() // ancho))]
                 cubo["down_bytes"] = (cubo["down_bytes"] or 0) + baja
@@ -86,8 +92,7 @@ class RouterService:
                     actual = {"down_mbps": round(baja * 8 / seg / 1e6, 2),
                               "up_mbps": round(sube * 8 / seg / 1e6, 2), "at": b["timestamp"]}
         return {"enabled": bool(self._activo()), "now": actual, "hours": hours, "points": cubos,
-                "bucket_seconds": ancho, "down_bytes": total[0] if len(filas) > 1 else None,
-                "up_bytes": total[1] if len(filas) > 1 else None}
+                "bucket_seconds": ancho, "down_bytes": total[0], "up_bytes": total[1]}
 
     def prune(self) -> int:
         with self.db.connect() as c:

@@ -102,7 +102,7 @@ class WatchGuard:
             if mac in vistos:
                 ausentes.pop(mac, None)
                 if caida:
-                    avisos += self._volvio(c, alerts, caida, nombre, now)
+                    avisos += self._volvio(c, caida, nombre, now, tras_hueco)
             elif caida or mac in pendientes:
                 pass                                   # ya avisado, o en su margen
             elif mac in en_linea or viaja(tipo, f["is_random_mac"]) or not demostrable(f):
@@ -120,7 +120,8 @@ class WatchGuard:
                     avisos.append(("Equipo vigilado caido", texto))
                     ausentes.pop(mac, None)
             if not viaja(tipo, f["is_random_mac"]):
-                avisos += self._inestable(c, alerts, f, nombre, incidencias, now)
+                avisos += self._inestable(c, alerts, f, nombre, incidencias, now,
+                                          presente=mac in vistos and not tras_hueco)
         macs = {str(f["mac"]) for f in filas}
         return {m: d for m, d in ausentes.items() if m in macs}, avisos
 
@@ -134,24 +135,40 @@ class WatchGuard:
             c.execute("UPDATE alerts SET message = message || ? WHERE id = ?",
                       (" " + frase, int(alert_id)))
 
-    def _volvio(self, c, alerts, i: dict, nombre: str, now: datetime) -> list:
+    @staticmethod
+    def _sin_huecos(c: sqlite3.Connection, desde: str) -> bool:
+        """La app no dejo de mirar desde entonces: ningun tramo de escaneo empezo despues."""
+        return c.execute("SELECT 1 FROM scan_runs WHERE started_at > ? LIMIT 1",
+                         (desde,)).fetchone() is None
+
+    def _volvio(self, c, i: dict, nombre: str, now: datetime, tras_hueco: bool) -> list:
         self._cerrar(c, i, now)
-        fuera = duracion((now - (parse_iso(i["since"]) or now)).total_seconds())
-        self._anadir(c, i["alert_id"], f"Volvió {_hora(now, now, self.local_tz)}, tras {fuera}.")
+        cuando = _hora(now, now, self.local_tz)
+        if not tras_hueco and self._sin_huecos(c, i["since"]):
+            fuera = duracion((now - (parse_iso(i["since"]) or now)).total_seconds())
+            nota, aviso = f"Volvió {cuando}, tras {fuera}.", f"'{nombre}' ha vuelto: estuvo fuera {fuera}."
+        else:
+            duda = "no se sabe cuánto estuvo fuera, porque la aplicación no miró todo ese rato"
+            nota = f"Está de vuelta: se vio {cuando}, pero {duda}."
+            aviso = f"'{nombre}' está de vuelta; {duda}."
+        self._anadir(c, i["alert_id"], nota)
         if i["alert_id"] is None:
             return []                                  # nunca se aviso: nada que cerrar
-        return [("Equipo vigilado de vuelta", f"'{nombre}' ha vuelto: estuvo fuera {fuera}.")]
+        return [("Equipo vigilado de vuelta", aviso)]
 
     def _inestable(self, c, alerts, f: dict, nombre: str, incidencias: dict,
-                   now: datetime) -> list:
-        """Muchas bajas OBSERVADAS en pocas horas (las deducidas no cuentan)."""
+                   now: datetime, *, presente: bool) -> list:
+        """Muchas bajas OBSERVADAS en pocas horas (las deducidas no cuentan).
+
+        «Estable de nuevo» pide tenerlo delante y haber mirado sin huecos las mismas
+        horas: uno muerto del todo tampoco se desconecta."""
         veces = c.execute(
             "SELECT COUNT(*) FROM connection_events WHERE device_id = ?"
             " AND event_type = 'disconnected' AND detail IS NULL AND timestamp > ?",
             (f["id"], iso(now - VENTANA_INESTABLE))).fetchone()[0]
         abierta = incidencias.get((f["id"], INESTABLE))
         if abierta:
-            if veces <= 1:
+            if veces <= 1 and presente and self._sin_huecos(c, iso(now - VENTANA_INESTABLE)):
                 self._cerrar(c, abierta, now)
                 self._anadir(c, abierta["alert_id"], f"Estable de nuevo {_hora(now, now, self.local_tz)}.")
             return []

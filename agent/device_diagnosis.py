@@ -32,7 +32,7 @@ def _malo(m: dict) -> bool:
 
 def diagnosticar(ip: str, router_ip: Optional[str], *, nombre: str, en_linea: bool,
                  desconocido: Optional[str] = None, puertos: tuple[int, ...] = (), es_router: bool = False,
-                 habitual: bool = False, medio_pc: Optional[str] = None,
+                 habitual: bool = False, router_habitual: bool = False, medio_pc: Optional[str] = None,
                  ping: Callable = ping_probe, tcp: Callable = tcp_confirm) -> dict:
     """{verdict, title, text, action, steps}. verdict: ok | equipo | pc | ausente | mudo | no_se_sabe"""
     if desconocido and not en_linea:
@@ -44,6 +44,9 @@ def diagnosticar(ip: str, router_ip: Optional[str], *, nombre: str, en_linea: bo
         futuro = pool.submit(medir, router_ip) if router_ip and not es_router else None
         equipo = medir(ip)
         router = futuro.result() if futuro else None
+    router_mudo = router is not None and not router["reachable"]
+    if router_mudo and tcp(router_ip, [80, 443, 53]).get("reachable", False):
+        router_mudo = router_habitual = False      # filtra el ping, pero esta ahi
     pasos = []
     if router is not None:
         pasos.append(_paso("router", "De esta PC al router", None if not router["reachable"] else not _malo(router),
@@ -65,6 +68,12 @@ def diagnosticar(ip: str, router_ip: Optional[str], *, nombre: str, en_linea: bo
                  f"El router contesta con {_en_palabras(del_router)}: a todos los equipos los verás lentos desde aquí.",
                  "Acércate al router o conecta esta PC por cable y vuelve a probar." if wifi
                  else "Revisa el cable de esta PC al router, o prueba otro puerto.")
+    if not contesta and router_mudo and router_habitual:
+        return r("pc", "Esta PC no llega al router ahora mismo",
+                 f"El router suele contestar y ahora tampoco lo hace, así que no se sabe nada de {nombre}: el "
+                 "problema está entre esta PC y el router, o en el propio router.",
+                 "Mira si esta PC sigue conectada al Wi‑Fi y si el router está encendido." if wifi
+                 else "Mira el cable de esta PC y si el router está encendido.")
     if not contesta:
         if not en_linea:
             return r("ausente", f"{nombre} no está en la red",

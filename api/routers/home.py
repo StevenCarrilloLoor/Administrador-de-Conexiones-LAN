@@ -154,11 +154,14 @@ def diagnose(device_id: int, request: Request):
     en_linea = compute_online(fila.get("last_seen"), st.config.online_ttl)
     contexto = network_context(fila["ip"], current_networks(request), gateway_mac=anotadas.get(device_id),
                                current_gateways=actuales)
-    medio = (st.connectivity.monitor.current() or {}).get("medium")
+    monitor = st.connectivity.monitor
+    conexion = monitor.current() or {}
+    medio = conexion.get("medium")
     r = diagnosticar(
         fila["ip"], st.router_service.router_ip(), nombre=visible_name(fila, perfil), en_linea=en_linea,
         desconocido=presence_unknown(en_linea, contexto, presence_gaps(st)),
         puertos=tuple(known_tcp_ports(perfil)[:4]), es_router=es_router_actual(st, fila),
-        habitual=device_id in st.health_service.habitual_responders(), medio_pc=medio)
+        habitual=device_id in st.health_service.habitual_responders(), medio_pc=medio,
+        router_habitual=monitor.repo.router_replied(conexion.get("network") or monitor.repo.last_network() or ""))
     audit("device_diagnose", device_id=device_id, verdict=r["verdict"])
     return {"device_id": device_id, **r}
