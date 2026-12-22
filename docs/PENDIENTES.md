@@ -28,10 +28,16 @@ Comprobado en el código el 22-dic-2026. Se hace al implementar las pantallas, n
 | Responder con 1, 2, 3 y 4 al revisar | Esas teclas ya llevan a cada sección: dentro de «Revisar uno tras otro» mandan las respuestas, y ninguna mientras se escribe | `dashboard/app.js` |
 | «Por revisar» | La portada y el filtro cuentan los vistos en 30 días y Seguridad los de 7: el lienzo dice «de esta semana» en los tres, así que tienen que usar la misma cuenta | `REVISAR_DIAS` en `dashboard/app.js`, `agent/security_review.py` |
 
-Textos del servidor que hay que pasar a palabras de casa: «MAC privada» por «dirección cambiante»
-(`agent/identity_explain.py`), «ping» (`agent/device_diagnosis.py`), «localhost» (`dashboard/login.js`), los dos «:»
-seguidos de los avisos de puertos (`agent/security_review.py`) y el porcentaje con punto en vez de coma del informe para
-el proveedor (`agent/internet_report.py`).
+Todas las frases que cambian y los datos que falta enviar, con su línea: `docs/TEXTOS_DEL_LIENZO_por_archivo.md`.
+
+**Sin dibujar** (no lo pedía el encargo; al implementarlo, seguir las piezas del lienzo y enseñarlo al dueño): ninguna copia
+guardada, copia de una versión más nueva, vuelta con la base dañada, error junto a un campo de Ajustes, formularios de
+Telegram y correo, borrar un sitio del Wi‑Fi, «Esta PC no llega al router» en la ficha, la pantalla «Más» del móvil, los
+demás puertos con riesgo, Telnet en un equipo sin página web y la respuesta «el router todavía tiene la regla».
+
+**Rehacer o tocar el lienzo:** su fuente está en `_local\lienzo\` (solo en este PC). `node fuente\construir.mjs` lo monta en
+`project\` y `node fuente\ver.mjs <salida>` lo mide (tiene que terminar en «sin fallos»); nombres y textos, en
+`revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
 ## Decide el dueño
 
