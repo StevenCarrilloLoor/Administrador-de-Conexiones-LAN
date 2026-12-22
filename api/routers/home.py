@@ -17,6 +17,7 @@ from agent.network_insights import known_tcp_ports
 from agent.security_review import AceptadosRepository
 
 from ..logging_setup import audit
+from . import devices as devices_router
 from .devices import (compute_online, current_networks, es_router_actual, network_context,
                       network_identity, presence_gaps, presence_unknown, visible_name)
 
@@ -68,6 +69,7 @@ def lineas_del_dia(st: Any, desde: datetime, hasta: datetime) -> list[dict]:
     nombres = {int(f["id"]): visible_name(f, perfiles.get(int(f["id"]))) for f in st.device_repo.all()}
     with st.db.connect() as c:
         return resumen_del_dia(c, desde=desde, hasta=hasta, internet=internet, seguridad=revision(st),
+                               propias=devices_router.local_mac_addresses(),
                                nombre=lambda i: nombres.get(int(i), "un equipo borrado"))
 
 

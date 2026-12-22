@@ -221,3 +221,38 @@ def test_un_puerto_que_se_empieza_a_probar_no_sale_como_recien_abierto(repos):
     assert cambios_de_perfil(viejo, perfil([23, 80], t1), desde) == []
     desde = puertos_desde(repos["set"], [21, 23, 80], t2)
     assert cambios_de_perfil(perfil([80], t1), perfil([21, 23, 80], t2), desde) == [("port_open", None, "23")]
+
+
+# -- la falsa alarma de esta PC no se envia como critica ----------------------- #
+def _critica(db, mensaje, tipo="arp_spoof_detected"):
+    with db.connect() as c:
+        c.execute("INSERT INTO alerts (alert_type, message, severity, timestamp, acknowledged)"
+                  " VALUES (?, ?, 'critical', ?, 0)", (tipo, mensaje, iso(T0)))
+
+
+CAMBIO = "Posible ARP spoofing del gateway 192.168.1.1: la MAC cambio de A4:00:00:00:00:01 a {}."
+
+
+def test_esta_pc_no_cuenta_como_alerta_critica(db):
+    """La portada la baja a informativa; el resumen decia «2 alertas criticas sin leer»."""
+    _critica(db, CAMBIO.format("B8:00:00:00:00:09"))
+    assert "criticas" not in lineas(db, propias={"B8:00:00:00:00:09"})
+    assert lineas(db)["criticas"][1] == "1 alerta crítica sin leer."
+
+
+def test_la_critica_de_verdad_si_cuenta(db):
+    _critica(db, CAMBIO.format("B8:00:00:00:00:09"))
+    _critica(db, CAMBIO.format("B8:00:00:00:00:77"))
+    # Suplantan a ESTA PC: su MAC es la de antes, no la nueva. Es de verdad.
+    _critica(db, CAMBIO.replace("A4:00:00:00:00:01", "B8:00:00:00:00:09").format("B8:00:00:00:00:66"))
+    # Otro tipo de alerta critica no se descarta por nombrar esa MAC.
+    _critica(db, CAMBIO.format("B8:00:00:00:00:09"), tipo="otra_critica")
+    assert lineas(db, propias={"B8:00:00:00:00:09"})["criticas"] == ("bad", "3 alertas críticas sin leer.")
+
+
+async def test_el_resumen_de_la_api_usa_las_mac_de_esta_pc(client, app, monkeypatch):
+    from api.routers import devices
+    monkeypatch.setattr(devices, "local_mac_addresses", lambda: frozenset({"B8:00:00:00:00:09"}))
+    _critica(app.state.db, CAMBIO.format("B8:00:00:00:00:09"))
+    claves = [x["key"] for x in (await client.get("/api/digest")).json()["lines"]]
+    assert "criticas" not in claves and claves
