@@ -36,6 +36,23 @@ def _validar_horario(inicio: str | None, fin: str | None, dias: str | None) -> N
                                 detail="days_of_week debe contener dias unicos entre 0 y 6.")
 
 
+def _dias_de(csv: str | None) -> frozenset[int]:
+    """Los dias de la regla; sin dias son todos, como en schedule_is_active."""
+    return frozenset(int(d) for d in str(csv or "").split(",") if d.strip().isdigit()) or frozenset(range(7))
+
+
+def _rechazar_repetido(st, nueva: dict, propia: int | None = None) -> None:
+    """Dos horarios iguales no hacen nada mas, y pausar uno parecia devolver internet."""
+    for r in st.rule_repo.all():
+        if (r["id"] == propia or r["rule_type"] != "schedule"
+                or any(r.get(k) != nueva.get(k) for k in ("device_id", "device_group", "schedule_start", "schedule_end"))
+                or _dias_de(r["days_of_week"]) != _dias_de(nueva.get("days_of_week"))):
+            continue
+        quien = "Ese equipo" if r.get("device_id") is not None else f"El grupo «{r['device_group']}»"
+        raise HTTPException(status_code=409, detail=f"{quien} ya tiene ese mismo horario." if r["active"] else
+                            f"{quien} ya tiene ese mismo horario, en pausa: reanúdalo en la lista.")
+
+
 _DIAS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
 
 
@@ -46,7 +63,8 @@ def describir_regla(regla: dict) -> str:
         return f"el bloqueo{de}" if de else "un bloqueo inmediato"
     dias = [int(d) for d in str(regla.get("days_of_week") or "").split(",") if d.strip().isdigit()]
     cuando = f" ({', '.join(_DIAS[d] for d in sorted(dias) if d < 7)})" if dias and len(dias) < 7 else ""
-    return f"el horario{de} de {regla['schedule_start']} a {regla['schedule_end']}{cuando}"
+    inicio, fin = regla["schedule_start"], regla["schedule_end"]
+    return f"el horario{de} {'de todo el día' if inicio == fin else f'de {inicio} a {fin}'}{cuando}"
 
 
 def _to_out(row: dict, enforcement: dict | None = None) -> dict:
@@ -101,6 +119,7 @@ def create_rule(body: RuleIn, request: Request):
                             detail="La regla 'bandwidth_limit' requiere limit_kbps > 0.")
     if body.rule_type == "schedule":
         _validar_horario(body.schedule_start, body.schedule_end, body.days_of_week)
+        _rechazar_repetido(st, body.model_dump())
 
     duplicate = st.rule_repo.find_active(
         body.rule_type, device_id=body.device_id, device_group=body.device_group,
@@ -145,6 +164,7 @@ def edit_rule(rule_id: int, body: RuleEdit, request: Request):
             raise HTTPException(status_code=422, detail="Solo un horario tiene horas y días que cambiar.")
         nueva = {**regla, **cambios}
         _validar_horario(nueva["schedule_start"], nueva["schedule_end"], nueva["days_of_week"])
+        _rechazar_repetido(st, nueva, rule_id)
     if cambios.get("active", True) is None:
         raise HTTPException(status_code=422, detail="active debe ser true o false.")
     if cambios.get("active") and regla.get("device_id") is not None:
