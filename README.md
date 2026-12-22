@@ -577,7 +577,7 @@ para rendimiento. El esquema completo está en [`db/schema.sql`](db/schema.sql).
 
 El esquema está **versionado** (`PRAGMA user_version`, actualmente 9: la v8 añade las tablas de
 internet, velocidad, Wi‑Fi, vigilados, cambios y puertos de cada equipo; la v9, las redes
-revisadas a mano y los avisos de puertos por dar) y se migra solo al iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
+y los equipos revisados a mano y los avisos de puertos por dar) y se migra solo al iniciar, así que actualizar la aplicación no obliga a borrar la base ni pierde el historial.
 
 **Copias de seguridad.** Con la aplicación abierta se hace una copia al día de la base en
 `backups\` (junto a `lanmanager.db`): `lanmanager-AAAA-MM-DD.db`, con fecha local, y se
@@ -697,7 +697,8 @@ tarea; y se cierra desde la bandeja con **Salir**, que además restaura los bloq
 La suite de tests (pytest) cubre la API, los repositorios/BD, el versionado de
 esquema, la resolución de fabricante por OUI, la inferencia de tipo, el servicio de
 escaneo (con la red mockeada) y el bootstrap de Npcap. No requiere Npcap ni una LAN
-real, así que corre en cualquier sistema y en CI.
+real. Se pasa en Windows, como la aplicación: las pruebas de las copias de seguridad usan
+bloqueos de archivo de Windows. Las del panel necesitan Node (sin él, se saltan).
 
 ```
 pip install -r requirements.txt -r requirements-dev.txt
@@ -708,7 +709,7 @@ En Windows, `run_tests.bat` hace lo mismo dentro de `.venv` y deja la salida en
 `logs\tests.log`.
 
 Cada `push` y cada `pull request` disparan el workflow de **GitHub Actions**
-(`.github/workflows/tests.yml`), que corre la suite en Python 3.11, 3.12 y 3.13.
+(`.github/workflows/tests.yml`), que corre la suite en Windows con Python 3.11, 3.12 y 3.13.
 
 ---
 

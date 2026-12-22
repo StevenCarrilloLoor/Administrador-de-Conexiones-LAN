@@ -1445,8 +1445,8 @@ pidió «dale con lo que falta y compila el exe». Encargo: `docs/ENCARGO_DISENO
 
 **Qué es:** la app sabía quién está en la red, no si la red funciona ni si algo está expuesto. **Pedido del dueño:**
 perfeccionar las funciones, añadir las que traen las aplicaciones parecidas, mejorar la lógica y la identificación, y
-detectar puertos abiertos para repararlos a mano. **Estado:** EN PAUSA con 15 fallos por arreglar (`docs/PENDIENTES.md`); de las pantallas nuevas falta el lienzo
-(`docs/ENCARGO_DISENO_pantallas_nuevas.md`). El porqué completo de cada punto está en su commit.
+detectar puertos abiertos para repararlos a mano. **Estado:** terminada en el servidor; de las pantallas nuevas falta el
+lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). El porqué completo de cada punto está en su commit.
 
 | Commit | Qué |
 |---|---|
@@ -1468,6 +1468,13 @@ detectar puertos abiertos para repararlos a mano. **Estado:** EN PAUSA con 15 fa
 | `c73706a` | Revisión de puertos |
 | `c59ddf1`, `1f24271` | Botón para revisar un equipo a mano en su ficha, y lo que salió al verlo en el navegador |
 | `fd88890` | El autotest del `.exe` ya no sale a internet |
+| `6cc18a5`, `837653b` | Copias: volver con la base dañada, a medias, vacía u ocupada, sin perder la copia elegida |
+| `aa6e4ad`, `372c22d` | Puertos: lo automático no sale de las redes ni de los equipos revisados; cada comprobación en su ficha. Esquema v9 |
+| `2e2076b` | Fabricantes: las tres listas oficiales de la IEEE del 22-dic, con los bloques de 28 y 36 bits |
+| `375f530` | Datos inventados donde había equipos reales de la casa, en pruebas y documentos |
+| `4a20323` | Los motivos de «no se pudo mirar esa red», sin jerga |
+| `61e3b26` | Puertos: 19 fallos de la segunda revisión en contexto limpio |
+| `7e2ebef` | El CI pasa a Windows |
 
 ### Revisión de puertos: decisiones que no se ven en el código
 - **Qué hace y qué no:** abre y cierra la conexión y lee el saludo que llega solo. No prueba contraseñas ni busca
@@ -1487,20 +1494,29 @@ detectar puertos abiertos para repararlos a mano. **Estado:** EN PAUSA con 15 fa
 
 ### Verificación
 - **Suite completa:** 2175 pruebas en verde sobre `fd88890` (1602 → 2175).
+- **Suite completa al cerrar:** 2349 pruebas en verde.
 - **Navegador, sobre una copia de la base real:** revisar, parar, resultado, «Ya lo cerré», equipo callado y apagado;
   a 1280 px en oscuro y a 375 px en claro, sin desbordes.
 - **Ejecutables recompilados** (`AdministradorLAN.exe`, 37.659.465 bytes, 22-dic 13:37): `tools\verify_bundle.py`, panel
   idéntico al del repositorio y 24 módulos. El de prueba abrió una copia recién tomada de la base real: esquema 6 → 8,
   integridad correcta, ninguna fila perdida y ninguna conexión a internet.
 - **La base real no cambió** (SHA-256 `b41ff3968060ef43…` antes y después).
-- **Revisión en contexto limpio de los puertos y de volver a una copia: 15 fallos reproducidos y SIN ARREGLAR**, siete
-  de ellos importantes. Están en `docs/PENDIENTES.md`: esta entrega no se da por terminada hasta cerrarlos.
+- **Revisión en contexto limpio, dos rondas.** La primera dio 15 fallos en puertos y copias. Con ellos arreglados, tres
+  revisores nuevos dieron otros 27 (8 en copias, 9 en red, 10 en panel). Arreglados los 42, cada uno con su prueba
+  primero; las reproducciones de los revisores dan ahora lo correcto.
+- **Mutación dirigida de lo arreglado:** 85 mutantes, ninguno vivo al terminar.
+- **En la red real del dueño** (22-dic-2026, con su permiso, sobre una copia de la base y sin poder bloquear a nadie):
+  escaneo en 20,5 s con todos los equipos en línea y su fabricante; vigilancia de internet, router y nombres en verde;
+  Wi‑Fi leído; y revisión de puertos de 13 equipos conocidos, de 3 a 13 s cada uno, todos contestaron y ninguna falló.
+  La base real no cambió. Lo que salió de cada aparato no se escribe aquí: el repositorio es público.
 
 ### Lo que queda fuera, dicho claramente
-- **Sin probar en la red real:** ni la vigilancia de internet, ni el UPnP del router del dueño, ni una revisión de
-  puertos contra un aparato de verdad. Las sondas se midieron en esta máquina (127.0.0.1) y el resto, con dobles.
+- **Sin probar en la red real:** el UPnP del router del dueño, un corte de internet de verdad ni la revisión completa
+  de 65 535 puertos.
 - **Pantallas:** Internet, Wi‑Fi, Seguridad, En casa, copias y ajustes tienen API y no pantalla.
-- **Base de fabricantes del IEEE:** descargarla pide permiso del dueño.
+- **Mismo rango, misma IP de esta PC y otro router, en menos de un escaneo:** las rutas solo se releen cuando cambian
+  las IP de los adaptadores (`interfaces._refresh_if_network_changed`). Lo para igualmente la MAC del router si
+  comparte dirección; con otra dirección, tarda hasta que Windows suelta la IP. No visto nunca.
 
 ---
 
