@@ -196,11 +196,12 @@ def ensure_npcap() -> bool:
 # --------------------------------------------------------------------------- #
 # Servidor
 # --------------------------------------------------------------------------- #
-def start_server(cfg):
+def start_server(cfg, *, watch_internet: bool = True):
     import uvicorn
     from api.app import create_app
 
     app = create_app(cfg)
+    app.state.watch_internet = watch_internet
     server = uvicorn.Server(uvicorn.Config(
         app, host=cfg.host, port=cfg.port, log_level="info",
         # El ejecutable es windowed: el access logger de Uvicorn intenta escribir
@@ -473,7 +474,7 @@ def _selftest_inner() -> int:
     cfg.port = free_loopback_port()
     cfg.auto_scan = False
     _safe_print(f"[selftest] arrancando servidor en 127.0.0.1:{cfg.port} ...")
-    server, thread = start_server(cfg)
+    server, thread = start_server(cfg, watch_internet=False)
     ok = wait_until_ready(cfg, timeout=40)
     _safe_print(f"[selftest] servidor listo: {ok}")
     if ok:
