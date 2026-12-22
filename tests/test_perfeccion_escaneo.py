@@ -650,7 +650,7 @@ def test_un_barrido_ciego_no_genera_caidas(db, monkeypatch):
     assert _caidas(svc) == [] and notificador.enviadas == []
     ciegas = svc.status["blind_networks"]
     assert ciegas == [{"cidr": "192.168.100.0/24",
-                       "reason": "ningun equipo contesto al barrido"}]
+                       "reason": "ningún equipo contestó al último escaneo"}]
     baja = _presencia(svc, _MOVIL.mac)[-1]
     assert baja["event_type"] == "disconnected", "la sesion no queda abierta"
     assert baja["detail"] == "Inferido: su red no se pudo observar"
@@ -661,7 +661,7 @@ def test_un_barrido_parcial_sin_el_gateway_tampoco(db, monkeypatch):
     _ciclos_en(svc, monkeypatch, [_TV_CASA], 300)        # solo contesta la TV
 
     assert _caidas(svc) == []
-    assert "gateway 192.168.100.1" in svc.status["blind_networks"][0]["reason"]
+    assert "el router (192.168.100.1)" in svc.status["blind_networks"][0]["reason"]
 
 
 def test_con_la_red_observada_la_caida_real_si_avisa(db, monkeypatch):
@@ -709,7 +709,7 @@ def test_si_la_pc_se_va_de_la_red_no_avisa_de_los_que_deja_atras(db, monkeypatch
     _ciclos_en(svc, monkeypatch, [], 300, subnets=())
 
     assert _caidas(svc) == [] and notificador.enviadas == []
-    assert svc.status["blind_networks"][0]["reason"] == "la red ya no esta activa en este equipo"
+    assert svc.status["blind_networks"][0]["reason"] == "esta PC ya no está en esa red"
 
 
 def test_la_gracia_espera_si_la_red_queda_ciega(db, monkeypatch):
@@ -741,7 +741,7 @@ def test_un_fallo_de_la_sonda_enrutada_no_pierde_lo_local(db, monkeypatch):
 
     assert "error" not in resumen
     assert len(resumen["new"]) == 2
-    assert {"cidr": "10.1.1.0/24", "reason": "fallo la sonda de la red enrutada"} in (
+    assert {"cidr": "10.1.1.0/24", "reason": "falló la consulta a la red que está detrás del otro router"} in (
         resumen["blind_networks"])
 
 

@@ -1537,13 +1537,13 @@ class ScannerService:
                 observed.append(network)
                 observed_local.append(network)
             elif not answered:
-                blind[cidr] = {"cidr": cidr, "reason": "ningun equipo contesto al barrido"}
+                blind[cidr] = {"cidr": cidr, "reason": "ningún equipo contestó al último escaneo"}
             elif not completa:
                 blind[cidr] = {"cidr": cidr, "reason": motivo_incompleto(cidr) or (
                     "no dio tiempo a preguntar a todas las direcciones del barrido")}
             else:
                 blind[cidr] = {"cidr": cidr,
-                               "reason": f"el gateway {gateway} no contesto al barrido"}
+                               "reason": f"el router ({gateway}) no contestó al último escaneo"}
         if self.routed_presence is not None:
             try:
                 routes = list(self.routed_presence.status.get("routes", []))
@@ -1564,11 +1564,11 @@ class ScannerService:
                     observed.append(network)
                 else:
                     blind[cidr] = {"cidr": cidr, "reason": (
-                        "fallo la sonda de la red enrutada" if not routed_ok
-                        else f"el siguiente salto {next_hop} no contesto"
+                        "falló la consulta a la red que está detrás del otro router" if not routed_ok
+                        else f"el router que lleva a esa red ({next_hop}) no contestó"
                     )}
         for cidr in self._known_networks.keys() - listed:
-            blind[cidr] = {"cidr": cidr, "reason": "la red ya no esta activa en este equipo"}
+            blind[cidr] = {"cidr": cidr, "reason": "esta PC ya no está en esa red"}
 
         for cidr, item in blind.items():
             if cidr not in self._blind:

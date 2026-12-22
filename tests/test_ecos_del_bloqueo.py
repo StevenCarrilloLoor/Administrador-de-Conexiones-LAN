@@ -177,7 +177,7 @@ def test_la_pc_en_la_ip_del_router_no_cuenta_como_canario(db, monkeypatch):
     svc = _servicio(db)
     svc.scan_once()
     assert "192.168.100.0/24" in svc._blind
-    assert "gateway" in svc._blind["192.168.100.0/24"]["reason"]
+    assert "el router" in svc._blind["192.168.100.0/24"]["reason"]
 
 
 def test_la_pc_en_su_ip_si_cuenta_como_equipo_que_contesto(db, monkeypatch):
