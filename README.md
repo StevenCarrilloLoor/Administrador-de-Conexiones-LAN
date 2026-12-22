@@ -429,6 +429,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/devices/{id}/wake` | ✅ Wake-on-LAN: envía el paquete mágico a la MAC del equipo |
 | POST / DELETE | `/api/devices/{id}/limit` | ⏳ 501, no implementado |
 | GET / POST | `/api/rules` | ✅ lista y crea reglas de bloqueo (inmediato o por horario), con aplicación activa |
+| PATCH | `/api/rules/{id}` | ✅ pausa o reanuda una regla (`{"active": false}`) o cambia las horas y los días de un horario; si estaba cortando y se pausa, la conexión vuelve al momento |
 | DELETE | `/api/rules/{id}` | ✅ borra la regla y reconcilia el bloqueo: los equipos que ya no cubre ninguna regla recuperan la conexión |
 | GET | `/api/alerts` | ✅ lista reciente, con tope; filtros `severity`, `state`, `alert_type`, `device_id` y agrupación `group=1\|device\|type` |
 | POST | `/api/alerts/ack` | ✅ marca muchas de una vez (`alert_ids`, `alert_type`, `device_id`, o `{}` para todas); un campo desconocido es un 422 y no marca nada |
@@ -449,7 +450,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET / PUT | `/api/settings` | ✅ los ajustes de `config.ini` que se pueden cambiar desde el panel, con su ayuda y sus límites. Lo que abre la app a la red solo se cambia desde la propia PC y nunca sin contraseña |
 | GET / PUT | `/api/startup` | ✅ si la app se abre al iniciar Windows (solo en la versión `.exe` y desde la propia PC) |
 | POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
-| GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo |
+| GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo. Un equipo que casi siempre contesta al ping (`habitual_icmp`) y deja de hacerlo cuenta como fallo (`failed_pct`), no como «presente sin responder» |
 | POST | `/api/network/health/refresh` | ✅ mide salud LAN ahora |
 | GET | `/api/network/router` | ✅ modelo y capacidades reales del gateway |
 | GET | `/api/network/visibility` | ✅ lo que vio el último barrido terminado de cada red física (mientras se barre, el anterior): cuántos equipos encontró cada método (captura directa, tabla de Windows, dudosos, SendARP), si contestó el router, si dio tiempo a preguntar a todas las direcciones y avisos en palabras: Npcap ciego o sin el router en ese adaptador, solo contesta el router (la red aísla a los clientes), no contesta nadie o barrido incompleto, con su motivo (no dio tiempo, red de más de 1024 direcciones, cierre de la aplicación o fallo de Windows, con el error) y sus cifras: esa red no da bajas en ese barrido |

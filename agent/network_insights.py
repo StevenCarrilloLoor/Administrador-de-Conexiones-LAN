@@ -205,6 +205,9 @@ class DeviceHealthService:
             1, int(presence_window if presence_window is not None else self.online_ttl)
         )
         self._lock = threading.Lock()
+        self._habito_lock = threading.Lock()
+        self._habito: set[int] = set()
+        self._habito_hasta = 0.0
         self._last_refresh: Optional[str] = None
         self._last_error: Optional[str] = None
         # Parada cooperativa (ver stop): una medicion en curso al cerrar la app
@@ -219,6 +222,37 @@ class DeviceHealthService:
         resultado se descarta. Nunca se corta una escritura a medias.
         """
         self._stop.set()
+
+    # Un equipo que casi siempre contesta al ping y deja de hacerlo esta fallando,
+    # aunque el escaner lo vea: tratar su silencio como el de un movil dormido
+    # dejaba la columna «Sin respuesta» en 0 % para todo el mundo.
+    HABITO_PCT, HABITO_MUESTRAS, HABITO_DIAS, HABITO_VIGENCIA = 90.0, 50, 7, 3600.0
+
+    def habitual_responders(self) -> set[int]:
+        """Equipos que contestan al ping por costumbre: en la mayoria de los dias
+        medidos de la ultima semana (sin contar el de hoy, que es el que se juzga)
+        respondieron el 90 % de las veces o mas."""
+        with self._habito_lock:
+            if time.monotonic() < self._habito_hasta:
+                return self._habito
+            ahora = utcnow()
+            with self.metrics.db.connect() as c:
+                dias = c.execute(
+                    """
+                    SELECT m.device_id AS id, substr(m.timestamp, 1, 10) AS dia, COUNT(*) AS n,
+                           SUM(m.source = 'icmp' AND m.reachable = 1) AS ok
+                      FROM devices d JOIN device_metrics m INDEXED BY idx_metrics_device_time
+                        ON m.device_id = d.id AND m.timestamp >= ? AND m.timestamp < ?
+                     GROUP BY m.device_id, dia HAVING n >= ?
+                    """, (iso(ahora - timedelta(days=self.HABITO_DIAS)),
+                          iso(ahora - timedelta(hours=24)), self.HABITO_MUESTRAS)).fetchall()
+            votos: dict[int, list[bool]] = {}
+            for fila in dias:
+                votos.setdefault(int(fila["id"]), []).append(
+                    100.0 * int(fila["ok"] or 0) / int(fila["n"]) >= self.HABITO_PCT)
+            self._habito = {i for i, v in votos.items() if 2 * sum(v) > len(v)}
+            self._habito_hasta = time.monotonic() + self.HABITO_VIGENCIA
+            return self._habito
 
     @property
     def status(self) -> dict:
@@ -360,6 +394,7 @@ class DeviceHealthService:
             )
             bucket["reachable" if row["reachable"] else "unreachable"] += int(row["n"])
 
+        habituales = self.habitual_responders()
         output = []
         for device_id, summary in base.items():
             per_source = breakdown.get(device_id, {})
@@ -370,15 +405,23 @@ class DeviceHealthService:
                          for key in ("tcp", "tcp-routed"))
             silent = per_source.get("presence", {}).get("unreachable", 0)
 
+            habitual = device_id in habituales
+            fallos = total - icmp_ok - tcp_ok - (0 if habitual else silent)
+
             def pct(value: int) -> float:
                 return round(100.0 * value / total, 1)
 
             summary.update({
                 "icmp_response_pct": pct(icmp_ok),
                 "tcp_confirmed_pct": pct(tcp_ok),
-                "silent_present_pct": pct(silent),
+                "silent_present_pct": pct(0 if habitual else silent),
+                "habitual_icmp": habitual,
+                "failed_pct": pct(fallos),
                 "samples_by_source": per_source,
-                "health_note": _health_note(icmp_ok, tcp_ok, silent, total),
+                "health_note": (
+                    f"Suele responder siempre a ping y en este periodo falló {fallos} de {total} "
+                    "veces: mira su señal Wi‑Fi o su cable."
+                    if habitual and fallos else _health_note(icmp_ok, tcp_ok, silent, total)),
             })
             output.append(summary)
         return output

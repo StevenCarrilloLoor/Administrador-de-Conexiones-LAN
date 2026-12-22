@@ -84,6 +84,9 @@ class DeviceOut(BaseModel):
     network_label: str = "Red anterior"
     network_cidr: Optional[str] = None
     network_active: bool = False
+    # Por que no se sabe si esta encendido (otra red, red sin barrer, la app no
+    # escanea); None si si se sabe. Con motivo, `online: false` NO es «apagado».
+    presence_unknown: Optional[str] = None
     # La MAC pertenece a un adaptador de ESTA PC (cualquiera, no solo el activo).
     is_self: bool = False
 
@@ -233,6 +236,12 @@ class OverviewCountsOut(BaseModel):
     random_mac: int = 0
 
 
+class NotVisibleOut(BaseModel):
+    """Equipos de los que no se sabe si estan: la app no puede ver su red ahora."""
+    total: int = 0
+    watched: int = 0
+
+
 class OverviewNetworkOut(BaseModel):
     label: str
     kind: str
@@ -276,6 +285,8 @@ class ActivityItemOut(BaseModel):
     display_name: Optional[str] = None
     name: Optional[str] = None
     ip: Optional[str] = None
+    # Baja deducida: la app dejo de mirar (PC apagada, dormida o en otra red).
+    inferred: bool = False
 
 
 class OverviewLatencyOut(BaseModel):
@@ -288,6 +299,7 @@ class OverviewLatencyOut(BaseModel):
 class OverviewOut(BaseModel):
     generated_at: str
     counts: OverviewCountsOut
+    not_visible: NotVisibleOut = Field(default_factory=NotVisibleOut)
     network: Optional[OverviewNetworkOut] = None
     networks: list[OverviewNetworkOut] = Field(default_factory=list)
     scanner: OverviewScannerOut
@@ -312,6 +324,14 @@ class RuleOut(BaseModel):
     active: bool = True
     created_at: str
     enforcement: Optional[dict] = None
+
+
+class RuleEdit(BaseModel):
+    """Cambios de una regla: solo se toca lo que viene."""
+    active: Optional[bool] = None
+    schedule_start: Optional[str] = None
+    schedule_end: Optional[str] = None
+    days_of_week: Optional[str] = None
 
 
 class RuleIn(BaseModel):

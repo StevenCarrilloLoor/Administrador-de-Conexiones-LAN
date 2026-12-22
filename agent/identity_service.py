@@ -22,7 +22,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 from urllib.parse import unquote, urlparse
 
 from db.database import Database
@@ -31,6 +31,7 @@ from db.repositories import (
     DeviceRepository,
     parse_iso,
 )
+from .device_events import cambios_de_perfil, guardar_cambios
 from .http_fingerprint import HardDeadline, fingerprint_web_services, read_bounded
 from .device_type import infer_device_type
 from .passive_listener import nombre_generico, sistema_por_vendor_class
@@ -1798,7 +1799,8 @@ _PROFILE_UPSERT_SQL = """
 
 
 def store_profiles(db: Database, items: Iterable[tuple],
-                   identified_at: datetime) -> int:
+                   identified_at: datetime,
+                   changes: Optional[dict[int, list]] = None) -> int:
     """Guarda todos los perfiles de una ronda en UNA transaccion.
 
     ``items`` son ``(device_id, perfil)`` o ``(device_id, perfil, momento)``;
@@ -1827,6 +1829,8 @@ def store_profiles(db: Database, items: Iterable[tuple],
         return 0
     with db.connect() as conn:
         conn.executemany(_PROFILE_UPSERT_SQL, rows)
+        for device_id, cambios in (changes or {}).items():
+            guardar_cambios(conn, device_id, cambios, identified_at)
     return len(rows)
 
 
@@ -1843,6 +1847,9 @@ class IdentityService:
         self.local_macs_provider = local_macs_provider
         # Anclas que la escucha pasiva guardo por equipo ({device_id: [...]}).
         self.anchors_provider = anchors_provider
+        # Se llama con los ids identificados al acabar cada ronda (p. ej. para ver
+        # si un equipo nuevo es uno bloqueado que cambio de direccion).
+        self.after_refresh: Optional[Callable[[list[int]], object]] = None
         self._last_refresh: Optional[str] = None
         self._last_error: Optional[str] = None
         self._running = False
@@ -2241,7 +2248,9 @@ class IdentityService:
                 to_store.append((device_id, profile))
                 if profile["detected_name"] or profile["detected_type"] or profile["model"]:
                     identified += 1
-            store_profiles(self.profiles.db, to_store, started)
+            store_profiles(self.profiles.db, to_store, started, changes={
+                device_id: cambios for device_id, perfil in to_store
+                if (cambios := cambios_de_perfil(previous_map.get(device_id), perfil))})
             # En una ronda completa, los perfiles de equipos que no estan en
             # linea se reevaluan con las reglas actuales (sin red).
             reclassified = 0
@@ -2252,6 +2261,11 @@ class IdentityService:
                 )
             self._last_refresh = started.isoformat()
             self._last_error = None
+            if self.after_refresh is not None:
+                try:
+                    self.after_refresh([device_id for device_id, _ in to_store])
+                except Exception:
+                    log.exception("Fallo la revision posterior a la identificacion")
             return {
                 "status": "ok", "scanned": len(devices), "identified": identified,
                 "reclassified": reclassified,

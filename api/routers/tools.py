@@ -848,7 +848,7 @@ class NotifConfig(BaseModel):
 @router.get("/api/notifications")
 def get_notifications(request: Request):
     nm = request.app.state.notifier
-    return {"enabled": nm.enabled, "config": nm.public_config()}
+    return {"enabled": nm.enabled, "config": nm.public_config(), "missing": nm.missing()}
 
 
 @router.put("/api/notifications")
@@ -863,16 +863,20 @@ def set_notifications(body: NotifConfig, request: Request):
         settings.set(f"notif_{key}", "true" if value is True else
                      ("false" if value is False else str(value)))
     audit("notifications_config_updated")
-    return {"enabled": nm.enabled, "config": nm.public_config()}
+    return {"enabled": nm.enabled, "config": nm.public_config(), "missing": nm.missing()}
 
 
 @router.post("/api/notifications/test")
 def test_notifications(request: Request):
     nm = request.app.state.notifier
     if not nm.enabled:
-        raise HTTPException(status_code=400, detail="No hay backends de notificacion habilitados.")
+        falta = nm.missing()
+        raise HTTPException(status_code=400, detail=(
+            "; ".join(f"{canal}: {texto}" for canal, texto in falta.items())
+            or "No hay ningún canal de avisos activado."))
+    # force: probar dos veces seguidas es normal y no es un aviso repetido.
     results = nm.notify("Administrador de Conexiones LAN",
-                        "Notificacion de prueba: la configuracion funciona.")
+                        "Notificación de prueba: los avisos funcionan.", force=True)
     return {"results": results}
 
 

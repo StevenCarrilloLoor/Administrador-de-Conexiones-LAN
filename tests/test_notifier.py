@@ -1,10 +1,13 @@
 """Tests del gestor de notificaciones (Fase 3), con los backends mockeados."""
+import pytest
+
 from agent.notifier import (
     NotificationManager,
     NtfyNotifier,
     SmtpNotifier,
     TelegramNotifier,
     _as_bool,
+    motivo,
 )
 from db.repositories import SettingsRepository
 
@@ -173,3 +176,94 @@ def test_telegram_send_builds_request(monkeypatch):
     assert ok is True
     assert "bot123:ABC/sendMessage" in calls["url"]
     assert calls["json"]["chat_id"] == "999"
+
+
+# -- avisos que no se pierden, fallos en palabras y el token fuera del registro -------------
+@pytest.fixture
+def ntfy(db, monkeypatch):
+    """Un canal ntfy cuya red se puede cortar: `estado["r"]` es lo que contesta."""
+    s = SettingsRepository(db)
+    s.set("notif_ntfy_enabled", "true")
+    s.set("notif_ntfy_topic", "t")
+    estado = {"r": (True, "HTTP 200"), "enviados": []}
+
+    def enviar(self, titulo, mensaje):
+        if estado["r"][0]:
+            estado["enviados"].append((titulo, mensaje))
+        return estado["r"]
+    monkeypatch.setattr(NtfyNotifier, "send", enviar)
+    estado["nm"] = NotificationManager(s, sleeper=lambda _s: None)
+    return estado
+
+
+def test_lo_que_no_pudo_salir_sale_junto_al_volver_la_red(ntfy):
+    ntfy["r"] = (False, "Connection refused")
+    ntfy["nm"].notify("Cayó la cámara", "a las 3")
+    ntfy["nm"].notify("Cayó la tele", "a las 4")
+    ntfy["r"] = (True, "HTTP 200")
+    ntfy["nm"].notify("Volvió internet", "ya")
+    titulos = [t for t, _ in ntfy["enviados"]]
+    assert titulos == ["Volvió internet", "2 avisos que no pudieron salir a tiempo"]
+    assert "Cayó la cámara" in ntfy["enviados"][1][1] and "a las 4" in ntfy["enviados"][1][1]
+    ntfy["nm"].notify("Otro", "x")
+    assert len(ntfy["enviados"]) == 3                      # no se repiten
+
+
+def test_lo_pendiente_sobrevive_a_otro_fallo_y_esta_acotado(ntfy):
+    ntfy["r"] = (False, "timeout")
+    for n in range(60):
+        ntfy["nm"].notify(f"aviso {n}", "x")
+    cola = ntfy["nm"]._pendientes["ntfy"]
+    assert len(cola) == 50 and cola[0][1] == "aviso 10" and cola[-1][1] == "aviso 59"
+
+
+def test_un_fallo_de_configuracion_no_se_guarda_para_luego(ntfy):
+    ntfy["r"] = (False, "HTTP 403")
+    r = ntfy["nm"].notify("a", "b")
+    assert ntfy["nm"]._pendientes.get("ntfy") in (None, []) and "protegido" in r[0]["reason"]
+
+
+def test_la_prueba_no_deja_pendientes(ntfy):
+    ntfy["r"] = (False, "timeout")
+    assert "internet" in ntfy["nm"].notify("prueba", "x", force=True)[0]["reason"]
+    assert not ntfy["nm"]._pendientes
+
+
+def test_el_token_de_telegram_no_sale_en_el_error(monkeypatch):
+    import sys
+
+    def falla(url, **_k):
+        raise ConnectionError(f"Max retries exceeded with url: {url}")
+    monkeypatch.setitem(sys.modules, "requests", type("R", (), {"post": staticmethod(falla)}))
+    ok, detalle = TelegramNotifier("123:ABC", "999").send("t", "m")
+    assert ok is False and "ABC" not in detalle and "***" in detalle
+
+
+def test_telegram_admite_nombres_con_signos(monkeypatch):
+    import sys
+    enviado = {}
+
+    def post(url, json=None, timeout=None):
+        enviado.update(json)
+        return type("X", (), {"ok": True, "status_code": 200})()
+    monkeypatch.setitem(sys.modules, "requests", type("R", (), {"post": staticmethod(post)}))
+    TelegramNotifier("1", "2").send("PC_SALA *caída*", "<b> & co")
+    assert enviado["parse_mode"] == "HTML"
+    assert enviado["text"] == "<b>PC_SALA *caída*</b>\n&lt;b&gt; &amp; co"
+
+
+def test_un_canal_activado_a_medias_dice_que_le_falta(db):
+    s = SettingsRepository(db)
+    nm = NotificationManager(s)
+    assert nm.missing() == {}
+    s.set("notif_telegram_enabled", "true")
+    s.set("notif_telegram_chat_id", "9")
+    assert nm.missing() == {"telegram": "Falta el token del bot"}
+
+
+@pytest.mark.parametrize("canal, detalle, parte", [
+    ("telegram", "HTTP 401", "BotFather"), ("telegram", "HTTP 400", "chat"),
+    ("email", "(535, b'5.7.8 Username and Password not accepted')", "contraseña de aplicación"),
+    ("ntfy", "HTTP 503", "no es tu configuración"), ("email", "timed out", "internet")])
+def test_el_motivo_dice_que_corregir(canal, detalle, parte):
+    assert parte in motivo(canal, detalle)

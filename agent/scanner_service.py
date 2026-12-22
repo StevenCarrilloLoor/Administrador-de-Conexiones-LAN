@@ -34,7 +34,8 @@ from db.repositories import (
 from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
                         motivo_incompleto, interrumpir_barridos, reanudar_barridos)
 from .interfaces import list_active_subnets
-from .oui import short_vendor
+from .device_events import DeviceChangeRepository, IpConflicts, avisar_conflicto
+from .oui import is_locally_administered, short_vendor
 from .presence_daily import (
     absence_provable,
     aggregate_health,
@@ -45,6 +46,9 @@ from .presence_daily import (
     shift_day,
 )
 from .presence_history import analyze_presence
+from .watch_guard import CAIDA, WatchGuard
+from .watch_guard import abiertas as incidencias_abiertas
+from .watch_guard import abrir as abrir_incidencia
 
 log = logging.getLogger("lanmanager.scanner")
 
@@ -149,6 +153,8 @@ class _Cycle:
     # {cidr: MAC que contesta AHORA en la IP del gateway de esa subred}.
     gateways: dict = field(default_factory=dict)
     gateway_macs: dict = field(default_factory=dict)
+    # Vigilados cuya ausencia se viene comprobando (ver watch_guard).
+    watch_absent: Optional[dict] = None
     # {cidr: {MAC del gateway anterior: MAC del actual}} cuando el barrido prueba
     # que es la MISMA red con otro router (ver _gateway_aliases).
     gateway_aliases: dict = field(default_factory=dict)
@@ -256,8 +262,10 @@ class ScannerService:
         daily_retention_days: int = 400,
         local_tz=None,
         backup_service=None,
+        wifi_name: Optional[Callable[[], Optional[str]]] = None,
     ):
         self.db = db
+        self.wifi_name = wifi_name            # nombre del Wi-Fi de esta PC, si lo hay
         self.interval = max(5, int(interval_seconds))
         self.broadcast = broadcast
         self.scan_timeout = scan_timeout
@@ -340,6 +348,10 @@ class ScannerService:
         self._inventory_started: dict[str, tuple[datetime, Optional[str], frozenset]] = {}
         # Bajas de vigilados confirmadas que aun estan dentro del periodo de gracia.
         self._pending_down: dict[str, dict] = {}
+        # Vigilados por estado, IP repetidas y ultimo barrido {mac: ip} guardado.
+        self._watch = WatchGuard(grace=self.down_grace, rearm=self.down_rearm, local_tz=local_tz)
+        self._ip_conflicts = IpConflicts()
+        self._last_seen_ips: dict[str, str] = {}
         # Vigilados con alerta ya emitida: mac -> desde cuando se le vuelve a ver
         # (None mientras siga fuera). Sirve para no repetir el aviso si parpadea.
         self._down_alerted: dict[str, Optional[datetime]] = {}
@@ -529,6 +541,10 @@ class ScannerService:
             daily = self.daily.prune_days_before(
                 shift_day(local_day(now, self.local_tz), -self.daily_retention_days))
             runs = self.daily.prune_runs_before(now - timedelta(days=self.retention_days))
+            DeviceChangeRepository(self.db).prune_older_than(self.daily_retention_days)
+            with self.db.connect() as c:
+                c.execute("DELETE FROM watch_incidents WHERE ended_at < ?",
+                          (iso(now - timedelta(days=self.daily_retention_days)),))
             # VACUUM reescribe la base entera con un bloqueo exclusivo: solo vale la
             # pena cuando hay espacio real que recuperar, no tras borrar unas filas.
             compacted = self.db.maybe_vacuum() if (ev or al or metrics) else False
@@ -723,6 +739,10 @@ class ScannerService:
             results = []
             for gateway in gateways:
                 result = self.defense.check(gateway)
+                if result.get("spoofed") and gateway not in self._spoofed_gateways:
+                    result = self._juzgar_router(gateway, result)
+                elif not result.get("spoofed"):
+                    self._anotar_vecinos(gateway, result)
                 results.append(result)
                 if self._stopping:
                     # La lectura coincidio con el cierre: no se escribe ni se
@@ -732,6 +752,7 @@ class ScannerService:
                     msg = (
                         f"Posible ARP spoofing del gateway {gateway}: la MAC cambio "
                         f"de {result.get('baseline')} a {result.get('current')}."
+                        f"{result.get('evidence', '')}"
                     )
                     self.alerts.add("arp_spoof_detected", msg, severity="critical")
                     self._notify("ALERTA de seguridad", msg)
@@ -748,6 +769,96 @@ class ScannerService:
         except Exception as exc:
             log.exception("Fallo en defense_check: %s", exc)
             return {"error": str(exc)}
+
+    def _vecinos(self, gateway: str) -> tuple[Optional[str], dict[str, str]]:
+        """Lo que vio el ULTIMO barrido en la red de ese router: (MAC que contesto
+        como router, {mac: ip} del resto sin contar esta PC)."""
+        red = next((r for r in self._current_gateways
+                    if ipaddress.ip_address(gateway) in ipaddress.ip_network(r)), None)
+        if red is None:
+            return None, {}
+        propias, rango = self._propias(), ipaddress.ip_network(red)
+        return self._current_gateways[red], {
+            str(mac).upper(): ip for mac, ip in self._last_seen_ips.items()
+            if ip != gateway and str(mac).upper() not in propias
+            and ipaddress.ip_address(ip) in rango}
+
+    def _anotar_vecinos(self, gateway: str, result: dict) -> None:
+        """Aprende que equipos fijos viven detras de este router: es lo que luego
+        distingue «cambie de red» de «alguien se hace pasar por el router»."""
+        recordar = getattr(self.defense, "remember_members", None)
+        router, vecinos = self._vecinos(gateway) if recordar else (None, {})
+        if router and router == str(result.get("baseline") or "").upper():
+            recordar(router, [m for m in vecinos if not is_locally_administered(m)])
+            self.defense.remember_name(router, self._nombre_wifi())
+
+    def _nombre_wifi(self) -> Optional[str]:
+        try:
+            return self.wifi_name() if self.wifi_name else None
+        except Exception:
+            log.debug("No se pudo leer el nombre del Wi-Fi", exc_info=True)
+            return None
+
+    def _juzgar_router(self, gateway: str, result: dict) -> dict:
+        """Contrasta el cambio de MAC del router con lo que se ve en la red."""
+        miembros = getattr(self.defense, "members", None)
+        if miembros is None:
+            return result
+        if self._cycle_mono is not None and self._scheduler is not None \
+                and time.monotonic() - self._cycle_mono > 100:
+            self.scan_once()               # la evidencia tiene que ser de ahora
+        antes = str(result.get("baseline") or "").upper()
+        ahora = str(result.get("current") or "").upper()
+        router, vecinos = self._vecinos(gateway)
+        conocidos = set(miembros(antes))
+        # El Wi-Fi al que esta conectada la PC no lo puede cambiar quien ataca la red.
+        wifi_antes, wifi = self.defense.network_name(antes), self._nombre_wifi()
+        # Con dos redes a la vez no se sabe a cual pertenece ese Wi-Fi: no cuenta.
+        comparable = bool(wifi_antes and wifi) and len(self._current_gateways) == 1
+        otro_wifi, mismo_wifi = comparable and wifi != wifi_antes, comparable and wifi == wifi_antes
+        hacer = " No entres al banco ni escribas contraseñas en esta red hasta aclararlo."
+        if ahora in vecinos:
+            fila = self.devices.get_by_mac(ahora) or {}
+            nombre = fila.get("custom_name") or fila.get("hostname") or ahora
+            return {**result, "verdict": "equipo", "evidence":
+                    f" Quien contesta ahora como router es '{nombre}' ({vecinos[ahora]}), un equipo de tu red."
+                    + hacer}
+        if router == antes:
+            return {**result, "verdict": "router_sigue", "evidence":
+                    " El router de siempre sigue contestando, así que otro equipo se hace pasar por él."
+                    + hacer}
+        if router == ahora and not conocidos & set(vecinos) and (
+                otro_wifi or (not mismo_wifi and len(conocidos) >= 2 and vecinos)):
+            # Otro Wi-Fi, o ninguno de los equipos fijos de aquella red: es OTRA
+            # red con el mismo rango (la casa de un amigo, el trabajo), no un ataque.
+            self.defense.accept_network(gateway, ahora)
+            log.info("Otra red con el mismo rango: el router %s ahora es %s", gateway, ahora)
+            self.alerts.add("network_changed", (
+                f"Esta PC pasó a otra red{f' («{wifi}»)' if wifi else ''} que usa las mismas direcciones "
+                f"que la anterior: el router {gateway} es otro ({ahora})."), severity="info")
+            return {**result, "spoofed": False, "verdict": "otra_red", "baseline": ahora,
+                    "detail": "Esta PC está en otra red con el mismo rango de direcciones."}
+        return {**result, "verdict": "sin_aclarar", "evidence":
+                " Si acabas de cambiar de router es normal: dilo en Ajustes, en la defensa del router. Si no,"
+                " no entres al banco ni escribas contraseñas en esta red hasta aclararlo."}
+
+    def presence_gaps(self) -> Optional[dict]:
+        """De que NO puede responder la app ahora: {"stale": motivo o None,
+        "blind": {cidr: motivo}}. None si el escaner no se ha puesto en marcha.
+
+        Sin esto, un equipo que la app no podia ver salia «sin conexion» igual que
+        uno apagado: «no lo se» y «no» no son lo mismo.
+        """
+        if self._scheduler is None:
+            return None
+        ciegas = {cidr: str(item.get("reason") or "") for cidr, item in list(self._blind.items())}
+        ultimo = self._last_scan_at
+        motivo = None
+        if ultimo is None:
+            motivo = "la app aún no ha terminado el primer escaneo"
+        elif (datetime.now(timezone.utc) - ultimo).total_seconds() > self.online_ttl + 2 * self.interval:
+            motivo = f"la app no escanea la red desde las {ultimo.astimezone(self.local_tz):%H:%M}"
+        return {"stale": motivo, "blind": ciegas}
 
     @property
     def current_gateways(self) -> dict[str, str]:
@@ -1099,6 +1210,10 @@ class ScannerService:
                                   batch, cycle, current_macs, previous_by_mac):
                 # Se reintenta en el ciclo siguiente con el estado anterior.
                 cycle.pending_down, cycle.down_alerted = pending_before, alerted_before
+            self._isolated(batch, "revisar los equipos vigilados", self._watch_cycle,
+                           batch, cycle, current_macs, confirmed_online)
+            self._isolated(batch, "buscar direcciones repetidas", self._ip_conflict_cycle,
+                           batch, cycle, subnets, discovered, previous_by_mac)
             # Presencia diaria: lo ultimo del lote, con `confirmed_online` ya
             # definitivo y en la MISMA transaccion (o se guarda con el ciclo o no
             # se guarda). Si falla, su SAVEPOINT se deshace y el ciclo sigue.
@@ -1145,6 +1260,9 @@ class ScannerService:
         self._pending_down = cycle.pending_down
         self._down_alerted = cycle.down_alerted
         self._suppressed_flaps += cycle.suppressed_flaps
+        if cycle.watch_absent is not None:
+            self._watch.ausentes = cycle.watch_absent
+        self._last_seen_ips = dict(cycle.seen_ips)
         self._inventory_alerts = {
             cidr: state
             for cidr, state in {
@@ -2128,10 +2246,39 @@ class ScannerService:
             if self.down_grace and last_seen is not None:
                 minutes = max(1, round((now - last_seen).total_seconds() / 60))
                 msg = msg[:-1] + f": sin respuesta desde hace {minutes} min."
-            batch.alerts.add("device_down", msg, device_id=pending["device_id"],
-                             severity="warning", ts=now)
+            alerta = batch.alerts.add("device_down", msg, device_id=pending["device_id"],
+                                      severity="warning", ts=now)
+            with batch.devices.db.connect() as c:
+                abrir_incidencia(c, pending["device_id"], CAIDA, now=now, alert_id=alerta,
+                                 since=last_seen or pending["confirmed_at"])
             cycle.notifications.append(("Equipo vigilado caido", msg))
             cycle.down_alerted[mac] = None
+
+    def _watch_cycle(self, batch: _Batch, cycle: _Cycle, current_macs: set[str],
+                     confirmed_online: set[str]) -> None:
+        """Vigilados por estado (agent/watch_guard.py), tras los avisos por transicion."""
+        def demostrable(fila: dict) -> bool:
+            return self._absence_provable(cycle, fila.get("ip"), cycle.gateways.get(fila["id"]))
+        with batch.devices.db.connect() as c:
+            cycle.watch_absent, avisos = self._watch.evaluar(
+                c, batch.alerts, now=cycle.now, vistos=current_macs, en_linea=confirmed_online,
+                pendientes=cycle.pending_down, avisados=cycle.down_alerted,
+                tras_hueco=cycle.after_gap, demostrable=demostrable)
+        cycle.notifications += avisos
+
+    def _ip_conflict_cycle(self, batch: _Batch, cycle: _Cycle, subnets, discovered,
+                           previous_by_mac: dict) -> None:
+        """Dos equipos que se turnan la misma IP (agent/device_events.py)."""
+        propias = self._propias() | {d.mac for d in discovered if getattr(d, "is_self", False)}
+        for ip, mac_a, mac_b in self._ip_conflicts.anotar(
+                cycle.seen_ips, cycle.mono, ignorar_macs=propias,
+                ignorar_ips=[s.gateway for s in subnets if getattr(s, "gateway", None)]):
+            a, b = (previous_by_mac.get(m) or batch.devices.get_by_mac(m) or {"mac": m}
+                    for m in (mac_a, mac_b))
+            with batch.devices.db.connect() as c:
+                texto = avisar_conflicto(batch.alerts, c, ip, a, b, cycle.now)
+            if texto:
+                cycle.notifications.append(("Dos equipos con la misma dirección", texto))
 
     def _down_status(self) -> dict:
         now = datetime.now(timezone.utc)
@@ -2181,6 +2328,14 @@ class ScannerService:
             last_seen = parse_iso(row.get("last_seen"))
             if last_seen and (current - last_seen).total_seconds() <= self.online_ttl:
                 self._online_macs.add(str(row["mac"]))
+        try:
+            # Vigilados que ya faltaban, con su aviso enviado, al cerrar la app.
+            with self.db.connect() as c:
+                for item in incidencias_abiertas(c):
+                    if item["kind"] == CAIDA and item["alert_id"] is not None:
+                        self._down_alerted.setdefault(str(item["mac"]), None)
+        except Exception:
+            log.exception("No se pudieron leer las incidencias abiertas de los vigilados")
         self._baseline_loaded = True
 
     def _reconcile_sessions(self, rows: list[dict], now: datetime) -> dict:

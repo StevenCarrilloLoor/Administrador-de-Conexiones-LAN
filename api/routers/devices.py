@@ -29,8 +29,11 @@ from agent.presence_daily import (
     uncovered,
 )
 from agent.presence_history import analyze_presence
+from agent.watch_guard import CAIDA
+from agent.watch_guard import abrir as abrir_incidencia
 from db.repositories import parse_iso
 from ..logging_setup import audit
+from .rules import describir_regla
 from ..models import (
     BulkActionIn,
     BulkResultOut,
@@ -308,7 +311,24 @@ def compute_online(last_seen: str | None, ttl_seconds: int) -> bool:
     dt = parse_iso(last_seen)
     if dt is None:
         return False
-    return (datetime.now(timezone.utc) - dt).total_seconds() <= ttl_seconds
+    # Una marca del FUTURO (se atraso el reloj de la PC) no es una presencia: con
+    # solo el tope superior, todo salia «en linea» hasta que el reloj la alcanzara.
+    return abs((datetime.now(timezone.utc) - dt).total_seconds()) <= ttl_seconds
+
+
+def presence_unknown(online: bool, contexto: dict, vista: dict | None) -> str | None:
+    """Por que no se sabe si un equipo esta encendido; None si si se sabe.
+
+    `vista` es ScannerService.presence_gaps(); `contexto`, network_context().
+    """
+    if online or not vista:
+        return None
+    if vista.get("stale"):
+        return vista["stale"]
+    if not contexto.get("network_active"):
+        return "es de otra red y desde aquí no se puede ver"
+    ciega = (vista.get("blind") or {}).get(contexto.get("network_cidr"))
+    return f"no se pudo mirar su red: {ciega}" if ciega is not None else None
 
 
 # --------------------------------------------------------------------------- #
@@ -526,7 +546,8 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
                   local_macs: frozenset[str] | None = None,
                   health_interval: int | None = None,
                   gateway_mac: str | None = None,
-                  current_gateways: dict[str, str] | None = None) -> dict:
+                  current_gateways: dict[str, str] | None = None,
+                  vista: dict | None = None) -> dict:
     out = dict(row)
     out["hostname"] = usable_hostname(row.get("hostname"))
     out["is_random_mac"] = bool(row.get("is_random_mac"))
@@ -592,6 +613,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out.update({key: value for key, value in presence.items() if key != "sessions"})
     out.update(network_context(row.get("ip"), networks or [],
                                gateway_mac=gateway_mac, current_gateways=current_gateways))
+    out["presence_unknown"] = presence_unknown(out["online"], out, vista)
     # La propia PC aparece en el inventario (una vez por adaptador con el que la
     # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
     macs = local_macs if local_macs is not None else local_mac_addresses()
@@ -636,6 +658,7 @@ def build_device_list(state: Any, request: Request | None = None, *,
     networks = current_networks(request, state=state)
     macs = local_mac_addresses()
     gateways, actuales = network_identity(state)
+    vista = presence_gaps(state)
     return [
         to_device_out(
             row, cfg.online_ttl, profiles.get(int(row["id"])), metrics.get(int(row["id"])),
@@ -643,6 +666,7 @@ def build_device_list(state: Any, request: Request | None = None, *,
             networks=networks, local_macs=macs,
             health_interval=getattr(cfg, "health_interval", None),
             gateway_mac=gateways.get(int(row["id"])), current_gateways=actuales,
+            vista=vista,
         )
         for row in rows
     ]
@@ -650,7 +674,17 @@ def build_device_list(state: Any, request: Request | None = None, *,
 
 def _identidad_de(state: Any, device_id: int) -> dict:
     anotadas, actuales = network_identity(state, device_id)
-    return {"gateway_mac": anotadas.get(int(device_id)), "current_gateways": actuales}
+    return {"gateway_mac": anotadas.get(int(device_id)), "current_gateways": actuales,
+            "vista": presence_gaps(state)}
+
+
+def presence_gaps(state: Any) -> dict | None:
+    leer = getattr(getattr(state, "scanner", None), "presence_gaps", None)
+    try:
+        return leer() if leer else None
+    except Exception:
+        log.exception("No se pudo saber de que redes responde el escaner")
+        return None
 
 
 def network_identity(state: Any, device_id: int | None = None) -> tuple[dict, dict]:
@@ -1294,6 +1328,21 @@ def adopt_identity(device_id: int, request: Request,
     )
 
 
+def poner_vigilancia(st: Any, device_id: int, vigilar: bool) -> dict | None:
+    """Marca o desmarca un equipo como vigilado y devuelve su fila."""
+    st.device_repo.set_watched(device_id, vigilar)
+    row = st.device_repo.get(device_id)
+    if row is not None and vigilar and not compute_online(row.get("last_seen"),
+                                                          st.config.online_ttl):
+        # Ya faltaba al empezar a vigilarlo y su dueño lo sabe: se anota sin
+        # aviso, para no decirle a los diez minutos «no está en la red».
+        ahora = datetime.now(timezone.utc)
+        with st.db.connect() as c:
+            abrir_incidencia(c, device_id, CAIDA, now=ahora, alert_id=None,
+                             since=parse_iso(row.get("last_seen")) or ahora)
+    return row
+
+
 @router.post("/{device_id}/watch", response_model=DeviceOut)
 def watch_device(device_id: int, body: WatchIn, request: Request):
     """Marca/desmarca un equipo como 'vigilado' (siempre conectado).
@@ -1304,8 +1353,7 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
     st = request.app.state
     if not st.device_repo.get(device_id):
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
-    st.device_repo.set_watched(device_id, body.watched)
-    row = st.device_repo.get(device_id)
+    row = poner_vigilancia(st, device_id, body.watched)
     if row is None:
         # Olvidado en mitad de la peticion: 404 como si llegara despues (antes,
         # 500), y sin anotar en la auditoria un cambio que no quedo en ningun sitio.
@@ -1376,12 +1424,16 @@ def bulk_action(body: BulkActionIn, request: Request):
                     fallidos.append({"device_id": device_id,
                                      "reason": "El dispositivo no tiene una IP asignada."})
                     continue
+                if es_router_actual(st, row):
+                    fallidos.append({"device_id": device_id, "reason":
+                                     "Es el router: se quedaría sin internet toda la red."})
+                    continue
                 if not st.rule_repo.find_active("block", device_id=device_id):
                     st.rule_repo.add("block", device_id=device_id)
             elif body.action == "unblock":
                 st.rule_repo.delete_for_device("block", device_id)
             elif body.action in {"watch", "unwatch"}:
-                st.device_repo.set_watched(device_id, body.action == "watch")
+                poner_vigilancia(st, device_id, body.action == "watch")
             elif body.action == "group":
                 st.device_repo.update_meta(device_id,
                                            device_group=body.device_group or "")
@@ -1447,6 +1499,12 @@ def bulk_action(body: BulkActionIn, request: Request):
 
 
 # --- Control activo de Internet por ARP ---
+def es_router_actual(state: Any, row: dict) -> bool:
+    """Si ese equipo es ahora mismo el router de una de las redes de esta PC."""
+    _, actuales = network_identity(state, int(row["id"]))
+    return str(row.get("mac") or "").upper() in {str(m).upper() for m in actuales.values()}
+
+
 @router.post("/{device_id}/block")
 def block_device(device_id: int, request: Request):
     st = request.app.state
@@ -1456,6 +1514,11 @@ def block_device(device_id: int, request: Request):
     
     if not row.get("ip"):
         raise HTTPException(status_code=400, detail="El dispositivo no tiene una dirección IP asignada actualmente.")
+
+    # Se rechaza ANTES de guardar: la regla quedaba pendiente para siempre.
+    if es_router_actual(st, row):
+        raise HTTPException(status_code=400, detail=(
+            "Este equipo es el router: si se bloqueara, se quedaría sin internet toda la red."))
 
     rule = st.rule_repo.find_active("block", device_id=device_id)
     rule_id = int(rule["id"]) if rule else st.rule_repo.add("block", device_id=device_id)
@@ -1493,7 +1556,12 @@ def unblock_device(device_id: int, request: Request):
           result=report.get("status"))
     if device_id in report.get("active_device_ids", []):
         raise HTTPException(status_code=409, detail={
-            "message": "El dispositivo sigue bloqueado por otra regla o por un horario activo.",
+            "message": "Sigue bloqueado por " + (" y por ".join(
+                describir_regla(r) for r in st.rule_repo.all(active_only=True)
+                if r["rule_type"] in ("block", "schedule")
+                and (r["device_id"] == device_id
+                     or (r["device_group"] and r["device_group"] == row.get("device_group"))))
+                or "otra regla") + ". Páusalo o bórralo en Reglas para devolverle internet.",
             "enforcement": report,
         })
     return {"status": "restored", "message": f"Conexion restaurada para {row['ip']}.",

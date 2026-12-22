@@ -565,6 +565,12 @@ def leer(*, scan: bool = False) -> dict:
     return base
 
 
+def nombre_de_red() -> Optional[str]:
+    """SSID al que esta conectada esta PC; None por cable o si no se sabe."""
+    lectura = senal()
+    return (lectura["connection"] or {}).get("ssid") or None if lectura.get("connection") else None
+
+
 def senal_pct() -> Optional[int]:
     """Porcentaje de senal para la vigilancia de internet. None si no se sabe."""
     lectura = senal()

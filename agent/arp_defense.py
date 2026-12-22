@@ -11,6 +11,7 @@ propia maquina (`arp -a` / `arp -s`) y observa la red.
 from __future__ import annotations
 
 import atexit
+import json
 import logging
 import re
 import subprocess
@@ -229,6 +230,51 @@ class ArpDefense:
                 self._pending.pop(gateway_ip, None)
         return mac
 
+    # -- redes conocidas --------------------------------------------------------
+    # La referencia va por IP del router, y 192.168.1.1 es la de media ciudad: sin
+    # recordar las redes ya vistas, volver de casa de un amigo parecia un ataque.
+    MAX_REDES, MAX_MIEMBROS = 12, 64
+
+    def _lista(self, key: str) -> list[str]:
+        try:
+            valor = json.loads(self.settings.get(key) or "[]")
+            return [str(x) for x in valor] if isinstance(valor, list) else []
+        except (TypeError, ValueError):
+            return []
+
+    def known_routers(self, gateway_ip: str) -> list[str]:
+        return self._lista(f"arp_known_{gateway_ip}")
+
+    def accept_network(self, gateway_ip: str, mac: str) -> None:
+        """Da por buena esa MAC como router de OTRA red con la misma IP de router."""
+        mac = _norm(mac)
+        if not mac:
+            return
+        previa = self.settings.get(self._key(gateway_ip))
+        conocidas = [m for m in (*self.known_routers(gateway_ip), previa, mac) if m]
+        unicas = list(dict.fromkeys(reversed(conocidas)))[:self.MAX_REDES]
+        self.settings.set(f"arp_known_{gateway_ip}", json.dumps(unicas[::-1]))
+        self.set_baseline(gateway_ip, mac)
+
+    def network_name(self, router_mac: str) -> Optional[str]:
+        """Nombre del Wi-Fi con el que se vio a ese router por ultima vez."""
+        return self.settings.get(f"arp_ssid_{router_mac}") or None
+
+    def remember_name(self, router_mac: str, ssid: Optional[str]) -> None:
+        if ssid and ssid != self.network_name(router_mac):
+            self.settings.set(f"arp_ssid_{router_mac}", ssid)
+
+    def members(self, router_mac: str) -> list[str]:
+        """MAC fijas vistas alguna vez detras de ese router."""
+        return self._lista(f"arp_members_{router_mac}")
+
+    def remember_members(self, router_mac: str, macs) -> None:
+        previas = self.members(router_mac)
+        nuevas = [m for m in sorted({str(m).upper() for m in macs}) if m not in previas]
+        if nuevas:
+            self.settings.set(f"arp_members_{router_mac}",
+                              json.dumps((previas + nuevas)[-self.MAX_MIEMBROS:]))
+
     def check(self, gateway_ip: str, observe: bool = True) -> dict:
         """Compara la MAC actual del gateway con la de referencia.
 
@@ -298,6 +344,14 @@ class ArpDefense:
                             "equipo (bloqueo propio o conexion por cable y Wi-Fi a "
                             "la vez): no es una suplantacion externa."),
                 )
+
+            if current in self.known_routers(gateway_ip):
+                # Otra de las redes en las que esta PC ya estuvo.
+                if observe:
+                    self.settings.set(self._key(gateway_ip), current)
+                    self._pending.pop(gateway_ip, None)
+                return result(baseline=current, current=current, spoofed=False, first_run=False,
+                              detail="Esta PC está en otra de sus redes conocidas.")
 
             # MAC ajena distinta de la referencia: confirmar antes de alertar.
             candidate, count = self._pending.get(gateway_ip, (None, 0))

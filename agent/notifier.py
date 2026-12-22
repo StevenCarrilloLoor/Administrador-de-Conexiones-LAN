@@ -8,10 +8,13 @@ La configuracion se guarda en la tabla `settings` con el prefijo `notif_`.
 """
 from __future__ import annotations
 
+import html
 import logging
 import smtplib
+import threading
 import time
 from abc import ABC, abstractmethod
+from datetime import datetime
 from email.mime.text import MIMEText
 from typing import Callable, Optional
 
@@ -20,6 +23,38 @@ log = logging.getLogger("lanmanager.notifier")
 
 def _as_bool(v) -> bool:
     return str(v).strip().lower() in ("1", "true", "yes", "on", "si")
+
+
+# Un fallo asi no lo arregla reintentar mas tarde: es la configuracion.
+_DEFINITIVOS = ("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "Authentication", "535")
+
+_MOTIVOS = {
+    "telegram": (("HTTP 401", "El token del bot no es válido. Cópialo otra vez de @BotFather."),
+                 ("HTTP 404", "El token del bot no es válido. Cópialo otra vez de @BotFather."),
+                 ("HTTP 400", "Telegram no encuentra ese chat. Escríbele algo al bot desde tu cuenta y revisa "
+                              "el número del chat."),
+                 ("HTTP 403", "Bloqueaste al bot o lo sacaste del grupo. Vuelve a escribirle.")),
+    "ntfy": (("HTTP 403", "Ese tópico está protegido: elige otro nombre."),
+             ("HTTP 404", "La dirección del servidor de ntfy no es correcta."),
+             ("HTTP 400", "El nombre del tópico no es válido: usa letras, números y guiones.")),
+    "email": (("535", "El correo rechazó el usuario o la contraseña. Gmail y Outlook piden una contraseña de "
+                      "aplicación."),
+              ("Authentication", "El correo rechazó el usuario o la contraseña. Gmail y Outlook piden una "
+                                 "contraseña de aplicación."),
+              ("getaddrinfo", "No se encuentra el servidor de correo: revisa su nombre.")),
+}
+
+
+def motivo(backend: str, detalle: str) -> str:
+    """El fallo de un canal en palabras, con lo que hay que corregir."""
+    for pista, texto in _MOTIVOS.get(backend, ()):
+        if pista in detalle:
+            return texto
+    if "HTTP 429" in detalle:
+        return "El servicio pide ir más despacio: se reintentará con el próximo aviso."
+    if detalle.startswith("HTTP 5"):
+        return "El servicio está fallando ahora; no es tu configuración."
+    return "No se pudo conectar con el servicio. Comprueba que esta PC tiene internet."
 
 
 class Notifier(ABC):
@@ -41,12 +76,15 @@ class TelegramNotifier(Notifier):
         try:
             import requests
             url = f"https://api.telegram.org/bot{self.token}/sendMessage"
-            text = f"*{title}*\n{message}"
+            # HTML y no Markdown: un «_» o un «*» en el nombre de un equipo
+            # (PC_SALA) hacia que Telegram rechazara el aviso entero.
+            text = f"<b>{html.escape(title, quote=False)}</b>\n{html.escape(message[:3500], quote=False)}"
             r = requests.post(url, json={"chat_id": self.chat_id, "text": text,
-                                         "parse_mode": "Markdown"}, timeout=10)
+                                         "parse_mode": "HTML"}, timeout=10)
             return (r.ok, f"HTTP {r.status_code}")
         except Exception as exc:
-            return (False, str(exc))
+            # El texto del error trae la URL, y la URL lleva el token.
+            return (False, str(exc).replace(self.token, "***"))
 
 
 class NtfyNotifier(Notifier):
@@ -139,6 +177,37 @@ class NotificationManager:
         self._sleep = sleeper
         self._now = now
         self._last_sent: dict[tuple[str, str], float] = {}
+        # Avisos que un canal no pudo sacar (sin internet, servicio caido): salen
+        # juntos con el siguiente que si pase. {canal: [(hora, titulo, mensaje)]}
+        self._pendientes: dict[str, list[tuple[datetime, str, str]]] = {}
+        self._pendientes_lock = threading.Lock()
+
+    MAX_PENDIENTES = 50
+
+    def _reenviar_pendientes(self, backend: "Notifier") -> None:
+        with self._pendientes_lock:
+            cola = self._pendientes.pop(backend.name, [])
+        if not cola:
+            return
+        texto = "\n\n".join(f"{hora:%d/%m %H:%M} · {titulo}\n{mensaje}" for hora, titulo, mensaje in cola)
+        titulo = ("Un aviso que no pudo salir a tiempo" if len(cola) == 1
+                  else f"{len(cola)} avisos que no pudieron salir a tiempo")
+        try:
+            ok, _ = backend.send(titulo, texto)
+        except Exception:
+            ok = False
+        if not ok:
+            with self._pendientes_lock:
+                nueva = cola + self._pendientes.get(backend.name, [])
+                self._pendientes[backend.name] = nueva[-self.MAX_PENDIENTES:]
+
+    def _guardar_pendiente(self, backend: "Notifier", title: str, message: str, detail: str) -> None:
+        if any(pista in detail for pista in _DEFINITIVOS):
+            return
+        with self._pendientes_lock:
+            cola = self._pendientes.setdefault(backend.name, [])
+            cola.append((datetime.now(), title, message))
+            del cola[:-self.MAX_PENDIENTES]
 
     def _setting_num(self, key: str, override, default):
         if override is not None:
@@ -200,7 +269,10 @@ class NotificationManager:
             if attempt < self.retries:
                 # Backoff exponencial con techo: espera acotada, nunca infinita.
                 self._sleep(min(self.backoff_max, self.backoff_base * (2 ** attempt)))
-        return {"backend": backend.name, "ok": ok, "detail": detail, "attempts": attempts}
+        salida = {"backend": backend.name, "ok": ok, "detail": detail, "attempts": attempts}
+        if not ok:
+            salida["reason"] = motivo(backend.name, str(detail))
+        return salida
 
     def notify(self, title: str, message: str, *, force: bool = False) -> list[dict]:
         """Envia a todos los backends habilitados. Nunca lanza; loguea fallos.
@@ -219,7 +291,14 @@ class NotificationManager:
                 return []
             self._prune_dedup(now)
 
-        results = [self._send_with_retry(b, title, message) for b in self.backends()]
+        results = []
+        for backend in self.backends():
+            result = self._send_with_retry(backend, title, message)
+            results.append(result)
+            if result["ok"]:
+                self._reenviar_pendientes(backend)
+            elif not force:
+                self._guardar_pendiente(backend, title, message, str(result["detail"]))
         # Registrar la firma solo si se intento algun envio, para que un aviso sin
         # backends no "consuma" la ventana de deduplicacion.
         if results and self.dedup_seconds > 0:
@@ -232,6 +311,22 @@ class NotificationManager:
         horizon = now - self.dedup_seconds
         for key in [k for k, ts in self._last_sent.items() if ts < horizon]:
             self._last_sent.pop(key, None)
+
+    def missing(self) -> dict[str, str]:
+        """Canales activados a los que les falta un dato: {canal: que falta}.
+
+        Sin esto el panel decia «Activo» de un Telegram sin token, que no avisa.
+        """
+        falta = {}
+        listos = {b.name for b in self.backends()}
+        for canal, clave, datos in (
+                ("telegram", "telegram_enabled", (("telegram_token", "el token del bot"),
+                                                  ("telegram_chat_id", "el número del chat"))),
+                ("ntfy", "ntfy_enabled", (("ntfy_topic", "el tópico"),)),
+                ("email", "smtp_enabled", (("smtp_host", "el servidor"), ("smtp_to", "el destinatario")))):
+            if _as_bool(self._cfg(clave)) and canal not in listos:
+                falta[canal] = "Falta " + " y ".join(n for k, n in datos if not self._cfg(k))
+        return falta
 
     def public_config(self) -> dict:
         """Config sin secretos, para mostrar en el dashboard.
