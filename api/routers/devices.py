@@ -1597,10 +1597,11 @@ def unblock_device(device_id: int, request: Request):
     audit("unblock_requested", device_id=device_id, ip=row["ip"], removed=removed,
           result=report.get("status"))
     if device_id in report.get("active_device_ids", []):
+        cortando = {s["rule_id"] for s in report.get("schedules", []) if s.get("currently_blocking")}
         raise HTTPException(status_code=409, detail={
             "message": "Sigue bloqueado por " + (" y por ".join(
                 describir_regla(r) for r in st.rule_repo.all(active_only=True)
-                if r["rule_type"] in ("block", "schedule")
+                if (r["rule_type"] == "block" or r["id"] in cortando)
                 and (r["device_id"] == device_id
                      or (r["device_group"] and r["device_group"] == row.get("device_group"))))
                 or "otra regla") + ". Páusalo o bórralo en Reglas para devolverle internet.",

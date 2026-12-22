@@ -110,6 +110,7 @@ class RuleEnforcer:
         now_provider: Callable[[], datetime] = datetime.now,
         online_ttl: int = 90,
         scan_enabled: bool | Callable[[], bool] = True,
+        protegido: Callable[[dict], Optional[str]] = lambda device: None,
     ):
         self.devices = DeviceRepository(db)
         self.rules = RuleRepository(db)
@@ -121,6 +122,10 @@ class RuleEnforcer:
         # la senal fiable de presencia. Con el escaneo DESACTIVADO nadie lo refresca,
         # asi que no puede usarse como puerta (ver reconcile y [control-CO3]).
         self.scan_enabled = scan_enabled
+        # Motivo por el que un equipo no se corta nunca (el router, esta PC). Se mira
+        # aqui, en la ultima puerta: a una regla de grupo, a una antigua o a una cuyo
+        # equipo paso a ser el router no las para la comprobacion de la API.
+        self.protegido = protegido
         # Una vez detenido con shutdown(), el control no vuelve a cortar en este
         # proceso: un ciclo de escaneo en vuelo que reconcilie tras el cierre no
         # puede re-crear un bloqueo ya restaurado. [CI1]
@@ -264,6 +269,10 @@ class RuleEnforcer:
                         "rule_ids": desired[device_id],
                         "reason": "El dispositivo ya no existe en el inventario.",
                     })
+                    continue
+                motivo = self.protegido(device)
+                if motivo:
+                    pending.append({"device_id": device_id, "rule_ids": desired[device_id], "reason": motivo})
                     continue
                 ip = device.get("ip")
                 mac = normalize_mac(device.get("mac"))

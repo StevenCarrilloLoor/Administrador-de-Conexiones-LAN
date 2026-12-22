@@ -327,7 +327,7 @@ def test_la_prueba_de_avisos_dice_por_que_fallo(js):  # noqa: F811
         await testNotif();
         return __avisos;
     """)
-    assert r[-1] == ["Telegram: el token no es correcto (los otros 1 sí)", "bad"]
+    assert r[-1] == ["Telegram: el token no es correcto (el otro canal sí llegó)", "bad"]
 
 
 @con_node

@@ -147,6 +147,12 @@ def edit_rule(rule_id: int, body: RuleEdit, request: Request):
         _validar_horario(nueva["schedule_start"], nueva["schedule_end"], nueva["days_of_week"])
     if cambios.get("active", True) is None:
         raise HTTPException(status_code=422, detail="active debe ser true o false.")
+    if cambios.get("active") and regla.get("device_id") is not None:
+        from .devices import motivo_no_bloqueable
+        fila = st.device_repo.get(regla["device_id"])
+        imposible = motivo_no_bloqueable(st, fila) if fila else None
+        if imposible:                      # lo mismo que al crearla
+            raise HTTPException(status_code=400, detail=imposible)
     st.rule_repo.update(rule_id, cambios)
     report = st.rule_enforcer.reconcile()
     audit("rule_edit", rule_id=rule_id, changes=sorted(cambios), enforcement=report.get("status"))

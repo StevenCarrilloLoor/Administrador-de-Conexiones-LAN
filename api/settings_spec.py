@@ -6,6 +6,7 @@ limites son los mismos que aplica Config.load (una prueba lo comprueba).
 from __future__ import annotations
 
 import os
+import socket
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -43,7 +44,7 @@ AJUSTES = (
            "Más a menudo detecta antes quién llega; más espaciado gasta menos.", "int", 5, 86400, "segundos"),
     Ajuste("scan", "online_ttl", "online_ttl", "Vigilancia", "Cuánto se espera para dar a alguien por ido",
            "Los móviles dejan de contestar a ratos. Si lo bajas mucho, parecerá que entran y salen.",
-           "int", 10, 86400, "segundos"),
+           "int", 35, 86400, "segundos"),
     Ajuste("scan", "health_interval", "health_interval", "Vigilancia", "Cada cuánto se mide la respuesta",
            "La medición de latencia de cada equipo conectado.", "int", 15, 86400, "segundos"),
     Ajuste("scan", "down_grace", "down_grace", "Avisos", "Margen antes de avisar de una caída",
@@ -131,9 +132,39 @@ def comprobar_acceso(cambios: dict) -> None:
                          "cualquiera en tu red podría cortar internet a los demás.")
 
 
+def comprobar_ritmo(cambios: dict) -> None:
+    """La espera para dar a alguien por ido no puede ser menor que lo que se tarda en mirar."""
+    if not {"interval", "online_ttl"} & set(cambios):
+        return
+    guardado = Config.load()
+    cada = cambios.get("interval", guardado.scan_interval)
+    espera, minimo = cambios.get("online_ttl", guardado.online_ttl), config_mod.espera_minima(cada)
+    if espera < minimo:
+        raise ValueError(f"Buscando cada {cada} segundos, «{POR_CLAVE['online_ttl'].label}» tiene que ser de al "
+                         f"menos {minimo}: con menos, quien sigue conectado saldría como desconectado.")
+
+
+def comprobar_puerto(cambios: dict) -> None:
+    """Con el puerto ocupado, la aplicacion no volveria a abrirse."""
+    guardado = Config.load()
+    puerto = cambios.get("port", guardado.port)
+    if puerto == guardado.port:
+        return
+    host = cambios.get("host", guardado.host)
+    with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as s:
+        s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
+        try:
+            s.bind((host, puerto))
+        except OSError as exc:
+            raise ValueError(f"El puerto {puerto} no se puede usar: lo tiene otro programa o lo reserva "
+                             "Windows. Elige otro.") from exc
+
+
 def guardar(cambios: dict) -> None:
     textos = validar(cambios)
     comprobar_acceso(cambios)
+    comprobar_ritmo(cambios)
+    comprobar_puerto(cambios)
     Config.save_values(textos)
 
 

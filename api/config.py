@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import configparser
+import logging
 import os
 import re
 import sys
@@ -20,6 +21,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 import apppaths  # noqa: E402
+
+log = logging.getLogger("lanmanager.config")
 
 CONFIG_FILE = apppaths.config_file()
 DEFAULT_PORT = 18765
@@ -363,6 +366,16 @@ def _check_routed_subnets(value: str) -> None:
         ) from exc
 
 
+# Un equipo se vuelve a ver, como pronto, en la busqueda siguiente: con menos espera
+# que eso, todo el que sigue encendido saldria «sin conexion» entre dos busquedas (y
+# se le soltarian los bloqueos). El margen es lo que puede tardar la propia busqueda.
+MARGEN_BUSQUEDA = 30
+
+
+def espera_minima(scan_interval: int) -> int:
+    return scan_interval + MARGEN_BUSQUEDA
+
+
 @dataclass
 class Config:
     host: str = "127.0.0.1"
@@ -415,14 +428,21 @@ class Config:
         routed_subnets = str(_get(cfg, "scan", "routed_subnets", "")).strip()
         _check_routed_subnets(routed_subnets)
 
+        scan_interval = _as_int(_get(cfg, "scan", "interval", 30),
+                                key="scan.interval", default=30, minimum=5, maximum=86400)
+        online_ttl = _as_int(_get(cfg, "scan", "online_ttl", 90),
+                             key="scan.online_ttl", default=90, minimum=35, maximum=86400)
+        if online_ttl < espera_minima(scan_interval):
+            log.warning("scan.online_ttl = %d es menos de lo que se tarda en volver a mirar (interval = %d): "
+                        "se usa %d", online_ttl, scan_interval, espera_minima(scan_interval))
+            online_ttl = espera_minima(scan_interval)
+
         return cls(
             host=_as_host(_get(cfg, "server", "host", "127.0.0.1"), key="server.host"),
             port=_as_int(_get(cfg, "server", "port", DEFAULT_PORT),
                          key="server.port", default=DEFAULT_PORT, minimum=1, maximum=65535),
-            scan_interval=_as_int(_get(cfg, "scan", "interval", 30),
-                                  key="scan.interval", default=30, minimum=5, maximum=86400),
-            online_ttl=_as_int(_get(cfg, "scan", "online_ttl", 90),
-                               key="scan.online_ttl", default=90, minimum=10, maximum=86400),
+            scan_interval=scan_interval,
+            online_ttl=online_ttl,
             scan_timeout=_as_float(_get(cfg, "scan", "timeout", 3.0),
                                    key="scan.timeout", minimum=0.5, maximum=60.0),
             auto_scan=_as_bool(_get(cfg, "scan", "auto_scan", "true"),
