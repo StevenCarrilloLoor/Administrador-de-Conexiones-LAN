@@ -362,3 +362,24 @@ CREATE TABLE IF NOT EXISTS security_accepted (
     accepted_at  DATETIME NOT NULL,
     note         TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
+
+-- ---------------------------------------------------------------------------
+-- v9: lo que la revision de puertos recuerda ademas del resultado.
+-- ---------------------------------------------------------------------------
+-- Redes ("cidr@MAC-del-router") donde alguien hizo una revision A MANO. Lo que se
+-- hace solo no entra en ninguna otra: el portatil tambien va a la de un cafe.
+CREATE TABLE IF NOT EXISTS port_networks (
+    network      TEXT PRIMARY KEY,
+    reviewed_at  DATETIME NOT NULL
+) WITHOUT ROWID;
+-- Cuando le toca otra vez a cada equipo la revision automatica.
+CREATE TABLE IF NOT EXISTS port_schedule (
+    device_id  INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    next_at    DATETIME NOT NULL
+);
+-- Puertos recien abiertos cuyo aviso aun no ha salido. Se borra al avisar o al cerrarse.
+CREATE TABLE IF NOT EXISTS port_alerts (
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    port       INTEGER NOT NULL,
+    PRIMARY KEY (device_id, port)
+) WITHOUT ROWID;
