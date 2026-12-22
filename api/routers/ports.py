@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from agent.port_review import ABIERTO, CONOCIDOS, WEB, RevisionEnMarcha, abiertos, evaluar, ip_de_casa
-from agent.security_review import SENSIBLES, AceptadosRepository
+from agent.security_review import RECIENTE, SENSIBLES, AceptadosRepository
 from db.repositories import iso
 
 from ..logging_setup import audit
@@ -153,7 +153,7 @@ def _fichas(st: Any, request: Request, solo: Optional[int] = None) -> list[dict]
     fuera, buenos = _desde_internet(st), AceptadosRepository(st.db).todos()
     si, _ = objetivos(st)
     se_puede = {e["id"] for e in si}
-    propias = local_mac_addresses()
+    propias, limite = local_mac_addresses(), iso(datetime.now(timezone.utc) - RECIENTE)
     salida = []
     for d in build_device_list(st, request, full_history=False):
         i = int(d["id"])
@@ -162,7 +162,9 @@ def _fichas(st: Any, request: Request, solo: Optional[int] = None) -> list[dict]
         motivo = None if i in se_puede else (
             _por_que_no(d, d, bool(d["online"]), propias) or "otro equipo usa ahora su dirección")
         ficha = _ficha(d, registro.get(i, {}), revisiones.get(i), fuera, buenos, motivo)
-        if solo is not None or ficha["can_review"] or ficha["ports"] or ficha["reviewed_at"]:
+        # El mismo plazo que la revisión de seguridad: las dos cifras tienen que coincidir.
+        reciente = str(d.get("last_seen") or "") >= limite
+        if solo is not None or ficha["can_review"] or reciente and (ficha["ports"] or ficha["reviewed_at"]):
             salida.append(ficha)
     salida.sort(key=lambda f: (_PESO[f["worst"]], not f["online"], str(f["name"]).casefold()))
     return salida
