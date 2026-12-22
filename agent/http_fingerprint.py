@@ -242,8 +242,8 @@ def contexto_de_aparato() -> ssl.SSLContext:
     """TLS con un aparato de casa. Su certificado es propio y no hay con quien comprobarlo:
     solo se lee lo que ensena, y nunca se le manda una clave."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False  # NOSONAR: ver arriba
-    context.verify_mode = ssl.CERT_NONE  # NOSONAR: ver arriba
+    context.check_hostname = False  # NOSONAR(S5527) ver arriba
+    context.verify_mode = ssl.CERT_NONE  # NOSONAR(S4830) ver arriba
     return context
 
 

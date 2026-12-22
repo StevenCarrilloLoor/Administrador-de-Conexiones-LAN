@@ -129,8 +129,8 @@ Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows 
 - **SonarCloud**, sin clave: `https://sonarcloud.io/api/issues/search?componentKeys=StevenCarrilloLoor_Administrador-de-Conexiones-LAN&pullRequest=<n>&types=BUG,VULNERABILITY&ps=200`.
 - En `app.js`, una función asíncrona que no se espera lleva `void` delante, y captura sus propios errores.
 - Lo que llega en una petición (dirección, archivo, cantidad) no se usa tal cual: se elige de una lista propia o tiene tope.
-- `# NOSONAR: <motivo>` solo donde la regla no aplica: certificados propios de los aparatos, `http://` de esta PC o del
-  router, y el `schema.sql` del programa.
+- `# NOSONAR(S5332) motivo` solo donde la regla no aplica: certificados propios de los aparatos, `http://` de esta PC o
+  del router, y el `schema.sql` del programa. Sin dos puntos tras el paréntesis: con ellos no hace nada.
 
 ## Trampas ya pisadas
 
