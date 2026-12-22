@@ -151,8 +151,21 @@ def cobertura(c, desde: datetime, hasta: datetime) -> float:
     return min(100.0, 100.0 * visto / max(1.0, (hasta - desde).total_seconds()))
 
 
+# La misma regla que alertaPropia() del panel.
+_CAMBIO_ROUTER = re.compile(r"gateway\s+[\d.]+.*?de\s+[0-9A-F:]{17}\s+a\s+([0-9A-F:]{17})", re.I)
+
+
+def es_de_esta_pc(alerta: dict, propias: set[str] | frozenset[str]) -> bool:
+    """«El router cambió de MAC» hacia la de esta misma PC: no hay intruso que buscar."""
+    if alerta["alert_type"] != "arp_spoof_detected":
+        return False
+    m = _CAMBIO_ROUTER.search(alerta["message"] or "")
+    return bool(m) and m.group(1).upper() in propias
+
+
 def resumen_del_dia(c, *, desde: datetime, hasta: datetime, nombre: Callable[[int], str],
-                    internet: Optional[dict] = None, seguridad: Optional[dict] = None) -> list[dict]:
+                    internet: Optional[dict] = None, seguridad: Optional[dict] = None,
+                    propias: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """Lineas del resumen: [{"key", "level", "text"}], lo importante primero.
 
     `internet`: {"outages": n, "down_seconds", "coverage_pct"} o None si la
@@ -168,8 +181,8 @@ def resumen_del_dia(c, *, desde: datetime, hasta: datetime, nombre: Callable[[in
     def linea(key: str, level: str, text: str) -> None:
         lineas.append({"key": key, "level": level, "text": text})
 
-    criticas = c.execute("SELECT COUNT(*) FROM alerts WHERE severity = 'critical' AND acknowledged = 0"
-                         ).fetchone()[0]
+    criticas = sum(not es_de_esta_pc(a, propias) for a in c.execute(
+        "SELECT alert_type, message FROM alerts WHERE severity = 'critical' AND acknowledged = 0"))
     if criticas:
         linea("criticas", "bad", f"{criticas} alerta{'s' if criticas > 1 else ''} "
                                  f"crítica{'s' if criticas > 1 else ''} sin leer.")
