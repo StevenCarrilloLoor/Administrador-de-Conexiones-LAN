@@ -244,8 +244,36 @@
         </section>
 
         <!-- ============================ INTERNET ============================ -->
-        <section class="view" id="view-internet" data-title="Internet" aria-labelledby="page-title" hidden>
-          <section class="inet viva" id="inet-vista" aria-label="Internet"></section>
+        <section class="view vi" id="view-internet" data-title="Internet" aria-labelledby="page-title" hidden>
+          <div id="inet-ahora">
+            <section class="inet viva" id="inet-vista" aria-label="Internet ahora"></section>
+            <div class="int-pie" id="inet-pie"></div>
+          </div>
+          <section class="panel" id="inet-cortes" aria-labelledby="inet-cortes-t">
+            <header class="panel-head"><h2 id="inet-cortes-t">Cortes</h2>
+              <div class="seg" id="inet-periodo" role="group" aria-label="Periodo"><button type="button" data-hacer="inet-periodo" data-horas="24" aria-pressed="true">24 horas</button><button type="button" data-hacer="inet-periodo" data-horas="168" aria-pressed="false">7 días</button></div></header>
+            <div id="inet-cortes-c"></div>
+          </section>
+          <div class="fila f21">
+            <section class="panel" aria-labelledby="inet-vel-t">
+              <header class="panel-head"><h2 id="inet-vel-t">Velocidad</h2><a class="panel-link" id="inet-contratado" href="#ajustes" data-go="settings:aj-velocidad" hidden>Cambiar lo contratado</a></header>
+              <div id="inet-vel"></div>
+            </section>
+            <section class="panel" aria-labelledby="inet-wifi-t">
+              <header class="panel-head"><h2 id="inet-wifi-t">Wi‑Fi</h2><a class="panel-link" id="inet-wifi-ir" href="#wifi" data-go="view:wifi" hidden>Medir un sitio</a></header>
+              <div id="inet-wifi"></div>
+            </section>
+          </div>
+          <div class="fila f21">
+            <section class="panel" aria-labelledby="inet-gasto-t">
+              <header class="panel-head"><h2 id="inet-gasto-t">Consumo de la casa</h2></header>
+              <div id="inet-gasto"></div>
+            </section>
+            <section class="panel" aria-labelledby="inet-informe-t">
+              <header class="panel-head"><h2 id="inet-informe-t">Informe para el proveedor</h2><button type="button" class="panel-link" id="inet-leer" data-hacer="inet-hoja" aria-expanded="false" hidden>Leerlo entero</button></header>
+              <div id="inet-informe"></div>
+            </section>
+          </div>
         </section>
 
         <!-- =============================== EN CASA =============================== -->
@@ -795,16 +823,13 @@
                 </div>
               </section>
 
-              <section class="panel" id="aj-velocidad" aria-labelledby="aj-vel-t">
+              <section class="panel vi" id="aj-velocidad" aria-labelledby="aj-vel-t">
                 <header class="panel-head stacked"><h2 id="aj-vel-t">Prueba de velocidad de internet</h2>
-                  <p>Latencia, descarga y subida contra Cloudflare. Consume datos: úsala a propósito.</p></header>
-                <div class="panel-body">
-                  <button type="button" class="btn" id="speed-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-bolt"/></svg><span>Medir ahora</span></button>
-                  <div id="speed-result" class="stat-trio" hidden>
-                    <div><span>Latencia</span><b id="speed-lat">—</b></div>
-                    <div><span>Descarga</span><b id="speed-down">—</b></div>
-                    <div><span>Subida</span><b id="speed-up">—</b></div>
-                  </div>
+                  <p>Mide cuánto tarda en responder, cuánto baja y cuánto sube, contra un servidor de Cloudflare. Gasta datos.</p></header>
+                <div class="panel-body inet-ajuste">
+                  <div id="speed-result"></div>
+                  <div id="speed-acc"></div>
+                  <div id="aj-vel-c"></div>
                 </div>
               </section>
 
