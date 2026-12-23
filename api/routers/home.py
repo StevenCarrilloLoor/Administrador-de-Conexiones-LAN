@@ -12,10 +12,11 @@ from agent import security_review, wifi_info
 from agent.device_diagnosis import diagnosticar
 from agent.device_events import DeviceChangeRepository
 from agent.household import NOTA_MOVIL, de_mas_a_menos, es_personal, resumen_del_dia
-from agent.internet_monitor import resumir
+from agent.internet_monitor import SIN_RED, resumir
 from agent.network_insights import known_tcp_ports
 from agent.router_upnp import _COMUN as SERVICIO_DE_CONSUMO
 from agent.security_review import AceptadosRepository
+from db.repositories import iso
 
 from ..logging_setup import audit
 from . import devices as devices_router
@@ -176,9 +177,19 @@ def device_changes(device_id: int, request: Request, limit: int = Query(default=
     return {"device_id": device_id, "changes": DeviceChangeRepository(st.db).for_device(device_id, limit)}
 
 
+def _red_de_esta_pc(st: Any) -> str | None:
+    """Nombre del Wi-Fi al que está conectada; con dos redes a la vez no se sabe cuál decir."""
+    routers = list(st.scanner.current_gateways.values())
+    return st.defense.network_name(routers[0]) if len(routers) == 1 else None
+
+
 @router.post("/api/devices/{device_id}/diagnose")
 def diagnose(device_id: int, request: Request):
-    """«¿Qué le pasa?»: mide el equipo y el router a la vez (unos 10 s)."""
+    """«¿Qué le pasa?»: mide el equipo y el router a la vez (unos 10 s).
+
+    Lo que se va sabiendo se difunde por el WebSocket ({"type": "device_diagnose"}), siempre
+    con la foto entera; la respuesta final manda.
+    """
     st = request.app.state
     fila = st.device_repo.get(device_id)
     if not fila:
@@ -192,12 +203,15 @@ def diagnose(device_id: int, request: Request):
                                current_gateways=actuales)
     monitor = st.connectivity.monitor
     conexion = monitor.current() or {}
-    medio = conexion.get("medium")
+    sin_red = conexion.get("status") == SIN_RED
     r = diagnosticar(
         fila["ip"], st.router_service.router_ip(), nombre=visible_name(fila, perfil), en_linea=en_linea,
         desconocido=presence_unknown(en_linea, contexto, presence_gaps(st)),
         puertos=tuple(known_tcp_ports(perfil)[:4]), es_router=es_router_actual(st, fila),
-        habitual=device_id in st.health_service.habitual_responders(), medio_pc=medio,
+        red=None if sin_red else _red_de_esta_pc(st), otra_red=not contexto.get("network_active"),
+        paso=lambda d: st.ws.broadcast_state_threadsafe(
+            {"type": "device_diagnose", "data": {"device_id": device_id, **d}}),
+        habitual=device_id in st.health_service.habitual_responders(), medio_pc=SIN_RED if sin_red else conexion.get("medium"),
         router_habitual=monitor.repo.router_replied(conexion.get("network") or monitor.repo.last_network() or ""))
     audit("device_diagnose", device_id=device_id, verdict=r["verdict"])
-    return {"device_id": device_id, **r}
+    return {"device_id": device_id, "measured_at": iso(datetime.now(timezone.utc)), **r}
