@@ -1312,8 +1312,6 @@ function renderSubtitle() {
     text = "Quita internet a un equipo o a un grupo, al momento o según un horario";
   } else if (state.view === "analisis") {
     text = "Qué hay en la red, quién es quién y cómo responde · las cifras sin datos no se estiman";
-  } else if (state.view === "ajustes") {
-    text = "Red, router, avisos, defensa y datos · todo se guarda en esta PC";
   }
   sub.textContent = text;
 }
@@ -4608,38 +4606,6 @@ async function importAplicar(btn) {
   }
 }
 
-/* ------------------------- copias de seguridad ------------------------- */
-function pintarBackup(r) {
-  const t = $("#backup-text");
-  $("#backup-btn").hidden = !r.enabled;
-  if (!r.enabled) {
-    t.textContent = "Desactivadas: backup_keep = 0 en config.ini.";
-    t.className = "status-line";
-    return;
-  }
-  const ultima = r.last
-    ? `Última: ${cuando(r.last.at)} (${FMT_NUM1.format(r.last.size / 1048576)} MB)`
-    : "Todavía no hay ninguna: la primera se hace a los pocos minutos de abrir la aplicación";
-  t.textContent = `${ultima} · ${r.count} de ${plural(r.keep, "diaria", "diarias")} · en ${r.directory}${
-    r.last_error ? ` · Último fallo: ${r.last_error}` : ""}`;
-  t.className = "status-line" + (r.last_error ? " bad" : "");
-}
-async function loadBackup() {
-  try { pintarBackup(await api("/api/backup")); }
-  catch (e) { $("#backup-text").textContent = "No se pudo leer el estado de las copias."; }
-}
-async function backupAhora() {
-  const b = $("#backup-btn");
-  b.classList.add("is-busy"); b.disabled = true;
-  try {
-    pintarBackup(await api("/api/backup", { method: "POST" }));
-    toast("Copia de seguridad hecha", "good");
-  } catch (e) {
-    toast("No se pudo hacer la copia: " + e.message, "bad");
-    void loadBackup();
-  } finally { b.classList.remove("is-busy"); b.disabled = false; }
-}
-
 /* ---------------------------- olvidar equipos ---------------------------- */
 function huellaTexto(t) {
   const partes = [];
@@ -4776,7 +4742,7 @@ async function dbComprobar() {
     const r = await api("/api/maintenance/database/check", { method: "POST" });
     const s = r.seconds < 0.1 ? "menos de 0,1 s" : `${FMT_NUM1.format(r.seconds)} s`;
     out.textContent = r.ok ? `Íntegra: sin problemas (${s}).`
-      : `Problemas encontrados (${s}): ${(r.messages || []).join(" · ")}. Restaura una copia de seguridad (pasos arriba).`;
+      : `Problemas encontrados (${s}): ${(r.messages || []).join(" · ")}. Vuelve a una copia buena en «Copias de seguridad».`;
     out.className = "status-line " + (r.ok ? "good" : "bad");
   } catch (e) {
     out.textContent = "No se pudo comprobar: " + e.message; out.className = "status-line bad";
@@ -5071,23 +5037,10 @@ function setShortcutsEnabled(activos, avisar) {
   $("#shortcuts-enabled").checked = state.shortcutsEnabled;
   if (avisar) toast(state.shortcutsEnabled ? "Atajos de una tecla activados" : "Atajos de una tecla desactivados (Ctrl+K sigue disponible)", "good");
 }
+/* Abre Ajustes por un apartado, uno de sus grupos o una de sus filas (vistas/ajustes.js). */
 function goToSetting(id) {
-  navigate("ajustes");
-  setTimeout(() => {
-    const el = document.getElementById(id);
-    if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); }
-  }, 60);
-}
-function watchSettingsNav() {
-  if (!("IntersectionObserver" in window)) return;
-  const links = $$("#settings-nav a");
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach((en) => {
-      if (!en.isIntersecting) return;
-      links.forEach((a) => a.classList.toggle("is-current", a.getAttribute("href") === `#${en.target.id}`));
-    });
-  }, { rootMargin: "-90px 0px -60% 0px" });
-  $$(".settings-body > .panel").forEach((p) => io.observe(p));
+  if (state.view !== "ajustes") navigate("ajustes");
+  setTimeout(() => ajuIr(id), 60);
 }
 
 /* ===================================== escaneo ===================================== */
@@ -5228,7 +5181,9 @@ function comandosGlobales() {
     { ico: "bolt", texto: "Prueba de velocidad de internet", claves: "lento mbps megas speedtest", run: () => goToSetting("aj-velocidad") },
     { ico: "download", texto: "Exportar dispositivos (Excel)", run: () => { location.href = "/api/export/devices.csv?excel=1"; } },
     { ico: "upload", texto: "Importar nombres, grupos y notas (CSV)", run: () => goToSetting("aj-datos") },
-    { ico: "storage", texto: "Copias de seguridad de la base", claves: "backup respaldo restaurar datos", run: () => goToSetting("aj-datos") },
+    { ico: "storage", texto: "Copias de seguridad de la base", claves: "backup respaldo restaurar volver recuperar datos", run: () => goToSetting("aj-copias") },
+    { ico: "phone", texto: "Ajustes: ver el panel desde el móvil", claves: "teléfono dirección celular tablet wifi abrir", run: () => goToSetting("aj-general") },
+    { ico: "power", texto: "Ajustes: abrir con Windows y vigilar internet", claves: "arranque inicio automático encender internet general", run: () => goToSetting("aj-general") },
     { ico: "trash", texto: "Olvidar equipos que ya no se ven", run: () => goToSetting("aj-datos") },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
@@ -5689,7 +5644,6 @@ function bindUI() {
   $("#routed-interface-form").addEventListener("submit", saveRoutedInterface);
   $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
   $("#ri-forget").addEventListener("click", forgetRouterIdentity);
-  $("#backup-btn").addEventListener("click", backupAhora);
   $("#stale-btn").addEventListener("click", staleBuscar);
   $("#stale-result").addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-stale]");
@@ -5747,7 +5701,6 @@ function init() {
   $("#shortcuts-enabled").checked = state.shortcutsEnabled;
   bindUI();
   restoreFromUrl();
-  watchSettingsNav();
   switchView(viewFromHash() || "resumen");
   onRuleFormChange();
 
