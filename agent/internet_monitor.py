@@ -37,6 +37,7 @@ from typing import Callable, Iterable, Optional
 from db.connectivity import InternetRepository
 from db.repositories import parse_iso
 
+from .en_palabras import dia_y_hora
 from .presence_daily import day_bounds, local_day, shift_day
 
 log = logging.getLogger("lanmanager.internet")
@@ -582,20 +583,6 @@ def con_coma(valor: float) -> str:
 def ms_en_palabras(ms: float) -> str:
     """«21 ms»; por debajo de 10, con un decimal: ahi si se nota."""
     return f"{con_coma(round(ms) if ms >= 10 else round(ms, 1))} ms"
-
-
-_MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
-
-
-def dia_y_hora(cuando: datetime, ahora: datetime, tz=None, *, hoy: str = "hoy a las ") -> str:
-    """«hoy a las 14:20», «ayer a las 23:10» o «el 16 dic a las 08:00»."""
-    local, dia = cuando.astimezone(tz), ahora.astimezone(tz).date()
-    if local.date() == dia:
-        return f"{hoy}{local:%H:%M}"
-    if local.date() == dia - timedelta(days=1):
-        return f"ayer a las {local:%H:%M}"
-    anio = f" de {local.year}" if local.year != dia.year else ""
-    return f"el {local.day} {_MESES[local.month - 1]}{anio} a las {local:%H:%M}"
 
 
 def duracion(segundos: float) -> str:

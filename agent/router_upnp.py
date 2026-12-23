@@ -184,6 +184,11 @@ class RouterUpnp:
                 "wan_status": estado.get("NewConnectionStatus"), "complete": completo,
                 "uptime_seconds": _entero(estado.get("NewUptime"))}
 
+    def anuncia_consumo(self, ip: str) -> Optional[bool]:
+        """Si al buscarlo anuncio que cuenta los bytes de internet. None = no se le ha buscado."""
+        sabido = self._servicios.get(ip)
+        return None if sabido is None else _COMUN in sabido
+
     def contadores(self, ip: str) -> Optional[tuple[int, int]]:
         """(bytes recibidos, bytes enviados) de internet desde que arranco el router."""
         comun = self._de(ip).get(_COMUN)
