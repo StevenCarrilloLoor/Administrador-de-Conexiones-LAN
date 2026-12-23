@@ -18,6 +18,8 @@ por entregas (no hay `CAMBIOS.md`).
 | Contar pruebas | `.venv\Scripts\python.exe -m pytest --co -q -p no:cacheprovider` |
 | Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log`. Desde PowerShell, con ruta completa: `& "<raíz>\build.bat"` (`cmd /c build.bat` arranca en otra carpeta y no lo encuentra) |
 | Comprobar qué lleva el `.exe` | `.venv\Scripts\python.exe tools\verify_bundle.py dist\AdministradorLAN.exe agent.identity_explain …`: el panel byte a byte igual al repo y los módulos pedidos en el PYZ; sale con 0 si cuadra |
+| Ver una pantalla sin tocar la red | `.venv\Scripts\python.exe tools\ver_panel.py --db <copia.db> --ver "#internet" --internet proveedor --salida <carpeta>`: enciende el panel real sobre una copia, lo captura y mide en 375, 768, 1280 y 2560 px, claro y oscuro, y lo apaga. `--respuestas` enseña un estado que la copia no tiene; `--recorte` amplía un trozo |
+| Tenerlo encendido para probarlo | `tools\servir_muestra.py --db <copia.db> --puerto 8791`; provoca cortes con `POST /muestra/internet/<estado>` (lista en su cabecera). No acepta la base en uso |
 | Arrancar en local | `run_server.bat` (o `.venv\Scripts\python.exe main.py --host 127.0.0.1 --port 8777`) |
 
 **El `.exe` va al día:** cada cambio que llegue al usuario se recompila con `build.bat` y se
@@ -49,7 +51,9 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **La revisión de puertos es defensiva y solo de la red propia:** abre y cierra la conexión y lee el saludo que
   llega solo. No se le añade probar contraseñas, enviar datos a un servicio ni mirar direcciones de fuera.
 - **Toda interfaz pasa por `/design`** (la lanza el dueño, no la IA). El material y la orden exacta
-  para pegar quedan en un `docs/ENCARGO_DISENO_*.md`.
+  para pegar quedan en un `docs/ENCARGO_DISENO_*.md`. El lienzo de la portada y las pantallas nuevas está **aprobado
+  desde el 22-dic-2026: dirección A, «El hilo», con el movimiento de la muestra**. Lo que no está dibujado se hace con
+  las piezas del lienzo y se le enseña.
 
 ## Mapa del código
 
@@ -70,8 +74,25 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - `db/` — `database.py` (esquema y migraciones versionadas, v9), `schema.sql` (lo de v8 y v9 va tras sus
   marcas `-- v8:` y `-- v9:` y es lo que ejecuta cada migración; una versión ya entregada no se edita: se añade otra), `repositories.py`, `anchors.py` (anclas por MAC), `backup.py`
   (copias y volver a una: se aplica al arrancar, antes de abrir la base).
-- `dashboard/` — panel (JS puro, CSP estricta; `app.js`, `index.html`, `styles.css`).
+- `dashboard/` — panel (JS puro, CSP estricta; `app.js`, `index.html`, `styles.css` y una pareja `vistas/<pantalla>.js|css` por pantalla nueva; ver «El panel por dentro»).
 - `tests/` — pytest, sin Npcap ni red real.
+
+## El panel por dentro (dónde va cada cosa)
+
+- **Cada pantalla nueva es su archivo en `dashboard/vistas/`**, no más `app.js`. Son guiones clásicos con `defer`: comparten
+  ámbito con `app.js` (`state`, `api`, `esc`, `icon`, `paint`…), así que un nombre repetido entre dos vistas rompe el panel.
+- **Se conectan por registro** (cabecera «vistas aparte» de `app.js`): `registrarVista(nombre, {sub, pintar, entrar, salir,
+  refrescar})`, `acciones["algo"] = (elemento) => …` para un botón `data-hacer="algo"`, y `alLlegar(tipo, fn)` para un
+  mensaje del WebSocket. `CUELGA` dice de qué pantalla cuelga cada una; hasta que se registra, no hay enlace que lleve a ella.
+- **La CSP ignora sin avisar `style=` y `on…=`:** un ancho que sale de un dato va como `data-v="20"` y la hoja lo lee en
+  `var(--v)`. `paint()` no repinta si el HTML no cambió.
+- **El hilo:** `conexion.js` traduce el estado del servidor (`vistaInternet`: clave, frase, qué hacer, voz) y es la única
+  lectura; portada, cifra e Internet salen de ahí. `dibujo.js` da el SVG (vivo o quieto) y `hilo.js` lo mueve.
+- **Movimiento:** solo al llegar un dato o al pulsar, con `pintarVivo` (`data-cifra` gira un número, `data-sitio` desliza una
+  fila) y `crecer`. Nada al abrir ni con «reducir movimiento», y lo que pasó con la pantalla cerrada no se anima al volver.
+- **Un solo botón azul por pantalla.** Lo que cambia sin que se pulse se dice con `decir()` (lector de pantalla).
+- **`tests/panel.py`** da `APP_JS`, `CSS` e `INDEX` con las vistas incluidas: una prueba que lee solo `app.js` deja de
+  vigilar lo que se muda a una vista.
 
 ## Identificación de equipos (dónde mirar)
 
@@ -161,9 +182,6 @@ Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows 
   portada ignora `If-None-Match`/`If-Modified-Since` porque su HTML no es el del disco. No quitarlo:
   sin la huella, tras actualizar el exe el usuario ve la versión anterior. Al verificar en el
   navegador, comprobar `document.scripts` (debe llevar `?v=`).
-- **Verificar el panel en el navegador sin tocar la red:** copia de la base real (solo lectura,
-  hash antes y después) y, EN LA COPIA, `UPDATE rules SET active=0` y `UPDATE devices SET
-  is_blocked=0` (el planificador de reglas arranca siempre, aunque no se escanee). Arrancar con
-  `LANMGR_DB_PATH=<copia>`, `LANMGR_LOG_DIR`, `LANMGR_AUTO_SCAN=false`, `LANMGR_AUTH_REQUIRED=false`,
-  `LANMGR_HOST=127.0.0.1` y sin administrador. Sin escaneo todo sale «sin conexión»: para ver los
-  demás estados, poner `last_seen` futuro a unos equipos de la copia.
+- **Verificar el panel sin tocar la red:** `tools\ver_panel.py` o `servir_muestra.py` (tabla de arriba), siempre sobre una
+  copia con sus `-wal` y `-shm`. Arrancar `main.py` sobre la copia no basta: el planificador de reglas y la vigilancia de
+  internet salen a la red aunque no se escanee.

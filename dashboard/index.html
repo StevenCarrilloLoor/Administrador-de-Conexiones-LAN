@@ -9,6 +9,15 @@
   <link rel="stylesheet" href="vistas/base.css" />
   <link rel="stylesheet" href="vistas/hilo.css" />
   <link rel="stylesheet" href="vistas/portada.css" />
+  <link rel="stylesheet" href="vistas/internet.css" />
+  <link rel="stylesheet" href="vistas/casa.css" />
+  <link rel="stylesheet" href="vistas/revisar.css" />
+  <link rel="stylesheet" href="vistas/seguridad.css" />
+  <link rel="stylesheet" href="vistas/ficha.css" />
+  <link rel="stylesheet" href="vistas/wifi.css" />
+  <link rel="stylesheet" href="vistas/ajustes.css" />
+  <link rel="stylesheet" href="vistas/avisos.css" />
+  <link rel="stylesheet" href="vistas/empezar.css" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6fdb' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='6' r='2.5'/%3E%3Ccircle cx='5' cy='18' r='2.5'/%3E%3Ccircle cx='19' cy='18' r='2.5'/%3E%3Cpath d='M12 8.5v4M12 12.5l-5.2 3.6M12 12.5l5.2 3.6'/%3E%3C/svg%3E" />
 </head>
 <body>
@@ -176,6 +185,7 @@
 
         <!-- ============================ RESUMEN ============================ -->
         <section class="view" id="view-resumen" data-title="Resumen" aria-labelledby="page-title">
+          <div id="empezar" hidden></div>
           <!-- Se lee en este orden: internet, lo que requiere atención, quién está en casa. -->
           <section class="inet viva" id="inet-resumen" aria-label="Internet"></section>
 
@@ -237,6 +247,18 @@
         <section class="view" id="view-internet" data-title="Internet" aria-labelledby="page-title" hidden>
           <section class="inet viva" id="inet-vista" aria-label="Internet"></section>
         </section>
+
+        <!-- =============================== EN CASA =============================== -->
+        <section class="view" id="view-casa" data-title="En casa" aria-labelledby="page-title" hidden></section>
+
+        <!-- =============================== REVISAR UNO TRAS OTRO =============================== -->
+        <section class="view" id="view-revisar" data-title="Equipos de esta semana por revisar" aria-labelledby="page-title" hidden></section>
+
+        <!-- =============================== WI‑FI DE CASA =============================== -->
+        <section class="view" id="view-wifi" data-title="Wi‑Fi de casa" aria-labelledby="page-title" hidden></section>
+
+        <!-- =============================== AVISOS EN EL MÓVIL =============================== -->
+        <section class="view" id="view-avisos" data-title="Avisos en el móvil" aria-labelledby="page-title" hidden></section>
 
         <!-- =============================== MÁS =============================== -->
         <section class="view" id="view-mas" data-title="Más" aria-labelledby="page-title" hidden>
@@ -1006,6 +1028,14 @@
   <script src="vistas/conexion.js" defer></script>
   <script src="vistas/portada.js" defer></script>
   <script src="vistas/internet.js" defer></script>
+  <script src="vistas/casa.js" defer></script>
+  <script src="vistas/revisar.js" defer></script>
+  <script src="vistas/seguridad.js" defer></script>
+  <script src="vistas/ficha.js" defer></script>
+  <script src="vistas/wifi.js" defer></script>
+  <script src="vistas/ajustes.js" defer></script>
+  <script src="vistas/avisos.js" defer></script>
+  <script src="vistas/empezar.js" defer></script>
   <script src="vistas/mas.js" defer></script>
   <div class="tip" id="tip" role="tooltip" hidden></div>
 </body>

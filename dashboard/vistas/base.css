@@ -42,6 +42,9 @@
 .inet .btn{background:var(--surface)}
 .inet .btn-primary{background:var(--accent-fill)}
 
+/* Al llegar con el teclado, la cabecera fija no tapa lo que tiene el foco. */
+html{scroll-padding-top:84px}
+
 /* ---- El hilo: una sola línea; se corta en el tramo que falla ---- */
 .hilo{position:relative;display:flex;margin:0;padding:14px 0 58px;--h:132px;--trazo:6px}
 .hilo svg{display:block;height:var(--h);flex:none;fill:none;stroke-linecap:round;stroke-linejoin:round}

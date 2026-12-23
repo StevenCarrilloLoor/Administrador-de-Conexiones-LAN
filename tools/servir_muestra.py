@@ -9,6 +9,10 @@ su red principal. Lo que se quiera ver se elige por HTTP:
 
     POST /muestra/enlinea/<cuántos>       cuántos equipos contestan (0 = ninguno)
     POST /muestra/internet/<ok|lento|proveedor|router|sin_red|dns|portal>
+    POST /muestra/respuesta   {"metodo":"GET","ruta":"/api/security","estado":200,"cuerpo":{…}}
+                              desde ahora esa ruta contesta eso (sin mirar ?parámetros), para
+                              enseñar un estado que esta copia no tiene; "cuerpo": null lo quita
+    POST /muestra/aviso       {"type":"ports","data":{…}}   lo manda por el WebSocket
 
 Nunca se le pasa la base en uso: si la ruta es la de dist\\data o data\\, no arranca.
 """
@@ -23,6 +27,7 @@ import time
 from pathlib import Path
 
 ESTADO = {"que": "ok", "enlinea": 14}
+FORZADAS: dict[tuple[str, str], tuple[int, object]] = {}
 
 
 def cortar_la_red() -> None:
@@ -170,9 +175,31 @@ def main() -> None:
         ESTADO["enlinea"] = max(0, min(254, cuantos))
         return {"enlinea": ESTADO["enlinea"]}
 
+    @app.post("/muestra/respuesta")
+    def forzar(cuerpo: dict):
+        clave = (str(cuerpo.get("metodo") or "GET").upper(), str(cuerpo["ruta"]))
+        if cuerpo.get("cuerpo") is None:
+            FORZADAS.pop(clave, None)
+        else:
+            FORZADAS[clave] = (int(cuerpo.get("estado") or 200), cuerpo["cuerpo"])
+        return {"forzadas": [" ".join(k) for k in FORZADAS]}
+
+    @app.post("/muestra/aviso")
+    def avisar(mensaje: dict):
+        app.state.ws.broadcast_threadsafe(mensaje)
+        return {"ok": True}
+
     # Lo añadido va antes que los archivos estáticos, que se quedan con todo lo demás.
-    app.router.routes[:0] = [app.router.routes.pop(), app.router.routes.pop()]
-    uvicorn.run(app, host="127.0.0.1", port=a.puerto, log_level="warning")
+    app.router.routes[:0] = [app.router.routes.pop() for _ in range(4)]
+
+    async def con_forzadas(scope, receive, send):
+        puesta = FORZADAS.get((scope.get("method"), scope.get("path"))) if scope["type"] == "http" else None
+        if puesta is None:
+            await app(scope, receive, send)
+        else:
+            from starlette.responses import JSONResponse
+            await JSONResponse(puesta[1], status_code=puesta[0], headers={"Cache-Control": "no-store"})(scope, receive, send)
+    uvicorn.run(con_forzadas, host="127.0.0.1", port=a.puerto, log_level="warning")
 
 
 if __name__ == "__main__":
