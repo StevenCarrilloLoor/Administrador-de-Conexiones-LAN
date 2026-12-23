@@ -141,7 +141,7 @@ def test_si_otro_programa_tiene_la_base_danada_no_se_cambia_nada(casa, monkeypat
         assert aplicar_vuelta(db.path) is False
     assert (carpeta / "lanmanager.db").read_bytes() == basura
     assert (carpeta / "lanmanager.db-wal").read_bytes() == b"diario" and not apartadas(carpeta)
-    assert "en uso" in copias.status()["restore"]["error"]
+    assert "Otro programa" in copias.status()["restore"]["error"]
 
 
 def test_sin_base_tambien_se_vuelve(casa):
@@ -309,7 +309,7 @@ def test_con_el_disco_lleno_la_app_abre_con_lo_de_hoy_y_dice_la_verdad(casa, mon
     monkeypatch.setattr(bk, "copy_database", lleno)
     assert aplicar_vuelta(db.path) is False and _contar(db.path) == 3
     error = copias.status()["restore"]["error"]
-    assert "espacio" in error and "en uso" not in error
+    assert "espacio" in error and "Otro programa" not in error
 
 
 def test_ocupada_se_dice_ocupada(casa):
@@ -322,7 +322,7 @@ def test_ocupada_se_dice_ocupada(casa):
         assert aplicar_vuelta(db.path) is False
     finally:
         otra.close()
-    assert "en uso" in copias.status()["restore"]["error"]
+    assert "Otro programa" in copias.status()["restore"]["error"]
 
 
 # -- el lanzador, si la base no se puede abrir --------------------------------------- #
@@ -565,7 +565,7 @@ def test_con_el_diario_abierto_por_otro_no_se_mezclan_las_dos_bases(casa):
     wal.write_bytes(diario)
     with open(wal, "rb"):
         assert aplicar_vuelta(db.path) is False
-    assert "en uso" in copias.status()["restore"]["error"]
+    assert "Otro programa" in copias.status()["restore"]["error"]
     con = sqlite3.connect(db.path)
     assert con.execute("SELECT COUNT(*) FROM devices WHERE custom_name = 'De hoy'").fetchone()[0] == 3
     assert con.execute("PRAGMA quick_check").fetchone()[0] == "ok"

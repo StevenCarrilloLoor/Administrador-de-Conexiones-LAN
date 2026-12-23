@@ -138,33 +138,51 @@ class CopiaOcupada(CopiaNoValida):
     """Puede estar bien, pero ahora la tiene abierta otro programa."""
 
 
+class CopiaMasNueva(CopiaNoValida):
+    """La hizo una version posterior: con esta no se puede usar."""
+
+    def __init__(self, texto: str, version: int):
+        super().__init__(texto)
+        self.version = version
+
+
+_DANADA = "Esta copia está dañada y no se puede usar."
+
+
 def _solo_lectura(ruta: Path, espera: float = 5) -> sqlite3.Connection:
     return sqlite3.connect(f"{ruta.resolve().as_uri()}?mode=ro", uri=True, timeout=espera)
 
 
 def _revisar_copia(ruta: Path, *, version_maxima: int, a_fondo: bool) -> dict:
-    """{devices, named, rules}: que hay dentro. CopiaNoValida si no se puede usar."""
+    """{devices, named, rules, schema_version}: que hay dentro. CopiaNoValida si no se
+    puede usar; el texto no nombra el archivo porque lo lee la persona, junto a su fila."""
     try:
         con = _solo_lectura(ruta)
         try:
             version = con.execute("PRAGMA user_version").fetchone()[0]
-            cuenta = lambda q: int(con.execute(q).fetchone()[0])  # noqa: E731
-            dentro = {"devices": cuenta("SELECT COUNT(*) FROM devices"),
-                      "named": cuenta("SELECT COUNT(*) FROM devices WHERE COALESCE(custom_name, '') != ''"),
-                      "rules": cuenta("SELECT COUNT(*) FROM rules WHERE active = 1")}
+            dentro = {**_contar(con), "schema_version": int(version)}
             sana = not a_fondo or str(con.execute("PRAGMA quick_check").fetchone()[0]).lower() == "ok"
         finally:
             con.close()
     except (sqlite3.Error, OSError) as exc:
         if _codigo(exc) & 0xFF == sqlite3.SQLITE_CANTOPEN or isinstance(exc, OSError):
-            raise CopiaOcupada(f"No se pudo abrir la copia {ruta.name}. Puede tenerla otro programa.") from exc
-        raise CopiaNoValida(f"La copia {ruta.name} está dañada y no se puede usar.") from exc
+            raise CopiaOcupada("Ahora no se puede abrir esta copia: quizá la tiene otro programa, como el "
+                               "antivirus. Espera un minuto y vuelve a mirar.") from exc
+        raise CopiaNoValida(_DANADA) from exc
     if not sana:
-        raise CopiaNoValida(f"La copia {ruta.name} está dañada y no se puede usar.")
+        raise CopiaNoValida(_DANADA)
     if version > version_maxima:
-        raise CopiaNoValida(f"La copia {ruta.name} es de una versión más nueva de la aplicación. "
-                            "Actualízala para poder usarla.")
+        raise CopiaMasNueva("Esta copia es de una versión más nueva de la aplicación. "
+                            "Actualízala para poder usarla.", int(version))
     return dentro
+
+
+def _contar(con: sqlite3.Connection) -> dict:
+    """Lo mismo en una copia que en la base de hoy: si no, compararlas engañaria."""
+    cuenta = lambda q: int(con.execute(q).fetchone()[0])  # noqa: E731
+    return {"devices": cuenta("SELECT COUNT(*) FROM devices"),
+            "named": cuenta("SELECT COUNT(*) FROM devices WHERE COALESCE(custom_name, '') != ''"),
+            "rules": cuenta("SELECT COUNT(*) FROM rules WHERE active = 1")}
 
 
 def _nota(db_path: str | Path) -> Path:
@@ -255,7 +273,8 @@ def _por_que_fallo(exc: BaseException) -> str:
     if codigo == sqlite3.SQLITE_FULL or getattr(exc, "errno", None) == 28 or getattr(exc, "winerror", None) == 112:
         return "No hay espacio en el disco para hacer el cambio. Libera espacio e inténtalo de nuevo."
     if isinstance(exc, PermissionError) or codigo in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-        return ("La base de datos está en uso. Cierra todas las ventanas de la aplicación e inténtalo de nuevo.")
+        return ("Otro programa, quizá el antivirus, tenía abierto el archivo de tus datos. "
+                "Espera un minuto e inténtalo de nuevo.")
     if codigo == sqlite3.SQLITE_READONLY:
         return ("Windows no deja escribir en la base de datos. Comprueba en sus Propiedades que no esté marcada como "
                 "«Solo lectura» e inténtalo de nuevo.")
@@ -450,7 +469,7 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
     try:
         copia = backup_dir_for(db_path) / Path(str(nota["file"])).name
         if not copia.is_file():
-            raise CopiaNoValida(f"La copia {copia.name} ya no está en la carpeta de copias. Elige otra.")
+            raise CopiaNoValida("Esa copia ya no está en la carpeta de copias. Elige otra.")
         _revisar_copia(copia, version_maxima=BASE_SCHEMA_VERSION, a_fondo=True)
         antes = _nombre_antes(db_path)
         origen = _solo_lectura(copia)
@@ -582,6 +601,7 @@ class BackupService:
         self._tmp_re = re.compile(rf"^{re.escape(self.prefix)}-.+\.db\.tmp$")
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
+        self._avisadas: set = set()         # copias que no sirven ya apuntadas en el registro
 
     @property
     def enabled(self) -> bool:
@@ -628,7 +648,7 @@ class BackupService:
             if destino.name == self._elegida():
                 raise VueltaPendiente(
                     "Has pedido volver a la copia de hoy y hacer otra ahora la cambiaría por lo que hay en este "
-                    "momento. Reinicia la aplicación para volver a ella, o cancela la vuelta y repite la copia.")
+                    "momento. Cierra y abre la aplicación para volver a ella, o cancela la vuelta y repite la copia.")
             self._clean_leftovers()
             try:
                 with self.db.connect() as conn:
@@ -737,7 +757,41 @@ class BackupService:
                 log.warning("No se pudo retirar la copia antigua %s: %s", vieja, exc)
         return borradas
 
-    def status(self) -> dict:
+    @staticmethod
+    def _ficha(ruta: Path) -> Optional[dict]:
+        """{file, at, size} de una copia; None si no esta."""
+        try:
+            info = ruta.stat()
+        except OSError:
+            return None
+        return {"file": ruta.name, "size": info.st_size,
+                "at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()}
+
+    def _vuelta(self) -> Optional[dict]:
+        """Como va la vuelta pedida, siempre con los mismos campos (None: no se sabe).
+
+        `state`: 'pendiente' (se hara al cerrar y abrir), 'hecha' o 'fallo' (y `error`
+        dice por que). `undo_file`: la copia de lo que habia antes, si sigue ahi: volver
+        a ella es deshacer. `copy_exists`: si la elegida sigue ahi para intentarlo otra vez.
+        """
+        nota = _leer_nota(self.db.path)
+        if nota is None:
+            return None
+        nombre, previa = Path(str(nota["file"])).name, nota.get("previous")
+        copia = self._ficha(self.directory / nombre)
+        quedo = self._ficha(self.directory / Path(str(previa)).name) if previa and nota["state"] == "hecha" else None
+        return {"state": nota["state"], "file": nombre, "kind": self._tipo(nombre),
+                "copy_at": nota.get("copy_at") or (copia or {}).get("at"), "copy_exists": copia is not None,
+                **{k: nota.get(k) for k in ("devices", "named", "rules", "requested_at", "applied_at", "previous",
+                                            "account_lost", "error")},
+                "undo_file": (quedo or {}).get("file")}
+
+    def _tipo(self, nombre: str) -> Optional[str]:
+        return next((t for t, patron in self._tipos if patron.match(nombre)), None)
+
+    def status(self, now: Optional[datetime] = None) -> dict:
+        """`last`: la ultima diaria hecha. `today`: la de hoy, que «Hacer una copia
+        ahora» sustituiria (None si aun no hay)."""
         copias = self.daily_copies()
         ultima = None
         fechadas = []
@@ -761,16 +815,28 @@ class BackupService:
             "directory": str(self.directory),
             "count": len(copias),
             "last": ultima,
+            "today": self._ficha(self.daily_path(self._day(now))),
             "last_error": self.last_error,
-            "restore": _leer_nota(self.db.path),
+            "restore": self._vuelta(),
         }
+
+    def ahora(self) -> Optional[dict]:
+        """{devices, named, rules} de la base de hoy, contado como en las copias."""
+        try:
+            with self.db.connect() as con:
+                return _contar(con)
+        except sqlite3.Error as exc:
+            log.warning("No se pudo contar lo que hay ahora en la base: %s", exc)
+            return None
 
     # -- volver a una copia ----------------------------------------------------
     def listar(self) -> list[dict]:
         """Todas las copias, de la mas reciente a la mas antigua, con lo que hay dentro.
 
         kind: 'diaria' | 'olvido' (antes de olvidar equipos) | 'actualizacion' |
-        'antes_de_volver'. `usable` es falso si esta danada o es de otra version.
+        'antes_de_volver'. `state`: 'ok', 'danada', 'mas_nueva' (la hizo una version
+        posterior) u 'ocupada' (ahora la tiene otro programa: puede estar bien).
+        `usable` es solo el primero, y `problem` dice lo que pasa en los demas.
         """
         copias = []
         try:
@@ -779,19 +845,22 @@ class BackupService:
             return []
         version = self.db.schema_version()
         for ruta in archivos:
-            tipo = next((t for t, patron in self._tipos if patron.match(ruta.name)), None)
-            if tipo is None:
+            tipo, ficha = self._tipo(ruta.name), self._ficha(ruta)
+            if tipo is None or ficha is None:
                 continue
             try:
-                info = ruta.stat()
-            except OSError:
-                continue
-            try:
-                dentro = {**_revisar_copia(ruta, version_maxima=version, a_fondo=False), "usable": True}
+                dentro = {**_revisar_copia(ruta, version_maxima=version, a_fondo=False),
+                          "state": "ok", "newer": False, "usable": True, "problem": None}
             except CopiaNoValida as exc:
-                dentro = {"devices": None, "named": None, "rules": None, "usable": False, "problem": str(exc)}
-            copias.append({"file": ruta.name, "kind": tipo, "size": info.st_size,
-                           "at": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(), **dentro})
+                nueva = isinstance(exc, CopiaMasNueva)
+                estado = "mas_nueva" if nueva else "ocupada" if isinstance(exc, CopiaOcupada) else "danada"
+                dentro = {"devices": None, "named": None, "rules": None, "state": estado, "usable": False,
+                          "schema_version": getattr(exc, "version", None), "newer": True if nueva else None,
+                          "problem": str(exc)}
+                if (ficha["file"], ficha["at"], estado) not in self._avisadas:      # una vez, no en cada visita
+                    self._avisadas.add((ficha["file"], ficha["at"], estado))
+                    log.warning("La copia %s no se puede usar (%s): %s", ruta, estado, exc.__cause__ or exc)
+            copias.append({**ficha, "kind": tipo, **dentro})
         return sorted(copias, key=lambda c: (c["at"], c["file"]), reverse=True)
 
     def preparar_vuelta(self, file: str) -> dict:
@@ -806,6 +875,7 @@ class BackupService:
         with self._lock:        # si se esta rehaciendo ahora mismo, se elige la que quede
             dentro = _revisar_copia(ruta, version_maxima=self.db.schema_version(), a_fondo=True)
             _escribir_nota(self.db.path, {"state": "pendiente", "file": ruta.name, **dentro,
+                                          "copy_at": (self._ficha(ruta) or {}).get("at"),
                                           "requested_at": datetime.now(timezone.utc).isoformat()})
         return self.status()
 
