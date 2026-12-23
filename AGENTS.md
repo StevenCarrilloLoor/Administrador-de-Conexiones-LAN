@@ -59,7 +59,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 
 ## Mapa del código
 
-- `agent/` — motor. `discovery.py` (barrido ARP + Npcap + tabla de Windows + SendARP),
+- `agent/` — motor. `discovery.py` (barrido ARP + Npcap + tabla de Windows + SendARP; la tabla de vecinos se lee siempre con
+  `leer_vecinos`, nunca con el texto de `netsh`, que cambia con el idioma),
   `scanner_service.py` (ciclo de escaneo, presencia por día, avisos), `arp_cutter.py` /
   `arp_defense.py` (bloqueo y defensa), `identity_service.py` (identificación rica: mDNS, SSDP,
   ONVIF, NetBIOS, SNMP, HTTP), `identity_rules`→`device_type.py` (tipo por fabricante/hostname),

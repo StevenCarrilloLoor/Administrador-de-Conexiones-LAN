@@ -1713,6 +1713,32 @@ ninguno: se junta lo que ya se sabía.
 - **Página de entrar:** usa el tema elegido en la aplicación (`acl-theme`), no solo el de Windows.
 - **Palabras:** «código del bot» y «nombre del canal» donde el servidor decía «token» y «tópico».
 
+### El barrido no se deja equipos sin decirlo
+
+**Motivo.** Con Npcap oyendo al router, la red se daba por mirada entera aunque hubiera oído a cinco equipos de veinticinco y la
+tabla de Windows no dijera nada: los otros veinte recibían la baja sin que nadie les hubiera preguntado.
+
+- **Conocidos que faltan:** a los vistos en los últimos 7 días en esa misma red física (se compara la MAC del router, no el rango) se
+  les pregunta con SendARP antes de darlos por ausentes. Una tabla de Windows que falla o no confirma a nadie obliga a preguntar a
+  toda la red, y si la confirmación no termina no hay bajas.
+- **La tabla de vecinos se lee en números** (`leer_vecinos`, GetIpNetTable2). El texto de `netsh` solo se entendía en un Windows en
+  inglés; queda de respaldo.
+- **Equipos tapados:** aviso si una MAC contesta en varias direcciones de forma repetida (3 barridos y 2 minutos), «puede ser un
+  repetidor». Ese equipo sale siempre con la misma dirección y no dispara «dos equipos usan la misma dirección».
+- **Cable y Wi‑Fi en routers distintos que reparten lo mismo:** aviso, comparando la MAC del router por cada adaptador. Si no se
+  sabe, no se dice.
+- **Redes enormes:** se dice qué parte se mira, y si a SendARP no le da tiempo a todas, el barrido siguiente sigue donde se quedó.
+
+**La revisión en limpio encontró seis fallos, ya corregidos.** El único de peso: si Npcap perdía la respuesta de la dirección
+conocida de un equipo con varias, se pasaba a otra aunque Windows la confirmara, y cada salto apuntaba un cambio de dirección falso
+(16 en 120 barridos con un 10 % de pérdidas). Ahora se le pregunta. Además, en una red recortada ya no se dice que el router «no
+contestó» (no se le preguntó) ni que «aísla a sus clientes».
+
+**Medido** en la PC, solo leyendo su tabla: 3,5 ms por adaptador frente a 498 ms con `netsh`, con las mismas filas. **Sin medir:**
+que SendARP pregunte por el adaptador indicado (está documentado), y cuánto alarga cada barrido preguntar a los que están apagados.
+**Límites:** con menos de tres equipos de MAC fija, un cambio de router no se distingue de otra red; con dos redes del mismo rango y
+routers distintos, cada ciclo tarda unos 3 s más.
+
 ---
 
 ## 7. Cómo se verificó
