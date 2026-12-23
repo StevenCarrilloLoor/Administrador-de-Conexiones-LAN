@@ -175,6 +175,8 @@
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg><span class="scan-text">Escanear ahora</span>
           </button>
           <button type="button" class="btn solo-ancho" data-view-only="casa" data-go="view:resumen">Volver al Resumen</button>
+          <button type="button" class="btn solo-ancho" data-view-only="revisar" data-go="seg:revisar">Ver la lista</button>
+          <button type="button" class="btn btn-primary solo-ancho" id="revisar-btn" data-view-only="dispositivos" data-go="view:revisar">Revisar uno tras otro</button>
         </div>
       </header>
 
@@ -259,7 +261,9 @@
         </section>
 
         <!-- =============================== REVISAR UNO TRAS OTRO =============================== -->
-        <section class="view" id="view-revisar" data-title="Equipos de esta semana por revisar" aria-labelledby="page-title" hidden></section>
+        <section class="view" id="view-revisar" data-title="Revisar uno tras otro" aria-labelledby="page-title" hidden>
+          <div id="rev"></div>
+        </section>
 
         <!-- =============================== WI‑FI DE CASA =============================== -->
         <section class="view" id="view-wifi" data-title="Wi‑Fi de casa" aria-labelledby="page-title" hidden></section>
@@ -294,6 +298,7 @@
             <button type="button" role="tab" data-seg="blocked" aria-selected="false">Bloqueados<span class="seg-n" id="seg-n-blocked"></span></button>
           </div>
 
+          <button type="button" class="btn btn-primary solo-movil" id="revisar-btn-movil" data-go="view:revisar">Revisar uno tras otro</button>
           <div class="toolbar" id="device-toolbar">
             <label class="field-search">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg>
