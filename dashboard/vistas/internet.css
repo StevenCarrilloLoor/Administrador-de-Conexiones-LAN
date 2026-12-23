@@ -90,6 +90,8 @@
 .vi .sem b{font-weight:var(--fw-semi)}
 .vi .sem li>span{font-size:var(--fs-sm);font-weight:var(--fw-semi)}
 .vi .sem .n-ok-gris,.vi .sem .n-none{font-weight:var(--fw-normal);color:var(--muted)}
+/* Un día del que solo queda el resumen, o en otra red: se dice bajo su línea de puntos. */
+.vi .sem small{grid-column:2/-1;margin-top:-6px;font-size:var(--fs-sm);color:var(--muted)}
 .vi .sem-h{margin:0 144px 0 80px}
 
 /* ---- Velocidad ---- */
@@ -212,6 +214,7 @@
   .vi .panel-acc{flex-direction:column;align-items:stretch;gap:8px;padding:12px 16px}
   .vi .sem li{grid-template-columns:minmax(0,1fr) auto;gap:0 12px;padding:6px 0 2px}
   .vi .sem .tiempo{grid-column:1/-1;grid-row:2}
+  .vi .sem small{grid-column:1/-1;margin-top:0}
   .vi .sem-h{margin:0}
   .vi .vel{grid-template-columns:minmax(0,1fr);gap:20px;padding:16px}
   .vi .cons{grid-template-columns:minmax(0,1fr);gap:16px;padding:16px}

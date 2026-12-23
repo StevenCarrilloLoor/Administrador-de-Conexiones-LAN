@@ -134,6 +134,21 @@ def test_la_que_da_a_la_calle_se_distingue_y_se_arregla_en_el_router(js):  # noq
     assert "Se le preguntó al router" in h
 
 
+@con_node
+def test_una_regla_que_el_router_no_volvio_a_contar_no_se_da_por_abierta(js):  # noqa: F811
+    antes = {**igd(puerto(8023, "192.168.1.20", 23)), "read_at": iso(AHORA), "failed_at": iso(AHORA)}
+    r = pintar(js, seguridad(camaras(1), {1: [23]}, igd=antes),
+               antes='__respuestas["POST /api/security/accept"] = { body: { ok: true, forgotten: true } };',
+               despues=pulsa("seg-aceptar", clave="abierto:TCP:8023:192.168.1.20:23"))
+    h = r["arreglar"]
+    assert "Desde internet se podía entrar" in h and "Se llega desde internet" not in h and 'class="globo"' not in h
+    assert 'data-estado="nose"' in h, "la puerta no se dibuja abierta si no se sabe"
+    assert "Pregunta otra vez al router" in h and "Lo miré y ya no está" in h
+    assert "Se le preguntó al router" not in h, "la frase ya trae sus dos horas"
+    assert escrituras(r) == [("POST", "/api/security/accept", {"key": "abierto:TCP:8023:192.168.1.20:23"})]
+    assert "Quitado de la lista" in r["avisos"][0][0] and "recuperar" not in r["avisos"][0][0], "lo olvidado no se puede recuperar"
+
+
 # -- nada que arreglar, y lo que no se sabe ------------------------------------------------------- #
 @con_node
 def test_nada_que_arreglar_no_se_dice_de_lo_que_no_se_miro(js):  # noqa: F811
@@ -429,6 +444,18 @@ def test_en_la_ficha_lo_de_la_calle_va_arriba_y_se_pregunta_al_router(js):  # no
     assert h.index("Desde internet se puede entrar") < h.index("Título 23") and 'class="sg-calle"' in h
     assert "El router todavía tiene esa regla" in h and r["voz"].startswith("El router todavía tiene esa regla")
     assert ("POST", "/api/security/check", {"key": REGLA["key"]}) in escrituras(r)
+
+
+@con_node
+def test_en_la_ficha_lo_que_no_se_pudo_confirmar_no_va_en_rojo(js):  # noqa: F811
+    vieja = {**REGLA, "title": "Desde internet se podía entrar a Equipo 1 por el puerto 23", "failed_at": iso(AHORA),
+             "text": "Lo contó el router ayer a las 21:00.", "buttons": {"check": "Pregunta otra vez al router", "accept": "Lo miré y ya no está"}}
+    p = aparato(1, router={**ROUTER_BIEN, "failed_at": iso(AHORA), "text": "El router no contestó."}, ports=[de_puerto(23, "alta", rules=[vieja])])
+    h = de_ficha(js, p)["html"]
+    assert 'class="sg-quiza"' in h and 'class="sg-calle"' not in h and "Pregunta otra vez al router" in h
+    assert "El router no contestó." not in h, "la regla ya dice que no contestó"
+    ambas = aparato(1, router=ROUTER_BIEN, ports=[de_puerto(23, "alta", internet=True, rules=[vieja, {**REGLA, "key": "abierto:TCP:24:192.168.1.1:23"}])])
+    assert 'class="sg-calle"' in de_ficha(js, ambas)["html"], "con una confirmada, sí"
 
 
 @con_node

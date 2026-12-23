@@ -249,7 +249,8 @@ function segDibujo(g, alto, id) {
   const una = !segVarios(g) && segEstado.respuestas.get(segClave(g, g.devices[0]));
   const cerrada = una ? una.r.fixed === true : g.resuelto;
   const n = g.port != null ? g.port : g.rule ? g.rule.external_port : null;
-  if (n != null) return segPuerta(cerrada ? "cerrada" : una && una.r.fixed == null ? "nose" : g.severity, alto, n, { calle: g.internet === true && !cerrada, id });
+  // Una regla que el router no volvió a contar: no se sabe si sigue abierta, y no se dibuja como si se supiera.
+  if (n != null) return segPuerta(cerrada ? "cerrada" : una ? (una.r.fixed == null ? "nose" : g.severity) : g.failed_at ? "nose" : g.severity, alto, n, { calle: g.internet === true && !cerrada, id });
   const clave = g.keys[0], i = clave === "sin_revisar" ? "unknown" : clave === "upnp" || clave === "puertos_sin_leer" ? "router" : clave.startsWith("wifi:") ? "wifi" : clave.startsWith("ip:") ? "globo" : clave.startsWith("desconocido:") ? "alert" : "info";
   return `<span class="sg-ico${g.severity === "info" ? " info" : clave === "sin_revisar" ? " q" : ""}${alto > 120 ? " enorme" : ""}">${icon(i)}</span>`;
 }
@@ -300,7 +301,8 @@ function segHeroe(g) {
 }
 /* Lo que contesta el router ya dice qué hacer y a qué hora se le preguntó: no se repite. */
 const segQueHacer = (g, resp, donde) => (resp && g.mode === "router" ? "" : segConsejo(g, donde) + segPreguntado(g));
-const segPreguntado = (g) => (g.mode === "router" && g.seen_at ? `<p class="sg-hora">Se le preguntó al router ${esc(segHora(g.seen_at))}.</p>` : "");
+/* Con `failed_at`, el propio texto ya dice las dos horas. */
+const segPreguntado = (g) => (g.mode === "router" && g.seen_at && !g.failed_at ? `<p class="sg-hora">Se le preguntó al router ${esc(segHora(g.seen_at))}.</p>` : "");
 function segHallazgo(g, alto) {
   const varios = segVarios(g), faltan = g.keys[0] === "sin_revisar" && g.to_review;
   return `<li class="sg-h sg-h-${g.severity}" data-sitio="g:${esc(g.id)}">${segDibujo(g, alto, `g:${g.id}`)}<div class="sg-h-t">${g.internet === true ? `<div class="sg-c-n">${segCalleTag}</div>` : ""}${segCuenta(g, "al lado")}` +
@@ -540,14 +542,19 @@ acciones["seg-comprobar-todos"] = async (b) => {
 async function segAceptar(claves, proteger) {
   claves.forEach((k) => segEstado.ocupado.add(k));
   segPintarTodo();
-  let hechos = 0, mal = "";
+  let hechos = 0, olvidadas = 0, mal = "";
   for (const k of claves) {
-    try { await segPost("/api/security/accept", { key: k }); hechos += 1; segEstado.respuestas.delete(k); }
+    try {
+      const r = await segPost("/api/security/accept", { key: k });
+      hechos += 1; olvidadas += r && r.forgotten ? 1 : 0; segEstado.respuestas.delete(k); segEstado.ficha.delete(k);
+    }
     catch (e) { mal = e.message; break; }
   }
   claves.forEach((k) => segEstado.ocupado.delete(k));
   await segTras();
   if (mal) toast(`${hechos ? `Guardado en ${hechos} de ${claves.length}` : "No se pudo guardar"}: ${mal}`, "bad");
+  // La regla que el dueño miró y ya no está se olvida: no queda en «Dado por bueno» ni se puede recuperar.
+  else if (olvidadas === claves.length) toast("Quitado de la lista. Si el router vuelve a contarlo, saldrá otra vez", "good");
   else toast(`${proteger ? "Apuntado" : "Dado por bueno"}${claves.length > 1 ? ` en ${claves.length} equipos` : ""}. Se puede recuperar en Análisis, Seguridad`, "good");
 }
 /* Lo aceptado o recuperado cambia aquí y en la ficha que esté abierta. */
@@ -658,7 +665,9 @@ function segALaCalle(p) {
     return `<div class="sg-regla"><h4>${esc(r.title)}</h4>${resp && !resp.fixed ? `<div class="sg-cont"><p class="sg-pal">${icon(resp.fixed === false ? "x" : "unknown")}<b>${esc(resp.title)}</b></p>${resp.text ? `<p>${esc(resp.text)}</p>` : ""}${resp.note ? `<p>${esc(resp.note)}</p>` : ""}</div>` : ""}${r.text ? `<p>${esc(r.text)}</p>` : ""}${resp ? "" : `<p>${esc(r.action)}</p>`}` +
       `<div class="btn-row">${primera ? segEnlace("Abrir la página del router", igd.admin_url, "btn") : ""}${segBoton(va ? "Preguntando…" : (r.buttons || {}).check || "Ya lo borré, pregunta al router", { "data-hacer": "seg-regla", "data-clave": r.key }, { clase: "sg-calado", ico: va ? "scan" : "", ocupado: va })}${(r.buttons || {}).accept ? segBoton(r.buttons.accept, { "data-hacer": "seg-aceptar", "data-clave": r.key }, { clase: "sg-calado" }) : ""}</div></div>`;
   };
-  return `${quitadas}<div class="sg-calle">${icon("globo")}<div>${reglas.map((r, i) => una(r, !i)).join("")}<p class="sg-hora">${igd.failed_at || igd.complete === false ? esc(igd.text || "") : igd.read_at ? `Se le preguntó al router ${esc(segHora(igd.read_at))}.` : ""}</p></div></div>`;
+  // En rojo, solo lo que se sabe: si el router no volvió a contar ninguna, el aviso va en calma y dice que no se sabe.
+  const quiza = reglas.every((r) => r.failed_at);
+  return `${quitadas}<div class="${quiza ? "sg-quiza" : "sg-calle"}">${icon(quiza ? "unknown" : "globo")}<div>${reglas.map((r, i) => una(r, !i)).join("")}<p class="sg-hora">${quiza ? "" : igd.failed_at || igd.complete === false ? esc(igd.text || "") : igd.read_at ? `Se le preguntó al router ${esc(segHora(igd.read_at))}.` : ""}</p></div></div>`;
 }
 acciones["seg-regla"] = async (b) => {
   const clave = b.dataset.clave, id = state.drawerId;

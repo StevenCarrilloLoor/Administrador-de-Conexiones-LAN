@@ -215,6 +215,19 @@ def test_los_7_dias_piden_lo_suyo_y_dicen_que_dia_no_se_midio(js, casa):  # noqa
     assert "en 7 días" in r["frase"]
 
 
+@con_node
+def test_de_un_dia_sin_horas_se_dice_por_que_su_linea_va_a_puntos(js, casa):  # noqa: F811
+    informe = dia_movido(casa)
+    informe[1]["week"]["days"][0].update(text="10 min de corte", level="bad", note="De ese día ya solo se guarda el <resumen>, sin las horas.")
+    r = js(escena(informe, ahora=casa.t) + """
+      await abrir(); acciones["inet-periodo"](boton({ horas: "168" }));
+      for (let i = 0; i < 50; i += 1) await null;
+      return crudo("#inet-cortes-c");
+    """)
+    assert "10 min de corte</span><small>De ese día ya solo se guarda el &lt;resumen&gt;, sin las horas.</small></li>" in r
+    assert r.count("<small>") == 1, "solo el día que lo necesita"
+
+
 # --- Un fallo no borra lo que ya se sabía ------------------------------------ #
 @con_node
 def test_cada_trozo_que_falla_lo_dice_en_su_sitio_y_los_demas_siguen(js, casa):  # noqa: F811

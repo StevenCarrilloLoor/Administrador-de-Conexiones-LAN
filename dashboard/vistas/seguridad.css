@@ -249,6 +249,12 @@
 .sg-calle>.ico{width:28px;height:28px;margin-top:2px}
 .sg-calle h4{font-family:var(--display);font-size:20px;line-height:1.25}
 .sg-calle p{margin-top:6px}
+/* Lo que el router contó una vez y no se ha podido confirmar: se dice, sin gritarlo en rojo. */
+.sg-quiza{display:flex;gap:12px;padding:16px;border-radius:var(--r-lg);background:var(--warn-soft)}
+.sg-quiza>.ico{width:28px;height:28px;margin-top:2px;color:var(--warn)}
+.sg-quiza h4{font-family:var(--display);font-size:20px;line-height:1.25}
+.sg-quiza p{margin-top:6px}
+.sg-quiza .btn-row{margin:12px 0 2px;gap:8px}
 /* teléfono */
 /* Los paneles de siempre, ahora uno por apartado: el alto lo pone lo que llevan dentro. */
 #view-analisis .stack>.panel{flex:none}
