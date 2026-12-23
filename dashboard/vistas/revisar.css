@@ -66,7 +66,7 @@
 .rev-dt{display:flex;height:16px}
 .rev-dt i,.rev-ley i{border-radius:3px}
 .rev-dt i{flex:0 0 var(--v);transform-origin:left}
-.rev-dt .base,.rev-ley .base{background:var(--surface)}
+.rev-dt .base,.rev-ley .base{background:var(--surface);box-shadow:inset 0 0 0 1px var(--field-line)}
 .rev-dt .sin,.rev-ley .sin{background:var(--trama)}
 .rev-dt .en,.rev-ley .en{background:var(--hilo)}
 .rev-ejes{display:flex;justify-content:space-between;font-size:var(--fs-xs);color:var(--muted);font-variant-numeric:tabular-nums}

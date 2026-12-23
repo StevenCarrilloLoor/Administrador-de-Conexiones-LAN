@@ -18,7 +18,8 @@ const REV_NOMBRE = { camera: "Cámara", console: "Consola", printer: "Impresora"
 const rev = {
   cola: [], pos: 0, dicho: new Map(), pila: [], lineas: new Map(),
   nombre: "", dueno: "", de: null,      // lo escrito y de qué equipo es
-  guardando: "", error: null,           // error: {texto, hacer}
+  borrador: new Map(),                  // lo escrito en los que se dejaron sin contestar
+  guardando: "", error: null,           // error: {texto, hacer, id}: id es el equipo que estaba delante
   paso: null, vuelta: false,            // equipo al que se dijo «No lo conozco»; vuelta: se abrió desde el final
   leyendo: false,
 };
@@ -29,7 +30,7 @@ const revAcabada = () => rev.pos >= rev.cola.length;
 
 function revEmpezar(ids) {
   Object.assign(rev, { cola: ids, pos: 0, dicho: new Map(), pila: [], guardando: "", error: null, paso: null, vuelta: false, de: null });
-  rev.lineas.clear();
+  rev.lineas.clear(); rev.borrador.clear();
 }
 /* Lo que pasó por otro lado: un equipo olvidado o ya contestado se quita de lo que falta; uno nuevo, al final. */
 function revPonerAlDia() {
@@ -42,6 +43,8 @@ function revPonerAlDia() {
   if (!acabada) { const puestos = new Set(rev.cola); faltan.forEach((id) => { if (!puestos.has(id)) rev.cola.push(id); }); }
   if (rev.paso != null && !state.byId.has(rev.paso)) { rev.paso = null; revSiguiente(); }
   const ahora = revActual();
+  // El fallo es del equipo que estaba delante: «Volver a probar» no puede contestar por otro.
+  if (rev.error && rev.error.id !== (ahora ? ahora.id : null)) rev.error = null;
   if (antes && (!ahora || ahora.id !== antes.id) && rev.paso == null) decir(`${antes.display_name} ya ${state.byId.has(antes.id) ? "está revisado" : "no está en la lista"}. ${revVoz()}`);
 }
 function revSiguiente() {
@@ -52,7 +55,15 @@ function revSiguiente() {
 /* Los campos son del equipo que está delante: al cambiar de equipo, los suyos. */
 function revCampos(d) {
   if (rev.de === d.id) return;
-  rev.de = d.id; rev.nombre = d.custom_name || ""; rev.dueno = d.owner || "";
+  const escrito = rev.borrador.get(d.id) || {};
+  rev.de = d.id; rev.nombre = escrito.nombre ?? (d.custom_name || ""); rev.dueno = escrito.dueno ?? (d.owner || "");
+}
+/* Antes de pasar a otro sin contestar: lo escrito y no guardado espera en su equipo. */
+function revApartar() {
+  const d = state.byId.get(rev.de);
+  if (!d) return;
+  if (rev.nombre.trim() !== (d.custom_name || "") || rev.dueno.trim() !== (d.owner || "")) rev.borrador.set(d.id, { nombre: rev.nombre, dueno: rev.dueno });
+  else rev.borrador.delete(d.id);
 }
 const revVoz = () => { const d = revActual(); return d ? `Equipo ${rev.pos + 1} de ${rev.cola.length}: ${revTitulo(d)}.` : "Revisión terminada."; };
 
@@ -96,7 +107,8 @@ async function revLeerLinea(id) {
   rev.lineas.set(id, linea);
   if (state.view === "revisar" && revActual() && revActual().id === id) revPintar(true);
 }
-/** Los días desde que se le conoce, cada uno partido en trozos seguidos: nada (aún no se le conocía), en, sin o base. */
+/** Los días desde que se le conoce, cada uno partido en trozos seguidos: nada (aún no se le conocía), en, sin o base.
+    Una sesión puede abarcar horas con la PC apagada: `sin` manda sobre `en`, como en la barra de la ficha. */
 function revDias(l) {
   const ms = (x) => toDate(x).getTime(), fin = ms(l.window_end), desde = Math.max(ms(l.known_from || l.window_start), ms(l.window_start));
   const tramos = (a) => (a || []).map((s) => [ms(s.from), ms(s.to)]), en = tramos(l.segments), sin = tramos(l.unobserved), dias = [];
@@ -106,7 +118,7 @@ function revDias(l) {
     if (hasta <= desde || hasta <= d0) continue;
     const cortes = [...new Set([d0, hasta, desde, ...en.flat(), ...sin.flat()].filter((t) => t >= d0 && t <= hasta))].sort((a, b) => a - b), trozos = [];
     for (let i = 1; i < cortes.length; i += 1) {
-      const medio = (cortes[i - 1] + cortes[i]) / 2, que = medio < desde ? "nada" : dentro(en, medio) ? "en" : dentro(sin, medio) ? "sin" : "base";
+      const medio = (cortes[i - 1] + cortes[i]) / 2, que = medio < desde ? "nada" : dentro(sin, medio) ? "sin" : dentro(en, medio) ? "en" : "base";
       const u = trozos[trozos.length - 1];
       if (u && u.que === que) u.b = cortes[i]; else trozos.push({ que, a: cortes[i - 1], b: cortes[i] });
     }
@@ -283,11 +295,11 @@ acciones["rev-responder"] = async (el) => {
   revPintar();
   try { await revGuardar(d.id, cambios); }
   catch (e) {
-    rev.guardando = ""; rev.error = { texto: revFrase(e.message), hacer: "rev-responder", es: v };
+    rev.guardando = ""; rev.error = { texto: revFrase(e.message), hacer: "rev-responder", es: v, id: d.id };
     revSiSeVe(revPintar);
     return;
   }
-  rev.guardando = "";
+  rev.guardando = ""; rev.borrador.delete(d.id);
   rev.pila.push({ id: d.id, v, antes, dichoAntes: rev.dicho.get(d.id), nombre: rev.nombre, dueno: rev.dueno });
   rev.dicho.set(d.id, v);
   if (v === "desconocido") {
@@ -301,12 +313,14 @@ acciones["rev-saltar"] = () => {
   const d = revActual();
   if (!d || rev.guardando || rev.paso != null) return;
   if (!rev.dicho.has(d.id)) { rev.pila.push({ id: d.id, v: REV_SALTO, nombre: rev.nombre, dueno: rev.dueno }); rev.dicho.set(d.id, REV_SALTO); }
+  revApartar();
   revSiguiente();
   revPasar();
 };
 /* Volver a mirar el anterior sin borrar lo que se dijo de él: su respuesta sale marcada y se puede cambiar. */
 acciones["rev-atras"] = () => {
   if (!rev.pos || rev.guardando || rev.paso != null) return;
+  revApartar();
   rev.pos -= 1; rev.error = null; rev.de = null;
   revPasar();
 };
@@ -318,12 +332,14 @@ acciones["rev-deshacer"] = async () => {
     revPintar();
     try { await revGuardar(u.id, u.antes); }
     catch (e) {
-      rev.guardando = ""; rev.error = { texto: revFrase(e.message), hacer: "rev-deshacer" };
+      rev.guardando = ""; rev.error = { texto: revFrase(e.message), hacer: "rev-deshacer", id: (revActual() || { id: null }).id };
       revSiSeVe(revPintar);
       return;
     }
     rev.guardando = "";
   }
+  if (rev.de !== u.id) revApartar();
+  rev.borrador.delete(u.id);
   rev.pila.pop();
   if (u.dichoAntes) rev.dicho.set(u.id, u.dichoAntes); else rev.dicho.delete(u.id);
   if (rev.cola.includes(u.id)) rev.pos = rev.cola.indexOf(u.id);
@@ -337,7 +353,11 @@ acciones["rev-seguir"] = () => {
   revPasar();
 };
 acciones["rev-que"] = (el) => { rev.paso = Number(el.dataset.id); rev.vuelta = true; revPintar(); revFoco('[data-hacer="rev-seguir"]'); };
-acciones["rev-saltados"] = () => { revEmpezar(rev.cola.filter((id) => rev.dicho.get(id) === REV_SALTO && state.byId.has(id))); revPasar(); };
+acciones["rev-saltados"] = () => {
+  if (rev.guardando) return;                       // «Deshacer» en marcha: cuando acabe ya no será la misma lista
+  revEmpezar(rev.cola.filter((id) => rev.dicho.get(id) === REV_SALTO && state.byId.has(id)));
+  revPasar();
+};
 acciones["rev-ver"] = (el) => { revVerTodos[el.dataset.cual] = true; revPintar(); };
 acciones["rev-dueno"] = (el) => { rev.dueno = rev.dueno.trim() === el.dataset.de ? "" : el.dataset.de; revPintar(); };
 acciones["rev-usar"] = (el) => {
@@ -347,6 +367,7 @@ acciones["rev-usar"] = (el) => {
   revPintar();
   decir("Copiado. Se guarda al elegir.");
 };
+["rev-responder", "rev-saltar", "rev-deshacer", "rev-seguir"].forEach((x) => unaVez.add(x));
 acciones["rev-identificar"] = (el) => identifyDevice(Number(el.dataset.id));
 acciones["rev-vigilar"] = (el) => toggleWatch(Number(el.dataset.id));
 acciones["rev-bloquear"] = (el) => toggleBlock(Number(el.dataset.id));
@@ -388,7 +409,7 @@ registrarVista("revisar", {
     const k = ev.key.toLowerCase(), v = rev.paso == null && !revAcabada() && REV_ORDEN[Number(k) - 1];
     const hacer = v ? "rev-responder" : { s: "rev-saltar", a: "rev-atras", z: "rev-deshacer" }[k];
     if (!hacer || state.carga !== "lista") return /^[1-4]$/.test(k) && !!revActual();
-    void acciones[hacer]({ dataset: { es: v } });
+    if (!ev.repeat) void acciones[hacer]({ dataset: { es: v } });       // tecla mantenida: contestaría también a los siguientes
     return true;
   },
 });

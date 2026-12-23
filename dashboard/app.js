@@ -155,7 +155,8 @@ async function api(path, opts) {
     throw new Error("No autenticado");
   }
   if (!res.ok && res.status !== 501) {
-    let msg = res.statusText;
+    // Un fallo sin explicar llega como «Internal Server Error»: a quien mira la pantalla no le dice nada.
+    let msg = res.status >= 500 ? "La aplicación tuvo un fallo al hacerlo. Vuelve a probar." : res.statusText;
     let detail = null;
     try { detail = (await res.json()).detail; msg = detailToText(detail, msg); } catch (_) {}
     if (res.status === 429) {
@@ -1898,16 +1899,38 @@ function cerrarDeshacer() {
 }
 async function ejecutarDeshacer() {
   if (!deshacer) return;
-  const accion = deshacer;
+  const accion = deshacer, decia = $("#undo-text").textContent;
   cerrarDeshacer();
+  let r, queda = null;
   try {
-    // Una acción puede decir qué pasó de verdad (p. ej. «no había nada que deshacer»).
-    const r = await accion();
-    toast((r && r.mensaje) || "Acción deshecha", "good");
-    await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+    // Una acción puede decir qué pasó de verdad (p. ej. «no había nada que deshacer») y lo que le quedó por deshacer.
+    r = await accion();
+    toast((r && r.mensaje) || "Acción deshecha", (r && r.tono) || "good");
+    queda = r && r.queda;
   } catch (e) {
     toast("No se pudo deshacer: " + e.message, "bad");
+    queda = accion;
   }
+  // Lo que no se deshizo se puede volver a intentar, salvo que ya se ofrezca deshacer otra cosa.
+  if (queda && !deshacer) ofrecerDeshacer((r && r.texto) || decia, queda);
+  await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+}
+/* Deshace un lote por partes. El servidor contesta bien aunque algún equipo falle: se cuenta equipo a equipo. */
+async function deshacerLote(partes) {
+  const faltan = [];
+  let hechos = 0, motivo = "";
+  for (const p of partes) {
+    let fallos;
+    try { fallos = (await api("/api/devices/bulk", { method: "POST", body: JSON.stringify(p) })).failed || []; }
+    catch (e) { fallos = p.device_ids.map((id) => ({ device_id: id, reason: e.message })); }
+    fallos = fallos.filter((f) => p.device_ids.includes(f.device_id));
+    hechos += p.device_ids.length - fallos.length;
+    if (fallos.length) { faltan.push({ ...p, device_ids: fallos.map((f) => f.device_id) }); motivo = motivo || fallos[0].reason; }
+  }
+  if (!faltan.length) return null;
+  const n = faltan.reduce((t, p) => t + p.device_ids.length, 0);
+  return { tono: "bad", mensaje: `${hechos ? `Deshecho en ${hechos} de ${hechos + n} equipos` : "No se pudo deshacer"}: ${motivo}`,
+    texto: `${plural(n, "equipo", "equipos")} sin deshacer`, queda: () => deshacerLote(faltan) };
 }
 
 async function runBulk(action, valor) {
@@ -1973,16 +1996,13 @@ async function runBulk(action, valor) {
       });
       const movidos = [...porValor.values()].reduce((n, l) => n + l.length, 0);
       if (movidos) {
-        ofrecerDeshacer(suyo.hecho(movidos, valor), async () => {
-          for (const [previo, lista] of porValor) {
-            await api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action, device_ids: lista, [suyo.campo]: previo }) });
-          }
-        });
+        const partes = [...porValor].map(([previo, lista]) => ({ action, device_ids: lista, [suyo.campo]: previo }));
+        ofrecerDeshacer(suyo.hecho(movidos, valor), () => deshacerLote(partes));
       }
     } else if (cambiaron.length && BULK_INVERSA[action]) {
       const inversa = BULK_INVERSA[action];
       ofrecerDeshacer(`${plural(cambiaron.length, "equipo", "equipos")} ${BULK_DONE[action]}`,
-        () => api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: inversa, device_ids: cambiaron }) }));
+        () => deshacerLote([{ action: inversa, device_ids: cambiaron }]));
     }
     state.selection = new Set(fallos.map((f) => f.device_id));
     // El estado también: trae el motivo por equipo que enseñan las reglas pendientes.
@@ -2578,6 +2598,7 @@ async function cargarPuertos(id) {
   if (state.drawerId !== id) return;   // ya se abrió otro equipo
   const estaba = puertosEnCurso(state.drawerPorts);
   const p = state.drawerPorts = { ...datos, id };
+  (p.ports || []).forEach((x) => { if (segMasNuevo(x.last_open, segEstado.ficha.get(x.port))) segEstado.ficha.delete(x.port); });
   renderDrawerPorts();
   clearTimeout(puertosEspera);
   if (otraVez) puertosEspera = setTimeout(() => { if (state.drawerId === id) void cargarPuertos(id); }, otraVez);
@@ -2599,6 +2620,7 @@ async function cargarPuertos(id) {
 async function revisarPuertos(id, nivel) {
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
   segEstado.ficha.clear();   // lo que contestó al comprobar es de antes de esta revisión
+  segEstado.respuestas.forEach((x, clave) => { if (x.equipo && x.equipo.device_id === id) segEstado.respuestas.delete(clave); });
   try { await api("/api/ports/review", { method: "POST", body: JSON.stringify({ device_id: id, level: nivel }) }); }
   catch (e) { toast(`${quien}: ${e.message}`, "bad"); }
   await cargarPuertos(id);
@@ -5307,6 +5329,17 @@ function handleGo(go) {
     }, 0);
   }
 }
+/* Un doble clic, o Intro mantenido, no contesta también a lo que aparece después en el mismo sitio: la segunda
+   pulsación solo vale si el botón sigue siendo el mismo. Los de `unaVez` pasan al siguiente sin cambiar de botón. */
+const unaVez = new Set(), ultimaPulsacion = { en: 0, firma: "" };
+function repetida(ev, boton) {
+  const ahora = Date.now(), firma = JSON.stringify(boton.dataset), seguida = ahora - ultimaPulsacion.en < 350;
+  const sobra = unaVez.has(boton.dataset.hacer) ? ev.detail > 1 || seguida
+    : firma !== ultimaPulsacion.firma && (ev.detail > 1 || (ev.detail === 0 && seguida));
+  ultimaPulsacion.en = ahora;
+  if (!sobra) ultimaPulsacion.firma = firma;
+  return sobra;
+}
 function onGlobalClick(ev) {
   const t = ev.target;
   const go = t.closest("[data-go]");
@@ -5316,7 +5349,7 @@ function onGlobalClick(ev) {
   const hacer = t.closest("[data-hacer]");
   if (hacer) {
     const fn = acciones[hacer.dataset.hacer];
-    if (fn && hacer.getAttribute("aria-disabled") !== "true") { ev.preventDefault(); void fn(hacer, ev); }
+    if (fn && hacer.getAttribute("aria-disabled") !== "true") { ev.preventDefault(); if (!repetida(ev, hacer)) void fn(hacer, ev); }
     return;
   }
   const run = t.closest("[data-run]");

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Query, Request
 
 from agent.en_palabras import varios
+from agent.household import cobertura
 from agent.interfaces import ActiveSubnet
 from db.repositories import iso, parse_iso
 from ..models import OverviewOut
@@ -78,6 +79,7 @@ def overview(request: Request,
       not_visible: {total, watched}: los que la app no puede ver ahora (otra red,
           red sin barrer, escaner parado): no se sabe si estan encendidos.
           - new_24h: primera vez visto en las ultimas 24 h.
+      looked_24h_pct: que parte de esas 24 h se miro la red (0-100).
           - unidentified: sin nombre manual, DNS, anunciado ni modelo.
       network: red principal (la primera fisica con gateway) o null:
           {label, kind, cidr, gateway, local_ip, interface, description}
@@ -274,11 +276,14 @@ def overview(request: Request,
 
     escaner = st.scanner.status
     alertas = st.alert_repo.unack_by_severity()
+    with st.db.connect() as c:
+        mirado = round(cobertura(c, hace_24h, ahora))       # «0 nuevos» habiendo mirado el 9 % no es «ninguno»
 
     return {
         "generated_at": iso(ahora),
         "counts": counts,
         "not_visible": sin_ver,
+        "looked_24h_pct": mirado,
         "network": principal,
         "networks": redes,
         "scanner": {

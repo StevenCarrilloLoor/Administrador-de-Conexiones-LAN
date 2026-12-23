@@ -14,6 +14,8 @@ const aju = {
   abierto: null,                          // el ajuste pequeño que se está cambiando
   error: {},                              // lo que no se pudo hacer: pc, net, copia, vuelta
   ocupado: "",                            // "copia" o el archivo al que se está preparando la vuelta
+  vuelo: {},                              // {clave: borrador}: lo que se está mandando ahora mismo
+  turnos: {}, sondeo: null,               // el número de la última lectura de cada cosa; el reloj de «¿ya volvió?»
   cierre: null, avisando: false, turno: Promise.resolve(),
 };
 const AJU_GRUPOS = ["Acceso", "Vigilancia", "Avisos", "Historial"];
@@ -89,8 +91,13 @@ async function ajuApi(ruta, metodo, cuerpo) {
 }
 /** Lee algo y lo guarda en aju[clave]. Si falla, lo que ya se sabía se queda. */
 async function ajuTraer(clave, ruta) {
-  try { aju[clave] = await api(ruta); aju.fallo[clave] = ""; }
-  catch (e) { aju.fallo[clave] = e.message; if (aju[clave] === undefined) aju[clave] = null; }
+  const turno = aju.turnos[clave] = (aju.turnos[clave] || 0) + 1;
+  let datos, error = "";
+  try { datos = await api(ruta); } catch (e) { error = e.message; }
+  if (turno !== aju.turnos[clave]) return;         // se preguntó otra vez, o se guardó, mientras contestaba
+  if (!error) aju[clave] = datos;
+  else if (aju[clave] === undefined) aju[clave] = null;
+  aju.fallo[clave] = error;
 }
 const AJU_LEER = {
   ajustes: () => ajuTraer("ajustes", "/api/settings").then(ajuPintarGeneral),
@@ -127,32 +134,39 @@ function ajuPorTurno(sel, hacer) {
 }
 const ajuGuardar = (clave) => ajuPorTurno(`#aju-f-${clave}`, () => ajuMandar(clave));
 async function ajuMandar(clave) {
-  const con = (claves) => Object.fromEntries(claves.map((k) => [k, aju.borrador[k].valor]));
   const listas = () => Object.keys(aju.borrador).filter((k) => "valor" in aju.borrador[k]);
   if (!listas().includes(clave)) return;
+  // Mientras va de camino se puede cambiar otra vez: eso ni se da por guardado ni carga con este error.
+  const esElMismo = (k) => aju.borrador[k] === aju.vuelo[k];
   const marcar = (e) => {
     // Al lado de lo que se acaba de escribir, salvo que lo que falla sea otra casilla también sin guardar.
     const donde = e.status === 422 && e.field && aju.borrador[e.field] ? e.field : clave;
-    Object.assign(aju.borrador[donde], { error: e.message, tecnico: e.technical || "" });
+    if (esElMismo(donde)) Object.assign(aju.borrador[donde], { error: e.message, tecnico: e.technical || "" });
     return donde;
   };
   let mandadas = listas(), r = null;
-  try { r = await ajuApi("/api/settings", "PUT", { changes: con(mandadas) }); }
+  const mandar = () => {
+    aju.vuelo = Object.fromEntries(mandadas.map((k) => [k, aju.borrador[k]]));
+    return ajuApi("/api/settings", "PUT", { changes: Object.fromEntries(mandadas.map((k) => [k, aju.vuelo[k].valor])) });
+  };
+  try { r = await mandar(); }
   catch (e) {
     const donde = marcar(e);
     // Lo que falla es otro cambio de antes, que sigue mal: el de ahora no tiene por qué esperarlo.
     if (donde !== clave && mandadas.length > 1) {
       mandadas = [clave];
-      try { r = await ajuApi("/api/settings", "PUT", { changes: con(mandadas) }); } catch (e2) { marcar(e2); }
+      try { r = await mandar(); } catch (e2) { marcar(e2); }
     }
   }
   if (r) {
     aju.ajustes = r;
     aju.fallo.ajustes = "";
-    mandadas.forEach((k) => { delete aju.borrador[k]; if (aju.abierto === k) aju.abierto = null; });
+    aju.turnos.ajustes = (aju.turnos.ajustes || 0) + 1;        // una lectura de antes de guardar ya no vale
+    mandadas.filter(esElMismo).forEach((k) => { delete aju.borrador[k]; if (aju.abierto === k) aju.abierto = null; });
     const f = ajuFila(clave);
     decir(f && f.pending ? "Guardado. Se aplica al cerrar y abrir la aplicación." : "Guardado.");
   } else decir(`No se ha guardado. ${(aju.borrador[clave] || {}).error || ""}`);
+  aju.vuelo = {};
   ajuPintarGeneral(mandadas);
   if (r && ["host", "port"].some((k) => mandadas.includes(k))) void AJU_LEER.acceso();
   if (!r && (state.view !== "ajustes" || aju.ahora !== "aj-general")) void ajuAvisarAlSalir();
@@ -161,8 +175,9 @@ async function ajuMandar(clave) {
 function ajuConfirmar(clave, texto, aPosta) {
   const a = ajuFila(clave), b = aju.borrador[clave];
   if (!a) return null;
-  const n = ajuNumero(texto);
-  if (n === a.value) {
+  const n = ajuNumero(texto), va = aju.vuelo[clave];
+  if (va && va.valor === n) { aju.borrador[clave] = va; return null; }      // es lo que se está guardando
+  if (!va && n === a.value) {
     delete aju.borrador[clave];
     if (aju.abierto === clave) aju.abierto = null;
     ajuPintarGeneral([clave]);
@@ -181,7 +196,9 @@ function ajuConfirmar(clave, texto, aPosta) {
 function ajuElegir(clave, valor) {
   const a = ajuFila(clave);
   if (!a || a.locked) return null;
-  if (valor === a.value) { delete aju.borrador[clave]; ajuPintarGeneral([clave]); return null; }
+  const va = aju.vuelo[clave];
+  if (va && va.valor === valor) { aju.borrador[clave] = va; ajuPintarGeneral([clave]); return null; }
+  if (!va && valor === a.value) { delete aju.borrador[clave]; ajuPintarGeneral([clave]); return null; }
   aju.borrador[clave] = { texto: ajuValor(a, valor), valor };
   return ajuGuardar(clave);
 }
@@ -586,6 +603,9 @@ acciones["aju-reintentar"] = () => { const v = ajuVuelta(); return ajuVolverYa(v
 const AJU_QUE_PASA = "La aplicación se cierra y se abre sola. Tarda entre unos segundos y tres minutos, según la PC, y mientras tanto no se vigila nada. Esta página espera y se vuelve a cargar sola.";
 const AJU_PASOS = [["prepara", "Se prepara la aplicación nueva"], ["cierra", "Se cierra la de ahora"], ["abre", "Se abre la nueva"], ["carga", "Se vuelve a cargar esta página"]];
 const AJU_CADA = 1500;
+const AJU_CADA_OTRA = 5000;
+/* Un solo reloj, aunque se pulse «Ya la abrí» varias veces. */
+const ajuLuego = (ms) => { clearTimeout(aju.sondeo); aju.sondeo = setTimeout(ajuSondear, ms); };
 acciones["aju-cerrar"] = () => ajuCerrarYAbrir(false);
 async function ajuCerrarYAbrir(confirmado) {
   if (aju.cierre) return;
@@ -607,7 +627,7 @@ async function ajuCerrarYAbrir(confirmado) {
     if (!e.status && state.status && state.status.run_id) {      // no contestó nadie: no se sabe si llegó a cerrarse, así que se mira
       Object.assign(aju.cierre, { fase: "cierra", run: state.status.run_id, limite: 30000 });
       ajuPintarCierre();
-      setTimeout(ajuSondear, AJU_CADA);
+      ajuLuego(AJU_CADA);
       return;
     }
     Object.assign(aju.cierre, { fase: "fallo", texto: e.message, tecnico: e.technical, mano: e.status === 500 || !ajuPuedeCerrar(), campo: ajuFila(e.field) ? e.field : null });
@@ -618,16 +638,17 @@ async function ajuCerrarYAbrir(confirmado) {
     return;
   }
   Object.assign(aju.cierre, { run: r.run_id, url: r.url, misma: r.same_address, limite: (r.wait_seconds || 180) * 1000 });
-  if (!r.same_address) {                            // otra dirección: desde aquí no se puede preguntar si ya volvió
+  if (!r.same_address) {                            // otra dirección: desde aquí solo se puede ver si la de siempre no se cierra
     aju.cierre.fase = "otra";
     decir("La aplicación cambia de dirección y se abre en otra pestaña.");
     ajuPintarCierre();
     ajuFoco("#aju-cierre-t");
+    ajuLuego(AJU_CADA_OTRA);
     return;
   }
   aju.cierre.fase = "cierra";
   ajuPintarCierre();
-  setTimeout(ajuSondear, AJU_CADA);
+  ajuLuego(AJU_CADA);
 }
 const ajuFoco = (sel) => { const n = $(sel); if (n) n.focus({ preventScroll: true }); };
 /** ¿Ya contesta la aplicación nueva? Lo dice su identificador, no que conteste algo. */
@@ -649,6 +670,10 @@ async function ajuSondear() {
     return;
   }
   const pasado = Date.now() - c.desde;
+  if (c.fase === "otra" && (!st || pasado <= c.limite)) {
+    if (pasado <= c.limite) ajuLuego(AJU_CADA_OTRA);
+    return;
+  }
   if (pasado > c.limite) {
     const nueva = st ? "sigue" : "tarda";            // contesta la de siempre: no llegó a cerrarse
     if (c.fase !== nueva) {
@@ -661,7 +686,7 @@ async function ajuSondear() {
     if (!st && c.fase === "cierra") { c.fase = "abre"; decir("La aplicación se ha cerrado. Se está abriendo la nueva."); }
     ajuPintarCierre();
   }
-  if (c.fase !== "sigue") setTimeout(ajuSondear, pasado > c.limite ? 5000 : AJU_CADA);
+  if (c.fase !== "sigue") ajuLuego(pasado > c.limite ? 5000 : AJU_CADA);
 }
 acciones["aju-probar-ya"] = () => { decir("Mirando si ya está abierta."); return ajuSondear(); };
 acciones["aju-dejar-cierre"] = () => {
@@ -678,7 +703,7 @@ function ajuPintarCierre() {
   const c = aju.cierre, caja = $("#aju-cierre");
   caja.hidden = !c;
   $("#view-ajustes .settings").classList.toggle("aju-fuera", !!c);
-  document.body.classList.toggle("aju-cerrando", !!c && !["fallo", "sigue"].includes(c.fase));
+  document.body.classList.toggle("aju-cerrando", !!c && state.view === "ajustes" && !["fallo", "sigue"].includes(c.fase));
   if (!c) { paint(caja, ""); return; }
   const i = AJU_PASOS.findIndex(([k]) => k === c.fase), espera = i >= 0;
   const h = (t) => `<h2 id="aju-cierre-t" tabindex="-1">${t}</h2>`;
@@ -767,7 +792,8 @@ registrarVista("ajustes", {
   entrar: () => {
     try { aju.ahora = sessionStorage.getItem("aju-apartado") || aju.ahora; } catch (_) {}
     ajuMostrar(aju.ahora);
-    if (!aju.cierre) void ajuCargar();
+    if (!aju.cierre) void ajuCargar(); else ajuPintarCierre();
   },
-  salir: ajuAvisarAlSalir,
+  // En las demás pantallas «sin conexión» sí es un aviso: lo que enseñan puede ser viejo.
+  salir: () => { document.body.classList.remove("aju-cerrando"); return ajuAvisarAlSalir(); },
 });

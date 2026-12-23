@@ -323,6 +323,7 @@ def _grupos(fichas: list[dict]) -> list[dict]:
     return agrupar([
         {**p, "key": p["security_key"], "device_id": f["device_id"], "name": f["name"], "ip": f["ip"], "type": f["type"],
          "page_url": f["page_url"], "seen_at": p["last_open"], "to_review": None, "rule": None, "failed_at": None,
+         "other_network": not f["online"] and f["why_not_code"] == "otra_red",
          **{k: r[k] for r in p["rules"] if r["key"] == p["security_key"]
             for k in ("title", "text", "action", "steps", "mode", "buttons", "rule", "seen_at", "failed_at")},
          "checked_at": p["last_checked"]}

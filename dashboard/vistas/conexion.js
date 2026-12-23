@@ -87,7 +87,7 @@ function vistaInternet(net) {
         quieto: { pc: { nombre: ["Esta PC", "La PC"], detalle: "Sin red", estado: "mal" }, router: nd("Router"), calle: nd("Internet"), pagina: pag, a: "suelto", b: "nd", c: "nd", punto: "abierto" } };
     case "dns":
       return { ...v, voz: "Internet responde, pero no se encuentran las páginas.", cifra: ["Falla", "no se encuentran las páginas"],
-        quieto: { pc: PC, router: RO, calle: { nombre: "Internet", detalle: responde(i.ms), estado: "ok" }, pagina: { nombre: "Las páginas", detalle: ["No se encuentran", "No"], estado: "mal" }, punto: "cerrado" } };
+        quieto: { pc: PC, router: RO, calle: { nombre: "Internet", detalle: responde(i.ms), estado: "ok" }, pagina: { nombre: "Las páginas", detalle: "No se encuentran", estado: "mal" }, punto: "cerrado" } };
     case "vpn":
       return { ...v, voz: "La línea se corta dentro de la VPN.", quieto: { pc: { ...PC, detalle: "Por VPN" }, router: RO, calle: { nombre: "Internet", detalle: no, estado: "mal" }, pagina: pag, b: "vpn", c: "nd", punto: "vacio" } };
     case "portal":

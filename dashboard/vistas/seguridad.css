@@ -124,6 +124,8 @@
 .sg-miro b{font-weight:var(--fw-semi)}
 .sg-miro span span{color:var(--muted);text-wrap:pretty}
 .sg-miro .btn{margin-top:7px}
+.sg-lejos{display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;font-weight:var(--fw-semi)}
+.sg-lejos .ico{flex:none;margin-top:3px;color:var(--muted)}
 .sg-nota{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--muted)}
 /* todo en orden */
 .sg-limpia .inet-que{padding-right:20px}

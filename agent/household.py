@@ -17,7 +17,7 @@ from db.repositories import DailyPresenceRepository, iso, parse_iso
 
 from .en_palabras import dia_y_hora
 from .internet_monitor import duracion
-from .presence_daily import parse_networks
+from .presence_daily import absence_provable, parse_networks
 
 log = logging.getLogger("lanmanager.household")
 
@@ -228,7 +228,22 @@ def _lista(nombres: list[str], tope: int = 4) -> str:
     resto = len(nombres) - len(muestra)
     if resto:
         return f"{', '.join(muestra)} y {resto} más"
-    return " y ".join([", ".join(muestra[:-1]), muestra[-1]]) if len(muestra) > 1 else "".join(muestra)
+    # «Luis e Inés», pero «Luis y iPhone»: esos no suenan a «i».
+    y = " e " if re.match(r"h?[ií](?!e|phone|pad|pod|mac|os\b|cloud|ot\b)", muestra[-1] if muestra else "", re.I) else " y "
+    return y.join([", ".join(muestra[:-1]), muestra[-1]]) if len(muestra) > 1 else "".join(muestra)
+
+
+def _sin_mirar_su_red(c, filas: list, desde: datetime, hasta: datetime) -> set[int]:
+    """De estos equipos (id, ip, gateway_mac), los de una red que no se miró en todo el periodo.
+
+    No verlos no dice nada: es el mismo criterio que la barra de la ficha (`presence_daily.absence_provable`).
+    Los tramos anotados antes de guardar las redes no permiten distinguirlo: entonces no se aparta a ninguno.
+    """
+    redes = {r["networks"] for r in c.execute(
+        "SELECT DISTINCT networks FROM scan_runs WHERE last_cycle_at > ? AND started_at < ? AND networks <> ''",
+        (iso(desde), iso(hasta)))}
+    vistas = [par for spec in redes for par in parse_networks(spec)]
+    return {int(f["id"]) for f in filas if vistas and not absence_provable(vistas, f["ip"], f["gateway_mac"])}
 
 
 def cobertura(c, desde: datetime, hasta: datetime) -> float:
@@ -328,15 +343,25 @@ def resumen_del_dia(c, *, desde: datetime, hasta: datetime, nombre: Callable[[in
         hoy = [r["device_id"] for r in c.execute(
             "SELECT DISTINCT device_id FROM watch_incidents WHERE kind = 'caida' AND alert_id IS NOT NULL"
             " AND detected_at >= ? AND detected_at < ?", (a, b))]
-        filas = c.execute("SELECT id, last_seen FROM devices WHERE is_watched = 1 ORDER BY id").fetchall()
-        vigilados = len(filas)
-        sin_ver = [r["id"] for r in filas if not r["last_seen"] or r["last_seen"] < a]
+        filas = c.execute("SELECT d.id, d.ip, d.last_seen, n.gateway_mac FROM devices d"
+                          " LEFT JOIN device_networks n ON n.device_id = d.id"
+                          " WHERE d.is_watched = 1 ORDER BY d.id").fetchall()
+        no_vistos = [r for r in filas if not r["last_seen"] or r["last_seen"] < a]
+        otra_red = _sin_mirar_su_red(c, no_vistos, desde, hasta)
+        sin_ver, vigilados = [r["id"] for r in no_vistos if r["id"] not in otra_red], len(filas) - len(otra_red)
+        otros = _lista([nombre(i) for i in sorted(otra_red)])
         if hoy:
             linea("vigilados", "warn", f"Se cayeron y ya volvieron: {_lista([nombre(i) for i in hoy])}.")
         elif vigilados and mirado < 1:
             linea("vigilados", "none", "Vigilados: no se miró la red, así que no se sabe cómo están.")
         elif sin_ver:
-            linea("vigilados", "info", f"Vigilados que no se vieron en todo el día: {_lista([nombre(i) for i in sin_ver])}.")
+            linea("vigilados", "info", f"Vigilados que no se vieron en todo el día: {_lista([nombre(i) for i in sin_ver])}."
+                                       f"{f' No se sabe de {otros}: no se miró su red.' if otra_red else ''}")
+        elif otra_red:
+            resto = "" if not vigilados else (" El otro vigilado no se cayó" if vigilados == 1 else
+                                              f" Los otros {vigilados} vigilados no se cayeron") + f"{en_parte}."
+            linea("vigilados", "none", f"No se sabe {'del vigilado' if len(otra_red) == 1 else 'de los vigilados'} {otros}: "
+                                       f"no se miró su red en todo el día.{resto}")
         elif vigilados:
             linea("vigilados", "ok", f"{'El equipo vigilado' if vigilados == 1 else f'Los {vigilados} vigilados'}"
                                      f"{' no se cayó' if vigilados == 1 else ' no se cayeron'}{en_parte}.")

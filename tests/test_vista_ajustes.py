@@ -506,14 +506,16 @@ def test_si_no_vuelve_en_un_tiempo_prudente_dice_que_hacer(panel):
 
 
 @con_node
-def test_si_cambia_la_direccion_no_se_queda_esperando_aqui(panel):
+def test_si_cambia_la_direccion_ofrece_la_nueva_y_vigila_que_esta_se_cierre(panel):
     r = panel(CERRAR + """
         __respuestas["POST /api/restart"] = { body: { run_id: "aaaa", url: "http://localhost:18800/", same_address: false, opens_tab: true, wait_seconds: 180 } };
         const antes = __temporizadores.length;
         await acciones["aju-cerrar"](boton({}));
-        return { html: $("#aju-cierre").innerHTML, nuevos: __temporizadores.length - antes };
+        return { html: $("#aju-cierre").innerHTML, nuevos: __temporizadores.slice(antes).map((t) => t.ms) };
     """)
-    assert "se abre en otra pestaña" in r["html"] and 'href="http://localhost:18800/"' in r["html"] and r["nuevos"] == 0
+    assert "se abre en otra pestaña" in r["html"] and 'href="http://localhost:18800/"' in r["html"]
+    # Solo se mira si la de siempre no llegó a cerrarse: antes no se miraba nada y Ajustes se quedaba tapado sin salida.
+    assert r["nuevos"] == [5000]
 
 
 @con_node
