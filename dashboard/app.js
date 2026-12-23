@@ -1185,6 +1185,7 @@ async function loadOverview() {
     state.overviewSupported = true;
     // El desglose de alertas sin leer sale de aquí: insignia y bandeja incluidas.
     renderChrome();
+    pintarAlcance();
     if (state.view === "resumen") renderOverview();
     else if (state.view === "alertas") renderView();
     // La portada enumera una crítica que la bandeja no tiene: se recarga la

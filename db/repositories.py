@@ -1370,3 +1370,9 @@ class SettingsRepository:
     def all(self) -> dict:
         with self.db.connect() as c:
             return {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM settings").fetchall()}
+
+    def with_prefix(self, prefix: str) -> dict[str, str]:
+        """{lo que sigue al prefijo: valor}, sin leer los demas ajustes (hay secretos entre ellos)."""
+        with self.db.connect() as c:
+            return {r["key"][len(prefix):]: r["value"] for r in c.execute(
+                "SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)).fetchall()}

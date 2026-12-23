@@ -1,0 +1,90 @@
+"""«Los routers de tu casa» y la línea de lo que no sale en la lista (dashboard/vistas/redes.js), en el panel real con Node."""
+from __future__ import annotations
+
+import json
+import re
+
+from agent import topology as tp
+from panel import INDEX
+from test_revision_panel import con_node, js  # noqa: F401
+from test_topologia import AHORA, PASILLO, PRINCIPAL, PRIVADA, RED, SALA, equipo
+
+J = json.dumps
+AMPLIA = equipo(4, "A8:00:00:01:77:20", "192.168.1.52", "Repetidor <b>")
+
+
+def casa(**kw):
+    kw = {"salida": PRIVADA, "papeles": {SALA["mac"]: "own", AMPLIA["mac"]: "extends"}, "filas": [PRINCIPAL, PASILLO, SALA, AMPLIA], **kw}
+    return tp.describir(redes=kw.pop("redes", RED), ahora=AHORA, **kw)
+
+
+def fila(html, quien):
+    return re.search(rf'<li class="red-r[^"]*" data-sitio="r:{quien}">(.*?)</li>', html, re.S).group(1)
+
+
+VER = """location.hostname = "localhost"; const caja = () => __el("#red-routers").innerHTML;
+const poner = (d) => {{ __respuestas["GET /api/topology"] = {{ body: d }}; return cargarRouters(); }}; await poner({0});\n"""
+
+
+@con_node
+def test_cada_router_dice_y_dibuja_si_lo_suyo_se_ve(js):  # noqa: F811
+    html = js(VER.format(J(casa())) + "return caja();")
+    assert casa()["line"] in html and "<b>Repetidor <b>" not in html and "Repetidor &lt;b&gt;" in html
+    assert "El principal" in fila(html, 1) and "data-hacer" not in fila(html, 1) and 'class="h-tramo"' in fila(html, 1)
+    assert "No se sabe" in fila(html, 2) and 'class="h-tramo nd"' in fila(html, 2)
+    assert "no se ve desde aquí" in fila(html, 3) and "clavija" in fila(html, 3), "el que reparte su red cuelga suelto"
+    assert 'aria-pressed="true"' in fila(html, 4) and 'class="h-tramo"' in fila(html, 4)
+    assert "10.20.30.5" in fila(html, "delante") and "Cómo ver lo que falta" in html
+
+
+@con_node
+def test_decir_que_hace_un_router_lo_apunta_y_quita_la_linea(js):  # noqa: F811
+    listo = casa(salida=None, papeles={PASILLO["mac"]: "extends"}, filas=[PRINCIPAL, PASILLO])
+    antes, puesto, voz, pedido, linea = js(VER.format(J(casa(salida=None, papeles={}, filas=[PRINCIPAL, PASILLO]))) + f"""
+        state.overview = {{ scope_line: "Falta algo" }}; pintarAlcance(); const antes = __el("#dev-alcance").innerHTML;
+        __respuestas["PUT /api/topology/role"] = {{ body: {J(listo)} }};
+        await acciones["red-papel"]({{ dataset: {{ equipo: "2", papel: "extends" }} }});
+        return [antes, caja(), __el("#voz").textContent, __peticiones.at(-1), [__el("#dev-alcance").hidden, __el("#net-alcance").innerHTML]];""")
+    assert "Falta algo" in antes and 'data-hacer="red-ver"' in antes
+    assert "Lo que se conecte a cualquiera de estos routers sale en la lista." in puesto and voz == "Apuntado."
+    assert pedido == {"metodo": "PUT", "ruta": "/api/topology/role", "cuerpo": {"device_id": 2, "role": "extends"}}
+    assert linea == [True, ""]
+
+
+@con_node
+def test_el_de_delante_se_da_por_vacio_sin_equipo_y_se_puede_deshacer(js):  # noqa: F811
+    html, pedido = js(VER.format(J(casa(nadie=True))) + """
+        await acciones["red-papel"]({ dataset: { equipo: "", papel: "" } }); return [caja(), __peticiones.at(-1).cuerpo];""")
+    assert 'aria-pressed="true"' in fila(html, "delante") and pedido == {"device_id": None, "role": None}
+
+
+@con_node
+def test_una_lectura_vieja_no_deshace_lo_que_se_acaba_de_apuntar(js):  # noqa: F811
+    viejo, nuevo = casa(papeles={}), casa(papeles={PASILLO["mac"]: "own"})
+    html = js(VER.format(J(viejo)) + f"""
+        let suelta; const antes = fetch; fetch = (ruta, op) => (!op || !op.method || op.method === "GET") ? new Promise((r) => {{ suelta = r; }}) : antes(ruta, op);
+        const lenta = cargarRouters();
+        __respuestas["PUT /api/topology/role"] = {{ body: {J(nuevo)} }};
+        await acciones["red-papel"]({{ dataset: {{ equipo: "2", papel: "own" }} }});
+        suelta({{ ok: true, status: 200, headers: {{ get: () => null }}, json: async () => ({J(viejo)}) }}); await lenta; return caja();""")
+    assert "Lo dijiste tú" in fila(html, 2)
+
+
+@con_node
+def test_si_no_se_pudo_leer_o_no_hay_red_se_dice(js):  # noqa: F811
+    mal, sin_red = js(VER.format(J(tp.describir(filas=[], redes=[], ahora=AHORA))) + """
+        const sinRed = caja(); casaRed.datos = null; __respuestas["GET /api/topology"] = { status: 500, body: { detail: "Falló la base" } };
+        await cargarRouters(); return [caja(), sinRed];""")
+    assert "No se pudo leer" in mal and "Falló la base" in mal and 'data-hacer="red-leer"' in mal
+    assert "no está conectada a ningún router" in sin_red
+
+
+@con_node
+def test_desde_un_movil_no_dice_esta_pc(js):  # noqa: F811
+    html = js(VER.format(J(casa())).replace('"localhost"', '"192.168.1.2"') + "return caja();")
+    assert "esta PC" not in html and "la PC" in html
+
+
+def test_la_linea_va_encima_de_la_tabla():
+    """Con cien equipos, debajo no la vería nadie."""
+    assert INDEX.index('id="dev-alcance"') < INDEX.index('id="device-table-wrap"')

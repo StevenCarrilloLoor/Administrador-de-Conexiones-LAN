@@ -211,6 +211,7 @@ async def security_check(request: Request, body: Optional[ComprobarIn] = None):
     if clave and not partes_de_regla(clave):
         raise HTTPException(status_code=422, detail="Eso no es una regla del router.")
     leido = await run_in_threadpool(st.router_service.leer)
+    await run_in_threadpool(st.topology.anotar, leido.get("external_ip"))
     audit("security_check", router=leido.get("available"), mappings=len(leido["mappings"]))
     regla = await run_in_threadpool(_comprobar_regla, st, clave, leido) if clave else None
     return {**await run_in_threadpool(security, request), "rule_check": regla}

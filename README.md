@@ -456,6 +456,8 @@ falla si aparece una sin documentar o se documenta una que no existe.
 |---|---|---|
 | GET | `/api/status` | ✅ capacidades, contadores, límites; `run_id` cambia en cada arranque (para saber que ya volvió), y `from_this_pc` / `local_url` dicen si se mira desde la PC donde está instalada |
 | GET | `/api/overview` | ✅ portada en un solo viaje: conteos, red actual, escáner, alertas por gravedad, "requiere atención", actividad reciente, latencia y equipos de esta PC |
+| GET | `/api/topology` | ✅ routers de la casa, si hay otro por delante del principal y qué parte no sale en la lista (no pregunta nada a la red) |
+| PUT | `/api/topology/role` | ✅ decir qué hace un router: `{device_id, role}` con `own` (reparte su red), `extends` (solo amplía) o `null`; sin `device_id`, `nobody` = el de delante no tiene nada más conectado |
 | GET | `/api/stats/vendors` | ✅ número de equipos por fabricante |
 | GET | `/api/devices` | ✅ lista con estado actual (incluye `is_self` para la propia PC) |
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |

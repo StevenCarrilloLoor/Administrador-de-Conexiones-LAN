@@ -275,6 +275,12 @@ class ArpDefense:
     def known_routers(self, gateway_ip: str) -> list[str]:
         return self._lista(f"arp_known_{gateway_ip}")
 
+    def routers_de_otras_redes(self) -> list[tuple[str, str]]:
+        """(ip, MAC) de cada router al que esta PC estuvo conectada alguna vez, el de ahora incluido."""
+        pares = {(ip, mac) for ip, mac in self.settings.with_prefix("arp_baseline_").items() if mac}
+        pares |= {(ip, mac) for ip in self.settings.with_prefix("arp_known_") for mac in self.known_routers(ip)}
+        return sorted(pares)
+
     def accept_network(self, gateway_ip: str, mac: str) -> None:
         """Da por buena esa MAC como router de OTRA red con la misma IP de router."""
         mac = _norm(mac)

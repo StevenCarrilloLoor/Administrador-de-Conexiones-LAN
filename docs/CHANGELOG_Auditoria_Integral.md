@@ -1674,6 +1674,21 @@ desconocida, como antes. Puertos y Seguridad siguen saliendo del mismo sitio, y 
 en casa (Telnet) conserva su gravedad (`manda_la_regla`). `tipo_de_ip` mira las tres redes de casa una a una: `is_private`
 incluye rangos que no son «otro router».
 
+### Los routers de la casa y lo que no sale en la lista (`agent/topology.py`, `GET /api/topology`)
+
+La lista de equipos parecía ser la casa entera, y con varios routers no lo es. Ahora lo dice una línea sobre la lista de
+Dispositivos y bajo las redes de la portada, y Análisis › «Redes y routers» lo explica router por router. No se busca detrás de
+ninguno: se junta lo que ya se sabía.
+
+- **Por delante:** cada seis horas como mucho se le pregunta al router su dirección de salida por UPnP, y nada más (no sus
+  reglas). Privada = hay otro router; 100.64/10 = es del proveedor; pública = no se ve otro. Se guarda con su hora por red
+  (`rango@MAC`); que calle no borra lo que dijo, y la dirección pública no se guarda.
+- **Repartía:** si la MAC de un equipo de aquí va pegada (8 o menos) a la de un router de otra red donde esta PC estuvo
+  (`arp_baseline_*`, `arp_known_*`), es ese aparato por su otra cara, se identifique como se identifique. Se dice en pasado y
+  con su fecha: haberlo visto entonces no prueba que siga. Fuera los rangos que montan los teléfonos y Windows al compartir.
+- **No se sabe:** se dice, con la forma de averiguarlo (la dirección que le da al móvil), y el dueño puede apuntarlo
+  (`PUT /api/topology/role`). Solo cambia frases: ni la lista ni los avisos. Si todos amplían, la línea se va.
+
 ---
 
 ## 7. Cómo se verificó

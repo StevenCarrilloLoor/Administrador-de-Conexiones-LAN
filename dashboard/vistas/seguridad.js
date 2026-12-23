@@ -142,7 +142,7 @@ alLlegar("port_review", segAvance);
 /* ================================ pestañas y dirección ================================ */
 const SEG_APARTADOS = ["seguridad", "identificacion", "redes", "barrido", "salud", "presencia"];
 const SEG_SUB = {
-  identificacion: "Quién es quién en tu red, por tipo y por fabricante", redes: "Las redes donde juegas o compartes archivos con otros",
+  identificacion: "Quién es quién en tu red, por tipo y por fabricante", redes: "Los routers de tu casa y las redes donde juegas o compartes archivos con otros",
   barrido: "Qué encontró cada forma de buscar equipos", salud: "Cómo respondió cada equipo en las últimas 24 horas", presencia: "Quién ha faltado más en los últimos 30 días",
 };
 /* La dirección guarda lo que está abierto: #analisis es Seguridad; #analisis?ver=puertos, Puertos; #analisis?ver=salud, Salud… */
@@ -177,6 +177,7 @@ function segMostrar() {
   $("#identify-all-btn").hidden = e.apartado !== "identificacion";
   $("#health-all-btn").hidden = e.apartado !== "salud";
   if (e.apartado === "seguridad" && Date.now() - e.leido > 5000) void segCargar();
+  if (e.apartado === "redes") void cargarRouters();
   segPintarTodo();
   syncUrl();
 }
@@ -758,5 +759,5 @@ registrarVista("analisis", {
   entrar: () => { segLeerDireccion(); segMostrar(); },
   salir: () => { segEstado.respuestas.clear(); clearTimeout(segEstado.latido); },
   pintar: segPintarTodo,
-  refrescar: () => (segEstado.apartado === "seguridad" ? segCargar() : null),
+  refrescar: () => (segEstado.apartado === "seguridad" ? segCargar() : segEstado.apartado === "redes" ? cargarRouters() : null),
 });

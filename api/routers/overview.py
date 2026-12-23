@@ -26,6 +26,7 @@ from .devices import (
     presence_unknown,
     visible_name,
 )
+from .topology import topologia
 
 router = APIRouter(prefix="/api", tags=["overview"])
 
@@ -102,6 +103,7 @@ def overview(request: Request,
             timestamp, display_name, name, ip}]
           (timestamp = at; display_name = name = device_name: alias del panel)
           event_type: 'connected' | 'disconnected' | 'ip_changed'
+      scope_line: qué parte de la casa no sale en la lista (otros routers), en una frase; null si no hay nada que advertir.
       activity: la MISMA lista que recent_activity (nombre que usa el panel).
       latency: {median_ms, samples, window_minutes}: mediana de la ultima
           latencia de cada equipo alcanzable medida en la ventana (3 rondas de
@@ -286,6 +288,7 @@ def overview(request: Request,
         "looked_24h_pct": mirado,
         "network": principal,
         "networks": redes,
+        "scope_line": topologia(st, rows, profiles)["line"],
         "scanner": {
             "auto_scan": bool(cfg.auto_scan and st.capabilities.can_scan),
             "interval_seconds": int(escaner.get("interval_seconds") or cfg.scan_interval),

@@ -186,6 +186,14 @@ class RouterUpnp:
                 "wan_status": estado.get("NewConnectionStatus"), "complete": completo,
                 "uptime_seconds": _entero(estado.get("NewUptime"))}
 
+    def direccion_de_salida(self, ip: str) -> Optional[str]:
+        """Solo por donde sale a internet, sin pedirle sus reglas. None = no lo cuenta."""
+        s = self._de(ip)
+        conexion = next((s[n] for n in _CONEXION if n in s), None)
+        if conexion is None:
+            return None
+        return (self._preguntar(ip, conexion, "GetExternalIPAddress") or {}).get("NewExternalIPAddress") or None
+
     def da_consumo(self, ip: str) -> Optional[bool]:
         """False: ni lo anuncia, o lo anuncia y no contesta al pedirselo. None = todavia no se sabe."""
         if self._sin_contar.get(ip, 0) >= SIN_CONTAR_MAX:
