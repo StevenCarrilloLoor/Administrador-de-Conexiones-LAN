@@ -162,6 +162,16 @@ def test_sin_la_tabla_de_windows_se_pregunta_a_toda_la_red(red, tabla):
     assert registro["npcap_blind"] is False, "Npcap sí oyó al router: el aviso no puede decir que no"
 
 
+@pytest.mark.parametrize("oidos", [[], [_item(20)]], ids=["a nadie", "a uno, no al router"])
+def test_con_npcap_sordo_se_pregunta_a_toda_la_red_aunque_la_tabla_valga(red, oidos):
+    """Que Windows confirme al router no dice nada de los equipos con los que no habla."""
+    red.npcap = oidos
+    red.vivos.update({_item(n)["ip"]: _mac(n) for n in range(60, 65)})
+    vistos, registro = _barrer()
+    assert {_item(n)["ip"] for n in range(60, 65)} <= vistos and len(red.preguntadas) == 253
+    assert registro["npcap_blind"] is True
+
+
 async def test_el_aviso_no_culpa_a_npcap_si_lo_que_fallo_fue_la_tabla(red, client):
     red.tabla = OSError("netsh colgado")
     red.sendarp_roto = True
