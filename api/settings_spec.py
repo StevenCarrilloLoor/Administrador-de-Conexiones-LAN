@@ -120,11 +120,17 @@ def _limites(a: Ajuste, minimo: Optional[int]) -> Optional[str]:
             + (f" ({en_grande})" if en_grande else "") + ".")
 
 
+def fijado_por_windows(clave: str) -> Optional[str]:
+    """La letra pequeña de un ajuste que fija una variable de entorno; None si no."""
+    variable = f"LANMGR_{clave.upper()}"
+    return f"El ajuste es la variable de entorno {variable}." if variable in os.environ else None
+
+
 def _bloqueo(a: Ajuste, guardado: Config) -> tuple[Optional[str], Optional[str]]:
     """(por que no se puede cambiar, letra pequeña), o (None, None) si se puede."""
-    if f"LANMGR_{a.key.upper()}" in os.environ:
-        return ("Lo fija un ajuste de Windows: quítalo para poder cambiarlo aquí.",
-                f"El ajuste es la variable de entorno LANMGR_{a.key.upper()}.")
+    fijo = fijado_por_windows(a.key)
+    if fijo:
+        return "Lo fija un ajuste de Windows: quítalo para poder cambiarlo aquí.", fijo
     # Solo cuando esta puesta: apagada (config.ini a mano) hay que poder encenderla.
     if a.key == "auth_required" and guardado.auth_required and guardado.exposed_on_lan:
         return "Con «Toda la red» no se puede quitar.", None
@@ -168,7 +174,7 @@ def validar(cambios: dict) -> dict[tuple[str, str], str]:
         a = POR_CLAVE.get(clave)
         if a is None:
             raise AjusteInvalido(f"No existe el ajuste «{clave}».")
-        if f"LANMGR_{a.key.upper()}" in os.environ:
+        if fijado_por_windows(a.key):
             motivo, tecnico = _bloqueo(a, guardado)
             raise AjusteInvalido(motivo, a.key, tecnico)
         if a.kind == "bool":
