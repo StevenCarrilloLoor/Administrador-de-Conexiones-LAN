@@ -84,7 +84,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **Se conectan por registro** (cabecera «vistas aparte» de `app.js`): `registrarVista(nombre, {sub, pintar, entrar, salir,
   refrescar})`, `acciones["algo"] = (elemento) => …` para un botón `data-hacer="algo"`, y `alLlegar(tipo, fn)` para un
   mensaje del WebSocket. `CUELGA` dice de qué pantalla cuelga cada una; hasta que se registra, no hay enlace que lleve a ella.
-- **La CSP ignora sin avisar `style=` y `on…=`:** un ancho que sale de un dato va como `data-v="20"` y la hoja lo lee en
+- **Nada de `on…=` ni `style=` en el HTML que se pinta:** lo primero lo bloquea la CSP sin avisar; lo segundo hoy lo admite,
+  pero el encargo lo prohíbe y una prueba lo vigila. Un ancho que sale de un dato va como `data-v="20"` y la hoja lo lee en
   `var(--v)`. `paint()` no repinta si el HTML no cambió.
 - **El hilo:** `conexion.js` traduce el estado del servidor (`vistaInternet`: clave, frase, qué hacer, voz) y es la única
   lectura; portada, cifra e Internet salen de ahí. `dibujo.js` da el SVG (vivo o quieto) y `hilo.js` lo mueve.

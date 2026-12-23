@@ -1415,7 +1415,7 @@ function netCardGatewayHtml(gwIp, subnet) {
     const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
     // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
     const gwName = gwDev ? String(gwDev.display_name || "").replace(/\s·\s\.\d{1,3}$/, "").trim() : "";
-    const texto = gwName ? `Gateway ${gwName}` : "Gateway";
+    const texto = gwName ? `Router ${gwName}` : "Router";
     return `<span class="nc-gw-name"${gwName ? ` title="${esc(texto)}"` : ""}>${esc(texto)}</span>` +
       `<span class="mono nc-gw-ip">${esc(gwIp)}</span>`;
   }
@@ -3536,7 +3536,7 @@ function describeAlertGroup(g) {
     return {
       title: propia ? "Esta PC se vio a sí misma como router"
         : probado ? "Otro equipo se hace pasar por tu router" : "Algo podría estar haciéndose pasar por tu router",
-      lead: propia ? "No hay peligro ni tienes que hacer nada: esta PC confundió un momento su propia tarjeta de red con el router." : m ? `Cambió la MAC del gateway ${gw}: pasó de ${m[2]} a ${m[3]}${propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
+      lead: propia ? "No hay peligro ni tienes que hacer nada: esta PC confundió un momento su propia tarjeta de red con el router." : m ? `Cambió la dirección (MAC) del router ${gw}: pasó de ${m[2]} a ${m[3]}${propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
       explain: propia
         ? `La dirección que apareció (${nueva}) es de esta misma PC. Si alguien se hiciera pasar por tu router, se vería la de otro aparato.`
         : probado ? visto
@@ -4346,7 +4346,7 @@ function renderInsights() {
   if (router.firmware_ui) rows.push(["Interfaz", esc(router.firmware_ui)]);
   if (router.connection) rows.push(["Conectado por", esc(router.connection)]);
   paint($("#router-details"), rows.length ? rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")
-    : `<dt>Estado</dt><dd>${esc(router.reason || "Gateway no detectado")}</dd>`);
+    : `<dt>Estado</dt><dd>${esc(router.reason || "No se encontró el router")}</dd>`);
   const link = $("#router-admin-link");
   link.hidden = !router.admin_url;
   if (router.admin_url) link.href = router.admin_url;
@@ -4778,7 +4778,7 @@ function renderDefensePin(r) {
   if (sabe) {
     paint(dd, fijada
       ? `Fijada (estática)${r.pinned_mac ? ` en <span class="mono">${esc(r.pinned_mac)}</span>` : ""}` +
-        `<span class="sub">Windows no acepta otra MAC para el gateway mientras siga fijada. Quítala antes de cambiar de router.</span>`
+        `<span class="sub">Windows no acepta otra dirección para el router mientras siga fijada. Quítala antes de cambiar de router.</span>`
       : "Sin fijar (dinámica)");
   }
   $("#def-unpin").hidden = !fijada;
@@ -4793,8 +4793,8 @@ async function loadDefense(keepMessage) {
     $("#def-base").textContent = r.baseline || "—";
     $("#def-cur").textContent = r.current || "—";
     const st = $("#def-state");
-    if (r.gateway == null) { st.textContent = "Sin gateway detectado"; st.className = ""; }
-    else if (r.spoofed) { st.textContent = "Posible suplantación: la MAC del gateway cambió"; st.className = "bad"; }
+    if (r.gateway == null) { st.textContent = "No se encontró el router"; st.className = ""; }
+    else if (r.spoofed) { st.textContent = "Algo podría estar haciéndose pasar por el router: su dirección (MAC) cambió"; st.className = "bad"; }
     else if (r.self_inflicted || r.current_is_local) { st.textContent = "La MAC observada es de este equipo (no es un ataque)"; st.className = ""; }
     else if (r.pending_confirmation) { st.textContent = "Cambio en observación: se confirma en la próxima lectura"; st.className = ""; }
     else if (!r.baseline) { st.textContent = "Sin referencia todavía: no se pudo leer la dirección del router"; st.className = ""; }
@@ -4803,18 +4803,18 @@ async function loadDefense(keepMessage) {
   } catch (e) { toast("No se pudo leer la defensa: " + e.message, "bad"); }
 }
 async function defenseBaseline() {
-  const ok = await dialogo({ titulo: "¿Fijar la MAC actual como referencia?", texto: "Hazlo solo si confías en la red ahora mismo: a partir de aquí, cualquier cambio de la MAC del gateway se avisará.", confirmar: "Fijar referencia" });
+  const ok = await dialogo({ titulo: "¿Fijar la MAC actual como referencia?", texto: "Hazlo solo si confías en la red ahora mismo: a partir de aquí, te avisará de cualquier cambio en la dirección (MAC) del router.", confirmar: "Fijar referencia" });
   if (!ok) return;
   try { await api("/api/defense/baseline", { method: "POST" }); toast("Referencia ARP actualizada", "good"); void loadDefense(); }
   catch (e) { toast("No se pudo fijar la referencia: " + e.message, "bad"); }
 }
 async function defensePin() {
   const ok = await dialogo({
-    titulo: "¿Fijar la entrada ARP del gateway?",
-    texto: "Windows dejará de aceptar cambios en la MAC del gateway, que es lo que hace una suplantación ARP.\n\n" +
-      "Si cambias de router, quita antes la fijación: con la entrada apuntando al router antiguo esta PC se queda " +
+    titulo: "¿Fijar la dirección del router?",
+    texto: "Windows dejará de aceptar cambios en la dirección del router: así nadie puede hacerse pasar por él ante esta PC.\n\n" +
+      "Si cambias de router, quita antes la fijación: con la dirección del router antiguo esta PC se queda " +
       "sin salida a internet. Requiere ejecutar la aplicación como administrador.",
-    confirmar: "Fijar entrada",
+    confirmar: "Fijar dirección",
   });
   if (!ok) return;
   try {
@@ -5199,7 +5199,7 @@ function comandosGlobales() {
     { ico: "route", texto: "Ajustes: redes que se escanean", claves: "subred rango interfaz red adaptador", run: () => goToSetting("aj-red") },
     { ico: "info", texto: "Ajustes: qué no puede hacer la aplicación", claves: "límites ayuda ipv6 consumo", run: () => goToSetting("aj-limites") },
     { ico: "info", texto: "Ajustes: versión y acerca de", claves: "api actualizar", run: () => goToSetting("aj-acerca") },
-    { ico: "shield", texto: "Abrir la defensa ARP", claves: "router suplantación seguridad protección espía", run: () => goToSetting("aj-defensa") },
+    { ico: "shield", texto: "Abrir la defensa de esta PC", claves: "arp router suplantación seguridad protección espía", run: () => goToSetting("aj-defensa") },
     { ico: "bolt", texto: "Prueba de velocidad de internet", claves: "lento mbps megas speedtest", run: () => goToSetting("aj-velocidad") },
     { ico: "download", texto: "Exportar dispositivos (Excel)", run: () => { location.href = "/api/export/devices.csv?excel=1"; } },
     { ico: "upload", texto: "Importar nombres, grupos y notas (CSV)", run: () => goToSetting("aj-datos") },
