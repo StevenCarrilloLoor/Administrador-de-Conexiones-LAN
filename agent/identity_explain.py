@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import Optional
 
 from agent import apple_models
+from agent.device_type import infer_device_type
 from agent.oui import short_vendor
 
 # Traduccion de la fuente tecnica de cada evidencia a algo que entienda el dueno.
@@ -208,7 +209,6 @@ _LO_DICE = {
     "SNMP sysDescr": "lo dice su configuración",
     "Servicios de red": "lo indican los servicios que ofrece",
     "Familia del modelo": "lo dice su modelo",
-    "Nombre/modelo": "lo dicen su nombre y su modelo",
     "Puerta de enlace de la red": "por él sale a internet la red",
     "Adaptador de esta PC": "es un adaptador de esta computadora",
     "Nombre de esta PC": "tiene el nombre de esta computadora",
@@ -258,16 +258,31 @@ def summary(row: dict, profile: dict) -> Optional[str]:
         return f"No se sabe qué es: solo que se llama «{nombre}»." if nombre else None
     de_tipo = [item for item in evidence if item["kind"] == "type"]
     que = tipo_llano(str(tipo))
-    # Un tipo que sale solo del fabricante (50) es una conjetura: se dice asi.
+    # Un tipo que sale solo del fabricante o del nombre en la red (50) es una conjetura: se dice asi.
     if max((int(item.get("confidence") or 0) for item in de_tipo), default=0) < 60:
-        return f"Podría ser {que}: " + (f"solo se sabe que su fabricante es {marca}." if marca
-                                        else "no hay nada que lo confirme.")
-    razones = list(dict.fromkeys(filter(None, (_lo_dice(item.get("source")) for item in de_tipo))))[:2]
+        return f"Podría ser {que}: {_en_que_se_apoya(row, marca, modelo)}."
+    # «Nombre/modelo» mira los dos juntos: solo se cita lo que de verdad se conoce.
+    nombre = valor("name") or (row or {}).get("hostname")
+    propias = {"Nombre/modelo": "lo dicen su nombre y su modelo" if nombre and modelo else
+               "lo dice su modelo" if modelo else "lo dice su nombre"}
+    razones = list(dict.fromkeys(filter(None, (
+        propias.get(str(item.get("source"))) or _lo_dice(item.get("source")) for item in de_tipo))))[:2]
     if marca:
         razones.append(f"su fabricante es {marca}")
     if modelo and len(razones) < 3 and "lo dice su modelo" not in razones:
         razones.append(f"su modelo es {modelo}")
     return f"Creemos que es {que}" + (f": {_unir(razones)}." if razones else ".")
+
+
+def _en_que_se_apoya(row: dict, marca: Optional[str], modelo: Optional[str]) -> str:
+    """La pista de una conjetura, que puede ser el fabricante o el nombre con el que se presenta."""
+    por_nombre = infer_device_type(None, str((row or {}).get("hostname") or "")) is not None
+    hechos = [t for t in (marca and f"su fabricante es {marca}",
+                          modelo and (f"su modelo, {modelo}" if marca and not por_nombre else f"su modelo es {modelo}")) if t]
+    if por_nombre:
+        return _unir(["lo dice el nombre que tiene en la red", *hechos]) if hechos else \
+            "solo lo dice el nombre que tiene en la red"
+    return f"solo se sabe que {' y '.join(hechos)}" if hechos else "no hay nada que lo confirme"
 
 
 def _unir(partes: list[str]) -> str:
