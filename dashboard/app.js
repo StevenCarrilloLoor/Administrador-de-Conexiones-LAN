@@ -63,6 +63,7 @@ const state = {
   vnAplicado: 0,               // respuesta vieja no pisa a una nueva
   vnOpen: new Set(),           // grupos plegables abiertos (sobreviven a los repintados)
   visibility: null,            // GET /api/network/visibility: networks
+  visHint: null,               // y hint: cómo ver otra red de la casa, o cuántas se miran
   qvError: null,
   rendered: {},                // última versión pintada de cada contenedor
 };
@@ -816,6 +817,7 @@ async function loadVisibility() {
   try {
     const r = await api("/api/network/visibility");
     state.visibility = r && Array.isArray(r.networks) ? r.networks : [];
+    state.visHint = (r && r.hint) || null;
     state.qvError = null;
   } catch (e) {
     state.qvError = e.message || "No se pudo leer lo que vio el último barrido.";
@@ -1084,12 +1086,15 @@ function vnVaciasHtml(vacias) {
 }
 
 /* ---------------------------- qué vio el último barrido ---------------------------- */
-const AVISO_TONO = { nadie: "crit", incompleto: "warn", solo_router: "warn", npcap_sin_router: "info", npcap_ciego: "info" };
-const AVISO_ORDEN = ["nadie", "incompleto", "solo_router", "npcap_sin_router", "npcap_ciego"];
+const AVISO_TONO = { nadie: "crit", incompleto: "warn", solo_router: "warn", otra_red_igual: "warn", recortada: "info", varias_ip: "info", npcap_sin_router: "info", npcap_ciego: "info" };
+const AVISO_ORDEN = ["nadie", "incompleto", "solo_router", "otra_red_igual", "recortada", "varias_ip", "npcap_sin_router", "npcap_ciego"];
 function avisoCorto(kind, red) {
   if (kind === "nadie") return "No contestó nadie, ni el router.";
   if (kind === "incompleto") return "Barrido a medias: no se dan bajas.";
   if (kind === "solo_router") return "Solo contesta el router.";
+  if (kind === "otra_red_igual") return "Hay otra red con las mismas direcciones, y esa no se mira.";
+  if (kind === "recortada") return "Solo se mira una parte de esta red.";
+  if (kind === "varias_ip") return "Puede haber equipos tapados por un repetidor.";
   if (kind === "npcap_sin_router") return red.complete ? "Npcap no oyó al router; se completó preguntando uno a uno." : "Npcap no oyó al router.";
   if (kind === "npcap_ciego") return "Npcap no oye en este adaptador; los equipos se preguntaron uno a uno.";
   return null;
@@ -1131,7 +1136,9 @@ function qvRedHtml(b) {
   if (b.gateway) {
     router = b.gateway_seen
       ? `<span class="qv-gw"><span class="st on"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> contestó</span>`
-      : `<span class="qv-gw"><span class="st off"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> no contestó</span>`;
+      : b.gateway_seen === null      // queda en la parte de la red que no se mira: no se le preguntó
+        ? `<span class="qv-gw"><span class="st unk"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span>: no se sabe si contesta</span>`
+        : `<span class="qv-gw"><span class="st off"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> no contestó</span>`;
   }
   const notas = avisos.length
     ? `<ul class="qv-notes">${avisos.map((a) => {
@@ -1166,7 +1173,9 @@ function renderQueVio() {
   }
   const ultimo = redes.map((b) => b.at).filter(Boolean).sort().pop();
   meta.textContent = ultimo ? relTime(ultimo) : "";
-  paint(body, aviso + redes.map(qvRedHtml).join(""));
+  // «Redes y routers», al lado, ya cuenta cómo ver los de otro router cuando sabe que lo hay.
+  const consejo = state.visHint && (redes.length > 1 || !(state.overview && state.overview.scope_line));
+  paint(body, aviso + redes.map(qvRedHtml).join("") + (consejo ? `<p class="qv-hint">${esc(segunQuienMira(state.visHint))}</p>` : ""));
 }
 
 /* "Volver a leer" es de las redes virtuales: aquí se reintenta solo. */

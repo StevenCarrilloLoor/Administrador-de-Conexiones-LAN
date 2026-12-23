@@ -852,6 +852,7 @@ button.bar:hover>span{color:var(--text)}
 .qv-notes .crit .ico{color:var(--crit)}
 .qv-notes .warn .ico{color:var(--warn)}
 .qv-notes .info .ico{color:var(--accent)}
+.qv-hint{padding:4px 18px 16px;font-size:var(--fs-sm);color:var(--muted);max-width:80ch;text-wrap:pretty}
 .qv-ok{display:flex;align-items:flex-start;gap:8px;font-size:var(--fs-sm);color:var(--ok)}
 .qv-ok .ico{width:16px;height:16px;margin-top:1px}
 .qv-kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px;margin:0;font-size:var(--fs-sm)}
