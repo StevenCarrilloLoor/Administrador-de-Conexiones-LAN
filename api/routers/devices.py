@@ -1407,7 +1407,9 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
     )
 
 
-_BULK_ACTIONS = {"block", "unblock", "watch", "unwatch", "group"}
+# Acciones que escriben un dato del equipo, con el mismo nombre que en PATCH.
+_BULK_CAMPO = {"group": "device_group", "trust": "trust", "owner": "owner"}
+_BULK_ACTIONS = {"block", "unblock", "watch", "unwatch", *_BULK_CAMPO}
 
 
 def _pending_reasons(report: dict | None) -> dict[int, str]:
@@ -1442,13 +1444,16 @@ def bulk_action(body: BulkActionIn, request: Request):
     if body.action not in _BULK_ACTIONS:
         raise HTTPException(status_code=422,
                             detail=f"accion invalida; use una de {sorted(_BULK_ACTIONS)}")
-    if body.action == "group" and body.device_group is None:
+    campo = _BULK_CAMPO.get(body.action)
+    valor = getattr(body, campo) if campo else None
+    if campo and valor is None:
         raise HTTPException(status_code=422,
-                            detail="La accion 'group' requiere device_group (usa \"\" para quitarlo).")
+                            detail=f"La accion '{body.action}' requiere {campo} (usa \"\" para quitarlo).")
 
     solicitados = list(dict.fromkeys(int(value) for value in body.device_ids))
     ok: list[int] = []
     fallidos: list[dict] = []
+    anteriores: list[dict] = []
 
     for device_id in solicitados:
         row = st.device_repo.get(device_id)
@@ -1471,9 +1476,12 @@ def bulk_action(body: BulkActionIn, request: Request):
                 st.rule_repo.delete_for_device("block", device_id)
             elif body.action in {"watch", "unwatch"}:
                 poner_vigilancia(st, device_id, body.action == "watch")
-            elif body.action == "group":
-                st.device_repo.update_meta(device_id,
-                                           device_group=body.device_group or "")
+                anteriores.append({"device_id": device_id, "watched": bool(row.get("is_watched"))})
+            elif campo:
+                if st.device_repo.update_meta(device_id, **{campo: valor}) is None:
+                    fallidos.append({"device_id": device_id, "reason": "El dispositivo ya no existe."})
+                    continue
+                anteriores.append({"device_id": device_id, campo: row.get(campo) or None})
             ok.append(device_id)
         except Exception as exc:                       # pragma: no cover - defensivo
             fallidos.append({"device_id": device_id, "reason": str(exc)})
@@ -1512,7 +1520,7 @@ def bulk_action(body: BulkActionIn, request: Request):
     # `audit()` ya recibe la accion como primer parametro posicional: reutilizar
     # ese nombre como clave adicional choca con el propio argumento.
     audit("bulk_action", kind=body.action, requested=len(solicitados),
-          succeeded=len(ok), failed=len(fallidos))
+          succeeded=len(ok), failed=len(fallidos), **({campo: valor} if campo else {}))
     mensaje = (
         f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
         if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
@@ -1530,6 +1538,7 @@ def bulk_action(body: BulkActionIn, request: Request):
         "requested": len(solicitados),
         "succeeded": ok,
         "failed": fallidos,
+        "previous": anteriores,
         "enforcement": enforcement,
         "message": mensaje,
     }
