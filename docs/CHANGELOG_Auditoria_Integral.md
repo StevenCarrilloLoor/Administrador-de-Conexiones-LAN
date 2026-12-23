@@ -1689,6 +1689,16 @@ ninguno: se junta lo que ya se sabía.
 - **No se sabe:** se dice, con la forma de averiguarlo (la dirección que le da al móvil), y el dueño puede apuntarlo
   (`PUT /api/topology/role`). Solo cambia frases: ni la lista ni los avisos. Si todos amplían, la línea se va.
 
+### Dos «Sin conexión» que no eran verdad
+
+- **Ruta caída:** con la ruta a la red de otro router sin poner, sus equipos salían en «Red anterior», como si fueran de otra casa.
+  Conservan su red y dicen «no se pudo mirar su red: no está puesta la ruta…» (`ActiveSubnet.down`). Donde se decide a quién se
+  llama, esa red sigue sin contar.
+- **Móvil dormido:** entre los 90 s y los 15 minutos de `household.MARGEN`, un móvil o una MAC privada sale «Quizá dormido»
+  (`maybe_asleep`). Medido en una noche: las 67 bajas eran de móviles o de MAC
+  privadas; que siguieran en casa se supone por la hora. Solo cambia lo que se pinta: ni `online`, ni reglas, ni
+  historial. Un vigilado sale «Sin conexión» al momento, porque para eso se vigila.
+
 ---
 
 ## 7. Cómo se verificó

@@ -1635,6 +1635,7 @@ function ausente(d) { return !d.online && !d.presence_unknown; }
 function statusCell(d) {
   if (d.is_blocked) return `<span class="st blk"><i></i>Bloqueado</span>`;
   if (sinSaber(d)) return `<span class="st unk" title="No se sabe si está encendido: ${esc(d.presence_unknown)}"><i></i>No se sabe</span>`;
+  if (d.maybe_asleep) return `<span class="st unk" title="No contesta, pero ${esc(d.maybe_asleep)}"><i></i>Quizá dormido</span>`;
   return d.online ? `<span class="st on"><i></i>En línea</span>` : `<span class="st off"><i></i>Sin conexión</span>`;
 }
 function connCell(d) {
@@ -3026,7 +3027,7 @@ function renderDrawerActividad() {
   const dias = historialRecortado(det);
   const kv = [
     ["Sesión actual", d.online ? (det.connected_since ? `Desde ${ficCuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea")
-      : sinSaber(d) ? `No se sabe: ${d.presence_unknown}` : "Sin conexión"],
+      : sinSaber(d) ? `No se sabe: ${d.presence_unknown}` : d.maybe_asleep ? `No contesta, pero ${d.maybe_asleep}` : "Sin conexión"],
     [d.online ? "Se vio por última vez antes" : "Se vio por última vez",
       det.last_disconnected ? ficCuando(det.last_disconnected) : dias ? `No consta en los últimos ${dias} días` : d.online ? "No consta" : ficCuando(det.last_seen)],
     ["Conexiones", `${det.connections_24h ?? 0} en 24 h · ${det.connections_7d ?? 0} en 7 días · ${det.connection_count ?? 0} en ${dias ? `los últimos ${dias} días` : "total"}`],
@@ -3127,7 +3128,7 @@ function identidadAcciones(motivo) {
 function identidadAveriguar(det) {
   const config = (state.status && state.status.config) || {};
   const vias = [
-    [icon("phone", "ico-sm"), "Apaga un momento el Wi-Fi de cada móvil de casa y mira cuál de estos equipos pasa a «Sin conexión»."],
+    [icon("phone", "ico-sm"), "Apaga un momento el Wi-Fi de cada móvil de casa y mira cuál de estos equipos deja de estar «En línea»."],
     [icon("router", "ico-sm"), `Busca su IP${det.ip ? ` <span class="mono">${esc(det.ip)}</span>` : ""} en la lista de clientes del router: suele mostrar el nombre con que se conectó.`],
   ];
   // Con la escucha ya en marcha no se propone: solo falta que el equipo se reconecte.

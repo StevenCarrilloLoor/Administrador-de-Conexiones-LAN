@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from agent import apple_models
 from agent import identity_explain
 from agent.en_palabras import con_tildes, varios
+from agent.household import DORMIDO, quiza_dormido
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -283,12 +284,12 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet], *,
                 kind, prefix = "lan", "LAN"
             cidr = str(network)
             return {
+                **({"network_down": subnet.down} if subnet.down else {}),
                 "network_key": cidr,
                 "network_kind": kind,
                 "network_label": f"{prefix} · {_short_network(cidr)}",
                 "network_cidr": cidr,
                 "network_active": not subnet.down,
-                "network_down": subnet.down or None,
             }
 
     # Un equipo de otra subred no se borra del inventario: queda identificado
@@ -633,6 +634,10 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
     macs = local_macs if local_macs is not None else local_mac_addresses()
     out["is_self"] = normalize_mac(row.get("mac")) in macs
+    # De un vigilado se quiere saber al momento: ese sigue saliendo «Sin conexión».
+    duerme = not (out["online"] or out["presence_unknown"] or out["is_self"] or row.get("is_watched")) and quiza_dormido(
+        row, out["effective_type"], datetime.now(timezone.utc))
+    out["maybe_asleep"] = DORMIDO if duerme else None
     out["needs_review"] = por_revisar(row, datetime.now(timezone.utc), propia=out["is_self"])
     return out
 

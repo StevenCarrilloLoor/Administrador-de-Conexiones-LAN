@@ -87,6 +87,8 @@ class DeviceOut(BaseModel):
     # Por que no se sabe si esta encendido (otra red, red sin barrer, la app no
     # escanea); None si si se sabe. Con motivo, `online: false` NO es «apagado».
     presence_unknown: Optional[str] = None
+    # No contesta, pero es de los que duermen y se vio hace nada: por qué no se puede decir que se fue.
+    maybe_asleep: Optional[str] = None
     # La MAC pertenece a un adaptador de ESTA PC (cualquiera, no solo el activo).
     is_self: bool = False
     # «Por revisar»: visto esta semana y sin decir de quien es. La unica cuenta (security_review.por_revisar).
