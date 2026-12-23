@@ -1413,7 +1413,7 @@ function netCardGatewayHtml(gwIp, subnet) {
     const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
     // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
     const gwName = gwDev ? String(gwDev.display_name || "").replace(/\s·\s\.\d{1,3}$/, "").trim() : "";
-    const texto = gwName ? `Router ${gwName}` : "Router";
+    const texto = !gwName ? "Router" : /^router\b/i.test(gwName) ? gwName : `Router ${gwName}`;
     return `<span class="nc-gw-name"${gwName ? ` title="${esc(texto)}"` : ""}>${esc(texto)}</span>` +
       `<span class="mono nc-gw-ip">${esc(gwIp)}</span>`;
   }
@@ -1692,13 +1692,15 @@ function renderTable(page, shown) {
   const html = page.map((d) => {
     const marcado = state.selection.has(d.id);
     const lat = latencyText(d);
+    // Un título deducido ya es la marca y el tipo: en el teléfono no se repiten debajo.
+    const repite = !d.owner && !isSelf(d) && (d.name_source === "deducido" || /^sin identificar/i.test(d.display_name || ""));
     const cls = [marcado ? "is-checked" : "", state.drawerId === d.id ? "is-open" : ""].filter(Boolean).join(" ");
     return `<tr data-id="${d.id}" tabindex="0" class="${cls}" aria-label="${esc(d.display_name)}">
       <td class="c-sel"><input type="checkbox" class="row-sel" data-id="${d.id}" ${marcado ? "checked" : ""}
         aria-label="Seleccionar ${esc(d.display_name)}" /></td>
       <td class="c-name"><div class="cell-dev">${devIcon(d)}<div class="cell-id">
         <div class="cell-name"><b>${esc(d.display_name)}</b>${nameTags(d)}</div>
-        <span class="cell-sub"><span class="m-ip mono">${esc(d.ip || "sin IP")} · </span>${subLineHtml(d)}</span></div></div></td>
+        <span class="cell-sub${repite ? " repite" : ""}"><span class="m-ip mono">${esc(d.ip || "sin IP")}</span><span class="m-ip m-sep"> · </span><span class="sub-que">${subLineHtml(d)}</span></span></div></div></td>
       <td class="c-state">${statusCell(d)}</td>
       <td class="c-ip"><button type="button" class="copy-btn" data-copy="${esc(d.ip || "")}" title="Copiar IP">${esc(d.ip || "—")}</button></td>
       <td class="c-mac"><button type="button" class="copy-btn" data-copy="${esc(d.mac)}" title="Copiar MAC">${esc(d.mac)}</button></td>
@@ -3107,13 +3109,26 @@ function identidadAveriguar(det) {
     [icon("router", "ico-sm"), `Busca su IP${det.ip ? ` <span class="mono">${esc(det.ip)}</span>` : ""} en la lista de clientes del router: suele mostrar el nombre con que se conectó.`],
   ];
   // Con la escucha ya en marcha no se propone: solo falta que el equipo se reconecte.
-  if (!config.passive_dhcp_running) {
-    vias.push([icon("signal", "ico-sm"), "Activa la escucha de DHCP: la app oirá el nombre que da el equipo al conectarse, sin enviar nada. " +
-      'Se activa con <span class="mono">passive_dhcp = true</span> en la sección <span class="mono">[scan]</span> de config.ini. Después, cierra y abre la aplicación.']);
-  }
+  const boton = (va, texto) => `<button type="button" class="btn btn-sm" data-hacer="id-escuchar" data-va="${va}">${texto}</button>`;
+  vias.push([icon("signal", "ico-sm"), config.passive_dhcp_running
+    ? `La app ya oye el nombre que da cada equipo al conectarse: apaga y enciende el Wi-Fi de este, y puede que lo diga. ${boton("", "Dejar de escuchar")}`
+    : config.passive_dhcp
+      ? "Escuchar a los equipos al conectarse está encendido, pero ahora no se puede: abre la aplicación como administrador y con Npcap instalado."
+      : `Escucha a los equipos al conectarse: muchos dicen entonces su nombre. La app solo oye, no envía nada. ${boton("1", "Empezar a escuchar")}`]);
   return `<section class="dw-sec" aria-labelledby="id-averiguar"><div class="dw-sec-head"><h3 id="id-averiguar">Cómo averiguarlo</h3></div>
     <ul class="vias">${vias.map(([ico, txt]) => `<li>${ico}<span>${txt}</span></li>`).join("")}</ul></section>`;
 }
+acciones["id-escuchar"] = async (boton) => {
+  const va = boton.dataset.va === "1";
+  boton.disabled = true;
+  try {
+    const r = await api("/api/preferences", { method: "PUT", body: JSON.stringify({ changes: { passive_dhcp: va } }) });
+    if (r.warning) toast(r.warning, "bad");
+    else toast(va ? "La app ya escucha. Apaga y enciende el Wi-Fi del equipo para que diga su nombre." : "La app dejó de escuchar.", "good");
+    await loadStatus();
+    renderDrawerIdentidad();
+  } catch (e) { boton.disabled = false; toast(`No se pudo guardar: ${e.message}`, "bad"); }
+};
 function identidadServicioDetalle(s) {
   const x = s.details || {};
   return [s.instance, x.title && `título: ${x.title}`, x.server && `servidor: ${x.server}`,
@@ -4335,8 +4350,8 @@ function renderInsights() {
   } else {
     paint($("#bandwidth-ranking"), `<div class="truth"><span class="t-ico">${icon("chart")}</span><div>
       <b>Sin datos por equipo</b>
-      <p>${esc(router.reason || "El router debe entregar contadores por cliente mediante una interfaz autenticada.")}
-      Windows no ve el tráfico que el router conmuta entre otros equipos, así que esta cifra solo puede venir del router.</p>
+      <p>${esc(router.reason || "Este router no dice cuánto usa cada equipo.")}
+      Esta PC no ve lo que hacen los demás equipos: esa cifra solo la puede dar el router.</p>
       <a href="#ajustes" data-go="settings:aj-router">Conectar el router en Ajustes</a></div></div>`);
   }
   // Router

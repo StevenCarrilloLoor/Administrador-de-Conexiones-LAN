@@ -88,7 +88,7 @@ def test_router_monitor_detects_model_but_does_not_invent_bandwidth(monkeypatch)
     assert result["model"] == "EG8145V5"
     assert result["per_device_bandwidth"] is False
     assert result["top_consumers"] == []
-    assert "No se muestran cifras inventadas" in result["reason"]
+    assert "solo dice cuánto usa cada equipo entrando con su clave" in result["reason"]
 
 
 # --------------------------------------------------------------------------- #

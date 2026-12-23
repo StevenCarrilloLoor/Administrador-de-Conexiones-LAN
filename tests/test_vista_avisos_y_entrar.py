@@ -206,6 +206,15 @@ def test_la_clave_escrita_viaja_una_vez_y_despues_solo_se_dice_que_esta(js):  # 
 
 
 @con_node
+@pytest.mark.parametrize("hay, sale", [(True, "Ya está puesto. No se enseña."), (False, 'id="avi-pass-caja"><label')])
+def test_si_el_servidor_dice_si_hay_contrasena_no_se_adivina(js, hay, sale):  # noqa: F811
+    guardado = {**notif(email={"host": "smtp.ejemplo.com", "to": "ana@ejemplo.com"}), "saved": {"telegram": False, "email": hay}}
+    html = js(abre(guardado, resultado=prueba("email")) + 'await boton("avi-usar", { via: "email" }); return ve()[1];')
+    assert sale in html and "Si ya se guardó antes" not in html
+    assert ("Ya está puesto" in html) is hay
+
+
+@con_node
 def test_si_no_se_sabe_si_hay_contrasena_se_dice_y_no_se_exige(js):  # noqa: F811
     guardado = notif(email={"host": "smtp.ejemplo.com", "to": "ana@ejemplo.com", "port": "465", "tls": False, "user": "ana"})
     r = js(abre(guardado, resultado=prueba("email")) + """

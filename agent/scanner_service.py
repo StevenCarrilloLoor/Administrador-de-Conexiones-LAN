@@ -31,7 +31,7 @@ from db.repositories import (
     parse_iso,
 )
 
-from .en_palabras import varios
+from .en_palabras import con_tildes, varios
 from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
                         motivo_incompleto, interrumpir_barridos, reanudar_barridos)
 from .interfaces import list_active_subnets
@@ -232,7 +232,7 @@ def _etiqueta_legible(d: DiscoveredDevice) -> str:
     if d.is_random_mac:
         return "equipo con dirección cambiante (aún sin nombre)"
     marca = short_vendor(d.vendor)
-    tipo = str(d.device_type or "").split("(")[0].split("/")[0].strip(" ·")
+    tipo = con_tildes(str(d.device_type or "").split("(")[0].split("/")[0].strip(" ·"))
     partes = [p for p in (marca, tipo) if p]
     if len(partes) == 2 and partes[0].lower() in partes[1].lower():
         partes = [partes[1]]

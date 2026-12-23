@@ -495,7 +495,7 @@ class RouterMonitor:
         try:
             subnet = next((item for item in list_active_subnets() if item.gateway), None)
             if subnet is None:
-                return {"status": "unavailable", "reason": "No se detecto un gateway IPv4."}
+                return {"status": "unavailable", "reason": "No se encontró el router de esta red."}
             gateway = str(subnet.gateway)
             info = {
                 "status": "detected", "router_ip": gateway,
@@ -535,17 +535,11 @@ class RouterMonitor:
                 log.debug("Pagina del router no disponible", exc_info=True)
                 info["web_probe_error"] = str(exc)
             if info.get("model"):
-                info["reason"] = (
-                    f"El {info['model']} no publica contadores por cliente sin una sesion "
-                    "autenticada del router. No se muestran cifras inventadas."
-                )
+                info["reason"] = f"El {info['model']} solo dice cuánto usa cada equipo entrando con su clave."
             else:
-                info["reason"] = (
-                    "El gateway no publico contadores por cliente mediante una interfaz "
-                    "estandar sin autenticacion."
-                )
+                info["reason"] = "Este router no dice cuánto usa cada equipo."
             return info
         except Exception as exc:
             log.exception("No se pudo inspeccionar el router")
-            return {"status": "error", "reason": str(exc),
+            return {"status": "error", "reason": "No se pudo preguntar al router.", "technical": str(exc),
                     "per_device_bandwidth": False, "top_consumers": []}

@@ -175,8 +175,8 @@ def test_titulo_deducido_con_modelo_conserva_el_octeto():
     octeto sigue distinguiendo varias camaras iguales."""
     perfil = {"model": "DH-IPC-HFW1239S1-LED-S5", "manufacturer": DAHUA}
     assert display_name(_fila(ip="10.1.1.57"), perfil) == "Dahua IPC-HFW1239S1-LED-S5 · .57"
-    # Y sin perfil, exactamente igual que antes.
-    assert display_name(_fila(ip="10.1.1.57")) == "Dahua · Camara IP · .57"
+    # Y sin perfil, marca y tipo, con su tilde (el tipo se guarda sin ella).
+    assert display_name(_fila(ip="10.1.1.57")) == "Dahua · Cámara IP · .57"
 
 
 async def test_la_api_publica_el_nombre_con_modelo(client, app, seed):

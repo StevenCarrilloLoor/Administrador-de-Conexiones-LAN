@@ -138,7 +138,7 @@ def test_mac_privada_sin_nada_es_sin_identificar():
 def test_los_titulos_con_marca_real_no_cambian():
     camara = {"mac": "24:48:45:00:00:10", "ip": "192.168.12.10", "vendor": "Hangzhou Hikvision",
               "custom_name": None, "hostname": None}
-    assert _display_name(camara, {"detected_type": "Camara IP"}) == "Hikvision · Camara IP · .10"
+    assert _display_name(camara, {"detected_type": "Camara IP"}) == "Hikvision · Cámara IP · .10"
     huawei = {"mac": "4C:D6:29:00:00:03", "ip": "192.168.12.3", "vendor": "HUAWEI TECHNOLOGIES",
               "custom_name": None, "hostname": None}
     assert _display_name(huawei, {"detected_type": "Huawei (movil/red)"}) == "Huawei · .3"

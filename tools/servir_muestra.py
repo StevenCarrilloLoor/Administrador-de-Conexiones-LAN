@@ -150,7 +150,7 @@ def main() -> None:
     subredes, descubrir = escaneo_de_mentira(base, red)
 
     def ping(ip, **_k):
-        return {"reachable": True, "latency_ms": 2.0 + sum(map(int, ip.split("."))) % 9, "packet_loss_pct": 0.0, "source": "muestra"}
+        return {"reachable": True, "latency_ms": 2.0 + sum(map(int, ip.split("."))) % 9, "packet_loss_pct": 0.0, "source": "icmp"}
     for nombre in ("srp", "srp1", "sr", "sr1", "send", "sendp"):
         setattr(scapy, nombre, cortada)
     # Cada módulo las importó por su nombre: se cambian en todos, no solo donde nacen.

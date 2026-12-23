@@ -26,8 +26,10 @@ const aviEncendida = (via) => !!aviCfg(via).enabled && !aviFalta(via);
 const aviCanal = () => String(aviCfg("ntfy").topic || "");
 const aviServidor = () => String(aviCfg("ntfy").server || AVI_NTFY).replace(/\/+$/, "");
 const aviServidorNombre = () => aviServidor().replace(/^https?:\/\//i, "");
-/** ¿Hay una clave guardada? true · null (no se sabe: el servidor no la enseña ni dice si está) · false (de esa vía no hay nada). */
+/** ¿Hay una clave guardada? Lo dice el servidor en `saved`, sin enseñarla. null: no se sabe (un servidor anterior no lo dice). */
 function aviClavePuesta(via) {
+  const dice = ((state.notif && state.notif.saved) || {})[via];
+  if (dice != null) return dice;
   if (avi.claves[via] || (via === "telegram" && aviEncendida("telegram"))) return true;
   return aviCfg(via).chat_id || aviCfg(via).host ? null : false;
 }
