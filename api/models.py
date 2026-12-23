@@ -308,6 +308,7 @@ class OverviewOut(BaseModel):
     generated_at: str
     counts: OverviewCountsOut
     not_visible: NotVisibleOut = Field(default_factory=NotVisibleOut)
+    looked_24h_pct: Optional[int] = None
     network: Optional[OverviewNetworkOut] = None
     networks: list[OverviewNetworkOut] = Field(default_factory=list)
     scanner: OverviewScannerOut

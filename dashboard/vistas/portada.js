@@ -12,16 +12,24 @@ const enteros = (n) => new Intl.NumberFormat("es").format(n);
 
 /* ---- Datos propios de la portada ---- */
 async function cargarGente() {
+  const turno = portada.genteTurno = (portada.genteTurno || 0) + 1;
   portada.genteEn = Date.now();
-  try { portada.gente = await api("/api/people"); portada.genteLeida = Date.now(); portada.genteFallo = false; }
-  catch (e) { if (portada.gente === undefined) portada.gente = null; portada.genteFallo = true; }
+  let datos = null;
+  try { datos = await api("/api/people"); } catch (_) { /* se dice abajo */ }
+  if (turno !== portada.genteTurno) return;        // una respuesta vieja no pisa a la nueva
+  portada.genteFallo = !datos;
+  if (datos) { portada.gente = datos; portada.genteLeida = Date.now(); } else if (portada.gente === undefined) portada.gente = null;
   emitir("gente", portada.gente);
   if (state.view === "resumen") renderGente();
 }
 async function cargarHoy() {
+  const turno = portada.hoyTurno = (portada.hoyTurno || 0) + 1;
   portada.hoyEn = Date.now();
-  try { portada.hoy = await api("/api/digest"); portada.hoyLeida = Date.now(); portada.hoyFallo = false; }
-  catch (e) { if (portada.hoy === undefined) portada.hoy = null; portada.hoyFallo = true; }
+  let datos = null;
+  try { datos = await api("/api/digest"); } catch (_) { /* se dice abajo */ }
+  if (turno !== portada.hoyTurno) return;
+  portada.hoyFallo = !datos;
+  if (datos) { portada.hoy = datos; portada.hoyLeida = Date.now(); } else if (portada.hoy === undefined) portada.hoy = null;
   emitir("resumen_dia", portada.hoy);
   if (state.view === "resumen") renderHoy();
 }
@@ -52,7 +60,8 @@ function renderOverview() {
    lectura que el bloque de arriba (vistaInternet): no pueden decir cosas distintas. */
 function cifraInternet() {
   const v = vistaInternet(state.internet);
-  return v.cifra && [...v.cifra, v.mal ? "mal" : v.aviso ? "avisa" : v.vivo === "funciona" ? "bien" : "nose"];
+  // En rojo solo lo que se sabe que falla: sin router, de internet no se sabe nada.
+  return v.cifra && [...v.cifra, v.cifra[0] === "No se sabe" ? "nose" : v.mal ? "mal" : v.aviso ? "avisa" : v.vivo === "funciona" ? "bien" : "nose"];
 }
 function cifraRespuesta(online) {
   const net = state.internet, ov = state.overview || {};
@@ -72,6 +81,7 @@ function cifraRespuesta(online) {
 }
 function renderCifras(online, vigilados) {
   const nuevos = state.devices.filter((d) => d.is_new_device), cambian = nuevos.filter((d) => d.is_random_mac).length;
+  const mirado = (state.overview || {}).looked_24h_pct;
   const caidos = vigilados.filter(ausente).length, sinVer = vigilados.filter(sinSaber).length;
   const sinLeer = unreadCounts(), net = cifraInternet(), [ms, msNota] = cifraRespuesta(online), ciegos = !online.length && nadieSeSabe();
   const cifra = (go, id, k, v, nota, cls) => `<button type="button" class="cifra" data-go="${go}"><span>${esc(k)}</span>` +
@@ -79,7 +89,7 @@ function renderCifras(online, vigilados) {
   pintarVivo($("#kpis"), [
     net ? cifra("view:internet", "internet", "Internet", net[0], net[1], net[2]) : "",
     ciegos ? cifra("seg:online", "enlinea", "En línea", "—", "sin mirar") : cifra("seg:online", "enlinea", "En línea", online.length, `de ${enteros(state.devices.length)} registrados`),
-    cifra("seg:new", "nuevos", "Nuevos en 24 h", nuevos.length, !nuevos.length ? "" : !cambian ? "con dirección de fábrica"
+    cifra("seg:new", "nuevos", "Nuevos en 24 h", nuevos.length, !nuevos.length ? (mirado == null || mirado >= 90 ? "" : mirado < 1 ? "sin mirar la red" : `solo se miró el ${mirado} % del tiempo`) : !cambian ? "con dirección de fábrica"
       : cambian === nuevos.length ? "con dirección cambiante" : `${cambian} con dirección cambiante`),
     cifra("seg:watched", "vigilados", "Vigilados", vigilados.length, !vigilados.length ? "ninguno" : caidos ? `${caidos} sin conexión`
       : sinVer === vigilados.length ? "no se sabe cómo están" : sinVer ? `${sinVer} no se ${sinVer === 1 ? "puede" : "pueden"} ver ahora` : "todos en línea", caidos ? "avisa" : ""),
@@ -274,7 +284,7 @@ acciones["poner-dueno"] = () => {
 /* ---- En línea ahora ---- */
 const DE_QUIEN = { mio: "Mío", casa: "De casa", visita: "Visita", desconocido: "No lo conoces" };
 function deQuien(d) {
-  const quien = d.owner || DE_QUIEN[d.trust] || (d.is_random_mac ? "Dirección cambiante" : "Sin revisar");
+  const quien = d.owner || DE_QUIEN[d.trust] || (d.is_random_mac ? "Dirección cambiante" : "Por revisar");
   return d.connected_since ? `${quien}, ${desdeCuando(d.connected_since)}` : quien;
 }
 function renderOnlineNow(online) {
@@ -302,7 +312,7 @@ function renderHoy() {
   // Encendido, el enlace dice a qué hora llega; se enciende y se cambia en «En casa».
   $("#hoy-noche").textContent = h && h.send && h.send.enabled ? `Cada noche, a las ${h.send.time}` : "Recibirlo cada noche";
   if (!h || !(h.lines || []).length) {
-    paint(caja, `<li class="vacio">${icon(h === undefined ? "scan" : h === null ? "alert" : "calendar", "ico-lg")}<div><b>${h === undefined ? "Leyendo el día…" : h === null ? "No se pudo leer el resumen" : "Aquí irá lo que pasó en el día"}</b>${h ? "<p>Cortes de internet, equipos nuevos y vigilados que se cayeron.</p>" : h === null ? casaReleer("hoy") : ""}</div></li>`);
+    paint(caja, `<li class="vacio">${icon(h === undefined ? "scan" : h === null ? "alert" : "calendar", "ico-lg")}<div><b>${h === undefined ? "Leyendo el día…" : h === null ? "No se pudo leer el resumen" : "Aquí irá lo que pasó en el día"}</b>${h ? "<p>Cortes de internet, equipos nuevos y vigilados que se cayeron.</p>" : h === null ? `<p>La aplicación no contestó.</p>${casaReleer("hoy")}` : ""}</div></li>`);
     return;
   }
   // Solo el icono lleva color: una línea entera en azul parece un enlace. Qué tan serio es, también con palabras.

@@ -287,6 +287,10 @@ async function inetMedirVel() {
   inet.mia = false;
   if (error) { inet.fase = null; inet.fallo = error; inetPintarVel(); decir(`La prueba no se pudo hacer. ${error}`); return; }
   await inetLeer("vel");     // con un 409 la prueba es de otro: se sigue la suya
+  if (!r && inetLeido.vel.error) {      // …si se puede ver; si no, no se deja «Midiendo» para siempre
+    inet.fase = null; inet.fallo = "Hay otra prueba en marcha y no se pudo ver cómo va. Vuelve a probar en un minuto.";
+    inetPintarVel(); decir(inet.fallo);
+  }
   if (r) {
     inet.fase = null;
     inetPintarVel();

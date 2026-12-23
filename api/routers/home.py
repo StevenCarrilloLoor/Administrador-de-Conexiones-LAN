@@ -57,6 +57,14 @@ def filas_con_dueno(st: Any) -> list[dict]:
     return filas
 
 
+def _en_otra_red(st: Any, filas: list[dict]) -> set[int]:
+    """Los que están en una red a la que esta PC no está conectada: no se les puede preguntar nada."""
+    anotadas, actuales = network_identity(st)
+    subredes = current_networks(None, state=st)
+    return {int(f["id"]) for f in filas if not compute_online(f.get("last_seen"), st.config.online_ttl) and not network_context(
+        f.get("ip"), subredes, gateway_mac=anotadas.get(int(f["id"])), current_gateways=actuales)["network_active"]}
+
+
 def _por_ip(st: Any, filas: list[dict]) -> dict[str, dict]:
     """A quién pertenece AHORA cada IP, con la misma regla que la revisión de puertos."""
     por_id = {int(f["id"]): f for f in filas}
@@ -71,7 +79,7 @@ def revision(st: Any, *, avisos_wifi: list[dict] | None = None, paginas: dict[in
         filas, perfiles, now=datetime.now(timezone.utc), igd=igd, por_ip=_por_ip(st, filas),
         nombre=lambda f: visible_name(f, perfiles.get(int(f["id"]))), avisos_wifi=avisos_wifi,
         aceptados=AceptadosRepository(st.db).todos(), puertos=st.port_review.repo.registro(),
-        revisados=st.port_review.repo.revisiones(), paginas=paginas,
+        revisados=st.port_review.repo.revisiones(), paginas=paginas, otra_red=_en_otra_red(st, filas),
         propias={int(f["id"]) for f in filas if normalize_mac(f.get("mac")) in propias})
     return {**r, "router": igd and {**{k: igd[k] for k in ("available", "router_ip", "external_ip", "wan_status",
                                                            "uptime_seconds", "read_at", "mappings", "complete")},

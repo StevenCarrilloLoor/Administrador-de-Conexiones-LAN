@@ -43,7 +43,8 @@ def _hallazgo(key: str, severity: str, title: str, text: str, action: str, *, de
     return {"key": key, "severity": severity, "title": title, "text": text, "action": action, "device_id": device_id,
             "seen_at": seen_at, "port": None, "technical": None, "steps": [], "mode": None,
             "buttons": botones(None, bien), "name": None, "ip": None, "type": None, "page_url": None, "checked_at": None,
-            "banner": None, "internet": None, "rule": None, "failed_at": None, "to_review": None, **mas}
+            "banner": None, "internet": None, "rule": None, "failed_at": None, "to_review": None,
+            "other_network": False, **mas}
 
 
 def _regla(m: dict, igd: dict) -> dict:
@@ -111,7 +112,8 @@ def _tipo(fila: dict, perfiles: dict) -> Optional[str]:
 
 
 def _de_equipos(filas: list[dict], perfiles: dict, nombre: Callable, now: datetime, puertos: dict,
-                fuera: dict, por_ip: dict, paginas: dict[int, str], todo_leido: bool) -> list[dict]:
+                fuera: dict, por_ip: dict, paginas: dict[int, str], todo_leido: bool,
+                otra_red: Container[int] = ()) -> list[dict]:
     salida = []
     for fila in filas:
         visto = parse_iso(fila.get("last_seen"))
@@ -121,7 +123,7 @@ def _de_equipos(filas: list[dict], perfiles: dict, nombre: Callable, now: dateti
         tipo = _tipo(fila, perfiles)
         vistos = puertos.get(int(fila["id"])) or {}
         el = {"device_id": int(fila["id"]), "name": nombre(fila), "ip": fila.get("ip"), "type": tipo,
-              "page_url": paginas.get(int(fila["id"]))}
+              "page_url": paginas.get(int(fila["id"])), "other_network": int(fila["id"]) in otra_red}
         for puerto, abierto_el in abiertos(perfil, vistos).items():
             r = evaluar(puerto, tipo, nombre=el["name"], ip=el["ip"], page_url=el["page_url"])
             suya = (por_ip.get(fila.get("ip")) or {}).get("id") == fila["id"]
@@ -217,20 +219,23 @@ def _grupo(ident: str, hs: list[dict]) -> dict:
             **comunes, "internet": True if True in desde_internet else None if None in desde_internet else False,
             "rule": uno["rule"], "failed_at": uno["failed_at"], "to_review": uno["to_review"], "seen_at": uno["seen_at"],
             "devices": [{k: h[k] for k in ("key", "device_id", "name", "ip", "type", "page_url", "seen_at", "checked_at",
-                                           "banner", "internet", "buttons")} for h in hs if h["name"]]}
+                                           "banner", "internet", "buttons", "other_network")} for h in hs if h["name"]]}
 
 
 def revisar(filas: list[dict], perfiles: dict, *, now: datetime, nombre: Callable[[dict], str],
             igd: Optional[dict] = None, avisos_wifi: Optional[list[dict]] = None,
             aceptados: Optional[dict[str, str]] = None, por_ip: Optional[dict] = None,
             puertos: Optional[dict] = None, revisados: Optional[dict] = None,
-            propias: Container[int] = (), paginas: Optional[dict[int, str]] = None) -> dict:
+            propias: Container[int] = (), paginas: Optional[dict[int, str]] = None,
+            otra_red: Container[int] = ()) -> dict:
     """{findings, groups, accepted, counts, checked, ports_reviewed, needs_review}. `igd` None = no se le pregunto
     al router. `puertos` y `revisados`: PortRepository.registro() y .revisiones(). `propias`: ids de esta PC.
-    `paginas`: {id: la pagina web del equipo, si se llega a ella}."""
+    `paginas`: {id: la pagina web del equipo, si se llega a ella}. `otra_red`: ids de los que están en una red a la
+    que esta PC no está conectada: desde aquí no se puede comprobar ni arreglar nada suyo."""
     paginas = paginas or {}
     hallazgos = _de_equipos(filas, perfiles, nombre, now, puertos or {}, desde_fuera(igd) or {}, por_ip or {}, paginas,
-                            bool(igd and igd.get("available") and igd.get("complete", True) and not igd.get("failed_at")))
+                            bool(igd and igd.get("available") and igd.get("complete", True) and not igd.get("failed_at")),
+                            otra_red)
     hallazgos += _del_router(igd, por_ip or {}, nombre, now, paginas, perfiles)
     for a in avisos_wifi or []:
         hallazgos.append(_hallazgo(clave_de_wifi(a), a["severity"], a["title"], a["text"],

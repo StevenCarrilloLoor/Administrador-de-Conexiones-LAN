@@ -272,6 +272,7 @@ acciones["casa-guardar"] = async () => {
   casaPintar();
   if (casa.error) casaAlCampo();
 };
+unaVez.add("casa-guardar"); unaVez.add("casa-dar");
 function casaAlCampo() { const c = $$("#casa-escena [data-campo]")[0]; if (c) c.focus(); }
 acciones["casa-otro"] = () => {
   const lista = casaSinDueno(), i = lista.findIndex((d) => d.id === casa.turno);
@@ -299,18 +300,22 @@ acciones["casa-dar"] = async (el) => {
 };
 const casaPreferencia = (cambios) => api("/api/preferences", { method: "PUT", body: JSON.stringify({ changes: cambios }) });
 /* El interruptor responde al momento; si no se pudo guardar, vuelve a como estaba y se dice. */
-acciones["casa-avisar"] = async (el) => {
-  const datos = portada.gente, quien = el.dataset.de, antes = datos.notify || [], on = !antes.includes(quien);
-  datos.notify = on ? [...antes, quien] : antes.filter((n) => n !== quien);
-  casaPintarAvisos();
-  try { await casaPreferencia({ notify_people: datos.notify }); }
-  catch (e) {
-    const ahora = new Set((portada.gente || datos).notify || []);
-    if (on) ahora.delete(quien); else ahora.add(quien);
-    (portada.gente || datos).notify = [...ahora];
+let casaEnvio = Promise.resolve();
+acciones["casa-avisar"] = (el) => {
+  const quien = el.dataset.de, on = !(portada.gente.notify || []).includes(quien);
+  const poner = (si) => {
+    const antes = portada.gente.notify || [];
+    if (antes.includes(quien) !== si) portada.gente.notify = si ? [...antes, quien] : antes.filter((n) => n !== quien);
     casaPintarAvisos();
-    toast(`No se guardó el aviso de ${quien}: ${e.message}`, "bad");
-  }
+  };
+  poner(on);
+  // Se manda la lista entera: de una en una, para que un fallo no se lleve por delante a la persona siguiente.
+  casaEnvio = casaEnvio.then(async () => {
+    poner(on);                                     // si mientras esperaba llegó una lista de antes
+    try { await casaPreferencia({ notify_people: portada.gente.notify }); }
+    catch (e) { poner(!on); toast(`No se guardó el aviso de ${quien}: ${e.message}`, "bad"); }
+  });
+  return casaEnvio;
 };
 acciones["casa-noche"] = async () => {
   const s = portada.hoy.send = portada.hoy.send || {}, on = !s.enabled;

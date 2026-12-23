@@ -66,7 +66,7 @@ function segConsejo(x, donde) {
 const segTono = (r) => (r.fixed ? ["check", "ok", "Cerrado"] : r.fixed === false ? ["x", "bad", "Sigue abierto"] : ["unknown", "none", "No se sabe"]);
 function segContesta(r) {
   const [i, c, palabra] = segTono(r);
-  return `<div class="sg-cont"><p class="sg-pal n-${c}">${icon(i)}<b>${esc(r.title || palabra)}</b></p>${r.text ? `<p>${esc(r.text)}</p>` : ""}${r.note ? `<p class="sg-que">${esc(r.note)}</p>` : ""}` +
+  return `<div class="sg-cont"><p class="sg-pal n-${c}">${icon(i)}<b>${esc(r.title || palabra)}</b></p>${r.text ? `<p>${esc(r.text)}</p>` : ""}${!r.note ? "" : r.fixed === false ? `<p><b>Qué hacer:</b> ${esc(r.note)}</p>` : `<p class="sg-que">${esc(r.note)}</p>`}` +
     `${r.checked_at ? `<p class="sg-hora">Comprobado ${esc(segHora(r.checked_at))}</p>` : ""}</div>`;
 }
 const segDice = (ico, clase, titulo, texto, mas = "") => `<div class="sg-dice"><span class="n-${clase}">${icon(ico)}</span><div><h4>${esc(titulo)}</h4>${texto ? `<p>${esc(texto)}</p>` : ""}${mas}</div></div>`;
@@ -95,8 +95,17 @@ async function segCargar() {
   // Un fallo no borra lo que ya se sabía.
   if (red) segEstado.red = red;
   if (puertos) segEstado.puertos = puertos;
+  segOlvidarViejas();
   segPintarTodo();
   segLatir();
+}
+/* Lo que contestó al comprobar vale hasta que se sepa algo más nuevo: si después se le volvió a ver abierto, manda eso. */
+const segMasNuevo = (visto, r) => !!r && !!r.fixed && !!visto && !!r.checked_at && toDate(visto) > toDate(r.checked_at);
+function segOlvidarViejas() {
+  [segEstado.red, segEstado.puertos].forEach((x) => ((x && x.groups) || []).forEach((g) => g.keys.forEach((clave) => {
+    const d = g.devices.find((y) => y.key === clave), r = segEstado.respuestas.get(clave);
+    if (r && segMasNuevo((d && d.seen_at) || g.seen_at, r.r)) segEstado.respuestas.delete(clave);
+  })));
 }
 /* El avance llega por WebSocket; si se calla con una revisión en marcha, se pregunta. */
 function segLatir() {
@@ -276,7 +285,7 @@ function segParaTodos(g) {
 }
 function segIgual(g, d) {
   const resp = segEstado.respuestas.get(d.key), [i, c, palabra] = resp ? segTono(resp.r) : [];
-  return `<li data-sitio="${esc(`${g.id}|${d.key}`)}">${segEquipoIco(d.type)}<span class="sg-nom" title="${esc(d.name)}"><b>${esc(d.name)}</b><span class="mono">${esc(d.ip || "")}</span></span>` +
+  return `<li data-sitio="${esc(`${g.id}|${d.key}`)}">${segEquipoIco(d.type)}<span class="sg-nom" title="${esc(d.name)}"><b>${esc(d.name)}</b><span class="mono">${esc(d.ip || "")}</span>${d.other_network && !g.devices.every((x) => x.other_network) ? "<span>En otra red</span>" : ""}</span>` +
     `<span class="bs">${resp ? `<span class="sg-corta n-${c}">${icon(i, "ico-sm")}${palabra}</span>` : ""}${segBotones(g, d)}</span></li>`;
 }
 function segIguales(g, clase = "dos") {
@@ -300,7 +309,15 @@ function segHeroe(g) {
     <div class="sg-heroe-d"><div>${resp ? segContesta(resp.r) : ""}${hecho ? "" : segQueHacer(g, resp, d && segWeb(d.page_url) ? "al lado" : "") + segSaludo(segClave(g, d), d && d.banner)}</div><div class="sg-h-a">${segBotones(g, d, { clase: "", azul: true })}</div></div></div></section>`;
 }
 /* Lo que contesta el router ya dice qué hacer y a qué hora se le preguntó: no se repite. */
-const segQueHacer = (g, resp, donde) => (resp && g.mode === "router" ? "" : segConsejo(g, donde) + segPreguntado(g));
+/* Si sigue abierto, los pasos ya se probaron: la respuesta trae el que falta. */
+const segQueHacer = (g, resp, donde) => segLejos(g) + (resp && (g.mode === "router" || (resp.r.fixed === false && resp.r.note)) ? "" : segConsejo(g, donde) + segPreguntado(g));
+/* Desde aquí no se llega a un equipo de otra red: se dice antes de los pasos, o parecerá que no abre porque está protegido. */
+function segLejos(g) {
+  const n = g.devices.filter((d) => d.other_network).length, de = g.devices.length;
+  if (!n) return "";
+  const quien = de === 1 ? "Es de otra red" : n === de ? "Están en otra red" : `${n} de los ${de} ${n === 1 ? "está" : "están"} en otra red`;
+  return `<p class="sg-lejos">${icon("unknown", "ico-sm")}<span>${segunQuienMira(`${quien}: conecta esta PC a esa red para poder hacerlo y comprobarlo.`)}</span></p>`;
+}
 /* Con `failed_at`, el propio texto ya dice las dos horas. */
 const segPreguntado = (g) => (g.mode === "router" && g.seen_at && !g.failed_at ? `<p class="sg-hora">Se le preguntó al router ${esc(segHora(g.seen_at))}.</p>` : "");
 function segHallazgo(g, alto) {
@@ -450,9 +467,11 @@ function segEstadoEquipo(d, v) {
   const e = v.running && v.devices.find((x) => x.device_id === d.device_id), datos = d.reviewed_at ? `Datos ${esAntesDeHoy(d.reviewed_at) ? "del" : "de"} ${segDia(d.reviewed_at)}` : "";
   if (e && e.status === "mirando") return `<b>Puertos: ${enteros(e.checked)} de ${e.total ? enteros(e.total) : "…"}</b><span class="sg-prog"><i data-v="${e.total ? Math.round(e.checked / e.total * 100) : 0}" data-barra="q${esc(d.device_id)}"></i></span><span>${esc(datos)}</span>`;
   if (e && e.status === "espera") return `<b>En espera</b><span>${esc(datos)}</span>`;
-  if (!d.reviewed_at) return d.can_review ? segRevisarBoton("Revisar puertos", "btn-sm", d.device_id) : `<span>${esc(d.online ? segMotivo({ code: d.why_not_code, reason: d.why_not }) : "Sin conexión")}</span>`;
-  return `<b>Puertos revisados</b><span>${esc(segMayus(segHora(d.reviewed_at)))}</span>${d.online ? "" : "<span>Ahora sin conexión</span>"}`;
+  if (!d.reviewed_at) return d.can_review ? segRevisarBoton("Revisar puertos", "btn-sm", d.device_id) : `<span>${esc(segNoSePuede(d))}</span>`;
+  return `<b>Puertos revisados</b><span>${esc(segMayus(segHora(d.reviewed_at)))}</span>${d.online ? "" : `<span>${esc(d.why_not_code === "sin_conexion" ? "Ahora sin conexión" : segNoSePuede(d))}</span>`}`;
 }
+/* «Sin conexión» solo de quien se sabe: de uno de otra red, o que no se pudo mirar, no se sabe. */
+const segNoSePuede = (d) => (d.why_not_code === "sin_conexion" || !d.why_not ? "Sin conexión" : segMotivo({ code: d.why_not_code, reason: d.why_not }));
 const esAntesDeHoy = (iso) => { const d = toDate(iso); return !!d && !esHoy(d) && !esAyer(d); };
 const segDia = (iso) => { const d = toDate(iso); return !d ? "" : esHoy(d) ? `hoy a las ${hhmm(iso)}` : esAyer(d) ? "ayer" : diaCorto(iso); };
 function segEquipos(p) {

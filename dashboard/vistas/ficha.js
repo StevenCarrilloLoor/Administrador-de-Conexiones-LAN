@@ -48,7 +48,7 @@ function ficHilo(capas, tramos, d) {
   });
   const voz = capas.map((c, i) => `${segunQuienMira(c.label)}: ${segunQuienMira(c.short || "sin datos")}.${i < tramos.length ? ` De ahí a ${capas[i + 1] ? capas[i + 1].label : "fuera"}, ${FIC_TRAMO_VOZ[tramos[i]] || "no se sabe"}.` : ""}`).join(" ");
   return `<div class="hilo fic-hilo" role="img" aria-label="${esc(voz)}">${nodos.map((n, i) =>
-    `<div class="h-obj${i ? "" : " izq"}${hiloNd(n)}${n.clase ? ` ${n.clase}` : ""}" data-nodo="${esc(capas[i].state)}">${HILO_OBJ[n.obj]}${n.icono ? `<span class="h-ico">${icon(n.icono)}</span>` : ""}${
+    `<div class="h-obj${i ? "" : " izq"}${hiloNd(n)}${n.obj === "router" && tramos[i - 1] === "roto" ? " nd fic-apagado" : ""}${n.clase ? ` ${n.clase}` : ""}" data-nodo="${esc(capas[i].state)}">${HILO_OBJ[n.obj]}${n.icono ? `<span class="h-ico">${icon(n.icono)}</span>` : ""}${
       n.clase === "fic-callado" ? `<span class="fic-esq">${icon("unknown")}</span>` : ""}${hiloPie(n)}</div>${i < tramos.length ? ficTramo(tramos[i]) : ""}`).join("")}</div>`;
 }
 
