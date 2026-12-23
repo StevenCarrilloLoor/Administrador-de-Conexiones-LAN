@@ -1,7 +1,7 @@
 # Frases y datos que cambian con el lienzo, por archivo
 
 **Qué es:** cada frase que hoy escribe la aplicación y que las pantallas nuevas dicen de otra manera, con su sitio en el código, y los datos que falta enviar.
-**Cuándo leerlo:** al implementar las pantallas del lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). **Estado:** SIN IMPLEMENTAR, el lienzo espera aprobación.
+**Cuándo leerlo:** al implementar las pantallas del lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). **Estado:** lienzo aprobado el 22-dic-2026; se está programando (`docs/PENDIENTES.md`). La columna «Hoy» es lo que había en `9d52b84`.
 **Fuente:** las dos revisiones del lienzo del 22-dic-2026; las frases nuevas son las del lienzo ya corregido. Cada línea citada se comprobó en el código ese día sobre `9d52b84`; si el código se movió, buscar la frase, no la línea.
 
 ## Reglas comunes

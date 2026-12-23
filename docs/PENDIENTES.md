@@ -1,15 +1,15 @@
 # Pendientes: Administrador de Conexiones LAN
 
 **Qué es:** dónde está el trabajo y qué sigue. **Cuándo leerlo:** al retomar el proyecto, antes de tocar código.
-**Estado:** VIVO, 22-dic-2026. Servidor terminado y publicado en `main` (2.1.1); las pantallas nuevas están dibujadas y
-esperan el visto bueno del dueño.
+**Estado:** VIVO, 22-dic-2026. Servidor publicado en `main` (2.1.1). El dueño aprobó el lienzo ese día y las pantallas nuevas se
+están programando en la rama `auditoria-integral`.
 
 ## Lo siguiente
 
 | Qué | Quién | Con qué |
 |---|---|---|
-| Elegir dirección y aprobar el lienzo | El dueño | https://claude.ai/artifact/A924WMu8m6ofvvYWxmWVqR (11 páginas; recomendada la dirección A, «El hilo») |
-| Implementarlas con el lienzo aprobado | IA | Sección 6 del encargo: capturas a cuatro anchos, dos temas, y el subagente `revisor-de-interfaces` |
+| Terminar las pantallas del lienzo aprobado (dirección A, «El hilo», con movimiento) | IA | https://claude.ai/artifact/A924WMu8m6ofvvYWxmWVqR. Hecho: portada, dibujo de Internet y «Más». En marcha: el resto, una vista por archivo en `dashboard/vistas/` |
+| Revisarlas en contexto limpio y recompilar el `.exe` | IA | Sección 6 del encargo: `tools\ver_panel.py` a cuatro anchos y dos temas, y el subagente `revisor-de-interfaces` |
 | Mirar los registros tras los primeros días de uso real | IA | `dist\logs\app.log`: cortes de internet, avisos de vigilados y repaso de puertos |
 
 Todo lo de esas pantallas funciona ya por la API. En el panel actual solo se ven la primera cifra de la portada, el
@@ -39,11 +39,8 @@ demás puertos con riesgo, Telnet en un equipo sin página web y la respuesta «
 `project\` y `node fuente\ver.mjs <salida>` lo mide (tiene que terminar en «sin fallos»); nombres y textos, en
 `revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
-**Movimiento del hilo:** hay una muestra animada en `~\.claude\skills\creacion-de-interfaces-workspace\muestra-hilo\`
-(`index.html` para verla; `fuente\vivo.js` y `vivo.css`, el movimiento con su guion en milisegundos). El dueño aún no ha
-dicho si le gusta: no se usa hasta entonces. Con ella o sin ella, al cambiar de estado las marcas del router y de internet
-pasan a «Preguntando…» a la vez que cambia el título: si no, dice «no hay internet» junto a un visto en Internet. Falta
-probarla con lector de pantalla, en un móvil de verdad y con la letra al 200 %.
+**Movimiento del hilo:** aprobado por el dueño el 22-dic-2026 y ya en la portada (`dashboard/vistas/hilo.js`). Falta probarlo
+con un lector de pantalla y en un móvil de verdad.
 
 ## Decide el dueño
 
