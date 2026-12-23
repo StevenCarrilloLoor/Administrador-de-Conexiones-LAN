@@ -38,7 +38,7 @@ from .http_fingerprint import (
 )
 from .device_type import familia_de_tipo, infer_device_type
 from .evidence_memory import (
-    callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sigue_abierto, silencio, sin_repetir,
+    SILENCIO, callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sigue_abierto, silencio, sin_repetir,
     ultima_vez, vigencia,
 )
 from .nombres import ANDROID_DE_FABRICA, NOMBRES_DE_NADIE
@@ -1834,7 +1834,7 @@ def _fecha_por_servicios(item: dict, perfil: dict, guardados: list[dict]) -> dic
         return item
     for previo in guardados:
         if (previo.get("source"), previo.get("value")) == (item["source"], item["value"]):
-            return {**item, **{k: previo[k] for k in ("observed_at", "missed", "asked_at", "away") if previo.get(k)}}
+            return {**item, **{k: previo[k] for k in ("observed_at", *SILENCIO) if previo.get(k)}}
     return item
 
 
@@ -1928,7 +1928,7 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
     apuntados = any(item.get("seen_at") for item in antes)
 
     def calla(item: dict) -> dict:
-        return sin_repetir(item, despierto, ahora, ultima_vez(item) if apuntados else None)
+        return sin_repetir(item, despierto, ahora, recien=apuntados)
 
     for kind in ("manufacturer", "model", "name"):
         field = _PROFILE_FIELDS[kind]

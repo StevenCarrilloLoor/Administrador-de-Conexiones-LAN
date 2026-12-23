@@ -12,7 +12,8 @@ import pytest
 import agent.internet_monitor as im
 from agent import security_review as sr
 from agent.connectivity_service import ConnectivityService
-from agent.evidence_memory import DIAS_DE_GRACIA, DIAS_DE_SERVICIO, RONDAS, confirmar, fusionar_servicios, sigue_abierto, sin_repetir, vigencia
+from agent.evidence_memory import (DIAS_DE_GRACIA, DIAS_DE_SERVICIO, RONDAS, SILENCIO, confirmar, fusionar_servicios, sigue_abierto,
+                                   sin_repetir, vigencia)
 from agent.identity_service import _type_from_services, merge_profiles, reclassify_profile
 from api.preferences import DEFINICION
 from api.routers import ports
@@ -301,9 +302,11 @@ def test_los_dias_en_que_nadie_pregunto_no_son_silencio(dias, dormido):
     assert cambios == ["Impresora", "PC / Servidor Windows"]
 
 
+@pytest.mark.parametrize("cuales", [{9}, {66}, set(range(3, 200, 3))], ids=["al_principio", "ya_corregido", "cada_dia"])
 @pytest.mark.parametrize("mal", [timedelta(days=-2300), timedelta(days=-40), timedelta(days=60), timedelta(days=800)])
-def test_una_ronda_con_la_hora_mal_no_congela_lo_que_se_sabia(mal):
-    """La pila de la placa agotada: la aplicación abre antes de que Windows corrija la hora, y el salto parecía años sin preguntar."""
+def test_una_ronda_con_la_hora_mal_no_deshace_lo_contado(mal, cuales):
+    """La pila de la placa agotada: la aplicación abre antes de que Windows corrija la hora. El salto parecía años sin preguntar:
+    lo viejo se quedaba fijo, o lo ya corregido volvía durante semanas."""
     viejos, nuevos = [("ipp", 631), ("http", 80)], [("http", 80), ("netbios-ssn", 139), ("microsoft-ds", 445)]
 
     def otra(perfil, puertos, nombre, t):
@@ -314,11 +317,12 @@ def test_una_ronda_con_la_hora_mal_no_congela_lo_que_se_sabia(mal):
     perfil, cambio = otra(None, viejos, "Sala-Vieja", AHORA), {}
     for n in range(1, 3 * (DIAS_DE_SERVICIO + 6)):
         t = AHORA + timedelta(hours=8 * n)
-        perfil = otra(perfil, nuevos, "PC-NUEVA", t + (mal if n == 9 else timedelta(0)))
+        perfil = otra(perfil, nuevos, "PC-NUEVA", t + (mal if n in cuales else timedelta(0)))
         for que in ("detected_name", "detected_type"):
-            cambio.setdefault((que, perfil[que]), n / 3)
-    assert perfil["detected_name"] == "PC-NUEVA" and perfil["detected_type"] == "PC / Servidor Windows"
-    assert DIAS_DE_GRACIA < cambio["detected_name", "PC-NUEVA"] < DIAS_DE_GRACIA + 14
+            cambio.setdefault(que, []).extend([(perfil[que], n / 3)] if perfil[que] not in [x for x, _ in cambio.get(que, [])[-1:]] else [])
+    assert [x for x, _ in cambio["detected_name"]] == ["Sala-Vieja", "PC-NUEVA"], "una vez y sin vuelta"
+    assert [x for x, _ in cambio["detected_type"]] == ["Impresora", "PC / Servidor Windows"]
+    assert all(8 < cambio[que][1][1] < DIAS_DE_GRACIA + 12 for que in cambio)
     assert 631 not in [s["port"] for s in perfil["services"]], "y el puerto que ya no tiene se olvida"
 
 
@@ -326,9 +330,11 @@ def test_de_un_silencio_apuntado_sin_su_fecha_no_se_sabe_cuando_se_pregunto():
     """Un equipo que ya había pasado a ordenador volvía a impresora al estrenar la cuenta de los días sin preguntar."""
     callado = {**dato("name", "mDNS", "Sala-Vieja", 90, AHORA), "missed": RONDAS}
     hoy = AHORA + timedelta(days=DIAS_DE_GRACIA + 6)
-    contado = sin_repetir(callado, True, hoy, callado["observed_at"])
-    assert "away" not in contado and vigencia(contado, hoy) < 90
-    assert sin_repetir({**callado, "missed": 0}, True, hoy, callado["observed_at"])["away"] == DIAS_DE_GRACIA + 5
+    contado = sin_repetir(callado, True, hoy, recien=True)
+    assert contado["asked"] == DIAS_DE_GRACIA + 6 and vigencia(contado, hoy) < 90
+    # Sin ninguno apuntado, y sabiendo que no se le ha preguntado desde entonces, es un día y no veinte.
+    assert sin_repetir({**callado, "missed": 0}, True, hoy, recien=True)["asked"] == 1
+    assert sin_repetir({**callado, "missed": 0}, True, hoy)["asked"] == DIAS_DE_GRACIA + 6
     # Dormido no cambia nada, y al dato no se le toca lo que traía.
     assert sin_repetir(callado, False, hoy) == callado and "asked_at" not in callado
 
@@ -342,13 +348,13 @@ def test_un_nombre_tampoco_se_gasta_en_vacaciones():
     for n in range(12):         # recién visto por última vez al apagar la PC: ni un silencio apuntado
         perfil = nombre(perfil, "OTRO-NOMBRE", AHORA + timedelta(days=60, minutes=15 * n))
     suyo = next(e for e in perfil["evidence"] if e["kind"] == "name")
-    assert suyo["value"] == "Sala-Portatil" and suyo["missed"] == 12 and suyo["away"] == 59
+    assert suyo["value"] == "Sala-Portatil" and suyo["missed"] == 12 and 1 <= suyo["asked"] < 1.2
     for n in range(DIAS_DE_GRACIA * 2):
         perfil = nombre(perfil, "OTRO-NOMBRE", AHORA + timedelta(days=61 + n))
     assert perfil["detected_name"] == "OTRO-NOMBRE"
     # Y al repetirse, la cuenta empieza de cero.
     perfil = nombre(perfil, "Sala-Portatil", AHORA + timedelta(days=100))
-    assert not {"missed", "away", "asked_at"} & set(next(e for e in perfil["evidence"] if e["kind"] == "name"))
+    assert not set(SILENCIO) & set(next(e for e in perfil["evidence"] if e["kind"] == "name"))
 
 
 @pytest.mark.parametrize("dormido", [False, True])
@@ -396,8 +402,8 @@ def test_un_servicio_no_se_da_por_cerrado_por_los_dias_de_vacaciones():
         servicios, caduco = fusionar_servicios(servicios, [web], t, True)
         assert not caduco
     callado = next(s for s in servicios if s["port"] == 631)
-    assert callado["missed"] == RONDAS + 1 and callado["away"] == 44 and sigue_abierto(callado, t)
-    assert not sigue_abierto({**callado, "away": 0}, t)
+    assert callado["missed"] == RONDAS + 1 and 1 <= callado["asked"] < 1.2 and sigue_abierto(callado, t)
+    assert not sigue_abierto({**callado, "asked": 45}, t)
     for n in range(1, DIAS_DE_SERVICIO + 2):    # y preguntándole a diario, se va a los treinta
         servicios, caduco = fusionar_servicios(servicios, [web], t + timedelta(days=n), True)
     assert [s["port"] for s in servicios] == [80]
@@ -407,11 +413,11 @@ def test_un_servicio_no_se_da_por_cerrado_por_los_dias_de_vacaciones():
 
 
 def test_lo_que_otra_fuente_confirma_empieza_a_contar_desde_ahi():
-    viejo = {**dato("name", "mDNS", "Sala-Portatil", 90, AHORA), "missed": 30, "away": 200, "asked_at": (AHORA + timedelta(days=210)).isoformat()}
+    viejo = {**dato("name", "mDNS", "Sala-Portatil", 90, AHORA), "missed": 30, "asked": 10, "asked_at": (AHORA + timedelta(days=210)).isoformat()}
     hoy = AHORA + timedelta(days=211)
     nuevo = confirmar(viejo, hoy)
-    assert not {"missed", "away", "asked_at"} & set(nuevo) and nuevo["confirmed_at"] == hoy.isoformat()
-    callado = {**nuevo, "missed": RONDAS, "asked_at": (hoy + timedelta(days=DIAS_DE_GRACIA + 30)).isoformat()}
+    assert not set(SILENCIO) & set(nuevo) and nuevo["confirmed_at"] == hoy.isoformat()
+    callado = {**nuevo, "missed": RONDAS, "asked": DIAS_DE_GRACIA + 30}
     assert vigencia(callado, hoy + timedelta(days=400)) == 45, "la mitad a los treinta días, y dormido no baja más"
 
 
