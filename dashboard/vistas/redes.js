@@ -57,12 +57,15 @@ async function cargarRouters() {
 }
 /** Sobre la lista de equipos y bajo las redes de la portada. Una línea, no una alerta. */
 function pintarAlcance() {
-  const linea = state.overview && state.overview.scope_line;
-  ["#dev-alcance", "#net-alcance"].forEach((sel) => {
-    const caja = $(sel);
+  const o = state.overview || {}, routers = o.scope_line
+    ? `${esc(segunQuienMira(o.scope_line))} <button type="button" class="inline-link" data-hacer="red-ver">Ver los routers</button>` : "";
+  // La portada ya cuenta los equipos de cada red anterior; en la lista solo se veía «No se sabe» en cada fila.
+  const otras = o.elsewhere_line ? esc(segunQuienMira(o.elsewhere_line)) : "";
+  [["#dev-alcance", [routers, otras]], ["#net-alcance", [routers]]].forEach(([sel, partes]) => {
+    const caja = $(sel), lineas = partes.filter(Boolean);
     if (!caja) return;
-    caja.hidden = !linea;
-    paint(caja, linea ? `${icon("unknown", "ico-sm")}<span>${esc(segunQuienMira(linea))} <button type="button" class="inline-link" data-hacer="red-ver">Ver los routers</button></span>` : "");
+    caja.hidden = !lineas.length;
+    paint(caja, lineas.length ? `${icon("unknown", "ico-sm")}<span>${lineas.map((t) => `<span class="alc-l">${t}</span>`).join("")}</span>` : "");
   });
 }
 acciones["red-ver"] = () => segIr("redes");

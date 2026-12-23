@@ -85,6 +85,38 @@ def test_desde_un_movil_no_dice_esta_pc(js):  # noqa: F811
     assert "esta PC" not in html and "la PC" in html
 
 
+@con_node
+def test_la_lista_dice_cuantos_son_de_otras_redes_aunque_no_haya_mas_routers(js):  # noqa: F811
+    lista, portada = js("""state.overview = { scope_line: null, elsewhere_line: "40 de los 60 son <de> otras redes" }; pintarAlcance();
+        return [[__el("#dev-alcance").hidden, __el("#dev-alcance").innerHTML], __el("#net-alcance").hidden];""")
+    assert lista[0] is False and "40 de los 60 son &lt;de&gt; otras redes" in lista[1] and "Ver los routers" not in lista[1]
+    assert portada is True, "la portada ya los cuenta red por red"
+
+
+async def test_el_servidor_cuenta_los_de_otras_redes(client, app, seed, monkeypatch):
+    from agent.interfaces import ActiveSubnet
+    from agent.routed_presence import RoutedSubnet
+    from api.routers import devices
+
+    red = [ActiveSubnet(iface="Ethernet", cidr="192.168.1.0/24", local_ip="192.168.1.9", gateway="192.168.1.1", host_count=254)]
+    monkeypatch.setattr(devices, "_physical_subnets", lambda max_age=None: red)
+    monkeypatch.setattr(app.state.routed_presence, "specs", [RoutedSubnet("10.9.9.0/24", "192.168.1.50")])
+    linea = lambda: client.get("/api/overview")  # noqa: E731
+    seed(app, mac="AA:BB:CC:00:00:01", ip="192.168.1.5")
+    detras = seed(app, mac="AA:BB:CC:00:00:02", ip="10.9.9.7").device_id
+    de_paso = seed(app, mac="AA:BB:CC:00:00:03", ip="172.20.1.4").device_id
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = '2026-01-01T00:00:00+00:00' WHERE id IN (?, ?)", (detras, de_paso))
+    dicho = "1 de los 3 registrados es de otras redes donde estuvo esta PC: desde aquí no se ve si está encendido."
+    assert (await linea()).json()["elsewhere_line"] == dicho, "el de la ruta caída es de casa"
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = (SELECT MAX(last_seen) FROM devices) WHERE id = ?", (de_paso,))
+    assert (await linea()).json()["elsewhere_line"] is None, "si se le acaba de oír, sí se ve"
+    monkeypatch.setattr(devices, "_physical_subnets", lambda max_age=None: [])
+    monkeypatch.setattr(app.state.routed_presence, "specs", [])
+    assert (await linea()).json()["elsewhere_line"] is None, "sin red no se sabe cuál es la de casa"
+
+
 def test_la_linea_va_encima_de_la_tabla():
     """Con cien equipos, debajo no la vería nadie."""
     assert INDEX.index('id="dev-alcance"') < INDEX.index('id="device-table-wrap"')

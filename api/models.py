@@ -314,6 +314,7 @@ class OverviewOut(BaseModel):
     network: Optional[OverviewNetworkOut] = None
     networks: list[OverviewNetworkOut] = Field(default_factory=list)
     scope_line: Optional[str] = None
+    elsewhere_line: Optional[str] = None
     scanner: OverviewScannerOut
     alerts_unread: SeverityCountsOut
     attention: list[AttentionItemOut] = Field(default_factory=list)

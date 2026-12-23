@@ -3,6 +3,8 @@
 .alcance[hidden]{display:none}
 .alcance .ico{flex:none;margin-top:2px;color:var(--muted-2)}
 #dev-alcance{padding:0 4px;max-width:none}
+.alc-l{display:block}
+.alc-l+.alc-l{margin-top:2px}
 #red-panel{container:routers / inline-size}
 .red-dicho{display:flex;align-items:flex-start;gap:10px;padding:16px 18px;font-size:var(--fs-lg);font-weight:var(--fw-semi);max-width:78ch;text-wrap:pretty}
 .red-dicho .ico{flex:none;margin-top:2px;color:var(--muted-2)}
