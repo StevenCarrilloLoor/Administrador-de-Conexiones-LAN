@@ -81,15 +81,15 @@ def test_otro_codigo_es_una_pregunta_fallida(monkeypatch, codigo):
 
 def test_una_respuesta_devuelve_su_mac(monkeypatch):
     monkeypatch.setattr(ctypes.windll, "iphlpapi",
-                        _IphlpapiFalsa({"192.168.0.1": (0, "94:F3:92:50:21:0B")}), raising=False)
-    assert _SENDARP_REAL("192.168.0.1") == "94:F3:92:50:21:0B"
+                        _IphlpapiFalsa({"192.168.0.1": (0, "94:F3:92:D0:0A:12")}), raising=False)
+    assert _SENDARP_REAL("192.168.0.1") == "94:F3:92:D0:0A:12"
 
 
 def test_un_codigo_de_fallo_no_da_la_cobertura_por_completa(windows, monkeypatch):
     """El escenario del revisor: el router contesta y la TV vigilada devuelve un
     fallo de Windows. Antes salia completa y la TV acababa con baja real."""
     monkeypatch.setattr(ctypes.windll, "iphlpapi", _IphlpapiFalsa({
-        "192.168.0.1": (0, "94:F3:92:50:21:0B"), "192.168.0.80": (1231, None)}), raising=False)
+        "192.168.0.1": (0, "94:F3:92:D0:0A:12"), "192.168.0.80": (1231, None)}), raising=False)
     monkeypatch.setattr(discovery, "_sendarp", _SENDARP_REAL)
     resumen = {}
     discovery.windows_sendarp_scan_subnet("192.168.0.0/24", "192.168.0.83",
@@ -112,7 +112,7 @@ def test_con_npcap_ciego_y_la_tabla_rota_sendarp_se_intenta_igual(windows, monke
         llamadas.append(cidr)
         resumen.update(total=253, preguntadas=253, sin_preguntar=0, sin_respuesta=0,
                        fallidas=0, completa=True, motivo=None)
-        return [{"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}]
+        return [{"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}]
     monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", tabla)
     monkeypatch.setattr(discovery, "windows_sendarp_scan_subnet", confirmar)
     vistos = discovery.discover(subnets=[CASA], resolve_hostnames=False)
@@ -157,9 +157,9 @@ def test_si_tambien_falla_arp_a_la_tabla_sale_vacia_sin_lanzar(windows, monkeypa
 def test_sin_sockets_la_tabla_se_lee_igual(windows, monkeypatch):
     def run(args, **kw):
         return types.SimpleNamespace(returncode=0,
-                                     stdout="192.168.0.1   94-f3-92-50-21-0b   Reachable\n")
+                                     stdout="192.168.0.1   94-f3-92-d0-0a-12   Reachable\n")
     filas, _ = _tabla_con(monkeypatch, run, socket_roto=True)
-    assert filas == [{"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}]
+    assert filas == [{"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}]
 
 
 # --------------------------------------------------------------------------- #

@@ -557,7 +557,7 @@ async def test_un_cambio_de_ip_a_mitad_de_una_sesion_larga_tampoco(client, app):
     """Caso limite: el ultimo evento antes de la ventana es un cambio de IP
     posterior al alta; y un equipo de control sin cambio de IP sale igual."""
     dev, ahora = _antiguo(app, "38:A5:C9:D0:4A:67", "192.168.100.77")
-    control, _ = _antiguo(app, "38:A5:C9:95:5E:68", "192.168.100.78")
+    control, _ = _antiguo(app, "38:A5:C9:D0:0A:11", "192.168.100.78")
     alta = ahora - timedelta(days=12)
     for equipo in (dev, control):
         app.state.event_repo.add(equipo, "connected", ts=alta)

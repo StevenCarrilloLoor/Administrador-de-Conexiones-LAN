@@ -78,7 +78,7 @@ async def test_el_diagnostico_no_sale_vacio_mientras_se_barre(client):
 def test_discover_publica_lo_que_vio_al_terminar(windows, monkeypatch):
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: [
-        {"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}])
+        {"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}])
     discovery.discover(subnets=[CASA], resolve_hostnames=False)
     assert [b["cidr"] for b in discovery.ultimos_barridos()] == ["192.168.0.0/24"]
 
@@ -107,7 +107,7 @@ def test_con_npcap_ciego_un_fallo_deja_la_cobertura_incompleta(windows, monkeypa
 def test_control_con_npcap_funcionando_la_cobertura_es_completa(windows, monkeypatch):
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: [
-        {"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}])
+        {"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}])
     discovery.discover(subnets=[CASA], resolve_hostnames=False)
     assert discovery.cobertura_completa(CASA.cidr) is True
 

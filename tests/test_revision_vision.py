@@ -91,13 +91,13 @@ def test_el_escaner_pasa_las_ip_conocidas_al_barrido(db, monkeypatch):
 def test_el_resumen_de_sendarp_dice_cuantas_quedaron_sin_preguntar(windows, monkeypatch):
     def lento(ip):
         time.sleep(0.2)
-        return "00:11:22:33:44:01" if ip == "192.168.0.1" else None
+        return "94:F3:92:D0:0A:12" if ip == "192.168.0.1" else None
     monkeypatch.setattr(discovery, "_sendarp", lento)
     resumen = {}
     filas = discovery.windows_sendarp_scan_subnet("192.168.0.0/24", "192.168.0.83",
                                                   gateway="192.168.0.1", budget=0.5,
                                                   workers=4, resumen=resumen)
-    assert filas == [{"ip": "192.168.0.1", "mac": "00:11:22:33:44:01"}]
+    assert filas == [{"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}]
     assert resumen["completa"] is False and resumen["total"] == 253
     assert resumen["sin_preguntar"] > 200
     assert resumen["preguntadas"] + resumen["sin_preguntar"] == 253
@@ -156,19 +156,19 @@ def test_con_npcap_funcionando_se_confirman_solo_los_dudosos(monkeypatch):
     monkeypatch.setattr(discovery.sys, "platform", "win32")
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: [
-        {"ip": "192.168.0.1", "mac": "00:11:22:33:44:01"},
+        {"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"},
         {"ip": "192.168.0.6", "mac": "58:38:79:D0:0B:29"}])
 
     def tabla(cidr, local_ip, *, dudosos=None, **kw):
         dudosos.extend([{"ip": "192.168.0.6", "mac": "58:38:79:D0:0B:29"},     # ya lo oyo Npcap
-                        {"ip": "192.168.0.22", "mac": "AC:3D:CB:36:A1:9B"},    # presente
+                        {"ip": "192.168.0.22", "mac": "AC:3D:CB:D0:0A:13"},    # presente
                         {"ip": "192.168.0.3", "mac": "00:26:73:D0:60:BD"}])    # ausente
         return [{"ip": "192.168.0.1", "mac": "00:11:22:33:44:01"}]
     preguntas = []
 
     def confirmar(cidr, local_ip, **kw):
         preguntas.append(kw)
-        return [{"ip": "192.168.0.22", "mac": "AC:3D:CB:36:A1:9B"}]
+        return [{"ip": "192.168.0.22", "mac": "AC:3D:CB:D0:0A:13"}]
     monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", tabla)
     monkeypatch.setattr(discovery, "windows_sendarp_scan_subnet", confirmar)
     sub = discovery.ActiveSubnet(iface="eth0", local_ip="192.168.0.83", cidr="192.168.0.0/24",
