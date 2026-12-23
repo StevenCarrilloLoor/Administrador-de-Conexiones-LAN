@@ -91,13 +91,13 @@ def test_el_escaner_pasa_las_ip_conocidas_al_barrido(db, monkeypatch):
 def test_el_resumen_de_sendarp_dice_cuantas_quedaron_sin_preguntar(windows, monkeypatch):
     def lento(ip):
         time.sleep(0.2)
-        return "94:F3:92:50:21:0B" if ip == "192.168.0.1" else None
+        return "00:11:22:33:44:01" if ip == "192.168.0.1" else None
     monkeypatch.setattr(discovery, "_sendarp", lento)
     resumen = {}
     filas = discovery.windows_sendarp_scan_subnet("192.168.0.0/24", "192.168.0.83",
                                                   gateway="192.168.0.1", budget=0.5,
                                                   workers=4, resumen=resumen)
-    assert filas == [{"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}]
+    assert filas == [{"ip": "192.168.0.1", "mac": "00:11:22:33:44:01"}]
     assert resumen["completa"] is False and resumen["total"] == 253
     assert resumen["sin_preguntar"] > 200
     assert resumen["preguntadas"] + resumen["sin_preguntar"] == 253
@@ -154,7 +154,7 @@ def test_con_npcap_funcionando_se_confirman_solo_los_dudosos(monkeypatch):
     monkeypatch.setattr(discovery.sys, "platform", "win32")
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: [
-        {"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"},
+        {"ip": "192.168.0.1", "mac": "00:11:22:33:44:01"},
         {"ip": "192.168.0.6", "mac": "58:38:79:D0:0B:29"}])
 
     def tabla(cidr, local_ip, *, dudosos=None, **kw):

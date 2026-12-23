@@ -36,6 +36,24 @@ aplicación se cierra sola al abrir, mirar el evento 1000 de Windows y `%LOCALAP
 `project\` y `node fuente\ver.mjs <salida>` lo mide (tiene que terminar en «sin fallos»); nombres y textos, en
 `revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
+## Casa con varios routers (diagnóstico del 23-dic-2026, sin arreglar)
+
+El barrido ve entera la red a la que está conectada esta PC. No busca en cascada: lo que está detrás o delante de otro router no
+sale, y ninguna pantalla lo dice en Equipos. Orden de arreglo, porque el segundo sin el tercero mete equipos falsos:
+
+1. **Un dato viejo con más puntos gana para siempre** (`merge_profiles`, `agent/identity_service.py`): compara solo `confidence`
+   y no mira `observed_at`. Un router que un día contestó por NetBIOS con el nombre de un PC sigue saliendo como «PC / Servidor
+   Windows» 144 días después. Reproducido: 2.000 rondas viendo el router no lo cambian. Tiene que caducar sin borrar el nombre
+   por un anuncio que falta un rato.
+2. **La tarjeta de la red enrutada se guarda por su número de Windows** (`routed_interface`), y ese número cambia. Si ya no existe,
+   `_select_interface` devuelve `None` y no prueba la automática. Solo lo dice Ajustes, y el desplegable enseña «Automático».
+3. **La sonda enrutada da por presente lo que no existe** (`_tcp_flags_prove_host`, puertos 62078, 443 y 80): hay routers (medido en
+   un Cudy) que aceptan el 443 para cualquier dirección. Hace falta un control: si una dirección inventada también acepta, ese
+   puerto no prueba nada.
+4. **Decir que hay más routers:** cuál va delante (la dirección de salida por UPnP ya se lee y es privada), cuál reparte su propia
+   red y que lo de dentro no se ve. Desde fuera de un router con NAT no se puede listar lo de dentro: o el router pasa a modo punto de
+   acceso, o se lee su lista de clientes, o la PC se conecta a él. No prometer una cascada que inventa equipos.
+
 ## Decide el dueño
 
 - **Avisar cuando un modelo sale en un aviso oficial de seguridad:** hoy la aplicación dice qué puertos tiene un equipo, no si
