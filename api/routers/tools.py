@@ -799,8 +799,10 @@ class CopiaIn(BaseModel):
 
 @router.get("/api/backup/copies")
 def backup_copies(request: Request):
-    """Todas las copias que hay, con cuantos equipos, nombres y reglas lleva cada una."""
-    return {"copies": request.app.state.backup.listar()}
+    """Todas las copias que hay, con cuantos equipos, nombres y reglas lleva cada una,
+    y lo que hay ahora, para comparar antes de volver a una."""
+    st = request.app.state
+    return {"copies": st.backup.listar(), "now": st.backup.ahora(), "schema_version": st.db.schema_version()}
 
 
 @router.post("/api/backup/restore")
