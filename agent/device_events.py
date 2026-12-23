@@ -14,6 +14,9 @@ from db.repositories import (
     AlertRepository, DeviceProfileRepository, DeviceRepository, iso, parse_iso, storable_id,
 )
 
+from .en_palabras import minuscula
+from .port_review import CERRADO, nombre_tecnico
+
 log = logging.getLogger("lanmanager.events")
 
 # --------------------------------------------------------------------------- #
@@ -74,6 +77,40 @@ def guardar_cambios(c: sqlite3.Connection, device_id: int, cambios: Iterable[tup
             " SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?)",
             (device_id, iso(now), kind, antes, despues, device_id)).rowcount
     return n
+
+
+# El fabricante y el tipo no los cambia el aparato: cambia lo que la app reconoce.
+_RECONOCE = {"manufacturer": str, "type": minuscula}
+
+
+def contar_cambios(cambios: list[dict], ficha: dict) -> list[dict]:
+    """Los cambios (del mas nuevo al mas viejo) con {title, technical, severity, accepted, open_now, before_text, port}.
+
+    `ficha`: la de sus puertos (`ports` y `closed`). Un puerto con riesgo que AHORA esta abierto lleva el mismo
+    titulo que en Seguridad, y solo en su ultimo cambio: los de antes son historia, no un riesgo.
+    """
+    abiertos = {p["port"]: p for p in ficha["ports"]}
+    cerrados = {p["port"] for p in ficha["closed"] if p["state"] == CERRADO}
+    vistos: set[int] = set()
+    salida = []
+    for c in cambios:
+        mas = {"port": None, "title": "Cambió de modelo", "technical": None, "severity": None, "accepted": False,
+               "open_now": None, "before_text": None}
+        if c["kind"] in _RECONOCE:
+            como = _RECONOCE[c["kind"]]
+            mas.update(title=f"Ahora se reconoce como {como(c['after'])}",
+                       before_text=f"Antes, como {como(c['before'])}" if c["before"] else None)
+        elif c["kind"] in ("port_open", "port_closed"):
+            puerto, abrio = int(c["after"] or c["before"]), c["kind"] == "port_open"
+            ahora = abiertos.get(puerto)
+            mas.update(port=puerto, title=f"{'Abrió' if abrio else 'Cerró'} el puerto {puerto}",
+                       technical=nombre_tecnico(puerto),
+                       open_now=True if ahora else False if puerto in cerrados else None)
+            if abrio and ahora and ahora["severity"] and puerto not in vistos:
+                mas.update({k: ahora[k] for k in ("title", "technical", "severity", "accepted")})
+            vistos.add(puerto)
+        salida.append({**c, **mas})
+    return salida
 
 
 class DeviceChangeRepository:
