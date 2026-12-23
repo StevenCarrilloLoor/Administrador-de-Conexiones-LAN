@@ -20,9 +20,13 @@ SUB = ActiveSubnet(iface="eth0", local_ip="192.168.0.83", cidr="192.168.0.0/24",
                    gateway="192.168.0.1", host_count=254)
 
 
+_NETSH_REAL = discovery._tabla_de_netsh       # antes de que conftest lo sustituya
+
+
 @pytest.fixture
 def windows(monkeypatch):
     monkeypatch.setattr(discovery.sys, "platform", "win32")
+    monkeypatch.setattr(discovery, "_tabla_de_netsh", _NETSH_REAL)      # con subprocess de mentira
 
 
 # --------------------------------------------------------------------------- #
@@ -115,11 +119,11 @@ def test_un_fallo_de_sendarp_en_una_ip_no_tumba_el_barrido(windows, monkeypatch)
 # --------------------------------------------------------------------------- #
 # discover(): el plan B solo cuando hace falta
 # --------------------------------------------------------------------------- #
-def _discover(monkeypatch, directos, sendarp):
+def _discover(monkeypatch, directos, sendarp, tabla=()):
     llamadas = []
     monkeypatch.setattr(discovery.sys, "platform", "win32")
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: list(directos))
-    monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", lambda *a, **k: [])
+    monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", lambda *a, **k: list(tabla))
 
     def falso_sendarp(cidr, local_ip, **kw):
         llamadas.append((cidr, kw.get("gateway")))
@@ -142,8 +146,12 @@ def test_con_npcap_ciego_se_ve_la_red_por_sendarp(monkeypatch, caplog):
 
 
 def test_si_npcap_oye_al_router_no_se_gasta_el_plan_b(monkeypatch):
-    devices, llamadas = _discover(monkeypatch, [{"ip": "192.168.0.1", "mac": "00:11:22:33:44:01"}],
-                                  [{"ip": "192.168.0.99", "mac": "AA:00:00:00:00:99"}])
+    """Con la tabla de Windows confirmando al router. (Antes valía una tabla vacía: desde
+    dic-2026 una tabla que no confirma a nadie obliga a preguntar a toda la red; lo prueba
+    test_barrido_sin_huecos.py.)"""
+    router = [{"ip": "192.168.0.1", "mac": "00:11:22:33:44:01"}]
+    devices, llamadas = _discover(monkeypatch, router,
+                                  [{"ip": "192.168.0.99", "mac": "AA:00:00:00:00:99"}], router)
     assert llamadas == []
     assert [d.ip for d in devices] == ["192.168.0.1"]
 

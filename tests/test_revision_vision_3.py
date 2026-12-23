@@ -153,7 +153,8 @@ def test_con_la_parada_puesta_el_motivo_es_la_parada(windows):
 @pytest.mark.parametrize("motivo,esperado", [
     ("plazo", "No dio tiempo a preguntar a todas las direcciones del barrido (5 sin preguntar y "
               "2 sin respuesta a tiempo): en este barrido no se dan bajas en esta red."),
-    ("limite", "La red es demasiado grande: solo se pregunta a las 1024 primeras direcciones (5 "
+    # Ya no son «las 1024 primeras»: cada barrido sigue por donde se quedo el anterior.
+    ("limite", "La red es demasiado grande: en cada barrido se pregunta solo a 1024 direcciones (5 "
                "sin preguntar y 2 sin respuesta a tiempo): en este barrido no se dan bajas en "
                "esta red."),
     ("parada", "El barrido se cortó al cerrar la aplicación: en este barrido no se dan bajas en "

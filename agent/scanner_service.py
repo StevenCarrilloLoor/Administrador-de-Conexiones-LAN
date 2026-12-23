@@ -32,8 +32,9 @@ from db.repositories import (
 )
 
 from .en_palabras import con_tildes, varios
-from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
-                        motivo_incompleto, interrumpir_barridos, reanudar_barridos)
+from .discovery import (DiscoveredDevice, cobertura_completa, discover,
+                        interrumpir_barridos, macs_con_varias_ip, macs_propias,
+                        motivo_incompleto, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .device_events import DeviceChangeRepository, IpConflicts, avisar_conflicto
 from .oui import is_locally_administered, short_vendor
@@ -179,6 +180,11 @@ ROUTER_CHANGE_EVIDENCE = 3
 # siempre contesta ARP); si en una red concreta no lo hace nunca, tras este
 # numero de ciclos se deja de exigir para no silenciar sus avisos para siempre.
 CANARY_MISS_LIMIT = 10
+
+# A un equipo visto hace menos de esto que el barrido no oiga se le pregunta uno a
+# uno. Cada apagado cuesta unos 3 s de ciclo (todos a la vez): por eso no a todos
+# los que se han visto alguna vez.
+CONOCIDO_RECIENTE = timedelta(days=7)
 
 # Presencia diaria: diferencia tolerada entre el reloj de pared y el monotono en
 # el intervalo entre dos ciclos. Si se separan mas, hubo un ajuste de hora o una
@@ -1050,6 +1056,7 @@ class ScannerService:
         discovered: list[DiscoveredDevice] = discover(
             subnets=subnets, timeout=self.scan_timeout,
             prioridad=[row["ip"] for row in known_rows if row.get("ip")],
+            conocidos=self._conocidos_recientes(known_rows),
         )
         local_ips = self._ips_que_contestaron(subnets, discovered)
         routed_ok = True
@@ -1092,6 +1099,17 @@ class ScannerService:
             except Exception:
                 log.exception("Fallo al difundir el resultado del escaneo")
         return summary
+
+    def _conocidos_recientes(self, known_rows: list[dict]) -> list[dict]:
+        """Los equipos por los que el barrido pregunta si no los oye, con el router de
+        la red donde se les vio (el rango no basta: ver discovery._conocidos_que_faltan)
+        y la direccion que ya tenian (quien contesta en varias la conserva)."""
+        desde = datetime.now(timezone.utc) - CONOCIDO_RECIENTE
+        gateways = self._known_gateways()
+        return [{"mac": row.get("mac"), "ip": row["ip"],
+                 "gateway_mac": gateways.get(row.get("id"))}
+                for row in known_rows
+                if row.get("ip") and (parse_iso(row.get("last_seen")) or desde) > desde]
 
     def _commit_cycle(self, subnets, known_rows: list[dict],
                       discovered: list[DiscoveredDevice], local_ips: set[str],
@@ -2279,8 +2297,9 @@ class ScannerService:
                            previous_by_mac: dict) -> None:
         """Dos equipos que se turnan la misma IP (agent/device_events.py)."""
         propias = self._propias() | {d.mac for d in discovered if getattr(d, "is_self", False)}
+        # Un repetidor contesta por los que tiene detras: turnarse con ellos es lo normal.
         for ip, mac_a, mac_b in self._ip_conflicts.anotar(
-                cycle.seen_ips, cycle.mono, ignorar_macs=propias,
+                cycle.seen_ips, cycle.mono, ignorar_macs=propias | macs_con_varias_ip(),
                 ignorar_ips=[s.gateway for s in subnets if getattr(s, "gateway", None)]):
             a, b = (previous_by_mac.get(m) or batch.devices.get_by_mac(m) or {"mac": m}
                     for m in (mac_a, mac_b))
