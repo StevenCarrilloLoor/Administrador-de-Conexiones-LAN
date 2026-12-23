@@ -284,7 +284,8 @@ def revisar(filas: list[dict], perfiles: dict, *, now: datetime, nombre: Callabl
         del aceptados["sin_revisar"]
     for h in hallazgos:
         if h["rule"] and h["key"] in dados and h["key"] not in aceptados:
-            h["text"] = f"Lo diste por bueno cuando había otro router por delante; ya no lo hay. {h['text']}".rstrip()
+            h["text"] = ("Lo diste por bueno cuando tu router no salía directo a internet; ahora sale con dirección propia. "
+                         + h["text"]).rstrip()
     hallazgos.sort(key=lambda h: (ORDEN[h["severity"]], h["title"]))
     pendientes = [h for h in hallazgos if h["key"] not in aceptados]
     return {
@@ -400,7 +401,8 @@ class AceptadosRepository:
 
     def aceptar(self, key: str, now: datetime, con: Iterable[str] = ()) -> None:
         with self.db.connect() as c:
-            c.execute("DELETE FROM security_accepted WHERE substr(key, 1, ?) = ?", (len(key) + 1, f"{key}|"))
+            if key != "sin_revisar":        # ahí se suman: quien hoy no está ya se dio por bueno el día que estaba
+                c.execute("DELETE FROM security_accepted WHERE substr(key, 1, ?) = ?", (len(key) + 1, f"{key}|"))
             c.executemany("INSERT INTO security_accepted (key, accepted_at) VALUES (?, ?)"
                           " ON CONFLICT(key) DO UPDATE SET accepted_at = excluded.accepted_at",
                           [(k, iso(now)) for k in (key, *(f"{key}|{x}" for x in con))])

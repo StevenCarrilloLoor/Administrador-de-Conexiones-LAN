@@ -5,16 +5,22 @@ Cada prueba reproduce un caso que encontró un revisor en contexto limpio (23-di
 from __future__ import annotations
 
 import copy
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 import agent.internet_monitor as im
 from agent import security_review as sr
 from agent.connectivity_service import ConnectivityService
+from agent.discovery import DiscoveredDevice
 from agent.evidence_memory import DIAS_DE_GRACIA, DIAS_DE_SERVICIO, RONDAS
 from agent.identity_service import merge_profiles, reclassify_profile
+from agent.nombres import en_un_aviso
+from agent.scanner_service import _etiqueta_legible
 from api.preferences import DEFINICION
+from api.routers import ports
 from api.routers.devices import is_identified, visible_name
 from db.repositories import iso
 from test_casa_api import con_router  # noqa: F401
@@ -49,10 +55,17 @@ def test_lo_aceptado_con_otro_router_delante_vuelve_si_deja_de_haberlo(db):
     pendientes, aceptados = revisar(DIRECTO, repo.todos())
     assert aceptados == set() and pendientes[REGLA]["severity"] == "alta"
     assert pendientes[REGLA]["title"].startswith("Desde internet se puede entrar")
-    assert pendientes[REGLA]["text"].startswith("Lo diste por bueno cuando había otro router por delante; ya no lo hay.")
+    assert pendientes[REGLA]["text"].startswith("Lo diste por bueno cuando tu router no salía directo a internet; ahora sale con")
     # Aceptada otra vez, sabiendo ya que se llega desde internet, no vuelve más.
     repo.aceptar(REGLA, AHORA, sr.condiciones(REGLA, lectura(DIRECTO), []))
     assert revisar(DIRECTO, repo.todos())[1] == {REGLA} and revisar(DELANTE, repo.todos())[1] == {REGLA}
+
+
+def test_con_direccion_compartida_del_proveedor_no_se_habla_de_otro_router(db):
+    repo = sr.AceptadosRepository(db)
+    repo.aceptar(REGLA, AHORA, sr.condiciones(REGLA, lectura("100.64.3.2"), []))
+    pendientes, _ = revisar(DIRECTO, repo.todos())
+    assert "Lo diste por bueno" in pendientes[REGLA]["text"] and "otro router" not in pendientes[REGLA]["text"]
 
 
 def test_recuperar_un_punto_se_lleva_sus_condiciones(db):
@@ -64,30 +77,39 @@ def test_recuperar_un_punto_se_lleva_sus_condiciones(db):
     assert set(repo.todos()) == {"sin_revisar_nada"}
 
 
-async def test_aceptar_en_la_app_recuerda_como_estaba(client, app, con_router, seed):  # noqa: F811
+async def test_aceptar_en_la_app_recuerda_como_estaba(client, app, con_router, seed, monkeypatch):  # noqa: F811
     st = app.state
+    ausente = seed(app, mac="A4:00:00:00:00:31", ip="192.168.1.31").device_id
     i = seed(app, mac="A4:00:00:00:00:30", ip="192.168.1.30").device_id
     ahora = iso(datetime.now(timezone.utc))
     with st.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?", (iso(datetime.now(timezone.utc) - timedelta(days=60)), ausente))
         c.execute("INSERT INTO device_ports (device_id, port, first_seen, last_open, last_checked, state)"
                   " VALUES (?, 23, ?, ?, ?, 'abierto')", (i, ahora, ahora, ahora))
     con_router.puertos, con_router.ip = [puerto(23, "192.168.1.30", 23)], DELANTE
     await client.post("/api/security/check")
     assert (await client.post("/api/security/accept", json={"key": REGLA})).status_code == 200
     assert (await client.post("/api/security/accept", json={"key": "sin_revisar"})).status_code == 200
-    assert {f"{REGLA}|delante", "sin_revisar|A4:00:00:00:00:30"} < set(sr.AceptadosRepository(st.db).todos())
+    guardado = set(sr.AceptadosRepository(st.db).todos())
+    assert {f"{REGLA}|delante", "sin_revisar|A4:00:00:00:00:30"} < guardado
+    assert "sin_revisar|A4:00:00:00:00:31" not in guardado, "el que no se veía desde hace dos meses no se dio por bueno"
 
     async def ver():
         r = (await client.get("/api/security")).json()
         ficha = (await client.get(f"/api/devices/{i}/ports")).json()
         reglas = next(p for p in ficha["ports"] if p["port"] == 23)["rules"]
         return {h["key"] for h in r["findings"]}, {h["key"] for h in r["accepted"]}, [x["accepted"] for x in reglas]
+    # Con lo que se compara al revisar puertos: por esa regla, ¿queda algo que arreglar en el 23?
+    monkeypatch.setattr(ports, "_clasificar", lambda *a, **k: ([{"mac": "A4:00:00:00:00:30", "ip": "192.168.1.30"}], []))
+    por_regla = lambda: ports.objetivos(st)[0][0]["by_rule"][23]  # noqa: E731
     pendientes, aceptados, en_la_ficha = await ver()
     assert REGLA in aceptados and "sin_revisar" in aceptados and REGLA not in pendientes and en_la_ficha == [True]
+    assert por_regla() is None
     con_router.ip = DIRECTO
     await client.post("/api/security/check")
     pendientes, aceptados, en_la_ficha = await ver()
     assert REGLA in pendientes and REGLA not in aceptados and en_la_ficha == [False], "la ficha y Seguridad dicen lo mismo"
+    assert por_regla() == "alta"
 
 
 # -- «los que hay por revisar están bien»: ¿cuáles había? ------------------------------- #
@@ -109,6 +131,9 @@ def test_el_que_vuelve_tras_meses_no_estaba_entre_los_que_se_dieron_por_buenos(d
     assert pendientes(de_casa, extrano) == []
     assert pendientes(de_casa, {**extrano, "last_seen": iso(AHORA + timedelta(days=1))}) == ["sin_revisar"]
     assert pendientes({**de_casa, "last_seen": iso(AHORA + timedelta(days=80))}, dias=80) == [], "el que sí estaba, sí"
+    # Dar por buenos a los de hoy no olvida a los de ayer que hoy están fuera.
+    repo.aceptar("sin_revisar", AHORA, sr.condiciones("sin_revisar", None, [{**extrano, "last_seen": iso(AHORA)}]))
+    assert pendientes({**de_casa, "last_seen": iso(AHORA + timedelta(days=80))}, dias=80) == []
 
 
 # -- la velocidad de esta casa, con la vigilancia apagada ------------------------------- #
@@ -136,6 +161,16 @@ def test_la_prueba_recien_hecha_sale_aunque_no_se_vigile_internet(db):
     assert s.red_de_ahora() == "192.168.1.0/24@AA:BB:CC:00:00:01"
     # Sin ninguna red, se enseña la última en la que se midió.
     assert servicio(db, None, internet_monitor=False).red_de_ahora() == "10.0.0.0/24@AA:BB:CC:00:00:99"
+
+
+async def test_la_pantalla_de_internet_es_de_la_red_de_ahora(client, app, monkeypatch):
+    """Con la vigilancia apagada, los cortes salían de la última casa medida y la velocidad, de esta."""
+    otra = servicio(app.state.db, OTRA)
+    otra.monitor.tick()
+    s = servicio(app.state.db, CASA, internet_monitor=False)
+    monkeypatch.setattr(app.state, "connectivity", s)
+    assert s.monitor.report()["network"] == "10.0.0.0/24@AA:BB:CC:00:00:99"
+    assert (await client.get("/api/internet")).json()["network"] == "192.168.1.0/24@AA:BB:CC:00:00:01"
 
 
 async def test_el_informe_para_el_proveedor_es_de_la_red_de_ahora(client, app, monkeypatch):
@@ -184,8 +219,64 @@ def test_un_tipo_de_puertos_ya_cerrados_no_va_y_viene():
     assert DIAS_DE_GRACIA < dias[0] < DIAS_DE_SERVICIO, "cede porque lo dijeron hace mucho, no porque caduquen los puertos"
 
 
-def _con_nombre(t, nombre=None):
-    return ronda([dato("name", "DNS inverso", nombre, 58, t)] if nombre else [], [("ssh", 22)])
+def test_un_ordenador_que_cierra_un_puerto_no_pasa_unos_dias_por_router():
+    """Cierra el 139 y sigue con el 445, detrás de una web con marca de red: sigue siendo un ordenador todo el rato."""
+    marca = lambda t: dato("manufacturer", "Interfaz web", "TP-Link", 80, t)  # noqa: E731
+    perfil = merge_profiles(None, ronda([marca(AHORA), dato("type", "Servicios de red", "PC / Servidor Windows", 78, AHORA)],
+                                        [("http", 80), ("microsoft-ds", 445), ("netbios-ssn", 139)]), device=EQUIPO, now=AHORA)
+    tipos = [perfil["detected_type"]]
+    for i in range(1, 4 * 70):
+        t = AHORA + timedelta(hours=6 * i)
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda(
+            [marca(t), dato("type", "Servicios de red", "Computadora / Servidor", 72, t)], [("http", 80), ("microsoft-ds", 445)]),
+            device=EQUIPO, now=t)
+        guardado = reclassify_profile(EQUIPO, {**copy.deepcopy(perfil), "last_identified": t.isoformat()})
+        assert guardado["detected_type"] == perfil["detected_type"], f"ronda {i}: al arrancar diría otra cosa"
+        if perfil["detected_type"] != tipos[-1]:
+            tipos.append(perfil["detected_type"])
+    assert tipos == ["PC / Servidor Windows"], "lo que contesta hoy (Computadora / Servidor) no lo desmiente: se queda lo más concreto"
+
+
+def test_dormido_no_parece_visto_hoy():
+    perfil = merge_profiles(None, ronda([dato("type", "Servicios de red", "PC / Servidor Windows", 78, AHORA)],
+                                        [("microsoft-ds", 445), ("netbios-ssn", 139)]), device=EQUIPO, now=AHORA)
+    for i in range(1, 40):
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([], []), device=EQUIPO, now=AHORA + timedelta(days=i))
+    tipo = next(e for e in perfil["evidence"] if e["kind"] == "type")
+    assert tipo["value"] == "PC / Servidor Windows" and tipo["observed_at"] == AHORA.isoformat() and not tipo.get("missed")
+
+
+def _con_nombre(t, nombre=None, fuente="SNMP sysName", puntos=82):
+    return ronda([dato("name", fuente, nombre, puntos, t)] if nombre else [], [("ssh", 22)])
+
+
+@pytest.mark.parametrize("cada", [1, 3])
+def test_el_nombre_guardado_no_se_confirma_a_si_mismo(cada):
+    """El «DNS inverso» de cada ronda es la columna guardada, que nunca se vacía: repetía el nombre viejo para siempre."""
+    perfil = merge_profiles(None, ronda([dato("name", "mDNS", "Sala-Portatil", 90, AHORA)], [("ssh", 22)]), device=EQUIPO, now=AHORA)
+    for i in range(1, 24 * 40):
+        t = AHORA + timedelta(hours=i)
+        perfil = merge_profiles(perfil, _con_nombre(t, "Ana-Portatil") if i % cada == 0 else
+                                _con_nombre(t, "Sala-Portatil", "DNS inverso", 58), device=EQUIPO, now=t)
+        if perfil["detected_name"] != "Sala-Portatil":
+            break
+    assert perfil["detected_name"] == "Ana-Portatil" and DIAS_DE_GRACIA < i / 24 < DIAS_DE_GRACIA + 7
+    assert merge_profiles(perfil, _con_nombre(t, "Sala-Portatil", "DNS inverso", 58), device=EQUIPO,
+                          now=t)["detected_name"] == "Ana-Portatil"
+
+
+def test_el_nombre_viejo_no_se_va_con_el_tipo_si_se_confirmo_hace_poco():
+    """Al pasar a ser otro aparato se van los datos de entonces, y «de entonces» es la última vez que se supo, no la primera."""
+    def acaba(confirmado):
+        viejo = {**dato("name", "mDNS", "Sala-Portatil", 90, AHORA), "missed": RONDAS}
+        if confirmado:
+            viejo["confirmed_at"] = (AHORA + timedelta(days=50)).isoformat()
+        antes = {**ronda([viejo, {**dato("type", "SSDP/UPnP", "PC / Servidor Windows", 80, AHORA), "missed": RONDAS}], []),
+                 "last_identified": AHORA.isoformat()}
+        t = AHORA + timedelta(days=60)
+        return merge_profiles(antes, ronda([dato("type", "SSDP/UPnP", "Router / Gateway", 75, t)], [("http", 80)]), device=EQUIPO, now=t)
+    assert acaba(False)["detected_type"] == acaba(True)["detected_type"] == "Router / Gateway"
+    assert acaba(False)["detected_name"] is None and acaba(True)["detected_name"] == "Sala-Portatil"
 
 
 def test_un_nombre_que_se_confirma_a_diario_no_se_pierde_por_una_ronda():
@@ -198,7 +289,7 @@ def test_un_nombre_que_se_confirma_a_diario_no_se_pierde_por_una_ronda():
     assert nombre["source"] == "mDNS" and nombre["observed_at"] == AHORA.isoformat(), "la fecha que se enseña es la de su fuente"
     otro = merge_profiles(copy.deepcopy(perfil), _con_nombre(t + timedelta(minutes=15), "Movil-de-Otro"), device=EQUIPO,
                           now=t + timedelta(minutes=15))
-    assert otro["detected_name"] == "Sala-Portatil", "un DNS atrasado no cambia el nombre"
+    assert otro["detected_name"] == "Sala-Portatil", "una ronda con otro nombre no lo cambia"
     for i in range(3 * RONDAS):                                    # ni en un día entero: hace un rato que se confirmó
         otro = merge_profiles(otro, _con_nombre(t + timedelta(hours=i + 1), "Movil-de-Otro"), device=EQUIPO,
                               now=t + timedelta(hours=i + 1))
@@ -236,6 +327,27 @@ def test_el_nombre_de_fabrica_tampoco_vale_si_llega_por_el_router(nombre):
     fila = {**EQUIPO, "hostname": nombre, "vendor": "Xiaomi Communications"}
     assert "android" not in visible_name(fila, {}).lower() and not is_identified(fila, {})
     assert visible_name({**fila, "hostname": "android-de-ana"}, {}) == "android-de-ana"
+
+
+@pytest.mark.parametrize("nombre", ["android-3", "localhost"])
+def test_los_avisos_tampoco_llaman_android_3_a_un_equipo(nombre):
+    d = DiscoveredDevice(ip="192.168.1.50", mac=EQUIPO["mac"], vendor="Xiaomi Communications", hostname=nombre, iface="x")
+    assert _etiqueta_legible(d) == "Xiaomi" and _etiqueta_legible(DiscoveredDevice(
+        ip=d.ip, mac=d.mac, vendor=d.vendor, hostname="Movil-de-Ana", iface="x")) == "Movil-de-Ana"
+    fila = {**EQUIPO, "hostname": nombre, "vendor": d.vendor, "device_type": "Telefono (Android)"}
+    assert en_un_aviso(fila) == "Xiaomi · Teléfono"
+    assert en_un_aviso({**fila, "custom_name": "El de Ana"}) == "El de Ana"
+    assert en_un_aviso({**fila, "hostname": "Movil-de-Ana"}) == "Movil-de-Ana"
+    assert en_un_aviso({**fila, "hostname": None}) == en_un_aviso({**fila, "vendor": None, "device_type": None}) == EQUIPO["mac"]
+
+
+def test_ningun_aviso_usa_el_nombre_de_red_a_secas():
+    """Cinco sitios lo hacían, y el aviso decía «android-3» de un equipo que la lista llamaba «Xiaomi»."""
+    raiz = Path(sr.__file__).parent
+    mirados = [p for p in raiz.glob("*.py") if p.name not in ("identity_service.py", "cli.py")]
+    a_secas = re.compile(r"""custom_name["'\])]+\s+or\s+\w+(?:\.get\(|\[)["']hostname""")
+    assert len(mirados) > 30 and a_secas.search('d.get("custom_name") or d.get("hostname") or mac')
+    assert [p.name for p in mirados if a_secas.search(p.read_text(encoding="utf-8"))] == []
 
 
 # -- el editor de reglas dice lo mismo que la lista -------------------------------------- #

@@ -29,7 +29,8 @@ def internet(request: Request,
     24 horas viene `week`: los últimos siete días del calendario, uno por fila.
     """
     servicio = request.app.state.connectivity
-    informe = servicio.monitor.report(hours=hours, days=days, buckets=buckets)
+    # La misma red que el historial de velocidad y el informe: con la vigilancia apagada, la última medida puede ser de otra casa.
+    informe = servicio.monitor.report(hours=hours, days=days, buckets=buckets, network=servicio.red_de_ahora() or None)
     return {"current": servicio.monitor.current(), **informe}
 
 

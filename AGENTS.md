@@ -73,7 +73,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   `household.py` (quién está en casa y resumen del día), `security_review.py`, `port_review.py`,
   `router_upnp.py` + `router_service.py` (solo lectura), `topology.py` (qué routers hay y qué parte de la casa no sale en la
   lista; no pregunta nada nuevo salvo la dirección de salida), `evidence_memory.py` (cuánto vale un dato con el tiempo), `device_diagnosis.py`, `device_events.py`, `startup.py`,
-  `relaunch.py` («Cerrar y abrir ahora») y `en_palabras.py` (la hora dicha con palabras, para todos).
+  `relaunch.py` («Cerrar y abrir ahora»), `en_palabras.py` (la hora dicha con palabras, para todos) y `nombres.py` (qué nombre de red
+  vale y cómo llamar en un aviso a quien no lo tiene).
 - `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
   tools, alerts, auth, home, internet, wifi, ports, settings), `models.py`, `config.py`, `auth.py`,
   `preferences.py` (lo que se cambia al momento) y `settings_spec.py` (lo de `config.ini`).
@@ -156,6 +157,7 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **Dos MAC a 8 o menos son el mismo aparato por sus dos caras** (`topology.distancia`), aunque la identificación lo llame otra cosa.
 - **La dirección pública no se guarda:** basta con saber si es pública, privada o del proveedor.
 - **La primera de `list_active_subnets` es la red por la que se sale a internet.** «El principal» sale de ahí.
+- **El mismo rango no prueba que sean la misma red:** dos routers repiten 192.168.0.x de fábrica. Lo prueba la MAC de su otra cara.
 - **Lo que se da por bueno en Seguridad caduca si cambian sus condiciones:** la tabla se lee con `security_review.vigentes`.
 - **`presence_unknown` y `maybe_asleep` son para pintar.** Reglas, vigilados, historial y a quién se llama siguen con `online`.
 

@@ -15,6 +15,7 @@ from db.repositories import (
 )
 
 from .en_palabras import minuscula
+from .nombres import en_un_aviso
 from .port_review import CERRADO, nombre_tecnico
 
 log = logging.getLogger("lanmanager.events")
@@ -191,8 +192,7 @@ def avisar_conflicto(alerts: AlertRepository, c: sqlite3.Connection, ip: str,
                  " AND timestamp > ?",
                  (f"%dirección {ip}:%", iso(now - timedelta(hours=24)))).fetchone():
         return None
-    nombre = lambda d: d.get("custom_name") or d.get("hostname") or d.get("mac")  # noqa: E731
-    texto = (f"Dos equipos usan la misma dirección {ip}: '{nombre(a)}' ({a['mac']}) y '{nombre(b)}' "
+    texto = (f"Dos equipos usan la misma dirección {ip}: '{en_un_aviso(a)}' ({a['mac']}) y '{en_un_aviso(b)}' "
              f"({b['mac']}). A los dos les fallará la conexión a ratos. Reinícialos; si uno tiene la IP "
              "puesta a mano, cámbiala o resérvala en el router.")
     alerts.add("ip_conflict", texto, device_id=a.get("id"), severity="warning", ts=now)

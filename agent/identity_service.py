@@ -40,6 +40,7 @@ from .device_type import familia_de_tipo, infer_device_type
 from .evidence_memory import (
     callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sin_repetir, ultima_vez, vigencia,
 )
+from .nombres import ANDROID_DE_FABRICA, NOMBRES_DE_NADIE
 from .passive_listener import nombre_generico, sistema_por_vendor_class
 from .oui import brand_of, contains_word, normalize_mac, short_vendor
 
@@ -146,31 +147,20 @@ def _clean(value: object, limit: int = 160) -> Optional[str]:
     return text[:limit] or None
 
 
-# Nombres del DNS que no dicen ni que es el equipo. El ultimo se lo ponen a si mismos
-# muchos routers.
-NOMBRES_DE_NADIE = {"localhost", "host.docker.internal", "gateway.docker.internal", "cmcc.wifi"}
-
 # Lo que un televisor se llama a si mismo mientras nadie le pone nombre: no lo
 # distingue de otro, pero si dice que es (ver _tipo_de_nombre_de_fabrica).
 _TELE_SIN_NOMBRE = re.compile(r"^(?:(?:smart|android|google)[ -]?)?tv$", re.I)
 
 
-# El que Android trae puesto («android-3», «Android_1f2e3d4c…»): dice que es, no cual.
-_ANDROID_DE_FABRICA = re.compile(r"^android(?:[-_ ]?(?:\d{1,3}|[0-9a-f]{8,}))?$", re.I)
-
-
 # Ese nombre lo escribio alguien en el router: «TV» es como llama a su tele.
 _ALIAS_DEL_ROUTER = "Alias del router (MAC exacta)"
-
-
-def es_de_fabrica(nombre: object) -> bool:
-    """«android-3», «android-1f2e3d4c.lan»: lo pone el sistema, no dice de quien es."""
-    return bool(_ANDROID_DE_FABRICA.match(str(nombre or "").strip().rstrip(".").split(".")[0]))
+# El de la fila del equipo. Lo dijo el DNS algun dia y la columna no se vacia: que siga ahi no es que hoy lo repita nadie.
+_NOMBRE_DE_LA_FILA = "DNS inverso"
 
 
 def _generic_name(value: str | None, de_persona: bool = False) -> bool:
     text = (value or "").lower().rstrip(".")
-    if not de_persona and (_TELE_SIN_NOMBRE.match(text) or _ANDROID_DE_FABRICA.match(text)):
+    if not de_persona and (_TELE_SIN_NOMBRE.match(text) or ANDROID_DE_FABRICA.match(text)):
         return True
     return not text or text in NOMBRES_DE_NADIE or text in {
         "router", "unknown", "desconocido",
@@ -1502,7 +1492,7 @@ def _name_value(value: object, de_persona: bool = False) -> Optional[str]:
 def _tipo_de_nombre_de_fabrica(name: object) -> tuple[Optional[str], int]:
     """El tipo que dice un nombre que no vale como nombre: «Smart TV» es una tele."""
     text = _IP_AL_FINAL.sub("", _clean(name) or "")
-    if _ANDROID_DE_FABRICA.match(text):
+    if ANDROID_DE_FABRICA.match(text):
         # Una caja de tele da el mismo que un movil: vale poco, como su «android-dhcp».
         return infer_device_type(None, "android"), 72
     return _type_from_text(text) if _TELE_SIN_NOMBRE.match(text) else (None, 0)
@@ -1834,12 +1824,14 @@ def _fecha_por_servicios(item: dict, perfil: dict, guardados: list[dict]) -> dic
     def lo_dicen(cuales: list[dict]) -> bool:
         return _type_from_services(cuales, sorted(abiertos | _tcp_ports_from_services(cuales)),
                                    perfil.get("manufacturer"))[0] == item["value"]
-    if lo_dicen([s for s in servicios if not s.get("missed")]):
-        return item
+    # Tambien si esta dormido: sus puertos siguen guardados sin contar silencios, pero hoy no los ha visto nadie.
     for fecha in sorted({str(s["seen_at"]) for s in servicios if s.get("seen_at")}, reverse=True):
         juntos = [s for s in servicios if not s.get("missed") or str(s.get("seen_at") or "") >= fecha]
         if lo_dicen(juntos):
-            return {**item, "observed_at": fecha, "missed": max(int(s.get("missed") or 0) for s in juntos)}
+            callados = max(int(s.get("missed") or 0) for s in juntos)
+            return {**item, "observed_at": fecha, **({"missed": callados} if callados else {})}
+    if lo_dicen([s for s in servicios if not s.get("missed")]):
+        return item
     for previo in guardados:
         if (previo.get("source"), previo.get("value")) == (item["source"], item["value"]):
             return {**item, **{k: previo[k] for k in ("observed_at", "missed") if previo.get(k)}}
@@ -1881,6 +1873,13 @@ def _tipo_final(device: dict, perfil: dict, guardados: list[dict], ahora: dateti
         item = {"kind": "type", "source": source, "value": label, "confidence": score, "observed_at": visto}
         if source == _FUENTE_SERVICIOS:
             item = _fecha_por_servicios(item, perfil, guardados)
+            # Lo que dicen hoy los que siguen contestando compite por su lado: con el 139 callado y el 445 abierto sigue
+            # siendo un ordenador, y sin esto pasaba unos dias por router hasta que el 139 caducaba.
+            vivos = [s for s in perfil.get("services") or [] if isinstance(s, dict) and not s.get("missed")]
+            hoy, puntos_hoy = _type_from_services(vivos, sorted({int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()}
+                                                                | _tcp_ports_from_services(vivos)), perfil.get("manufacturer"))
+            if hoy and hoy != label:
+                candidatos.append((puntos_hoy, {**item, "value": hoy, "confidence": puntos_hoy, "observed_at": visto, "missed": 0}))
         candidatos.append((_puntos_de_tipo(item, uno["name"], uno["model"], device.get("hostname"), ahora), item))
     if nombre and pc:
         candidatos.append((puntos_pc * vigencia(nombre, ahora) // max(1, puntos(nombre)),
@@ -1934,8 +1933,9 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
                     valid.append(dict(item, value=value))
             old_items = valid
         if _gana_lo_guardado(kind, old_items, new_items, ahora):
-            chosen[kind] = [confirmar(item, ahora) if new_items and _mismo_valor(
-                kind, new_items[0].get("value"), item.get("value")) else sin_repetir(item, despierto) for item in old_items]
+            dicho = new_items[0] if new_items and new_items[0].get("source") != _NOMBRE_DE_LA_FILA else {}
+            chosen[kind] = [confirmar(item, ahora) if dicho and _mismo_valor(
+                kind, dicho.get("value"), item.get("value")) else sin_repetir(item, despierto) for item in old_items]
             output[field] = max(old_items, key=puntos).get("value")
         else:
             chosen[kind] = new_items
@@ -2377,10 +2377,10 @@ class IdentityService:
                     int(item.get("confidence") or 0), item.get("value"),
                     str(item.get("source") or "Huella web"),
                 ))
-        names.append((58, device.get("hostname"), "DNS inverso"))
+        names.append((58, device.get("hostname"), _NOMBRE_DE_LA_FILA))
         for _, raw, source in names:
             value, score = _tipo_de_nombre_de_fabrica(raw)
-            if value and source != "DNS inverso":       # el hostname ya se mira con el resto del texto
+            if value and source != _NOMBRE_DE_LA_FILA:       # el hostname ya se mira con el resto del texto
                 type_candidates.append((score, value, source))
         brand_context = (manufacturer, device.get("vendor"))
         names = [

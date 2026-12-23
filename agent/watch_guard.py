@@ -20,6 +20,7 @@ from typing import Callable, Iterable, Optional
 from db.repositories import iso, parse_iso
 
 from .internet_monitor import duracion
+from .nombres import en_un_aviso
 
 CAIDA, INESTABLE = "caida", "inestable"
 # Ausencia continua y comprobada para avisar de quien NO se vio irse (al abrir la
@@ -85,7 +86,7 @@ class WatchGuard:
         ausentes = {} if tras_hueco else dict(self.ausentes)
         avisos: list[tuple[str, str]] = []
         filas = [dict(r) for r in c.execute(
-            "SELECT d.id, d.mac, d.ip, d.hostname, d.custom_name, d.custom_type, d.device_type,"
+            "SELECT d.id, d.mac, d.ip, d.vendor, d.hostname, d.custom_name, d.custom_type, d.device_type,"
             " d.is_random_mac, d.last_seen, p.detected_type FROM devices d"
             " LEFT JOIN device_profiles p ON p.device_id = d.id WHERE d.is_watched = 1")]
         incidencias = {(i["device_id"], i["kind"]): i for i in abiertas(c)}
@@ -96,8 +97,8 @@ class WatchGuard:
         pendientes, avisados = set(pendientes), set(avisados)
         for f in filas:
             mac = str(f["mac"])
-            nombre = f["custom_name"] or f["hostname"] or mac
             tipo = f["custom_type"] or f["detected_type"] or f["device_type"]
+            nombre = en_un_aviso({**f, "device_type": tipo})
             caida = incidencias.get((f["id"], CAIDA))
             if mac in vistos:
                 ausentes.pop(mac, None)

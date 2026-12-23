@@ -31,13 +31,14 @@ from db.repositories import (
     parse_iso,
 )
 
-from .en_palabras import con_tildes, varios
+from .en_palabras import varios
 from .discovery import (DiscoveredDevice, cobertura_completa, discover,
                         interrumpir_barridos, macs_con_varias_ip, macs_propias,
                         motivo_incompleto, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .device_events import DeviceChangeRepository, IpConflicts, avisar_conflicto
-from .oui import is_locally_administered, short_vendor
+from .nombres import en_un_aviso, marca_y_tipo, nombre_de_red
+from .oui import is_locally_administered
 from .presence_daily import (
     absence_provable,
     aggregate_health,
@@ -232,19 +233,12 @@ def _etiqueta_legible(d: DiscoveredDevice) -> str:
     localmente administrada" como si fuera un nombre. Ahora: el nombre de red si
     lo hay; si no, marca corta y tipo; con direccion cambiante y sin nombre, lo dice asi.
     """
-    host = str(d.hostname or "").strip()
+    host = nombre_de_red(str(d.hostname or "").strip())
     if host:
         return host
     if d.is_random_mac:
         return "equipo con dirección cambiante (aún sin nombre)"
-    marca = short_vendor(d.vendor)
-    tipo = con_tildes(str(d.device_type or "").split("(")[0].split("/")[0].strip(" ·"))
-    partes = [p for p in (marca, tipo) if p]
-    if len(partes) == 2 and partes[0].lower() in partes[1].lower():
-        partes = [partes[1]]
-    if len(partes) == 2 and partes[1].lower() in partes[0].lower():
-        partes = [partes[0]]
-    return " · ".join(partes) or "equipo sin identificar"
+    return marca_y_tipo(d.vendor, d.device_type) or "equipo sin identificar"
 
 
 class ScannerService:
@@ -826,7 +820,7 @@ class ScannerService:
         hacer = " No entres al banco ni escribas contraseñas en esta red hasta aclararlo."
         if ahora in vecinos:
             fila = self.devices.get_by_mac(ahora) or {}
-            nombre = fila.get("custom_name") or fila.get("hostname") or ahora
+            nombre = en_un_aviso({**fila, "mac": ahora})
             return {**result, "verdict": "equipo", "evidence":
                     f" Quien contesta ahora como router es '{nombre}' ({vecinos[ahora]}), un equipo de tu red."
                     + hacer}
@@ -2019,7 +2013,7 @@ class ScannerService:
         `closed_at` la fecha en la ultima observacion cuando el ciclo llega
         tras un hueco (ver `_last_observation`).
         """
-        label = dev.get("custom_name") or dev.get("hostname") or mac
+        label = en_un_aviso({**dev, "mac": mac})
         batch.events.add(dev["id"], "disconnected", ts=closed_at or cycle.now,
                          detail="Inferido: su red no se pudo observar")
         cycle.closed[mac] = closed_at or cycle.now
@@ -2195,7 +2189,7 @@ class ScannerService:
         se sigue contando desde ahora, que es cuando se confirmo.
         """
         now = cycle.now
-        label = dev.get("custom_name") or dev.get("hostname") or mac
+        label = en_un_aviso({**dev, "mac": mac})
         item = {"id": dev["id"], "mac": mac, "label": label}
         if closed_at is None:
             batch.events.add(dev["id"], "disconnected", ts=now)
@@ -2272,7 +2266,7 @@ class ScannerService:
             del cycle.pending_down[mac]
             if row is None or not row.get("is_watched"):
                 continue          # se borro o se dejo de vigilar mientras tanto
-            label = row.get("custom_name") or row.get("hostname") or mac
+            label = en_un_aviso({**row, "mac": mac})
             msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
             last_seen = parse_iso(row.get("last_seen") or pending.get("last_seen"))
             if self.down_grace and last_seen is not None:

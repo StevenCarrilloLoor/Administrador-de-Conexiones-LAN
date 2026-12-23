@@ -1641,10 +1641,11 @@ pantalla lo dijera.
   acumulaban para siempre. Un router que un día se vio como un Windows Server seguía siéndolo 2.000 rondas después.
 - **La regla:** el tiempo solo no borra lo que nadie contradice. Un dato pierde fuerza si lleva 8 rondas sin repetirse **con el
   equipo despierto** (`missed`, seguidas) y más de 14 días desde que se vio o lo confirmó otra fuente (`confirmed_at`: `observed_at`
-  sigue siendo cuándo lo dijo la suya); desde ahí, la mitad cada 30 días, y solo frente a otro que
-  choca con él (`familia_de_tipo`). Los servicios se van a los 30 días y 8 rondas; los guardados sin fecha, a las 8 rondas.
+  sigue siendo cuándo lo dijo la suya; el «DNS inverso» no confirma, porque es la columna guardada); desde ahí, la mitad cada
+  30 días, y solo frente a otro que choca con él (`familia_de_tipo`). Los servicios se van a los 30 días y 8 rondas; los guardados sin fecha, a las 8 rondas.
 - **Un tipo sacado de puertos ya callados lleva la fecha de esos puertos** (`_fecha_por_servicios`). Con la del tipo guardado no
   bastaba: al ganarle otro dejaba de estar guardado, volvía con fecha de hoy y el equipo iba y venía de PC a router cada 25 días.
+  Lo que dicen los puertos que sí contestan hoy compite aparte: un ordenador que cierra el 139 y sigue con el 445 no pasa por router.
 - **Lo que no cambia:** un iPhone que cierra un puerto una tarde o un equipo que vuelve tras meses conservan lo que se sabía.
 - **Medido** sobre una copia de la base real (145 equipos): reclasificar no cambia ninguno; 12 rondas simuladas sobre los 27
   recientes corrigen el router y quitan a otros dos equipos servicios que ya no tienen. Tarda 8 rondas, unas 2 h.
@@ -1694,11 +1695,16 @@ ninguno: se junta lo que ya se sabía.
 - **Esta PC en los dos routers a la vez** (lo que la propia pantalla aconseja): se reconoce la cara de uno en la red del otro, el de
   delante sale «Se mira también» y no falta nada. Antes seguía diciendo que faltaba lo que ya se veía. El principal es el de la ruta
   de menor métrica (`list_active_subnets` ya viene en ese orden; antes, en el de la tabla de rutas).
+- **Dos redes con el mismo rango no son la misma red.** De qué router cuelga el principal lo dice su otra cara (la MAC), y si no,
+  quien tenga hoy la dirección que contó. El rango solo no vale: un proveedor y un segundo router repiten 192.168.0.x, y se
+  escondía el aviso del que de verdad está delante.
+- **Una red que ahora no se puede mirar** (`blind`) no se da por vista aunque la PC esté conectada a ella: se dice por qué.
 - **Un satélite no hereda lo del principal:** en una malla las MAC van casi seguidas, así que el principal también compite por la
   suya. La misma MAC exacta no deja duda.
 - **Lo que el router contó hace más de 30 días se dice con su fecha** («El 3 feb había otro router por delante… puede no salir»).
 - **La pantalla** (`dashboard/vistas/redes.js`): primero lo que falta por ver, el hilo en ámbar donde consta que no se ve, la pregunta
-  junto a los botones («Apúntalo, no cambia nada en el router») y «Quitar». Lo recién apuntado no salta de sitio hasta volver a entrar.
+  junto a los botones («Apúntalo, no cambia nada en el router») y «Quitar». Lo recién apuntado no salta de sitio hasta volver a
+  entrar, tampoco cuando llega un barrido (`casaRed.quietos`). Lo que se contó hace meses no se pinta en verde.
 
 ### Dos «Sin conexión» que no eran verdad
 
@@ -1719,8 +1725,10 @@ ninguno: se junta lo que ya se sabía.
   `vigentes`). «Equipos por revisar» apunta cuáles había: vuelve a salir si llega uno nuevo o si regresa uno que faltaba desde hacía
   meses. Una regla del router aceptada con otro router por delante vuelve a salir si pasa a salir con dirección pública: lo que se
   aceptó era un puerto al que no se llegaba. Quien lea la tabla pasa por `vigentes`, o la ficha y Seguridad dirán cosas distintas.
+  Volver a aceptar «por revisar» suma los de hoy a los de antes. Lo aceptado antes de este cambio no tiene condición y sigue valiendo.
 - **Velocidad:** el historial, «lo habitual aquí» y el informe para el proveedor usan solo las pruebas de esta red (`rango@MAC` del
-  router), que se sabe aunque no se vigile internet (`red_de_ahora`). Las de otras se cuentan aparte (`elsewhere`), y las que no se sabe de dónde son no se descartan.
+  router), que se sabe aunque no se vigile internet (`red_de_ahora`); los cortes de esa pantalla, también. Las de otras
+  se cuentan aparte (`elsewhere`), y las que no se sabe de dónde son no se descartan.
 - **Ficha en el móvil:** con 860 px o menos tapa la página entera, así que lo de debajo queda fuera del tabulador y del lector
   de pantalla (`taparPagina`, atributo `inert`). Los botones en línea de la ficha miden más de 24 px de alto.
 - **Página de entrar:** usa el tema elegido en la aplicación (`acl-theme`), no solo el de Windows.
@@ -1772,7 +1780,8 @@ salía como equipo de Apple, un teléfono que contaba como varios y un router qu
 - **El mismo equipo.** «Misma dirección de fábrica» (97), la que anuncia el propio iPhone o iPad, y «misma tarjeta de red» (90). Esa
   dirección es un dato personal: no va en frases ni claves. La ficha ofrece poner el nombre que dijo el otro registro.
 - **«android-3» no es un nombre:** es el que trae puesto Android, lo diga el aparato o el DNS del router. Dice qué es (72) y el título
-  pasa a ser la marca y el modelo.
+  pasa a ser la marca y el modelo. En los avisos, igual: qué nombre vale y cómo se llama a quien no lo tiene está en `agent/nombres.py`,
+  y una prueba vigila que ningún aviso use el nombre de red a secas.
 - **Releer un perfil guardado no lo cambia:** la familia que ya salió del modelo cuenta como contexto. Un «SD…» solo se da por cámara
   si algo dice que lo es, y al quedarse con «Cámara PTZ» se perdía el anuncio que lo decía.
 - **El motivo de un vínculo se dice en palabras:** «los dos dicen llamarse «X»», sin nombrar el protocolo que lo dijo.
@@ -1794,7 +1803,8 @@ en 30 fichas: el contador «Confianza alta» de Análisis bajará al actualizar,
 - El nombre de fábrica de un Dahua puede ser su número de serie o su clase («VTH»): se descarta aunque la serie no venga en su campo.
 - «TV» escrito por la persona (en la ficha o como alias en el router) es un nombre; dicho por el aparato, no (`de_persona`).
 - Lo que un revisor rompió en la primera versión está en `tests/test_identidad_sin_pasarse.py`: una regla nueva se prueba también con
-  lo que ya se sabía bien. Los nueve fallos de un segundo revisor, en `tests/test_sigue_valiendo.py` y `tests/test_topologia.py`.
+  lo que ya se sabía bien. Los de un segundo revisor (nueve) y un tercero (diez), en `tests/test_sigue_valiendo.py`, `test_topologia.py`
+  y `test_vista_redes.py`.
 - `_probe_one` recibe solo la IP y tiene muchos dobles. Lo que depende de la marca va en `_sondear`, que `tests/conftest.py` dobla.
 - La evidencia secundaria no caduca sola: la frase de la malla se quita al caducar su anuncio.
 - Un comentario en `agent/` con forma de «Xxx (yyy)» lo recoge la prueba de etiquetas como si fuera un tipo.
