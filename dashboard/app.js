@@ -591,7 +591,6 @@ async function loadStatus() {
    de la portada y la vista Internet, que deciden qué se mueve. */
 function ponerInternet(actual) {
   state.internet = actual;
-  anotarLentitud(actual);
   emitir("internet", actual);
 }
 /* El mismo margen con el que el servidor deja de fiarse de lo último que vio. */
