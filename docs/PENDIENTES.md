@@ -1,14 +1,14 @@
 # Pendientes: Administrador de Conexiones LAN
 
 **Qué es:** dónde está el trabajo y qué sigue. **Cuándo leerlo:** al retomar el proyecto, antes de tocar código.
-**Estado:** VIVO, 22-dic-2026. Las pantallas del lienzo aprobado («El hilo») están programadas en la rama
-`auditoria-integral`; en `main` sigue la 2.1.1 hasta que el dueño dé el sí.
+**Estado:** VIVO, 23-dic-2026. Las pantallas del lienzo aprobado («El hilo») están en `main` y en la versión **2.2.0** de
+Releases, publicada con el sí del dueño.
 
 ## Lo siguiente
 
 | Qué | Quién | Con qué |
 |---|---|---|
-| Fusionar `auditoria-integral` en `main` | Dueño | Su sí, con el PR en verde |
+| Cambiar el `.exe` de `dist\` por el de la 2.2.0 | IA, con la app cerrada | `build.bat`. Solo cambia el número de versión: el que hay lleva ya las pantallas |
 | «Cerrar y abrir ahora» con permisos de administrador | Dueño | Ajustes, General: el aviso de Windows solo lo acepta la persona. Sin permisos ya está medido (§6.sexdecies) |
 | Probar en un móvil de verdad: el código QR de los avisos, la portada y «Ver desde el móvil» | Dueño | Avisos en el móvil, y la dirección que da Ajustes |
 | Mirar los registros tras los primeros días de uso real | IA | `dist\logs\app.log`: cortes de internet, avisos de vigilados y repaso de puertos |

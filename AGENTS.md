@@ -181,6 +181,19 @@ Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows 
   del router, y el `schema.sql` del programa. Sin dos puntos tras el paréntesis: con ellos no hace nada.
   Va en la línea exacta que señala el aviso (`textRange` en la respuesta de la API), que no siempre es la que se espera.
 
+## Compilar con la aplicación abierta
+
+`build.bat` borra `dist\AdministradorLAN.exe`, y no puede si está en uso. Para publicar sin cerrarla se compila aparte, desde
+Git Bash: `ACL_BUILD_TEST=1 .venv/Scripts/python.exe -m PyInstaller --noconfirm AdministradorLAN.spec --distpath <carpeta> --workpath <otra>`
+y otra vez sin la variable; después, el autotest de la copia de prueba con `LANMGR_DB_PATH` y `LANMGR_LOG_DIR` en una carpeta
+nueva, `tools\verify_bundle.py` y Defender (`MpCmdRun -Scan -ScanType 3 -File`) fuera de la carpeta excluida.
+
+## Números de commit
+
+El 22-dic-2026 cambiaron los números de casi todos los commits y de las etiquetas `v2.1.0` y `v2.1.1`; los archivos de `main`,
+las fechas y los mensajes son los mismos, y los documentos ya citan los nuevos. Una copia clonada antes no se mezcla ni se
+sube: se clona de nuevo. Las referencias `refs/respaldo/` de esta PC son locales: nunca `git push --all`, `--mirror` ni de esas.
+
 ## Trampas ya pisadas
 
 - **Hasta Python 3.12 el reloj de Windows avanza a saltos de 15 ms, y aquí se programa con 3.13.** Dos marcas seguidas

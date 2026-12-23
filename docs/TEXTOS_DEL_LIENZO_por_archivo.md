@@ -1,8 +1,8 @@
 # Frases y datos que cambian con el lienzo, por archivo
 
 **Qué es:** cada frase que hoy escribe la aplicación y que las pantallas nuevas dicen de otra manera, con su sitio en el código, y los datos que falta enviar.
-**Cuándo leerlo:** al cambiar una frase de las pantallas del lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). **Estado:** CERRADO el 22-dic-2026: lienzo aprobado y pantallas programadas (§6.sexdecies del CHANGELOG). Queda como referencia de por qué una frase es así. La columna «Hoy» es lo que había en `9d52b84`.
-**Fuente:** las dos revisiones del lienzo del 22-dic-2026; las frases nuevas son las del lienzo ya corregido. Cada línea citada se comprobó en el código ese día sobre `9d52b84`; si el código se movió, buscar la frase, no la línea.
+**Cuándo leerlo:** al cambiar una frase de las pantallas del lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). **Estado:** CERRADO el 22-dic-2026: lienzo aprobado y pantallas programadas (§6.sexdecies del CHANGELOG). Queda como referencia de por qué una frase es así. La columna «Hoy» es lo que había en `33e0e85`.
+**Fuente:** las dos revisiones del lienzo del 22-dic-2026; las frases nuevas son las del lienzo ya corregido. Cada línea citada se comprobó en el código ese día sobre `33e0e85`; si el código se movió, buscar la frase, no la línea.
 
 ## Reglas comunes
 
