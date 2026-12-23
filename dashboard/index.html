@@ -6,6 +6,9 @@
   <meta name="color-scheme" content="dark light" />
   <title>Administrador LAN</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="vistas/base.css" />
+  <link rel="stylesheet" href="vistas/hilo.css" />
+  <link rel="stylesheet" href="vistas/portada.css" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6fdb' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='6' r='2.5'/%3E%3Ccircle cx='5' cy='18' r='2.5'/%3E%3Ccircle cx='19' cy='18' r='2.5'/%3E%3Cpath d='M12 8.5v4M12 12.5l-5.2 3.6M12 12.5l5.2 3.6'/%3E%3C/svg%3E" />
 </head>
 <body>
@@ -77,6 +80,7 @@
     <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z M7.5 8h.01"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M3 6h18v12H3z M7 10h.01 M11 10h.01 M15 10h.01 M7 14h10"/></symbol>
+    <symbol id="i-globo" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M3 12h18 M12 3c-6 6-6 12 0 18 M12 3c6 6 6 12 0 18"/></symbol>
     <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></symbol>
   </svg>
 
@@ -107,6 +111,8 @@
       <nav class="nav" aria-label="Secciones">
         <a href="#resumen" class="nav-item" data-view="resumen">
           <svg class="ico" aria-hidden="true"><use href="#i-resumen"/></svg><span class="nav-label">Resumen</span></a>
+        <a href="#internet" class="nav-item" data-view="internet">
+          <svg class="ico" aria-hidden="true"><use href="#i-globo"/></svg><span class="nav-label">Internet</span></a>
         <a href="#dispositivos" class="nav-item" data-view="dispositivos">
           <svg class="ico" aria-hidden="true"><use href="#i-devices"/></svg><span class="nav-label"><span class="long">Dispositivos</span><span class="short">Equipos</span></span>
           <span class="nav-count" id="nav-count-devices"></span></a>
@@ -151,12 +157,12 @@
           <button type="button" class="search-trigger" id="palette-btn"
                   aria-label="Buscar un equipo o una acción" aria-keyshortcuts="Control+K">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg>
-            <span class="st-text">Buscar equipo, IP, MAC o acción…</span><kbd>Ctrl K</kbd>
+            <span class="st-text">Buscar un equipo o una acción…</span><kbd>Ctrl K</kbd>
           </button>
           <div id="conn-indicator" class="conn" role="status" aria-live="polite" title="Estado de las actualizaciones en vivo">
             <i class="dot" aria-hidden="true"></i><span class="conn-label">conectando…</span>
           </div>
-          <button id="scan-btn" class="btn btn-primary" type="button" aria-keyshortcuts="R">
+          <button id="scan-btn" class="btn" type="button" aria-label="Escanear ahora" aria-keyshortcuts="R">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg><span class="scan-text">Escanear ahora</span>
           </button>
         </div>
@@ -170,40 +176,80 @@
 
         <!-- ============================ RESUMEN ============================ -->
         <section class="view" id="view-resumen" data-title="Resumen" aria-labelledby="page-title">
-          <div class="kpis" id="kpis" aria-label="Indicadores principales"></div>
+          <!-- Se lee en este orden: internet, lo que requiere atención, quién está en casa. -->
+          <section class="inet viva" id="inet-resumen" aria-label="Internet"></section>
 
-          <div class="row">
-            <section class="panel grow-3" aria-labelledby="att-title">
+          <div class="fila f21">
+            <section class="panel p-atencion" aria-labelledby="att-title">
               <header class="panel-head">
                 <h2 id="att-title">Requiere atención</h2><span class="count" id="att-count"></span>
                 <a href="#alertas" class="panel-link">Ver todas las alertas</a>
               </header>
-              <ul class="att-list" id="attention"></ul>
+              <div id="attention"></div>
             </section>
-            <section class="panel grow-2" aria-labelledby="on-title">
+            <section class="panel p-casa" aria-labelledby="casa-title">
+              <header class="panel-head">
+                <h2 id="casa-title">En casa</h2>
+                <a href="#casa" class="panel-link" id="casa-todos" hidden>Ver todos</a>
+              </header>
+              <ul class="gente" id="casa-ahora"></ul>
+              <p class="panel-foot" id="casa-pie" hidden>Se deduce de su móvil: si está en línea, está en casa.</p>
+            </section>
+          </div>
+
+          <div class="fila f21">
+            <section class="panel p-linea" aria-labelledby="on-title">
               <header class="panel-head">
                 <h2 id="on-title">En línea ahora</h2><span class="count" id="online-count"></span>
                 <a href="#dispositivos" class="panel-link" data-seg="online">Ver todos</a>
               </header>
-              <ul class="mini-list" id="online-now"></ul>
+              <ul class="mini-list mini-rejilla" id="online-now"></ul>
+            </section>
+            <section class="panel p-hoy" aria-labelledby="hoy-title">
+              <header class="panel-head">
+                <h2 id="hoy-title">Resumen de hoy</h2>
+                <a href="#ajustes" class="panel-link" data-go="settings:aj-avisos">Recibirlo cada noche</a>
+              </header>
+              <ul class="hoy" id="hoy"></ul>
             </section>
           </div>
 
-          <div class="row">
-            <section class="panel grow-3" aria-labelledby="act-title">
+          <div class="cifras" id="kpis" role="group" aria-label="Cifras"></div>
+
+          <div class="fila f11">
+            <section class="panel p-actividad" aria-labelledby="act-title">
               <header class="panel-head">
                 <h2 id="act-title">Actividad reciente</h2>
-                <span class="panel-note" id="act-note">Conexiones y desconexiones</span>
+                <span class="panel-note">Conexiones y desconexiones</span>
               </header>
               <ol class="activity" id="activity"></ol>
             </section>
-            <section class="panel grow-2" aria-labelledby="net-title">
-              <header class="panel-head"><h2 id="net-title">Redes donde se vieron equipos</h2></header>
+            <section class="panel p-redes" aria-labelledby="net-title">
+              <header class="panel-head"><h2 id="net-title">Redes donde se vieron equipos</h2><span class="count" id="net-count"></span></header>
               <ul class="net-list" id="networks"></ul>
-              <p class="panel-foot">Los equipos de redes anteriores se conservan con su historial y no cuentan
-                como caídos en la red actual.</p>
+              <div class="net-mas" id="net-mas" hidden></div>
+              <p class="panel-foot">Los equipos de redes anteriores se conservan con su historial.</p>
             </section>
           </div>
+        </section>
+
+        <!-- ============================ INTERNET ============================ -->
+        <section class="view" id="view-internet" data-title="Internet" aria-labelledby="page-title" hidden>
+          <section class="inet viva" id="inet-vista" aria-label="Internet"></section>
+        </section>
+
+        <!-- =============================== MÁS =============================== -->
+        <section class="view" id="view-mas" data-title="Más" aria-labelledby="page-title" hidden>
+          <ul class="mas-lista panel" id="mas-lista"></ul>
+          <div class="mas-tema"><span id="mas-tema-t">Colores</span>
+            <div class="seg seg-theme" role="group" aria-labelledby="mas-tema-t">
+              <button type="button" data-theme-set="auto" aria-pressed="false">Sistema</button>
+              <button type="button" data-theme-set="dark" aria-pressed="false">Oscuro</button>
+              <button type="button" data-theme-set="light" aria-pressed="false">Claro</button>
+            </div></div>
+          <button type="button" class="btn" id="mas-salir" data-hacer="salir" hidden>
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-logout"/></svg>Cerrar sesión</button>
+          <p class="mas-pie" id="mas-pie"></p>
         </section>
 
         <!-- ========================== DISPOSITIVOS ========================== -->
@@ -926,7 +972,7 @@
         <dt><kbd>R</kbd></dt><dd>Escanear la red ahora</dd>
         <dt><kbd>V</kbd></dt><dd>Alternar tabla y tarjetas</dd>
         <dt><kbd>T</kbd></dt><dd>Cambiar el tema</dd>
-        <dt><kbd>1</kbd>…<kbd>6</kbd></dt><dd>Ir a cada sección</dd>
+        <dt><kbd>1</kbd>…<kbd>7</kbd></dt><dd>Ir a cada sección</dd>
         <dt><kbd>J</kbd> / <kbd>K</kbd></dt><dd>Siguiente / anterior equipo con el detalle abierto</dd>
         <dt><kbd>?</kbd></dt><dd>Esta ayuda</dd>
         <dt><kbd>Esc</kbd></dt><dd>Cerrar el panel o el diálogo abierto</dd>
@@ -936,12 +982,31 @@
     </div>
   </div>
 
+  <!-- En el móvil sustituye al menú lateral: cinco sitios y el resto en «Más». -->
+  <nav class="barra5" aria-label="Secciones">
+    <a href="#resumen" data-view="resumen"><svg class="ico" aria-hidden="true"><use href="#i-resumen"/></svg>Resumen</a>
+    <a href="#dispositivos" data-view="dispositivos"><svg class="ico" aria-hidden="true"><use href="#i-devices"/></svg>Equipos</a>
+    <a href="#internet" data-view="internet"><svg class="ico" aria-hidden="true"><use href="#i-globo"/></svg>Internet</a>
+    <a href="#alertas" data-view="alertas"><svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg>Alertas<span class="nav-badge" id="barra-badge-alerts" hidden></span></a>
+    <a href="#mas" data-view="mas"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg>Más</a>
+  </nav>
+
+  <!-- Lo que acaba de cambiar en un dibujo, dicho para quien usa un lector de pantalla. -->
+  <p class="sr-only" id="voz" role="status" aria-live="polite"></p>
   <div id="toast-container" class="toasts" role="status" aria-live="polite"></div>
 
   <!-- Chart.js vendorizado: 100 % offline. Solo dibuja la latencia del detalle;
        si faltara, el panel lo dice y todo lo demás funciona igual. -->
   <script src="vendor/chart.umd.min.js" defer></script>
   <script src="app.js" defer></script>
+  <!-- Una pantalla, un archivo. Primero las piezas comunes. -->
+  <script src="vistas/movimiento.js" defer></script>
+  <script src="vistas/dibujo.js" defer></script>
+  <script src="vistas/hilo.js" defer></script>
+  <script src="vistas/conexion.js" defer></script>
+  <script src="vistas/portada.js" defer></script>
+  <script src="vistas/internet.js" defer></script>
+  <script src="vistas/mas.js" defer></script>
   <div class="tip" id="tip" role="tooltip" hidden></div>
 </body>
 </html>

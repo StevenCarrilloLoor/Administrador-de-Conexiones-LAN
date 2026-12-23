@@ -101,19 +101,21 @@ async def test_el_html_pide_cada_recurso_con_la_huella_de_su_contenido(client, a
     import hashlib
     import os
     import re as _re
+    from panel import GUIONES, HOJAS
     carpeta = app.state.config.dashboard_dir
+    assert len(GUIONES) > 5 and "vistas/hilo.css" in HOJAS
 
     def huella(nombre):
         with open(os.path.join(carpeta, nombre), "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()[:12]
 
-    for ruta, recursos in (("/", ("app.js", "styles.css")), ("/index.html", ("app.js", "styles.css")),
+    for ruta, recursos in (("/", (*GUIONES, *HOJAS)), ("/index.html", (*GUIONES, *HOJAS)),
                            ("/login", ("login.js",))):
         r = await client.get(ruta)
         assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), ruta
         for nombre in recursos:
             assert f'"{nombre}?v={huella(nombre)}"' in r.text, (ruta, nombre)
-        assert not _re.search(r'(src|href)="(app\.js|styles\.css|login\.js)"', r.text), ruta
+        assert not _re.search(r'(src|href)="[\w/-]+\.(js|css)"', r.text), ruta
     # El recurso con huella se sirve igual que sin ella.
     r = await client.get(f"/app.js?v={huella('app.js')}")
     assert r.status_code == 200 and "function renderDrawerIdentidad" in r.text

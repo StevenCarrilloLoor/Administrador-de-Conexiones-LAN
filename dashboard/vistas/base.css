@@ -1,0 +1,212 @@
+/* Piezas comunes de las pantallas nuevas (lienzo aprobado el 22-dic-2026, dirección «El hilo»).
+   Se carga después de styles.css. Aquí va lo que usan dos o más vistas; lo de una sola, en su archivo. */
+:root{
+  --fs-lead:15px; --fs-title:24px; --fs-3xl:40px;
+  /* oscuro (por defecto) */
+  --hilo:#45bdd3; --hilo-bg:#12302f; --hilo-fuera:#0c2224; --hilo-fuera-2:#163436; --hilo-muro:#2f5a5c; --hilo-suelo:#173b3b; --hilo-obj:#1a4142;
+  --p1:#9c2f6b; --p2:#3d55b8; --p3:#0f6a93; --p4:#5c6b1e; --p5:#7d3f98;
+  --p1-l:#e58cbd; --p2-l:#9db0ff; --p3-l:#6cc3ec; --p4-l:#b9cb6b; --p5-l:#d09ae8;
+  --trama:repeating-linear-gradient(135deg,#667180 0 1.5px,transparent 1.5px 7px);
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]){
+    --hilo:#0a7285; --hilo-bg:#e3f2f0; --hilo-fuera:#cde5e4; --hilo-fuera-2:#bcdadb; --hilo-muro:#8fbcbf; --hilo-suelo:#d3e8e6; --hilo-obj:#ffffff;
+    --p1:#9c2f6b; --p2:#3d55b8; --p3:#0f6a93; --p4:#5c6b1e; --p5:#7d3f98;
+    --p1-l:#9c2f6b; --p2-l:#3d55b8; --p3-l:#0f6a93; --p4-l:#5c6b1e; --p5-l:#7d3f98;
+    --trama:repeating-linear-gradient(135deg,#838d9b 0 1.5px,transparent 1.5px 7px);
+  }
+}
+:root[data-theme="light"]{
+  --hilo:#0a7285; --hilo-bg:#e3f2f0; --hilo-fuera:#cde5e4; --hilo-fuera-2:#bcdadb; --hilo-muro:#8fbcbf; --hilo-suelo:#d3e8e6; --hilo-obj:#ffffff;
+  --p1:#9c2f6b; --p2:#3d55b8; --p3:#0f6a93; --p4:#5c6b1e; --p5:#7d3f98;
+  --p1-l:#9c2f6b; --p2-l:#3d55b8; --p3-l:#0f6a93; --p4-l:#5c6b1e; --p5-l:#7d3f98;
+  --trama:repeating-linear-gradient(135deg,#838d9b 0 1.5px,transparent 1.5px 7px);
+}
+
+/* ---- Bloque de internet: dentro de casa | la calle ---- */
+.inet{position:relative;overflow:hidden;border-radius:var(--r-xl);background:var(--hilo-bg);--fuera:38%}
+.inet-calle{position:absolute;top:0;right:0;bottom:0;width:var(--fuera);background:var(--hilo-fuera);border-left:14px solid var(--hilo-muro)}
+.inet-calle svg{position:absolute;right:0;bottom:58px;width:100%;height:84px}
+.inet-calle i{position:absolute;left:0;right:0;bottom:0;height:58px;background:var(--hilo-fuera-2)}
+.inet[aria-busy="true"]:not(:has(.hilo))::after{content:none}
+.inet::after{content:"";position:absolute;left:0;bottom:0;height:58px;width:calc(100% - var(--fuera));background:var(--hilo-suelo)}
+.hilo{z-index:1}
+.inet-txt{position:relative;display:grid;grid-template-columns:calc(100% - var(--fuera)) minmax(0,1fr)}
+.inet-que{position:relative;z-index:1;padding:24px 28px 0;display:flex;flex-direction:column;gap:6px}
+.inet-que h2{font-family:var(--display);font-size:var(--fs-3xl);line-height:1.12;letter-spacing:-.01em;text-wrap:balance}
+.inet-que p{font-size:var(--fs-lead);color:var(--muted);max-width:62ch}
+.inet-hacer{padding:26px 24px 0 38px;display:flex;flex-direction:column;align-items:flex-start;gap:12px}
+.inet-hacer h3{font-size:var(--fs-lg)}
+.inet-hacer p{font-size:var(--fs-md);color:var(--text)}
+.inet-hora{font-size:var(--fs-sm);color:var(--muted)}
+.inet .btn{background:var(--surface)}
+.inet .btn-primary{background:var(--accent-fill)}
+
+/* ---- El hilo: una sola línea; se corta en el tramo que falla ---- */
+.hilo{position:relative;display:flex;margin:0;padding:14px 0 58px;--h:132px;--trazo:6px}
+.hilo svg{display:block;height:var(--h);flex:none;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.h-obj{position:relative;flex:none;z-index:1}
+.h-obj.izq{margin-left:28px}
+.h-obj .cuerpo{fill:var(--hilo-obj);stroke:var(--hilo);stroke-width:4}
+.h-obj .raya{stroke:var(--hilo);stroke-width:4}
+.h-obj .hebra{stroke:var(--hilo);stroke-width:6}
+.h-obj .hebra.nd{stroke:var(--muted-2);stroke-dasharray:.1 13}
+.h-obj .lleno{fill:var(--hilo);stroke:none}
+.h-obj.nd .cuerpo,.h-obj.nd .raya{stroke:var(--muted-2)}
+.h-obj.nd .lleno{fill:var(--muted-2)}
+.h-tramo{flex:1 1 0;min-width:0;display:flex;position:relative}
+.h-tramo svg.tira{flex:1 1 0;min-width:0;width:0}
+.h-tramo path{stroke:var(--hilo);stroke-width:var(--trazo);vector-effect:non-scaling-stroke}
+.h-tramo.nd path{stroke:var(--muted-2);stroke-dasharray:.1 13}
+.h-tramo.roto .cabo path.fibra{stroke-width:2.5}
+.h-tramo .clavija{fill:var(--hilo);stroke-width:2.5}
+.h-tramo .hoja{fill:var(--hilo-obj);stroke-width:4}
+.tubo::before{content:"";position:absolute;left:0;right:0;top:calc(var(--h) * .545 - 17px);height:38px;border:2px solid var(--hilo-muro);border-width:2px 0;background:var(--hilo-bg)}
+.tubo svg{position:relative}.tubo .h-rot{top:-6px}
+.h-fuera{flex:none;width:calc(var(--fuera) - 14px);margin-left:14px;display:flex}
+.h-cola{flex:0 0 14%}
+.h-rot{position:absolute;left:50%;top:calc(var(--h) * .16);transform:translateX(-50%);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;
+  padding:3px 8px 3px 6px;border-radius:var(--r-xs);background:var(--crit-fill);color:#fff;font-size:var(--fs-sm);font-weight:var(--fw-semi)}
+.h-rot .ico path{stroke:currentColor;stroke-width:3;vector-effect:none}
+.h-rot .ico{width:14px;height:14px;stroke-width:2.6;height:14px !important;stroke-linecap:round}
+.h-pie{position:absolute;top:calc(var(--h) + 10px);left:50%;transform:translateX(-50%);width:max-content;max-width:190px;text-align:center;line-height:1.3}
+.h-obj.izq .h-pie{left:6px;transform:none;text-align:left}
+.h-pie.der{left:auto;right:-14px;transform:none;text-align:right}
+.h-pie.der b{justify-content:flex-end}
+/* Lo que solo llevan los estados quietos: el hueco del corte, la puerta, la página y el objeto con icono. */
+.h-hueco{flex:none;width:calc(var(--h) * .2)}
+.h-resto{flex:1 1 0}
+.h-fin{flex:none;width:22px}
+.hilo-libre{padding-right:28px}
+.inet.con-paginas{--fuera:46%}   /* con «Las páginas» de cuarto punto, la calle necesita más sitio */
+.h-tramo .pomo{stroke-width:9}
+.h-obj .a-trozos{stroke-dasharray:7 7}
+.h-obj .duda{stroke-width:5}
+.h-obj .tenue{opacity:.45}
+.h-rot-duda{background:var(--hilo-obj);color:var(--text);padding-left:8px}
+.h-obj .h-ico{position:absolute;left:50%;top:calc(var(--h) * .545);transform:translate(-50%,-50%);line-height:0}
+.h-obj .h-ico .ico{height:34px !important;width:34px;stroke:var(--hilo);stroke-width:1.8}
+.h-obj.nd .h-ico .ico{stroke:var(--muted-2)}
+.h-pie b{display:flex;align-items:center;justify-content:center;gap:5px;font-weight:var(--fw-semi);font-size:var(--fs-md)}
+.h-obj.izq .h-pie b{justify-content:flex-start}
+.h-pie span{font-size:var(--fs-sm);color:var(--muted)}
+.h-pie b .largo,.h-pie b .corto{color:inherit;font-size:inherit}
+.h-pie .ico{height:15px !important;width:15px;stroke:currentColor;stroke-width:2.6}
+.h-pie .mal{color:var(--crit)}
+.h-pie .nose{color:var(--muted-2)}
+.h-pie .avi{color:var(--warn)}
+
+/* ---- Personas: cada una su color, siempre con su nombre ---- */
+.gente{list-style:none;margin:0;padding:6px 0}
+.pers{display:flex;align-items:center;gap:12px;padding:9px 18px}
+.cara{flex:none;width:40px;height:40px;border-radius:var(--r-lg);display:grid;place-items:center;font-family:var(--display);font-size:var(--fs-xl);font-weight:var(--fw-semi);color:#fff;background:var(--c);border:2px solid var(--c)}
+.cara.fuera{background:transparent;border-color:var(--cl);color:var(--cl)}
+.cara.nose{background:var(--trama);border:2px dashed var(--field-line);color:var(--text)}
+.cara.nose i{font-style:normal;background:var(--surface);border-radius:4px;padding:0 5px;line-height:22px}
+.pers-t{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3}
+.pers-t b{font-size:var(--fs-lg);font-weight:var(--fw-semi)}
+.pers-t span{font-size:var(--fs-sm);color:var(--muted)}
+.c1{--c:var(--p1);--cl:var(--p1-l)}.c2{--c:var(--p2);--cl:var(--p2-l)}.c3{--c:var(--p3);--cl:var(--p3-l)}.c4{--c:var(--p4);--cl:var(--p4-l)}.c5{--c:var(--p5);--cl:var(--p5-l)}
+
+/* ---- Portada ---- */
+.fila{display:grid;gap:var(--s5);align-items:stretch}
+.f21{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.f11{grid-template-columns:repeat(2,minmax(0,1fr))}
+.aviso{padding:22px 24px 24px 18px;display:flex;flex-direction:row-reverse;gap:28px;height:calc(100% - 52px)}
+.aviso-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.aviso-t .btn-row{margin-top:auto;padding-top:8px}
+.aviso h3{font-family:var(--display);font-size:var(--fs-title);line-height:1.2;text-wrap:balance}
+.aviso p{font-size:var(--fs-lead);color:var(--muted);max-width:44ch}
+.fichas{display:grid;grid-template-columns:repeat(5,40px);gap:8px;list-style:none;margin:0;padding:0;align-content:start}
+.fichas li{width:40px;height:40px;border-radius:var(--r-md);display:grid;place-items:center;background:var(--surface-3);color:var(--muted)}
+.vacio{display:flex;gap:14px;padding:22px 18px;color:var(--muted)}
+.vacio>.ico{margin-top:1px;color:var(--muted-2)}
+.vacio b{color:var(--text);font-size:var(--fs-lg);font-weight:var(--fw-semi)}
+.vacio p{margin:4px 0 14px;max-width:52ch}
+.fichas li.q{background:transparent;border:1.5px dashed var(--field-line)}
+.cifras{display:grid;grid-template-columns:repeat(6,auto);justify-content:space-between;gap:0;padding:4px 6px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
+.cifra{display:flex;flex-direction:column;gap:1px;padding:8px 12px;border:0;border-radius:var(--r-sm);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.cifra:hover{background:var(--hover)}
+.cifra span{font-size:var(--fs-xs);color:var(--muted)}
+.cifra b{font-size:var(--fs-lg);font-weight:var(--fw-semi);font-variant-numeric:tabular-nums}
+.cifra b small{font-size:var(--fs-xs);font-weight:var(--fw-normal);color:var(--muted)}
+.net-mas{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:10px 18px;border-top:1px solid var(--line);font-size:var(--fs-sm);color:var(--muted)}
+.hoy{list-style:none;margin:0;padding:10px 18px 14px;display:flex;flex-direction:column;gap:10px}
+.hoy li{display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;font-size:var(--fs-md);align-items:start}
+.hoy .ico{margin-top:1px}
+.n-ok{color:var(--ok)}.n-warn{color:var(--warn)}.n-bad{color:var(--crit)}.n-info{color:var(--accent)}.n-none{color:var(--muted-2)}
+
+
+/* ---- Bordes de lo que se pulsa: 3:1 contra su fondo (antes --line-2, 1,5:1) ---- */
+.btn:not(.btn-primary):not(.btn-danger):not([aria-pressed="true"]),.search-trigger,.seg,.btn-icon-bordered,.sug-chip:not([aria-pressed="true"]){border-color:var(--field-line)}
+.btn-danger-ghost{border-color:var(--crit)}
+/* ---- Rato sin datos en las barras de presencia: que se distinga de «Sin conexión» ---- */
+.tl-unknown{background:repeating-linear-gradient(135deg,var(--muted-2) 0 2px,transparent 2px 7px),var(--surface-3)}
+/* ---- Un nombre largo ocupa dos líneas antes de cortarse ---- */
+.mini-name{white-space:normal}
+.mini-name>span:first-child{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+
+.barra5{display:none}
+.solo-movil{display:none}
+
+/* ---- Teléfono y ventanas estrechas: una columna y cinco botones abajo ---- */
+@media (max-width:860px){
+  .f21,.f11{grid-template-columns:minmax(0,1fr)}
+  .solo-movil{display:revert}
+  .solo-ancho{display:none !important}
+  .cont{padding:12px 16px 20px;display:flex;flex-direction:column;gap:16px}
+  .barra5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--line);background:var(--sidebar);padding:4px 4px 8px}
+  .barra5 a{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:52px;font-size:var(--fs-xs);color:var(--muted);text-decoration:none}
+  .barra5 a[aria-current="page"]{color:var(--accent);font-weight:var(--fw-semi)}
+  .barra5 .ico{width:22px;height:22px}
+  .barra5 .nav-badge{position:absolute;top:2px;left:50%;margin-left:6px;padding:0 5px}
+  .aviso{display:block;height:auto;padding:14px 16px 16px}
+  .aviso h3{font-size:var(--fs-xl)}
+  .aviso p{font-size:var(--fs-md)}
+  .btn-icon{width:44px;height:44px}
+  .btn{height:44px}
+  .inet,.inet.con-paginas{--fuera:37%}
+  /* En el teléfono caben tres puntos: «Las páginas» solo salen cuando son lo que falla. */
+  .viva .n3,.viva .h-fin{display:none}.viva .h-fuera>.t3{flex:0 0 14%}
+  .inet-txt{display:block}
+  .inet-que{padding:12px 16px 4px;gap:2px;position:relative;z-index:1;background:var(--hilo-bg)}
+  .panel-link{min-height:44px;margin-block:-12px;display:inline-flex;align-items:center}
+  .inet-que h2{font-size:var(--fs-title)}
+  .inet-que p{font-size:var(--fs-sm)}
+  .inet-calle{border-left-width:8px}
+  .inet-calle svg{height:48px;bottom:calc(var(--pie,0px) + 46px)}
+  .inet-calle i{height:calc(var(--pie,0px) + 46px)}
+  .inet::after{height:calc(var(--pie,0px) + 46px)}
+  .inet{--pie:56px}
+  .hilo{--h:66px;--trazo:4px;padding:4px 0 44px}
+  .h-obj.izq{margin-left:16px}
+  .h-fuera{width:calc(var(--fuera) - 8px);margin-left:8px}
+  .h-pie{max-width:112px;top:calc(var(--h) + 5px)}
+  .h-pie b{font-size:var(--fs-sm)}
+  .h-pie span{font-size:var(--fs-xs)}
+  .h-rot{font-size:var(--fs-xs);padding:2px 6px 2px 4px;top:0}
+  .inet-pie{position:relative;z-index:2;padding:0 16px 12px;display:flex;align-items:center;gap:12px}
+  .inet-pie .btn{flex:1}
+  .que-m{margin-top:-6px;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);font-size:var(--fs-md)}
+  .que-m h3{font-size:var(--fs-lg);margin-bottom:4px}.que-m span{display:block;margin-top:8px;font-size:var(--fs-sm);color:var(--muted)}
+  .cifras{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cifra{justify-content:flex-start}.cifra small{display:block;line-height:1.35}
+  .mini-list{grid-template-columns:minmax(0,1fr) !important}
+  .mini-list .mini{min-height:52px}
+  .net-top{flex-wrap:wrap}
+  html{scroll-padding-bottom:80px}
+  .h-obj .h-ico .ico{height:20px !important;width:20px}
+  /* Una sola fila: título, buscar y escanear. Lo que decía el subtítulo ya está en la propia pantalla. */
+  .topbar{flex-wrap:nowrap;align-items:center;padding:8px var(--s4)}
+  .tb-title{flex:1;min-width:0}
+  .tb-title h1{font-size:var(--fs-xl)}
+  .tb-sub{display:none}
+  .tb-actions{flex:none;gap:8px;flex-wrap:nowrap}
+  .search-trigger{flex:none;order:0;width:44px;height:44px;padding:0;justify-content:center}
+  .search-trigger .st-text,.search-trigger kbd,#scan-btn .scan-text{display:none}
+  .tb-actions .btn{min-width:44px;padding-inline:12px}
+}
+@media (min-width:1900px){
+  .content{max-width:1720px;margin-inline:auto}
+  .topbar{padding-inline:max(var(--s7),calc((100% - 1720px) / 2 + var(--s7)))}
+}

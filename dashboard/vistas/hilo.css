@@ -1,0 +1,153 @@
+/* El hilo de internet en movimiento: lo que se añade a base.css cuando el dibujo está vivo (.viva).
+   Un solo idioma: tramo que llega 320 ms, color 160 ms, pieza que encaja 260 ms. Nada se repite solo. */
+.viva .h-tramo.dt .tira{flex:none;position:absolute;inset:0;width:100%}
+.viva .t2b{flex:1 1 0;min-width:0;display:flex;position:relative}
+.viva .base path{stroke:var(--muted-2);stroke-dasharray:.1 13}
+.viva .lleg{clip-path:inset(0 100% 0 0);transition:clip-path 320ms cubic-bezier(.2,.8,.2,1)}
+.viva .n1 .cuerpo,.viva .n1 .raya,.viva .n2 .cuerpo,.viva .n2 .raya,.viva .n2 .hebra,.viva .n3 .cuerpo,.viva .n3 .raya{stroke:var(--muted-2);transition:stroke 160ms}
+.viva .n1 .lleno,.viva .n2 .lleno,.viva .n3 .lleno{fill:var(--muted-2);transition:fill 160ms}
+.viva .n2 .hebra{stroke-dasharray:.1 13}
+.viva.r2 .n2 .hebra:first-child,.viva.r3 .n2 .hebra,.viva.corte .n2 .hebra:first-child{stroke:var(--hilo);stroke-dasharray:none}
+.viva .h-pie b>span{color:inherit;font-size:inherit}
+.viva.r1 .t1 .lleg,.viva.r2 .t2 .lleg,.viva.r3 .t3 .lleg{clip-path:inset(0 0 0 0)}
+.viva.r2 .h-fuera .t2 .lleg{transition-delay:120ms}
+.viva.r1 .n1 .cuerpo,.viva.r1 .n1 .raya,.viva.r2 .n2 .cuerpo,.viva.r2 .n2 .raya,.viva.r3 .n3 .cuerpo,.viva.r3 .n3 .raya{stroke:var(--hilo)}
+.viva.r1 .n1 .lleno,.viva.r2 .n2 .lleno,.viva.r3 .n3 .lleno{fill:var(--hilo)}
+.viva .v-ok,.viva .v-mal{display:none}
+.viva .v-nd,.viva .v-ok,.viva .v-mal{line-height:0}
+.viva.r1 .n1 .v-ok,.viva.r2 .n2 .v-ok,.viva.r3 .n3 .v-ok,.viva.corte .n2 .v-mal{display:inline}
+.viva.r1 .n1 .v-nd,.viva.r2 .n2 .v-nd,.viva.r3 .n3 .v-nd,.viva.corte .n2 .v-nd{display:none}
+.viva .ct{position:absolute;inset:0;display:flex;opacity:0;transform:translateY(-8px)}
+.viva.corte .ct{opacity:1;transform:none;transition:opacity 120ms,transform 260ms cubic-bezier(.3,1.5,.5,1)}
+.viva.corte .t2b .dt{visibility:hidden}
+.viva.corte .h-tramo.t2:not(.t2b .t2) .lleg{clip-path:inset(0 0 0 0)}
+.viva.corte .n2 .lleno{fill:var(--hilo-obj)}
+.viva.corte .n2 .cuerpo,.viva.corte .n2 .raya{stroke:var(--hilo)}
+
+:root{
+  --t-tramo:320ms; --t-color:160ms; --t-pieza:260ms; --t-fundido:120ms;
+  --c-llega:cubic-bezier(.2,.8,.2,1); --c-encaja:cubic-bezier(.3,1.5,.5,1); --c-viaja:cubic-bezier(.45,0,.2,1);
+}
+
+/* ---- Lo que el lienzo llevaba en atributos style ---- */
+.casas{fill:var(--hilo-fuera-2)}.ventanas{fill:var(--hilo-fuera)}
+.tenue{opacity:.45}
+.inet-que p,.inet-hacer p{text-wrap:pretty}
+.inet-que .desde{color:var(--crit);font-weight:var(--fw-semi)}
+.v-mal{color:var(--crit)}.v-nd{color:var(--muted-2)}
+.viva .h-pie .v-nd,.viva .h-pie .v-ok,.viva .h-pie .v-mal{line-height:0;font-size:inherit}
+.viva .h-pie .v-nd{color:var(--muted-2)}.viva .h-pie .v-mal{color:var(--crit)}
+.corto{display:none}
+.viva .h-pie b .largo,.viva .h-pie b .corto{color:inherit;font-size:inherit}
+
+/* ---- La línea: tramos, corte 1 (PC-router) y corte 2 (calle) ---- */
+.t1b{flex:1 1 0;min-width:0;display:flex;position:relative}
+.viva .ct,.viva.corte .ct{transform:none}
+.viva .ct,.viva.corte .ct1{opacity:0;transition:opacity var(--t-fundido)}
+.viva.corte .ct2,.viva.sinrouter .ct1{opacity:1}
+.viva.entera .ct{transition:none}                       /* la línea estaba entera: el corte nace de ella, sin fundido */
+.viva.sinrouter .t1b .dt{visibility:hidden}
+.rt{position:absolute;inset:0;width:100%;overflow:visible !important}
+.rt path{stroke:var(--hilo);stroke-width:var(--trazo);transition:stroke var(--t-color)}
+.rt .fibra{stroke-width:2.5}
+.ct1 .rd,.ct1 .fd{stroke:var(--muted-2)}
+.viva.t1ya .ct1 .rd,.viva.t1ya .ct1 .fd{stroke:var(--hilo)}
+.viva .h-rot{opacity:0;transform:translate(-50%,-8px);transition:opacity var(--t-fundido)}
+.viva.rotulo.corte .ct2 .h-rot,.viva.rotulo.sinrouter .ct1 .h-rot{opacity:1;transform:translate(-50%,0);transition:opacity var(--t-fundido),transform var(--t-pieza) var(--c-encaja)}
+.viva.corte .t3 .lleg,.viva.t2ya .t2 .lleg,.viva.t2ya .t3 .lleg,.viva.t1ya .t1 .lleg{clip-path:inset(0 0 0 0)}
+.viva.t1ya .t1 .lleg,.viva.t2ya .t2 .lleg,.viva.t2ya .t3 .lleg{transition:none}
+.viva.corte .n2 .hebra,.viva.t2ya .n2 .hebra{stroke:var(--hilo);stroke-dasharray:none}
+
+/* La onda: contorno y centro, como los aparatos del dibujo. Pregunta hueca, respuesta maciza. */
+.viva .pulso-b{stroke:var(--hilo) !important;stroke-width:calc(var(--trazo) * 2.1) !important;stroke-dasharray:none !important;fill:none}
+.viva .pulso-n{stroke:var(--hilo-obj) !important;stroke-width:calc(var(--trazo) * .9) !important;stroke-dasharray:none !important;fill:none}
+
+/* ---- Los aparatos contestan ---- */
+.viva .n0 .cuerpo,.viva .n0 .raya{stroke:var(--muted-2);transition:stroke var(--t-color)}
+.viva .n0 .lleno{fill:var(--muted-2);transition:fill var(--t-color)}
+.viva.r0 .n0 .cuerpo,.viva.r0 .n0 .raya{stroke:var(--hilo)}
+.viva.r0 .n0 .lleno{fill:var(--hilo)}
+.viva.r0 .n0 .v-ok{display:inline}.viva.r0 .n0 .v-nd{display:none}
+.viva.sinrouter .n1 .v-mal{display:inline}.viva.sinrouter .n1 .v-nd{display:none}
+.ant{transition:transform var(--t-pieza) var(--c-encaja)}
+.ant-i{transform-origin:34px 54px}.ant-d{transform-origin:106px 54px}
+.viva.sinrouter .ant-i{transform:rotate(-58deg)}.viva.sinrouter .ant-d{transform:rotate(58deg)}
+.led{transform-box:fill-box;transform-origin:center;transition:transform var(--t-color)}
+.viva.sinrouter .led{transform:scale(0)}
+.nudo,.nucleo{transform-box:fill-box;transform-origin:center}
+.viva .n2 .nucleo{transition:transform var(--t-pieza) var(--c-encaja),fill var(--t-color)}
+.viva.corte .n2 .nucleo,.viva.espera2 .n2 .nucleo,.viva.duda .n2 .nucleo{transform:scale(0);transition:transform var(--t-color) var(--c-llega),fill var(--t-color)}
+.viva.corte .n2 .lleno{fill:var(--hilo)}
+.viva.duda .n2 .nudo{stroke-dasharray:7 7}
+.n1>svg{overflow:visible}                               /* las antenas caídas se salen del dibujo */
+/* Al volver, el aparato conserva lo último que se supo de él hasta que contesta. */
+.viva.t2ya .n2 .cuerpo,.viva.t2ya .n2 .raya{stroke:var(--hilo)}.viva.t2ya .n2 .lleno{fill:var(--hilo)}
+.viva.t2ya .n2 .v-mal,.viva.t1ya .n1 .v-mal{display:inline}.viva.t2ya .n2 .v-nd,.viva.t1ya .n1 .v-nd{display:none}
+/* El título ya cambió y la onda aún no llega: ni visto ni cruz, se está preguntando. */
+.viva.pend1 .n1 .v-ok,.viva.pend1 .n1 .v-mal,.viva.pend2 .n2 .v-ok,.viva.pend2 .n2 .v-mal{display:none}.viva.pend1 .n1 .v-nd,.viva.pend2 .n2 .v-nd{display:inline}
+/* Cae el router: lo que hay detrás deja de saberse desde él hacia fuera. */
+.viva.sinrouter .t2 .lleg,.viva.sinrouter .t3 .lleg{clip-path:inset(0 0 0 100%)}
+.viva.sinrouter .h-fuera .t2 .lleg{transition-delay:80ms}.viva.sinrouter .t3 .lleg{transition-delay:160ms}
+/* El trozo de hilo que pinta el poste cambia cuando le toca, no antes que la línea que llega hasta él. */
+.viva .n2 .hebra{transition:none;stroke-width:var(--trazo)}
+.viva .n2 .hebra,.viva .n2 .pulso-b,.viva .n2 .pulso-n{vector-effect:non-scaling-stroke}   /* el lienzo la escala con el poste: a 375 px salía de 3 px y no de 4 */
+.viva.r2 .n2 .hebra:first-child{transition:stroke 1ms 280ms,stroke-dasharray 1ms 280ms allow-discrete}
+.viva.r3 .n2 .hebra:last-of-type{transition:none}
+.viva.sinrouter .n2 .hebra{transition:stroke 1ms 260ms,stroke-dasharray 1ms 260ms allow-discrete}
+.viva.sinrouter .n2 .cuerpo,.viva.sinrouter .n2 .raya{transition-delay:200ms}.viva.sinrouter .n2 .lleno{transition-delay:200ms}
+.inet .btn{transition:background-color var(--t-fundido),border-color var(--t-fundido),color var(--t-fundido)}
+
+/* ---- Cifras que giran: solo el número que cambió ---- */
+.rueda{display:inline-block;position:relative;overflow:clip;vertical-align:baseline;font-variant-numeric:tabular-nums;line-height:inherit}
+.rueda>.va,.rueda>.viene{display:block}
+.rueda>.va{position:absolute;inset:0;text-align:right}
+.h-pie .rueda,.h-pie .rueda span{color:inherit;font-size:inherit}
+
+/* ---- El bloque crece o encoge con el texto ---- */
+.cambiando{overflow:clip}
+
+/* ---- El montón ---- */
+#cuantos{font-variant-numeric:tabular-nums}                /* quieta ocupa lo mismo que girando: el botón no se mueve */
+.fichas li{transition:background-color var(--t-color),color var(--t-color)}
+.fichas li.vista{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.fila-vuelo{position:relative}
+.vuela{position:absolute;z-index:5;width:40px;height:40px;border-radius:var(--r-md);display:grid;place-items:center;background:var(--surface);color:var(--text);
+  border:2px solid var(--hilo);pointer-events:none}
+
+/* ---- Personas: la calle está a la derecha. Quien llega entra por ahí; quien se va sale por ahí. ---- */
+.cara{position:relative;overflow:clip;transition:border-color var(--t-color)}
+.cara .dentro{position:absolute;inset:-2px;display:grid;place-items:center;background:var(--c);color:#fff;transform:translateX(102%);transition:transform var(--t-tramo) var(--c-viaja)}
+.cara.casa .dentro{transform:none}
+.cara.casa{background:transparent}
+.cara>i{font-style:normal}
+.cara.casa>i{color:var(--c);visibility:hidden;transition:visibility 0s var(--t-tramo)}                            /* la inicial sigue ahí hasta que el color la cubre */
+@media (min-width:861px){.search-trigger{width:312px}}
+.cruza{position:absolute;z-index:2;left:0;width:32px;height:32px;border-radius:var(--r-md);display:grid;place-items:center;font-family:var(--display);font-size:var(--fs-lead);font-weight:var(--fw-semi);
+  color:#fff;background:var(--c);bottom:calc(58px + var(--pie,0px));pointer-events:none}
+
+
+/* Se pone todo de golpe: al abrir, al cambiar de tema o con «reducir movimiento». */
+.quieto,.quieto *{transition:none !important}
+@media (prefers-reduced-motion:reduce){.viva *,.cara .dentro,.fichas li{transition:none !important}}
+.inet-hora:empty{display:none}
+@media (max-width:960px){.h-pie>span .largo{display:none}.h-pie>span .corto{display:inline}}   /* ventana estrecha: los rótulos cortos no se montan */
+
+@media (max-width:860px){
+  .cruza{width:20px;height:20px;border-radius:var(--r-xs);font-size:var(--fs-xs);bottom:calc(46px + var(--pie,0px))}
+  .inet{display:flex;flex-direction:column}
+  .inet-txt{display:contents}
+  .inet-que{order:1}.hilo,.inet>[data-i="quieto"]{order:2}
+  .inet-hacer{order:3;position:relative;z-index:2;padding:0 16px 12px;gap:6px;align-items:stretch;background:var(--hilo-suelo)}
+  .inet-hacer>:not([hidden])~.btn-row{margin-top:4px}
+  .inet-hacer h3:not([hidden]){padding-top:12px}
+  .inet-hacer .btn-row{flex-wrap:nowrap;gap:12px}
+  .inet-hacer .btn{flex:1}
+  .largo{display:none}.corto{display:inline}
+  .n2 .h-pie{left:auto;right:-8px;transform:none;text-align:right;max-width:none}
+  .n2 .h-pie b{justify-content:flex-end}
+  .h-fuera .h-obj:not(.n2):not(.n3) .h-pie{left:auto;right:-8px;transform:none;text-align:right;max-width:none;white-space:nowrap}
+  .h-fuera .h-obj:not(.n2):not(.n3) .h-pie b{justify-content:flex-end}
+  .h-rot{z-index:2}.ct1 .h-rot{top:-8px;left:calc(50% + 5px)}      /* sin router: entre la frase y la antena caída */
+  .fichas{margin-bottom:14px}
+  .pers{padding-inline:16px}
+}

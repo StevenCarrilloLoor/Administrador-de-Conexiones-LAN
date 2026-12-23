@@ -20,11 +20,10 @@ from pathlib import Path
 
 import pytest
 
+from panel import APP_JS, CSS, INDEX  # noqa: F401  (otras pruebas los toman de aqui)
+
 RAIZ = Path(__file__).resolve().parents[1]
 PANEL = RAIZ / "dashboard"
-APP_JS = (PANEL / "app.js").read_text(encoding="utf-8")
-INDEX = (PANEL / "index.html").read_text(encoding="utf-8")
-CSS = (PANEL / "styles.css").read_text(encoding="utf-8")
 
 NODE = shutil.which("node")
 con_node = pytest.mark.skipif(NODE is None, reason="node no esta instalado en esta maquina")
@@ -113,6 +112,11 @@ const ctx = {
 ctx.window = ctx;
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(rutaApp, "utf8"), ctx, { filename: "app.js" });
+// Y despues las vistas, en el orden en que las carga index.html.
+const carpeta = require("path").dirname(rutaApp);
+for (const m of fs.readFileSync(`${carpeta}/index.html`, "utf8").matchAll(/<script src="(vistas\/[\w-]+\.js)"/g)) {
+  vm.runInContext(fs.readFileSync(`${carpeta}/${m[1]}`, "utf8"), ctx, { filename: m[1] });
+}
 
 // Dobles de lo que habla con el usuario: se anota en vez de pintarse.
 const avisos = [];

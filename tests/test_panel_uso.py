@@ -50,7 +50,7 @@ def test_la_portada_avisa_de_un_desconocido_conectado(js):  # noqa: F811
                        equipo(2, trust="mio", unknown_reason=None)])
     assert "Equipo 1 está conectado y lo marcaste como «No lo conozco»" in r
     assert "Equipo 2" not in r
-    assert "Nada pendiente" not in r
+    assert "Nada que atender" not in r
 
 
 @con_node
@@ -64,8 +64,8 @@ def test_un_desconocido_ausente_o_bloqueado_no_alarma(js):  # noqa: F811
 def test_sin_ningun_escaneo_no_se_dice_que_todo_va_bien(js):  # noqa: F811
     sin = _atencion(js, [], overview={"scanner": {"last_scan_at": None}})
     con = _atencion(js, [], overview={"scanner": {"last_scan_at": "2026-12-22T10:00:00+00:00"}})
-    assert "Todavía no hay datos" in sin and "Nada pendiente" not in sin
-    assert "Nada pendiente" in con
+    assert "Todavía no hay datos" in sin and "Nada que atender" not in sin
+    assert "Nada que atender" in con
 
 
 @con_node
@@ -83,12 +83,15 @@ def test_la_portada_y_la_pestana_cuentan_igual_los_sin_identificar(js):  # noqa:
 
 @con_node
 def test_un_corte_de_internet_sale_el_primero(js):  # noqa: F811
-    r = _atencion(js, [equipo(1, trust="desconocido", unknown_reason=None)],
-                  internet={"status": "proveedor", "title": "Falla tu proveedor de internet",
-                            "explanation": "El router contesta.", "action": "Llama a tu proveedor.",
-                            "outage": {"started_at": "2026-12-22T10:00:00+00:00"}})
-    assert r.index("Falla tu proveedor") < r.index("No lo conozco")
-    assert "Llama a tu proveedor." in r
+    """El lienzo aprobado lo pone en el bloque de arriba, en grande y con qué hacer, y no lo repite en la lista."""
+    net = {"status": "proveedor", "title": "Falla tu proveedor de internet",
+           "explanation": "El router contesta.", "action": "Llama a tu proveedor.",
+           "measured_at": "2026-12-22T10:05:00+00:00", "outage": {"started_at": "2026-12-22T10:00:00+00:00"}}
+    r = js(f"""__equipos({J([equipo(1, trust="desconocido", unknown_reason=None)])}); state.internet = {J(net)};
+        renderOverview(); return {{ arriba: vistaInternet(state.internet), lista: __el("#attention").innerHTML }};""")
+    assert r["arriba"]["titulo"] == "Falla tu proveedor de internet" and r["arriba"]["hacer"] == "Llama a tu proveedor."
+    assert r["arriba"]["desde"].startswith("Desde ") and r["arriba"]["vivo"] == "corte"
+    assert "Falla tu proveedor" not in r["lista"] and "No lo conozco" in r["lista"]
 
 
 @con_node

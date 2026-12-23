@@ -208,11 +208,11 @@ def test_un_config_ini_escrito_a_mano_no_da_por_idos_a_los_encendidos(ini):
 # -- 8. internet en la portada también sin WebSocket ------------------------------------------ #
 @con_node
 def test_el_estado_de_internet_llega_tambien_con_el_estado_general(js):  # noqa: F811
-    r = js("""
+    r = js(LIMPIO + """
       __equipos([]); state.view = "resumen";
       const mal = { status: "proveedor", title: "El router funciona, pero no hay internet", explanation: "x", action: "y" };
       const st = (internet) => ({ status: 200, body: { internet, scanner: {}, capabilities: {}, config: {}, counts: {} } });
-      const dice = () => __el("#attention").innerHTML.includes("no hay internet"), out = [];
+      const dice = () => vistaInternet(state.internet).titulo.includes("no hay internet") && limpio("#kpis").includes("No hay"), out = [];
       __respuestas["GET /api/status"] = st(mal); await loadStatus(); out.push(dice());
       __respuestas["GET /api/status"] = st({ status: null, enabled: false }); await loadStatus(); out.push(dice());
       return out;
@@ -235,8 +235,8 @@ def test_sin_cargar_no_se_dice_que_no_hay_nada_pendiente(js):  # noqa: F811
       await Promise.all([loadDevices(), loadAlerts(), loadOverview()]); renderView();
       return { antes, fallo, bien: limpio("#attention") };
     """)
-    assert "Nada pendiente" not in r["antes"] + r["fallo"] and "Nada pendiente" in r["bien"]
-    assert "Cargando" in r["antes"] and "No se pudo" in r["fallo"]
+    assert "Nada que atender" not in r["antes"] + r["fallo"] and "Nada que atender" in r["bien"]
+    assert "Leyendo tu red" in r["antes"] and "No se pudo" in r["fallo"]
 
 
 # -- 10. el router no se bloquea por ningún camino ------------------------------------------------ #
@@ -310,9 +310,9 @@ def test_en_el_primer_escaneo_no_se_dice_que_no_hay_nadie(js):  # noqa: F811
       return [mirar({J(d)}), mirar({J({**d, "presence_unknown": None})})];
     """)
     a, b = r
-    assert "Ninguno ahora" not in a["kpis"] and "No se sabe" in a["kpis"] and "primer escaneo" in a["ahora"]
+    assert a["kpis"].split()[:3] == ["—", "sin", "mirar"] and "primer escaneo" in a["ahora"]
     assert "no se sabe si está" in a["regla"] and "sin conexión" not in a["regla"]
-    assert "Ninguno ahora" in b["kpis"] and "Ningún equipo en línea" in b["ahora"] and "sin conexión" in b["regla"]
+    assert b["kpis"].split()[:4] == ["0", "de", "1", "registrados"] and "Ningún equipo en línea" in b["ahora"] and "sin conexión" in b["regla"]
     c = js(f"""{LIMPIO} __equipos({J([d, {**d, "id": 2, "presence_unknown": None}])}); state.view = "resumen"; renderOverview();
       return limpio("#online-now");""")
     assert "Ningún equipo en línea" in c, "de uno sí se sabe: la app está mirando"
@@ -371,7 +371,8 @@ def test_midiendo_cada_cuarto_de_hora_la_latencia_no_desaparece(js, cada, vale):
       state.view = "resumen"; state.status = {{ config: {{ health_interval: {cada} }} }}; renderOverview();
       return limpio("#kpis");
     """)
-    assert ("Mediana actual de 1 equipo" in r) is vale
+    assert ("lo normal en 1 equipo, ahora" in r) is vale
+    assert ("sin mediciones recientes" in r) is not vale
 
 
 async def test_el_estado_dice_cada_cuanto_se_mide(client, app):

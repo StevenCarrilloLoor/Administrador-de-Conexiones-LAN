@@ -31,38 +31,40 @@ def _estado(capacidades=CON_ADMIN, regla=7, **extra) -> dict:
 @con_node
 @pytest.mark.parametrize("internet, dice, nota, clase", [
     ({"status": "ok", "title": "Internet funciona", "measured_at": "2026-12-22T10:00:00+00:00",
-      "internet": {"ok": True, "ms": 21.0}}, "Funciona", "21 ms", "ok"),
+      "internet": {"ok": True, "ms": 21.0}}, "Funciona", "", "bien"),
     ({"status": "proveedor", "title": "Falla tu proveedor de internet",
-      "outage": {"started_at": "2026-12-22T10:00:00+00:00"}}, "Falla", "Desde ", "crit"),
-    ({"status": None, "title": "Aún no se ha medido la conexión"}, "No se sabe", "Aún no se ha medido", ""),
-    (None, "No se sabe", "Todavía sin comprobar", ""),
+      "outage": {"started_at": "2026-12-22T10:00:00+00:00"}}, "No hay", "desde ", "mal"),
+    ({"status": None, "title": "Aún no se ha medido la conexión"}, "No se sabe", "", "nose"),
+    (None, "No se sabe", "", "nose"),
 ])
 def test_h1_la_primera_cifra_es_internet(js, internet, dice, nota, clase):  # noqa: F811
     html = js(f'__equipos({J([equipo(1)])}); state.internet = {J(internet)}; renderOverview();'
               'return __el("#kpis").innerHTML;')
     primera = html.split("</button>")[0]
-    assert "Internet" in primera and f"<b>{dice}</b>" in primera
-    assert nota in primera
-    assert re.search(r'class="kpi-n ([^"]*)"', primera).group(1) == clase
+    assert "Internet" in primera
+    valor = re.search(r'class="cifra-v ([^"]*)"[^>]*>([^<]*)<', primera)
+    assert (valor.group(1), valor.group(2)) == (clase, dice)
+    assert nota in primera and ("<small>" in primera) is bool(nota)
 
 
 @con_node
 def test_h1_con_la_vigilancia_apagada_se_ve_la_latencia_de_siempre(js):  # noqa: F811
     html = js(f'__equipos({J([equipo(1)])}); state.internet = {{enabled: false, status: null, title: "Vigilancia apagada"}};'
               'renderOverview(); return __el("#kpis").innerHTML;')
-    assert "Latencia en la LAN" in html and "No se sabe" not in html
+    assert "Tarda en responder" in html and "Internet" not in html and "No se sabe" not in html
 
 
 @con_node
 def test_h1_la_cifra_se_repinta_cuando_internet_vuelve_o_cambia_su_medida(js):  # noqa: F811
     r = js(f"""
         __equipos({J([equipo(1)])}); state.view = "resumen";
-        ponerInternet({{ status: "ok", title: "Internet funciona", measured_at: "2026-12-22T10:00:00+00:00", internet: {{ ms: 20 }} }});
-        const antes = __el("#kpis").innerHTML;
-        ponerInternet({{ status: "ok", title: "Internet funciona", measured_at: "2026-12-22T10:00:30+00:00", internet: {{ ms: 80 }} }});
-        return [antes, __el("#kpis").innerHTML];
+        const llega = (status, ms) => {{ ponerInternet({{ status, title: "x", measured_at: "2026-12-22T10:00:00+00:00",
+          router: {{ ok: true, ms }}, internet: {{ ms }} }}); return __el("#kpis").innerHTML; }};
+        return [llega("proveedor", 20), llega("ok", 20), llega("ok", 80)];
     """)
-    assert "20 ms" in r[0] and "80 ms" in r[1]
+    assert "No hay" in r[0] and "20 ms" in r[0]
+    assert "Funciona" in r[1] and "No hay" not in r[1]
+    assert "80 ms" in r[2] and "20 ms" not in r[2]
 
 
 # --- H2: sin administrador no se promete un corte ---------------------------- #
@@ -224,7 +226,7 @@ def test_h10_la_falsa_alarma_de_esta_pc_no_sale_como_critica(js):  # noqa: F811
         return {{ yo: isSelf(state.devices[0]), propia: ver([{J(propia)}], 1), las_dos: ver([{J(propia)}, {J(ajena)}], 2) }};
     """)
     assert r["yo"] is True
-    assert "Crítica" not in r["propia"]["html"] and "crítica" not in r["propia"]["kpis"].replace("Ninguna crítica", "")
+    assert "Crítica" not in r["propia"]["html"] and "crítica" not in r["propia"]["kpis"].replace("ninguna crítica", "")
     assert r["propia"]["n"]["critical"] == 0 and r["propia"]["n"]["total"] == 1
     assert r["propia"]["grupos"][0][0] == "info"
     # La de verdad sigue siendo crítica aunque sea del mismo router.

@@ -261,7 +261,7 @@ def test_la_importacion_se_guarda_entera_o_no_se_guarda(app, monkeypatch):
 def test_el_panel_ofrece_excel_e_importa_por_json():
     raiz = Path(__file__).resolve().parents[1] / "dashboard"
     html = (raiz / "index.html").read_text(encoding="utf-8")
-    js = (raiz / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as js
     assert 'href="/api/export/devices.csv?excel=1"' in html
     assert 'href="/api/export/devices.csv"' in html, "el CSV estandar sigue a mano"
     assert 'id="import-file"' in html and 'symbol id="i-upload"' in html

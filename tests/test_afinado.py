@@ -26,7 +26,7 @@ def test_el_panel_no_dice_escaneo_cada_n_s_con_el_automatico_apagado():
     """Con el escaneo automatico apagado y un escaneo manual hecho, la tarjeta de
     red decia 'Escaneo cada 30 s', que es falso. La rama del apagado va antes."""
     from pathlib import Path
-    js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as js
     apagado = js.index("Escaneo automático desactivado")
     cada = js.index("Escaneo cada ${scanner.interval_seconds")
     assert apagado < cada, "la comprobacion del escaneo apagado debe ir antes"
@@ -626,7 +626,7 @@ def test_el_panel_edita_muestra_y_busca_las_notas():
     from pathlib import Path
     raiz = Path(__file__).resolve().parents[1] / "dashboard"
     html = (raiz / "index.html").read_text(encoding="utf-8")
-    js = (raiz / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as js
     assert 'id="edit-notes"' in html and 'maxlength="2000"' in html
     assert "notes: $(\"#edit-notes\").value.trim()" in js, "el guardado envia las notas"
     assert "d.device_group, d.notes," in js, "la busqueda las incluye"
