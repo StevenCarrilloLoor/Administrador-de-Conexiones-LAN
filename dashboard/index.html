@@ -292,7 +292,7 @@
             <button type="button" role="tab" data-seg="online" aria-selected="false">En línea<span class="seg-n" id="seg-n-online"></span></button>
             <button type="button" role="tab" data-seg="new" aria-selected="false">Nuevos<span class="seg-n" id="seg-n-new"></span></button>
             <button type="button" role="tab" data-seg="revisar" aria-selected="false"
-                    title="Equipos vistos en los últimos 30 días a los que aún no has dicho si son tuyos, de casa o una visita">Por revisar<span class="seg-n warn" id="seg-n-revisar"></span></button>
+                    title="Equipos vistos esta semana de los que aún no has dicho si son tuyos, de casa o una visita">Por revisar<span class="seg-n warn" id="seg-n-revisar"></span></button>
             <button type="button" role="tab" data-seg="watched" aria-selected="false">Vigilados<span class="seg-n" id="seg-n-watched"></span></button>
             <button type="button" role="tab" data-seg="unknown" aria-selected="false">Sin identificar<span class="seg-n" id="seg-n-unknown"></span></button>
             <button type="button" role="tab" data-seg="blocked" aria-selected="false">Bloqueados<span class="seg-n" id="seg-n-blocked"></span></button>
@@ -886,17 +886,25 @@
   </aside>
 
   <!-- Acciones en lote y deshacer: flotan abajo, sin empujar la lista. -->
-  <div id="bulk-bar" class="floatbar" role="region" aria-label="Acciones sobre la selección" hidden>
-    <span class="fb-count" id="bulk-count">0 seleccionados</span>
-    <div class="fb-actions">
-      <button type="button" class="btn btn-sm btn-danger-ghost" data-bulk="block"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-ban"/></svg>Bloquear</button>
-      <button type="button" class="btn btn-sm" data-bulk="unblock">Desbloquear</button>
-      <button type="button" class="btn btn-sm" data-bulk="watch"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-eye"/></svg>Vigilar</button>
-      <button type="button" class="btn btn-sm" data-bulk="unwatch">Dejar de vigilar</button>
-      <button type="button" class="btn btn-sm" data-bulk="group"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-tag"/></svg>Grupo</button>
+  <div id="bulk-bar" class="floatbar lote" role="region" aria-label="Acciones sobre la selección" hidden>
+    <div class="lote-1">
+      <p class="lote-n" id="bulk-count"></p>
+      <button type="button" class="lote-r mio" data-bulk="trust" data-valor="mio"><svg class="ico" aria-hidden="true"><use href="#i-user"/></svg><span class="lote-uno">Es mío</span><span class="lote-varios">Son míos</span></button>
+      <button type="button" class="lote-r casa" data-bulk="trust" data-valor="casa"><svg class="ico" aria-hidden="true"><use href="#i-home"/></svg><span class="lote-uno">De casa</span><span class="lote-varios">De casa</span></button>
+      <button type="button" class="lote-r visita" data-bulk="trust" data-valor="visita"><svg class="ico" aria-hidden="true"><use href="#i-user-plus"/></svg><span class="lote-uno">Visita</span><span class="lote-varios">Visita</span></button>
+      <button type="button" class="lote-r desconocido" data-bulk="trust" data-valor="desconocido"><svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg><span class="lote-uno">No lo conozco</span><span class="lote-varios">No los conozco</span></button>
+      <button type="button" class="btn btn-sm solo-movil" id="bulk-mas" data-hacer="lote-mas" aria-expanded="false" aria-controls="bulk-2">Más</button>
+      <button type="button" class="btn-icon" id="bulk-clear" aria-label="Cancelar la selección" title="Cancelar la selección">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <button type="button" class="btn-icon" id="bulk-clear" aria-label="Cancelar la selección" title="Cancelar la selección">
-      <svg class="ico ico-sm" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <div class="lote-2" id="bulk-2">
+      <button type="button" class="btn btn-sm" data-bulk="owner"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-user"/></svg><span class="lote-uno">De quién es</span><span class="lote-varios">De quién son</span></button>
+      <button type="button" class="btn btn-sm" data-bulk="group"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-tag"/></svg>Grupo</button>
+      <button type="button" class="btn btn-sm" data-bulk="watch"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-eye"/></svg>Vigilar</button>
+      <button type="button" class="btn btn-sm" data-bulk="unwatch" id="bulk-unwatch" hidden>Dejar de vigilar</button>
+      <button type="button" class="btn btn-sm btn-danger-ghost" data-bulk="block"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-ban"/></svg>Bloquear internet</button>
+      <button type="button" class="btn btn-sm" data-bulk="unblock" id="bulk-unblock" hidden>Desbloquear</button>
+    </div>
   </div>
 
   <div id="undo-bar" class="floatbar" role="status" aria-live="polite" hidden>
