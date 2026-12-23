@@ -20,6 +20,7 @@ por entregas (no hay `CAMBIOS.md`).
 | Comprobar qué lleva el `.exe` | `.venv\Scripts\python.exe tools\verify_bundle.py dist\AdministradorLAN.exe agent.identity_explain …`: el panel byte a byte igual al repo y los módulos pedidos en el PYZ; sale con 0 si cuadra |
 | Ver una pantalla sin tocar la red | `.venv\Scripts\python.exe tools\ver_panel.py --db <copia.db> --ver "#internet" --internet proveedor --salida <carpeta>`: enciende el panel real sobre una copia, lo captura y mide en 375, 768, 1280 y 2560 px, claro y oscuro, y lo apaga. `--respuestas` enseña un estado que la copia no tiene; `--recorte` amplía un trozo |
 | Tenerlo encendido para probarlo | `tools\servir_muestra.py --db <copia.db> --puerto 8791`; provoca cortes con `POST /muestra/internet/<estado>` (lista en su cabecera). No acepta la base en uso |
+| Probar «Cerrar y abrir ahora» con el `.exe` | `.venv\Scripts\python.exe tools\probar_cerrar_y_abrir.py --db <copia.db>`: dos vueltas seguidas sobre una copia, sin red ni navegador; sale con 0. Usa `dist\AdministradorLAN-test.exe`: con permisos de administrador no se puede probar sin el dueño delante |
 | Arrancar en local | `run_server.bat` (o `.venv\Scripts\python.exe main.py --host 127.0.0.1 --port 8777`) |
 
 **El `.exe` va al día:** cada cambio que llegue al usuario se recompila con `build.bat` y se
@@ -67,7 +68,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   Desde el 22-dic-2026: `internet_monitor.py` + `connectivity_service.py` (vigilancia por capas, cortes,
   velocidad en `speedtest.py`), `wifi_info.py` (wlanapi), `watch_guard.py` (vigilados por estado),
   `household.py` (quién está en casa y resumen del día), `security_review.py`, `port_review.py`,
-  `router_upnp.py` + `router_service.py` (solo lectura), `device_diagnosis.py`, `device_events.py`, `startup.py`.
+  `router_upnp.py` + `router_service.py` (solo lectura), `device_diagnosis.py`, `device_events.py`, `startup.py`,
+  `relaunch.py` («Cerrar y abrir ahora») y `en_palabras.py` (la hora dicha con palabras, para todos).
 - `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
   tools, alerts, auth, home, internet, wifi, ports, settings), `models.py`, `config.py`, `auth.py`,
   `preferences.py` (lo que se cambia al momento) y `settings_spec.py` (lo de `config.ini`).
@@ -126,6 +128,22 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **Lo que el router deja entrar desde internet se gradúa en un solo sitio** (`security_review.desde_fuera`), con una
   sola clave para aceptarlo. Puertos y Seguridad la usan las dos: si se separan, aceptar en una no vale en la otra.
 - En las pruebas nadie contesta (`tests/conftest.py`, `_sin_llamar_a_puertos`).
+
+## Lo que mandan las pantallas nuevas (22-dic-2026)
+
+- **Las frases las escribe el servidor** y el panel las pinta: `internet_monitor.py`, `household.py`, `security_review.py`,
+  `port_review.py` (tabla `FICHAS`), `device_diagnosis.py`, `identity_explain.py`. La hora en palabras sale solo de
+  `en_palabras.py`: con dos funciones, dos pantallas dirían la misma hora de dos maneras.
+- **«Por revisar» es una sola cuenta:** `security_review.por_revisar` (visto en 7 días, sin confianza marcada, no es esta
+  PC). Llega en cada equipo como `needs_review`; no se vuelve a contar en el panel.
+- **Un `null` es «no se sabe»,** nunca «no» ni 0, y trae su motivo al lado.
+- **Lo que se mide paso a paso llega por WebSocket** (`internet_check`, `speedtest`, `port_review`, `device_diagnose`) con
+  la foto entera en cada aviso; la respuesta de la petición es la que manda.
+- **«Cerrar y abrir ahora» (`agent/relaunch.py`):** la nueva se lanza ANTES de cerrar la vieja y espera su turno. Si no
+  puede abrirse, la vieja no se cierra. Si la dirección cambia, el navegador lo abre la nueva: la CSP no deja que la
+  pestaña vieja pregunte a otro puerto.
+- **Desde esta PC por su dirección de red** (`http://192.168…`) cuenta como «de fuera»: no se puede cambiar el acceso, y
+  `local_url` dice por dónde entrar.
 
 ## Lista de fabricantes (`data/oui.csv`)
 
