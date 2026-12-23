@@ -42,6 +42,7 @@ function renderOverview() {
   renderCifras(online, vigilados);
   renderActivity();
   renderNetworks();
+  emitir("portada", null);
 }
 
 /* ---- Las seis cifras: cada una con su nota, y todas llevan a su lista ---- */
