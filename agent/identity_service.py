@@ -36,7 +36,7 @@ from .device_events import cambios_de_perfil, guardar_cambios, puertos_desde
 from .http_fingerprint import (
     HardDeadline, contexto_de_aparato, eligible_private_ip, fingerprint_web_services, read_bounded, router_luci,
 )
-from .device_type import infer_device_type
+from .device_type import familia_de_tipo, infer_device_type
 from .evidence_memory import (
     callado, chocan, da_senales, elegir_tipo, fusionar_servicios, puntos, sin_repetir, vigencia,
 )
@@ -1250,6 +1250,12 @@ def _type_from_services(services: list[dict], ports: list[int],
         return "IoT (Matter)", 84
     if 554 in port_set and port_set & {80, 443, 8000, 8080}:
         return "Camara IP", 86
+    # Un router con un disco USB comparte archivos igual que una PC. Lo delatan la marca
+    # y que reparta nombres (53) ademas de su pagina; una PC con un adaptador de esa
+    # marca no hace las dos cosas.
+    de_marca = infer_device_type(_clean(fabricante))
+    if 53 in port_set and port_set & {80, 443} and 3389 not in port_set and familia_de_tipo(de_marca) == "red":
+        return de_marca, 82
     # RDP, o NetBIOS + SMB juntos, son de Windows. SMB solo (445) lo abren
     # tambien NAS, macOS y Samba: queda como "Computadora / Servidor".
     if 3389 in port_set or {139, 445} <= port_set:
@@ -1540,6 +1546,11 @@ _MODEL_FAMILIES = tuple((re.compile(pattern), label, needs_context) for pattern,
 ))
 
 
+# Malla, router, repetidor, viaje, punto de acceso y 4G. Los WU y WE de la marca son
+# adaptadores: el equipo es la PC que los lleva.
+_RED_DE_CUDY = re.compile(r"(?:M|WR|RE|TR|AP|LT)\d{3,5}[A-Z]?(?![A-Z0-9])")
+
+
 def type_from_model(model: object, context: object = "") -> tuple[Optional[str], int]:
     """Tipo exacto que revela el codigo de modelo, o (None, 0).
 
@@ -1554,6 +1565,8 @@ def type_from_model(model: object, context: object = "") -> tuple[Optional[str],
     if apple:
         return apple, MODEL_FAMILY_CONFIDENCE
     lower_context = str(context or "").lower()
+    if contains_word(lower_context, "cudy") and _RED_DE_CUDY.match(text):
+        return infer_device_type("Cudy"), 90
     surveillance = (text.startswith(("DH-", "DHI-", "DS-", "IDS-"))
                     or any(token in lower_context for token in _SURVEILLANCE_CONTEXT))
     for pattern, label, needs_context in _MODEL_FAMILIES:
@@ -1647,8 +1660,11 @@ def _derived_type_candidates(device: dict, detected_name: Optional[str],
         # La fila sabe que es el gateway (lo marco el barrido): es evidencia
         # fuerte, no una heuristica. Debe ganar al fabricante de su web (60),
         # pero un servicio/modelo/nombre concreto de TV u otro (>= 86) o "Esta
-        # PC" (99) siguen por encima. [M3]
-        candidates.append((80, "Router / Gateway", "Puerta de enlace de la red"))
+        # PC" (99) siguen por encima. [M3] Que su modelo o sus servicios digan que es
+        # un router lo confirma: no le quita el nombre.
+        de_red = [score for score, value, _ in candidates if familia_de_tipo(value) == "red"]
+        candidates.append((max([80, *(score + 1 for score in de_red)]), "Router / Gateway",
+                           "Puerta de enlace de la red"))
     elif oui_type:
         candidates.append((50, oui_type, "Heuristica OUI"))
     return candidates
