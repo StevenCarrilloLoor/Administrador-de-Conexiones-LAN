@@ -38,7 +38,7 @@ from .http_fingerprint import (
 )
 from .device_type import familia_de_tipo, infer_device_type
 from .evidence_memory import (
-    callado, chocan, da_senales, elegir_tipo, fusionar_servicios, puntos, sin_repetir, vigencia,
+    callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sin_repetir, ultima_vez, vigencia,
 )
 from .passive_listener import nombre_generico, sistema_por_vendor_class
 from .oui import brand_of, contains_word, normalize_mac, short_vendor
@@ -161,6 +161,11 @@ _ANDROID_DE_FABRICA = re.compile(r"^android(?:[-_ ]?(?:\d{1,3}|[0-9a-f]{8,}))?$"
 
 # Ese nombre lo escribio alguien en el router: «TV» es como llama a su tele.
 _ALIAS_DEL_ROUTER = "Alias del router (MAC exacta)"
+
+
+def es_de_fabrica(nombre: object) -> bool:
+    """«android-3», «android-1f2e3d4c.lan»: lo pone el sistema, no dice de quien es."""
+    return bool(_ANDROID_DE_FABRICA.match(str(nombre or "").strip().rstrip(".").split(".")[0]))
 
 
 def _generic_name(value: str | None, de_persona: bool = False) -> bool:
@@ -1820,13 +1825,21 @@ def _recuerdo_de_servicios(previos: Iterable[dict], servicios_de_antes: Iterable
 
 
 def _fecha_por_servicios(item: dict, perfil: dict, guardados: list[dict]) -> dict:
-    """Un tipo que sale de servicios callados es tan viejo como la ultima vez que
-    lo dijeron: rehacerlo en cada ronda no lo renueva."""
-    de_hoy = [s for s in perfil.get("services") or [] if not s.get("missed")]
+    """Un tipo que sale de servicios callados es tan viejo como la ultima vez que contestaron los que hacen falta
+    para darlo: rehacerlo en cada ronda no lo renueva. Con la fecha de lo guardado no bastaba: en cuanto otro tipo
+    le ganaba dejaba de estar guardado, volvia con fecha de hoy y el equipo cambiaba de tipo cada pocas semanas."""
+    servicios = [s for s in perfil.get("services") or [] if isinstance(s, dict)]
     abiertos = {int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()}
-    if _type_from_services(de_hoy, sorted(abiertos | _tcp_ports_from_services(de_hoy)),
-                           perfil.get("manufacturer"))[0] == item["value"]:
+
+    def lo_dicen(cuales: list[dict]) -> bool:
+        return _type_from_services(cuales, sorted(abiertos | _tcp_ports_from_services(cuales)),
+                                   perfil.get("manufacturer"))[0] == item["value"]
+    if lo_dicen([s for s in servicios if not s.get("missed")]):
         return item
+    for fecha in sorted({str(s["seen_at"]) for s in servicios if s.get("seen_at")}, reverse=True):
+        juntos = [s for s in servicios if not s.get("missed") or str(s.get("seen_at") or "") >= fecha]
+        if lo_dicen(juntos):
+            return {**item, "observed_at": fecha, "missed": max(int(s.get("missed") or 0) for s in juntos)}
     for previo in guardados:
         if (previo.get("source"), previo.get("value")) == (item["source"], item["value"]):
             return {**item, **{k: previo[k] for k in ("observed_at", "missed") if previo.get(k)}}
@@ -1854,7 +1867,10 @@ def _tipo_final(device: dict, perfil: dict, guardados: list[dict], ahora: dateti
                                       (device.get("custom_name"), device.get("hostname"), perfil.get("model")))
     if not pc:
         propios = [i for i in propios if (i.get("source"), i.get("value")) != ("NetBIOS", _PC_POR_NETBIOS)]
-    contexto = " ".join(str(item.get("value") or "") for item in propios)
+    # La familia que ya salio del modelo tambien es contexto: «SD…» solo se da por camara si algo dice que lo es, y al
+    # quedarse con «Camara PTZ» se perdia el anuncio que lo decia.
+    contexto = " ".join(str(item.get("value") or "") for item in (
+        *propios, *(i for i in guardados if i.get("source") == "Familia del modelo")))
     candidatos = [(vigencia(item, ahora), item) for item in propios if item.get("value")]
     for score, label, source in _derived_type_candidates(
             device, perfil.get("detected_name"), perfil.get("model"), perfil.get("manufacturer"),
@@ -1918,9 +1934,8 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
                     valid.append(dict(item, value=value))
             old_items = valid
         if _gana_lo_guardado(kind, old_items, new_items, ahora):
-            confirmado = any(_mismo_valor(kind, new_items[0].get("value"), item.get("value"))
-                             for item in old_items) if new_items else False
-            chosen[kind] = [sin_repetir(item, despierto and not confirmado) for item in old_items]
+            chosen[kind] = [confirmar(item, ahora) if new_items and _mismo_valor(
+                kind, new_items[0].get("value"), item.get("value")) else sin_repetir(item, despierto) for item in old_items]
             output[field] = max(old_items, key=puntos).get("value")
         else:
             chosen[kind] = new_items
@@ -1952,7 +1967,7 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
         limite = parse_iso(anterior.get("observed_at"))
         for kind in ("name", "model"):
             de_entonces = [item for item in chosen[kind] if callado(item) and limite is not None
-                           and (visto := parse_iso(item.get("observed_at"))) and visto <= limite + _DIA]
+                           and (visto := parse_iso(ultima_vez(item))) and visto <= limite + _DIA]
             if de_entonces and len(de_entonces) == len(chosen[kind]):
                 chosen[kind] = [item for item in fresh_evidence if item.get("kind") == kind]
                 output[_PROFILE_FIELDS[kind]] = fresh.get(_PROFILE_FIELDS[kind])

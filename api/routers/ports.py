@@ -20,7 +20,8 @@ from agent.port_review import (
     ABIERTO, CERRAR, CONOCIDOS, PESO, WEB, CambioDeRed, RevisionEnMarcha, abiertos, botones, direccion_web, evaluar,
     ip_de_casa, pagina, resultado, tecnico,
 )
-from agent.security_review import ORDEN, RECIENTE, AceptadosRepository, agrupar, contar_regla, desde_fuera, manda_la_regla
+from agent.security_review import (
+    ORDEN, RECIENTE, AceptadosRepository, agrupar, contar_regla, desde_fuera, manda_la_regla, vigentes)
 from db.repositories import iso
 
 from ..logging_setup import audit
@@ -190,7 +191,8 @@ def objetivos(st: Any, ids: Optional[list[int]] = None) -> tuple[list[dict], lis
     """
     si, no = _clasificar(st, ids, max_age=RECIEN)
     # Con qué se compara lo que se encuentre, para decir en marcha lo mismo que dirá luego su ficha.
-    fuera, buenos = desde_fuera(st.router_service.ultima) or {}, AceptadosRepository(st.db).todos()
+    igd = st.router_service.ultima
+    fuera, buenos = desde_fuera(igd) or {}, vigentes(AceptadosRepository(st.db).todos(), igd)
     for e in si:
         suyos = f"puerto:{e['mac']}:"
         e["accepted"] = {int(k[len(suyos):]) for k in buenos if k.startswith(suyos)}
@@ -301,7 +303,8 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
 def _fichas(st: Any, request: Request, solo: Optional[int] = None) -> list[dict]:
     servicio = st.port_review
     registro, revisiones = servicio.repo.registro(solo), servicio.repo.revisiones()
-    igd, buenos = st.router_service.ultima, AceptadosRepository(st.db).todos()
+    igd = st.router_service.ultima
+    buenos = vigentes(AceptadosRepository(st.db).todos(), igd)
     pegas = {n["device_id"]: n for n in _clasificar(st, None if solo is None else [solo])[1]}
     limite = iso(datetime.now(timezone.utc) - RECIENTE)
     salida = []

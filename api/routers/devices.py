@@ -18,7 +18,7 @@ from agent import apple_models
 from agent import identity_explain
 from agent.en_palabras import con_tildes, varios
 from agent.household import DORMIDO, quiza_dormido
-from agent.identity_service import NOMBRES_DE_NADIE
+from agent.identity_service import NOMBRES_DE_NADIE, es_de_fabrica
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -312,7 +312,7 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet], *,
 
 def usable_hostname(value: str | None) -> str | None:
     """None para el que no dice nada del equipo. «tv» si dice, aunque haya dos."""
-    return value if value and value.lower().rstrip(".") not in NOMBRES_DE_NADIE else None
+    return value if value and value.lower().rstrip(".") not in NOMBRES_DE_NADIE and not es_de_fabrica(value) else None
 
 
 def compute_online(last_seen: str | None, ttl_seconds: int) -> bool:

@@ -16,7 +16,7 @@ from agent.household import NOTA_MOVIL, de_mas_a_menos, es_personal, resumen_del
 from agent.internet_monitor import SIN_RED, resumir
 from agent.network_insights import known_tcp_ports
 from agent.port_review import CERRADO, abiertos, evaluar
-from agent.security_review import AceptadosRepository, comprobar_regla, partes_de_regla
+from agent.security_review import AceptadosRepository, comprobar_regla, condiciones, partes_de_regla, por_revisar
 from db.repositories import iso
 
 from ..logging_setup import audit
@@ -227,7 +227,9 @@ def accept(body: ClaveIn, request: Request):
     st = request.app.state
     olvidada = st.router_service.olvidar(body.key)
     if not olvidada:
-        AceptadosRepository(st.db).aceptar(body.key, datetime.now(timezone.utc))
+        ahora, propias = datetime.now(timezone.utc), devices_router.local_mac_addresses()
+        AceptadosRepository(st.db).aceptar(body.key, ahora, condiciones(body.key, st.router_service.ultima, [
+            f for f in st.device_repo.all() if por_revisar(f, ahora, propia=normalize_mac(f.get("mac")) in propias)]))
     audit("security_accept", key=body.key, forgotten=olvidada)
     return {"ok": True, "forgotten": olvidada}
 

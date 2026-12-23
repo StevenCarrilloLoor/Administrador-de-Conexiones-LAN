@@ -9,7 +9,8 @@ dato pierde fuerza cuando se cumplen las dos cosas, y solo frente a otro que cho
 
 * lleva RONDAS rondas sin repetirse estando el equipo despierto (`missed`). Un equipo apagado o dormido no
   contesta a nada, y su silencio no dice nada;
-* ha pasado más de DIAS_DE_GRACIA desde la última vez que se vio (`observed_at`). Una tarde ocupado no basta.
+* ha pasado más de DIAS_DE_GRACIA desde la última vez que se vio (`observed_at`) o que otra fuente dijo lo mismo
+  (`confirmed_at`). Una tarde ocupado no basta.
 
 Los servicios (puertos y anuncios) sí se olvidan, porque son lo que el equipo tiene abierto y no quién es.
 """
@@ -41,6 +42,18 @@ def puntos(item: dict) -> int:
     return int(item.get("confidence") or 0)
 
 
+def ultima_vez(item: dict) -> object:
+    """Cuándo se supo por última vez, lo dijera su fuente u otra."""
+    return item.get("confirmed_at") or item.get("observed_at")
+
+
+def confirmar(item: dict, cuando: datetime) -> dict:
+    """El mismo dato, repetido hoy por otra fuente: las rondas en silencio se cuentan seguidas y desde aquí.
+
+    `observed_at` no se toca: es cuándo lo dijo la fuente que se enseña."""
+    return {**{k: v for k, v in item.items() if k != "missed"}, "confirmed_at": cuando.isoformat()}
+
+
 def callado(item: dict) -> bool:
     """Se le ha preguntado bastantes veces, despierto, y no lo ha repetido."""
     return int(item.get("missed") or 0) >= RONDAS
@@ -48,7 +61,7 @@ def callado(item: dict) -> bool:
 
 def vigencia(item: dict, ahora: datetime) -> int:
     """Los puntos que le quedan a un dato frente a otro que lo contradice."""
-    dias = _dias(item.get("observed_at"), ahora)
+    dias = _dias(ultima_vez(item), ahora)
     if not callado(item) or dias is None or dias <= DIAS_DE_GRACIA:
         return puntos(item)
     return round(puntos(item) * 0.5 ** ((dias - DIAS_DE_GRACIA) / VIDA_MEDIA))

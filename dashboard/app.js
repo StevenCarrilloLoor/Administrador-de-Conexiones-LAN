@@ -3943,7 +3943,7 @@ function populateRuleTargets() {
   const html = `<option value="">Elige un equipo o un grupo…</option>` +
     (falta ? `<option value="${esc(ruleTargetValue(editada))}">${esc(ruleTargetLabel(editada))}</option>` : "") +
     (groups.length ? `<optgroup label="Grupos">${groups.map((g) => `<option value="group:${esc(g)}">Grupo ${esc(g)} · ${plural(counts.get(g), "equipo", "equipos")}</option>`).join("")}</optgroup>` : "") +
-    `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.owner ? ` · ${esc(d.owner)}` : ""}${d.online ? "" : sinSaber(d) ? " (no se sabe si está)" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
+    `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.owner ? ` · ${esc(d.owner)}` : ""}${d.online ? "" : sinSaber(d) ? " (no se sabe si está)" : d.maybe_asleep ? " (quizá dormido)" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
   paint(sel, html);
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
@@ -4029,7 +4029,8 @@ function renderRulePreview() {
     ? `los ${plural(targets.length, "equipo", "equipos")} del grupo <b>${esc(r.target.slice(6))}</b>`
     : `<b>${esc(targets[0] ? targets[0].display_name : "el equipo")}</b>`;
   const enLinea = targets.length > 1 ? ` Ahora mismo ${online === 1 ? "hay 1 en línea" : `hay ${online} en línea`}.` : (!targets[0] || targets[0].online ? ""
-    : sinSaber(targets[0]) ? " Ahora mismo no se sabe si está conectado." : " Ahora mismo está sin conexión.");
+    : sinSaber(targets[0]) ? " Ahora mismo no se sabe si está conectado."
+      : targets[0].maybe_asleep ? " Ahora mismo no contesta: quizá esté dormido." : " Ahora mismo está sin conexión.");
   if (r.mode === "block") {
     box.className = "preview bad";
     paint(box, `${icon("ban")}<p>${quien.charAt(0).toUpperCase() + quien.slice(1)} se ${targets.length > 1 ? "quedarán" : "quedará"} sin internet

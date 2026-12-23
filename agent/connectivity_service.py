@@ -188,11 +188,24 @@ class ConnectivityService:
         return speedtest.frente_al_plan(resultado, self._pref("plan_down_mbps"),
                                         self._pref("plan_up_mbps"))
 
+    def red_de_ahora(self) -> str:
+        """La red en la que está esta PC, se vigile internet o no. Sin ninguna, la última que se midió.
+
+        Con la vigilancia apagada, la última medida puede ser la de otra casa: el historial y el informe eran de allí."""
+        if red := (self.monitor.current() or {}).get("network"):
+            return red
+        try:
+            cidr = self.monitor.sondas.entorno().get("cidr")
+        except Exception:
+            log.debug("Sin datos de por donde sale la PC", exc_info=True)
+            cidr = None
+        return (self.red(cidr) if cidr else self.monitor.repo.last_network()) or ""
+
     def historial_velocidad(self, limit: int = 60) -> dict:
         """Las pruebas de la red en la que está esta PC. Las de otra casa no dicen si llega lo contratado en esta:
         solo se cuenta cuántas hay (`elsewhere`)."""
         todas = self.speeds.recent(1000)
-        aqui = (self.monitor.current() or {}).get("network") or self.monitor.repo.last_network() or ""
+        aqui = self.red_de_ahora()
         propias = [f for f in todas if _misma_red(f["network"], aqui)]
         filas, otras = propias[:limit], len(todas) - len(propias)
         for f in filas:

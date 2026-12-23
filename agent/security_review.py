@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from collections import Counter
-from typing import Callable, Container, Optional
+from typing import Callable, Container, Iterable, Optional
 
 from db.repositories import iso, parse_iso
 
@@ -20,6 +20,7 @@ from .router_upnp import clave_de_regla, tipo_de_ip
 
 ORDEN = {"alta": 0, "media": 1, "baja": 2, "info": 3}
 RECIENTE = timedelta(days=30)
+CON_OTRO_DELANTE = "delante"
 ESTA_SEMANA = timedelta(days=7)
 BIEN = "Está bien así"
 YA_NO_ESTA = "Lo miré y ya no está"
@@ -275,11 +276,15 @@ def revisar(filas: list[dict], perfiles: dict, *, now: datetime, nombre: Callabl
             "Todavía no dijiste si son tuyos, de casa o de visita. Un intruso se escondería ahí.",
             "Repásalos en Dispositivos y marca de quién es cada uno.",
             to_review=[{"device_id": int(f["id"]), "name": nombre(f), "type": _tipo(f, perfiles)} for f in faltan]))
-    aceptados = dict(aceptados or {})
-    # Se dio por bueno con los que había: uno que llegó después es otro asunto.
+    dados, aceptados = dict(aceptados or {}), vigentes(aceptados, igd)
+    # Se dio por bueno con los que había: uno que llegó después, o que vuelve tras meses, es otro asunto.
     visto = parse_iso(aceptados.get("sin_revisar"))
-    if visto and any((parse_iso(f.get("first_seen")) or visto) > visto for f in faltan):
+    habia = {k.partition("|")[2] for k in dados if k.startswith("sin_revisar|")}
+    if visto and any(f["mac"] not in habia if habia else (parse_iso(f.get("first_seen")) or visto) > visto for f in faltan):
         del aceptados["sin_revisar"]
+    for h in hallazgos:
+        if h["rule"] and h["key"] in dados and h["key"] not in aceptados:
+            h["text"] = f"Lo diste por bueno cuando había otro router por delante; ya no lo hay. {h['text']}".rstrip()
     hallazgos.sort(key=lambda h: (ORDEN[h["severity"]], h["title"]))
     pendientes = [h for h in hallazgos if h["key"] not in aceptados]
     return {
@@ -367,8 +372,24 @@ def comprobar_regla(clave: str, leido: dict, *, quien: Optional[str] = None, pue
             "title": "El router ya no tiene esa regla" if regla is None else "El router tiene esa regla apagada"}
 
 
+def vigentes(aceptados: Optional[dict[str, str]], igd: Optional[dict]) -> dict[str, str]:
+    """Lo dado por bueno que sigue valiendo. Una regla aceptada con otro router por delante deja de valer cuando el router
+    pasa a salir con dirección propia: lo que se aceptó era un puerto al que no se llegaba desde internet."""
+    todos = dict(aceptados or {})
+    if tipo_de_ip((igd or {}).get("external_ip")) != "publica":      # sin saberlo, no se le pregunta otra vez lo mismo
+        return todos
+    return {k: v for k, v in todos.items() if f"{k}|{CON_OTRO_DELANTE}" not in todos}
+
+
+def condiciones(clave: str, igd: Optional[dict], faltan: list[dict]) -> list[str]:
+    """Lo que hay que recordar de cómo estaba todo al dar por bueno ese hallazgo. `faltan`: los que están por revisar."""
+    if clave == "sin_revisar":
+        return [str(f["mac"]) for f in faltan]
+    return [CON_OTRO_DELANTE] if partes_de_regla(clave) and _por_delante(igd or {}) else []
+
+
 class AceptadosRepository:
-    """Hallazgos que el dueño ya vio y da por buenos."""
+    """Hallazgos que el dueño ya vio y da por buenos. Las condiciones van en filas aparte, `clave|condición`."""
 
     def __init__(self, db):
         self.db = db
@@ -377,11 +398,14 @@ class AceptadosRepository:
         with self.db.connect() as c:
             return {r["key"]: r["accepted_at"] for r in c.execute("SELECT key, accepted_at FROM security_accepted")}
 
-    def aceptar(self, key: str, now: datetime) -> None:
+    def aceptar(self, key: str, now: datetime, con: Iterable[str] = ()) -> None:
         with self.db.connect() as c:
-            c.execute("INSERT INTO security_accepted (key, accepted_at) VALUES (?, ?)"
-                      " ON CONFLICT(key) DO UPDATE SET accepted_at = excluded.accepted_at", (key, iso(now)))
+            c.execute("DELETE FROM security_accepted WHERE substr(key, 1, ?) = ?", (len(key) + 1, f"{key}|"))
+            c.executemany("INSERT INTO security_accepted (key, accepted_at) VALUES (?, ?)"
+                          " ON CONFLICT(key) DO UPDATE SET accepted_at = excluded.accepted_at",
+                          [(k, iso(now)) for k in (key, *(f"{key}|{x}" for x in con))])
 
     def quitar(self, key: str) -> bool:
         with self.db.connect() as c:
+            c.execute("DELETE FROM security_accepted WHERE substr(key, 1, ?) = ?", (len(key) + 1, f"{key}|"))
             return c.execute("DELETE FROM security_accepted WHERE key = ?", (key,)).rowcount > 0

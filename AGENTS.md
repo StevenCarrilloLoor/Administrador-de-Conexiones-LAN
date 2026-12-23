@@ -155,6 +155,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   ahora permiten «reparte». Una prueba vigila que una deducción no pase a presente.
 - **Dos MAC a 8 o menos son el mismo aparato por sus dos caras** (`topology.distancia`), aunque la identificación lo llame otra cosa.
 - **La dirección pública no se guarda:** basta con saber si es pública, privada o del proveedor.
+- **La primera de `list_active_subnets` es la red por la que se sale a internet.** «El principal» sale de ahí.
+- **Lo que se da por bueno en Seguridad caduca si cambian sus condiciones:** la tabla se lee con `security_review.vigentes`.
 - **`presence_unknown` y `maybe_asleep` son para pintar.** Reglas, vigilados, historial y a quién se llama siguen con `online`.
 
 ## Lista de fabricantes (`data/oui.csv`)
