@@ -35,6 +35,8 @@ from typing import Optional
 log = logging.getLogger("lanmanager.launcher")
 
 ARGUMENTO = "--relevo="
+# La nueva abre el navegador solo si la direccion cambia: si no, la pestaña que hay se recarga sola.
+ABRIR_PANEL = "--abrir-panel"
 # El .exe se descomprime entero en cada arranque y el antivirus lo mira: en un disco
 # lento son muchos segundos. Mientras, la vieja sigue funcionando.
 ESPERA_ARRANQUE = 60.0
@@ -160,8 +162,9 @@ def entorno_nuevo() -> dict:
     return entorno
 
 
-def lanzar(exe: str, *, espera: float = ESPERA_ARRANQUE) -> None:
+def lanzar(exe: str, *, espera: float = ESPERA_ARRANQUE, abrir_panel: bool = False) -> None:
     """Lanza `exe` en espera y vuelve cuando avisa de que esta listo para el relevo.
+    `abrir_panel`: que abra el navegador al terminar (ver ABRIR_PANEL).
 
     NoSePudoAbrir si no se puede lanzar, si se cierra sola o si no avisa a tiempo.
     """
@@ -173,7 +176,7 @@ def lanzar(exe: str, *, espera: float = ESPERA_ARRANQUE) -> None:
     with aviso:
         try:
             with _sin_carpeta_de_dll():
-                proceso = subprocess.Popen([exe, ARGUMENTO + turno], env=entorno_nuevo(),
+                proceso = subprocess.Popen([exe, ARGUMENTO + turno, *([ABRIR_PANEL] if abrir_panel else [])], env=entorno_nuevo(),
                                            cwd=str(Path(exe).parent))
         except OSError as exc:
             raise NoSePudoAbrir(f"Windows no dejó abrir {exe}: {exc}") from exc
@@ -197,8 +200,10 @@ def turno_de(argv: list[str]) -> Optional[str]:
 def esperar_turno(turno: str, *, espera: float = ESPERA_CIERRE) -> bool:
     """Avisa a la vieja de que puede cerrarse y espera a que termine de verdad.
 
-    False si ya no hay relevo que tomar. El proceso de la vieja se abre ANTES de
-    avisarla: mientras espera, su numero no puede ser de otro programa.
+    False si ya no hay relevo que tomar. Si la vieja no termina a tiempo se sigue igual:
+    si el puerto continua cogido se vera al arrancar, y es mejor que quedarse sin ninguna.
+    El proceso de la vieja se abre ANTES de avisarla: mientras espera, su numero no puede
+    ser de otro programa.
     """
     pid = turno.partition("-")[0]
     aviso = abrir_aviso(turno) if pid.isdigit() else None
@@ -210,6 +215,8 @@ def esperar_turno(turno: str, *, espera: float = ESPERA_CIERRE) -> bool:
             return False
         with vieja:
             aviso.dar()
-            if not vieja.esperar(espera):
-                log.warning("La aplicacion anterior sigue abierta despues de %.0f s.", espera)
+            if vieja.esperar(espera):
+                log.info("La aplicacion anterior ha terminado: se sigue con el arranque.")
+            else:
+                log.warning("La aplicacion anterior sigue abierta despues de %.0f s: se intenta arrancar.", espera)
     return True

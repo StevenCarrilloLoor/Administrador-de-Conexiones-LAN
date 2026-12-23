@@ -952,8 +952,9 @@ def test_notifications(request: Request):
     # force: probar dos veces seguidas es normal y no es un aviso repetido.
     enviado = iso(utcnow())
     results = nm.notify("Administrador LAN", "Aviso de prueba: los avisos funcionan.", force=True)
-    # Cuando se envio, si alguno llego: con todos fallidos no hubo aviso que esperar.
-    return {"results": results, "sent_at": enviado if any(r.get("ok") for r in results) else None}
+    # sent_at: cuando se envio, si alguno llego; con todos fallidos no hay aviso que esperar.
+    return {"results": results, "tried_at": enviado,
+            "sent_at": enviado if any(r.get("ok") for r in results) else None}
 
 
 # --------------------------------------------------------------------------- #

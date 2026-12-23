@@ -54,6 +54,20 @@ def test_la_nueva_no_sigue_hasta_que_la_vieja_termina_de_verdad():
 
 
 @solo_windows
+def test_si_la_vieja_no_termina_a_tiempo_la_nueva_sigue_y_no_dice_que_termino(caplog):
+    """Mejor intentarlo (si el puerto está cogido, se verá al arrancar) que quedarse sin ninguna."""
+    vieja = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    turno = f"{vieja.pid}-prueba"
+    try:
+        with caplog.at_level("INFO"), relaunch.crear_aviso(turno):
+            assert relaunch.esperar_turno(turno, espera=0.1) is True
+        assert "sigue abierta" in caplog.text and "ha terminado" not in caplog.text
+    finally:
+        vieja.stdin.close()
+        vieja.wait(30)
+
+
+@solo_windows
 @pytest.mark.parametrize("turno", ["", "abc", "0-x", "999999999-x", "12"])
 def test_sin_nadie_esperando_no_hay_relevo(turno):
     assert relaunch.esperar_turno(turno) is False
@@ -94,6 +108,41 @@ def test_se_lanza_como_aplicacion_independiente(exe, monkeypatch, tmp_path):
 
 
 @solo_windows
+def test_la_nueva_solo_abre_el_navegador_si_se_le_pide(exe):
+    exe.nueva = _contesta
+    relaunch.lanzar(exe.ruta)
+    relaunch.lanzar(exe.ruta, abrir_panel=True)
+    sin, con = (args for args, _ in exe.llamadas)
+    assert relaunch.ABRIR_PANEL not in sin and relaunch.ABRIR_PANEL in con
+
+
+@solo_windows
+def test_la_carpeta_de_dll_no_la_hereda_la_nueva_y_esta_la_conserva(exe, monkeypatch, tmp_path):
+    """PyInstaller la pone en su carpeta temporal: heredada, esa carpeta no se podría borrar."""
+    k, durante = relaunch._kernel32(), []
+
+    def carpeta():
+        import ctypes
+        n = k.GetDllDirectoryW(0, None)
+        texto = ctypes.create_unicode_buffer(n + 1)
+        k.GetDllDirectoryW(n + 1, texto)
+        return texto.value
+    antes = carpeta()
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    def nueva(turno):
+        durante.append(carpeta())
+        return _contesta(turno)
+    exe.nueva = nueva
+    k.SetDllDirectoryW(str(tmp_path))
+    try:
+        relaunch.lanzar(exe.ruta)
+        assert (durante, carpeta()) == ([""], str(tmp_path))
+    finally:
+        k.SetDllDirectoryW(antes or None)
+
+
+@solo_windows
 @pytest.mark.parametrize("como, dice", [
     ("windows_no_deja", "no dejó abrir"), ("se_cierra_sola", "código 1"), ("no_contesta", "no contestó")])
 def test_si_la_nueva_no_esta_lista_se_dice_y_ya_no_hay_relevo(exe, como, dice):
@@ -114,7 +163,7 @@ def test_si_la_nueva_no_esta_lista_se_dice_y_ya_no_hay_relevo(exe, como, dice):
 @pytest.fixture
 def pasos(monkeypatch):
     lista = []
-    monkeypatch.setattr(relaunch, "lanzar", lambda exe: lista.append("lanzar"))
+    monkeypatch.setattr(relaunch, "lanzar", lambda exe, **k: lista.append("lanzar"))
 
     def apagar(server, thread, *plazo, **kw):
         lista.append(("apagar", plazo, kw))
@@ -181,10 +230,30 @@ def test_si_el_apagado_falla_el_proceso_termina_igual(monkeypatch, pasos):
     assert pasos == ["icono"] and len(veces) == 2
 
 
+def test_se_insiste_en_quitar_el_icono_hasta_que_la_bandeja_arranca(monkeypatch, pasos):
+    """pystray ignora stop() si todavía no está en marcha: con un solo intento, el proceso no terminaría."""
+    server = _servidor()
+    relevo = server.config.app.state.relevo = launcher.Relevo(server, None, "x.exe")
+    ignorados = threading.Semaphore(0)
+
+    class Tardona(_Bandeja):
+        def stop(self):
+            if not self.en_marcha:
+                ignorados.release()
+            super().stop()
+
+    def tarda():
+        relevo.cerrar()
+        assert all(ignorados.acquire(timeout=20) for _ in range(2)), "solo lo intentó una vez"
+    _con_bandeja(monkeypatch, Tardona(pasos, arrancar=tarda))
+    launcher.run_tray(SimpleNamespace(), server, None)
+    assert "icono" in pasos
+
+
 def test_dos_pulsaciones_abren_una_sola_y_un_fallo_se_puede_repetir(monkeypatch):
     intentos = []
 
-    def lanzar(exe):
+    def lanzar(exe, **k):
         intentos.append(exe)
         if len(intentos) == 1:
             raise relaunch.NoSePudoAbrir("no")
@@ -238,6 +307,13 @@ def test_la_nueva_espera_su_turno_antes_de_mirar_nada_y_no_abre_otra_pestana(arr
     assert "navegador" not in o
 
 
+def test_si_cambio_la_direccion_la_nueva_si_abre_el_navegador(arranque):
+    """La pestaña vieja mira otra dirección y no puede saber que ya volvió."""
+    assert arranque.main("--relevo=77-abc", relaunch.ABRIR_PANEL) == 0
+    o = arranque.orden
+    assert o.index("turno 77-abc") < o.index("wait_until_ready") < o.index("navegador")
+
+
 def test_un_arranque_normal_sigue_abriendo_el_navegador(arranque):
     assert arranque.main() == 0
     assert "navegador" in arranque.orden and not any(p.startswith("turno") for p in arranque.orden)
@@ -273,10 +349,11 @@ def test_si_la_anterior_no_llego_a_cerrarse_no_hay_dos(arranque):
 # -- POST /api/restart -------------------------------------------------------------------------------- #
 class _Relevo:
     def __init__(self, falla=None):
-        self.pasos, self.falla = [], falla
+        self.pasos, self.falla, self.abrir_panel = [], falla, None
 
-    def abrir(self):
+    def abrir(self, abrir_panel=False):
         self.pasos.append("abrir")
+        self.abrir_panel = abrir_panel
         if self.falla:
             raise relaunch.NoSePudoAbrir(self.falla)
 
@@ -345,10 +422,38 @@ async def test_dice_donde_volvera_y_como_saber_que_volvio(app, ini, monkeypatch)
         assert s["can_restart"] is True and s["from_this_pc"] is True and s["started_at"].endswith("+00:00")
         assert (await pc.post("/api/restart")).json() == {
             "restarting": True, "run_id": s["run_id"], "url": "http://127.0.0.1:18765/", "same_address": True,
-            "wait_seconds": 180}
+            "opens_tab": False, "wait_seconds": 180}
+        assert app.state.relevo.abrir_panel is False
         Config.save_values({("server", "port"): "18900"})
         r = (await pc.post("/api/restart")).json()
-        assert (r["url"], r["same_address"]) == ("http://127.0.0.1:18900/", False)
+        assert (r["url"], r["same_address"], r["opens_tab"]) == ("http://127.0.0.1:18900/", False, True)
+        assert app.state.relevo.abrir_panel is True, "desde la pestaña vieja no se puede saber si ya volvió"
+
+
+async def test_no_se_cierra_si_esta_pc_ya_no_tiene_la_direccion_guardada(app, ini):
+    """Escrita a mano en config.ini, o la de una red que cambió: la nueva no podría ni escuchar."""
+    app.state.config.port = 18765
+    app.state.relevo = _Relevo()
+    Config.save_values({("server", "host"): "203.0.113.7", ("server", "auth_required"): "true"})
+    async with _desde(app) as pc:
+        r = await pc.post("/api/restart")
+    assert (r.status_code, r.json()["field"]) == (409, "host") and "203.0.113.7" in r.json()["detail"]
+    assert app.state.relevo.pasos == []
+
+
+async def test_en_esta_pc_pero_por_la_direccion_de_red_se_dice_por_donde_entrar(app, ini):
+    """Es la dirección que enseña «Ver desde el móvil»: abierta aquí mismo tampoco deja cambiar esto."""
+    app.state.config.port = 18765
+    app.state.relevo = _Relevo()
+    async with _desde(app, "192.168.1.10", "http://192.168.1.10:18765") as pc:
+        s = (await pc.get("/api/status")).json()
+        assert (s["from_this_pc"], s["can_restart"], s["local_url"]) == (False, False, "http://localhost:18765")
+        d = (await pc.post("/api/restart")).json()["detail"]
+        assert "http://localhost:18765" in d and (await pc.get("/api/settings")).json()["local_only_reason"] == d
+    async with _desde(app, "192.168.1.50", "http://192.168.1.10:18765") as movil:
+        assert (await movil.get("/api/status")).json()["local_url"] is None
+    async with _desde(app) as pc:
+        assert (await pc.get("/api/status")).json()["local_url"] is None
 
 
 async def test_cada_arranque_tiene_su_identificador(app, tmp_path):

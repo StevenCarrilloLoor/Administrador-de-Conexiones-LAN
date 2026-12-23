@@ -105,6 +105,12 @@ async def test_escuchando_en_una_direccion_concreta_se_da_esa(client, casa):
     assert (await _acceso(client))["url"] == "http://192.168.1.44:18765"
 
 
+async def test_si_la_direccion_va_a_ser_la_misma_no_se_dice_que_cambiara(client, casa):
+    casa({"host": "0.0.0.0"}, {"host": "192.168.1.10"})
+    a = await _acceso(client)
+    assert (a["url"], a["pending"], a["pending_text"], a["next_url"]) == ("http://192.168.1.10:18765", False, None, None)
+
+
 async def test_si_lo_fija_windows_no_se_manda_a_un_boton_bloqueado(client, casa, monkeypatch):
     casa({"host": "127.0.0.1"})
     monkeypatch.setenv("LANMGR_HOST", "127.0.0.1")

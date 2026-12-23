@@ -33,12 +33,27 @@ def _solo_local(request: Request) -> None:
     try:
         _require_local_secret_action(request)
     except HTTPException as exc:
-        raise HTTPException(status_code=403, detail=MOTIVO_SOLO_LOCAL) from exc
+        raise HTTPException(status_code=403, detail=_motivo_solo_local(request)) from exc
+
+
+def direccion_local(request: Request) -> str | None:
+    """Por dónde entrar para poder cambiarlo, si se está en esta PC pero con su dirección de
+    red (la que enseña «Ver desde el móvil»); None si ya se entró bien o es otro equipo."""
+    servidor = request.scope.get("server")
+    if desde_esta_pc(request) or not request.client or not servidor or request.client.host != servidor[0]:
+        return None
+    return f"http://localhost:{request.app.state.config.port}"
+
+
+def _motivo_solo_local(request: Request) -> str:
+    entrar = direccion_local(request)
+    return MOTIVO_SOLO_LOCAL if entrar is None else (
+        f"Por seguridad, esto solo se cambia entrando por {entrar} en esta misma PC.")
 
 
 def desde_esta_pc(request: Request) -> bool:
     try:
-        _solo_local(request)
+        _require_local_secret_action(request)
     except HTTPException:
         return False
     return True
@@ -85,7 +100,8 @@ def put_preferences(body: CambiosIn, request: Request):
 
 def _ajustes(request: Request) -> dict:
     return {**settings_spec.describir(request.app.state.config),
-            "from_this_pc": desde_esta_pc(request), "local_only_reason": MOTIVO_SOLO_LOCAL}
+            "from_this_pc": desde_esta_pc(request), "local_url": direccion_local(request),
+            "local_only_reason": _motivo_solo_local(request)}
 
 
 @router.get("/settings")
@@ -142,7 +158,8 @@ def get_access(request: Request):
     abiertas = _direcciones_en_casa(ahora, redes) if ahora.exposed_on_lan else []
     luego = _direcciones_en_casa(guardado, redes) if guardado.exposed_on_lan else []
     pendiente = ((ahora.exposed_on_lan or guardado.exposed_on_lan)      # cerrado antes y despues: nada que decir
-                 and (ahora.host, ahora.port) != (guardado.host, guardado.port))
+                 and (ahora.host, ahora.port) != (guardado.host, guardado.port)
+                 and not (abiertas and abiertas[:1] == luego[:1]))          # cambia el ajuste, no la direccion
     salida = {"state": "abierto", "url": next(iter(abiertas), None), "other_urls": abiertas[1:],
               "asks_password": bool(ahora.auth_required), "reason": None, "fix": None, "technical": None,
               "pending": pendiente, "pending_text": None, "next_url": luego[0] if pendiente and luego else None}
@@ -192,21 +209,24 @@ def restart(request: Request):
     except ConfigError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     try:
-        if guardado.port != st.config.port:     # con el puerto ocupado no volveria a abrirse
-            settings_spec.comprobar_puerto_libre(guardado.host, guardado.port)
+        # Con el puerto ocupado, o en una direccion que esta PC no tiene, no volveria a abrirse.
+        # El puerto de siempre lo tiene esta misma: de ese solo se mira la direccion.
+        settings_spec.comprobar_puerto_libre(guardado.host, guardado.port if guardado.port != st.config.port else 0)
     except ValueError as exc:
         return _invalido(exc, 409)
+    url, actual = _direccion(request, guardado), _direccion(request, st.config)
     try:
-        relevo.abrir()
+        # Con otra direccion, la pestaña de ahora no puede preguntar si ya volvio (la CSP solo
+        # la deja hablar con la suya): el navegador lo abre la nueva.
+        relevo.abrir(abrir_panel=url != actual)
     except relaunch.NoSePudoAbrir as exc:
         log.warning("No se pudo cerrar y abrir: %s", exc)
         return JSONResponse({"detail": "No se pudo abrir la aplicación otra vez, así que esta sigue abierta y no ha "
                                        "cambiado nada. Ciérrala y ábrela a mano.", "technical": str(exc)},
                             status_code=500)
     audit("app_restart", run_id=st.run_id)
-    url = _direccion(request, guardado)
     return JSONResponse({"restarting": True, "run_id": st.run_id, "url": url,
-                         "same_address": url == _direccion(request, st.config),
+                         "same_address": url == actual, "opens_tab": url != actual,
                          "wait_seconds": int(relaunch.ESPERA_CIERRE + relaunch.ESPERA_ARRANQUE)},
                         background=BackgroundTask(relevo.cerrar))      # despues de contestar
 

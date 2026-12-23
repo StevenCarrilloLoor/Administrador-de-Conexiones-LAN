@@ -608,6 +608,8 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
             # Si «Cerrar y abrir ahora» se puede usar desde donde se esta mirando.
             "can_restart": getattr(st, "relevo", None) is not None and settings_router.desde_esta_pc(request),
             "from_this_pc": settings_router.desde_esta_pc(request),
+            # En esta PC, pero entrando por su direccion de red: por donde entrar para cambiar algo.
+            "local_url": settings_router.direccion_local(request),
             "capabilities": caps,
             "scanner": st.scanner.status,
             "rule_enforcement": st.rule_enforcer.status,

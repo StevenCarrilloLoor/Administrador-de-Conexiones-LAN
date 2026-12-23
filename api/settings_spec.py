@@ -5,6 +5,7 @@ limites son los mismos que aplica Config.load (una prueba lo comprueba).
 """
 from __future__ import annotations
 
+import errno
 import os
 import socket
 from dataclasses import dataclass
@@ -230,11 +231,16 @@ def comprobar_puerto(cambios: dict) -> None:
 
 
 def comprobar_puerto_libre(host: str, puerto: int) -> None:
+    """Que se podría abrir ahí. Con puerto 0 solo se comprueba la dirección."""
     with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as s:
         s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
         try:
             s.bind((host, puerto))
         except OSError as exc:
+            if exc.errno in (errno.EADDRNOTAVAIL, getattr(errno, "WSAEADDRNOTAVAIL", None)):
+                raise AjusteInvalido(f"Esta PC no tiene ahora la dirección {host}, que es donde está puesto que se "
+                                     f"abra el panel. Elige otra opción en «{POR_CLAVE['host'].label}».",
+                                     "host") from exc
             raise AjusteInvalido(f"El puerto {puerto} no se puede usar: lo tiene otro programa o lo reserva "
                                  "Windows. Elige otro.", "port") from exc
 
