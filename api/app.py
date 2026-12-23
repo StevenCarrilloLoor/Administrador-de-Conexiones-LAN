@@ -100,7 +100,7 @@ def _normalized_path(path: str) -> str:
     return posixpath.normpath("/" + path.replace("\\", "/").lstrip("/"))
 
 
-_RECURSO_RE = re.compile(r'(src|href)="(app\.js|styles\.css|login\.js)"')
+_RECURSO_RE = re.compile(r'(src|href)="(app\.js|styles\.css|login\.js|vistas/[\w-]+\.(?:js|css))"')
 
 
 @functools.lru_cache(maxsize=32)

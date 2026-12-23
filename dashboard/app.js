@@ -4,13 +4,18 @@
    propio origen). Organización:
      utilidades · tema · diálogos · datos · navegación · Resumen · Dispositivos ·
      panel de detalle · Alertas · Reglas · Análisis · Ajustes · paleta · WebSocket
+   Las pantallas nuevas viven en vistas/*.js: cargan después de este archivo, comparten
+   sus funciones y se apuntan con registrarVista(), acciones y alLlegar().
    Regla de oro del renderizado: cada vista se pinta solo si está visible y solo
    si su HTML cambió; así el refresco periódico no roba el foco ni la selección. */
 "use strict";
 
 const DOW = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const DOW_LARGO = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
-const VIEWS = ["resumen", "dispositivos", "alertas", "reglas", "analisis", "ajustes"];
+const VIEWS = ["resumen", "internet", "dispositivos", "alertas", "reglas", "analisis", "ajustes"];   // las del menú, y sus teclas 1…7
+/* Pantallas sin sitio propio en el menú: marcan aquella de la que cuelgan. */
+const CUELGA = { casa: "resumen", revisar: "dispositivos", wifi: "internet", avisos: "ajustes", mas: "mas" };
+const BARRA5 = { resumen: "resumen", internet: "internet", dispositivos: "dispositivos", alertas: "alertas" };   // en el móvil, lo demás está en «Más»
 const PAGE_SIZE = 200;   // filas por tanda: con miles de equipos la tabla sigue fluida
 
 const state = {
@@ -62,6 +67,21 @@ const state = {
   rendered: {},                // última versión pintada de cada contenedor
 };
 
+/* ================================ vistas aparte ================================ */
+/* registrarVista("casa", {sub, pintar, entrar, refrescar}): `sub()` da la línea bajo el título, `pintar()` se
+   llama en cada repintado, `entrar()` al abrirla y `refrescar()` cuando el servidor avisa de cambios.
+   acciones["escanear"] = (elemento) => …   responde a cualquier botón con data-hacer="escanear".
+   alLlegar("speedtest", (datos) => …)      escucha un tipo de mensaje del WebSocket (pueden ser varios). */
+const vistas = {};
+const acciones = {};
+const oyentes = {};
+function registrarVista(nombre, v) { vistas[nombre] = { ...(vistas[nombre] || {}), ...v }; }
+function alLlegar(tipo, fn) { (oyentes[tipo] = oyentes[tipo] || []).push(fn); }
+function emitir(tipo, datos) {
+  (oyentes[tipo] || []).forEach((fn) => { try { fn(datos); } catch (e) { console.error(tipo, e); } });
+}
+function esVista(n) { return VIEWS.includes(n) || (Object.hasOwn(CUELGA, n) && !!vistas[n]); }
+
 /* ================================ utilidades ================================ */
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -84,6 +104,8 @@ function paint(el, html) {
   const foco = focoDentro(el);
   el.innerHTML = html;
   if (key) state.rendered[key] = html;
+  // Un ancho que sale de un dato va como data-v="20" y la hoja lo lee en var(--v).
+  $$("[data-v]", el).forEach((n) => n.style.setProperty("--v", `${n.dataset.v}%`));
   if (foco != null) devolverFoco(el, foco);
   return true;
 }
@@ -565,23 +587,12 @@ async function loadStatus() {
     }
   } catch (e) { console.error("status", e); }
 }
+/* Estado de internet: llega por el WebSocket, con /api/status y al abrir. Lo escuchan el bloque
+   de la portada y la vista Internet, que deciden qué se mueve. */
 function ponerInternet(actual) {
-  const antes = String(cifraInternet());
   state.internet = actual;
-  if (state.view === "resumen" && antes !== String(cifraInternet())) renderOverview();
-}
-/* [valor, nota, clase] de la primera cifra de la portada, o null con la vigilancia
-   apagada. «Hay», «falla» y «no se sabe» nunca se ven igual. */
-function cifraInternet() {
-  const net = state.internet;
-  if (net && net.enabled === false) return null;
-  if (!net || !net.status) return ["No se sabe", (net && net.title) || "Todavía sin comprobar", ""];
-  if (FALLO_INTERNET.includes(net.status)) {
-    return ["Falla", net.outage && net.outage.started_at ? `Desde ${cuando(net.outage.started_at)}` : net.title || "", "crit"];
-  }
-  const ms = net.internet && net.internet.ms;
-  const nota = [ms != null ? `Responde en ${fmtMs(ms)}` : "", net.measured_at ? cuando(net.measured_at) : ""].filter(Boolean).join(" · ");
-  return ["Funciona", nota || net.title || "", "ok"];
+  anotarLentitud(actual);
+  emitir("internet", actual);
 }
 /* El mismo margen con el que el servidor deja de fiarse de lo último que vio. */
 function escaneoParado() {
@@ -1185,9 +1196,8 @@ async function loadOverview() {
 /* Estado de internet: se pide al abrir y después llega solo por el WebSocket. */
 async function loadInternet() {
   try {
-    state.internet = (await api("/api/internet?hours=1&days=1&buckets=12")).current;
-    if (state.view === "resumen") renderOverview();
-  } catch (_) { state.internet = null; }
+    ponerInternet((await api("/api/internet?hours=1&days=1&buckets=12")).current);
+  } catch (_) { ponerInternet(null); }
 }
 let relatedSupported = null;
 async function loadRelated() {
@@ -1220,6 +1230,8 @@ function scheduleRefresh() {
     const loads = [loadStatus(), loadAlerts(), loadOverview(), loadSubnets(), loadVisibility()];
     if (!state.deltaSeen) loads.push(loadDevices());
     if (state.view === "analisis") loads.push(loadVirtual());
+    const v = vistas[state.view];
+    if (v && v.refrescar) loads.push(v.refrescar());
     Promise.all(loads).catch(() => {});
   }, 400);
 }
@@ -1236,19 +1248,22 @@ function applyDevicesDelta(delta) {
 /* ================================== navegación ================================== */
 function viewFromHash() {
   const h = location.hash.replace(/^#/, "").split("?")[0];
-  return VIEWS.includes(h) ? h : null;
+  return esVista(h) ? h : null;
 }
 function navigate(view, extra) {
-  if (!VIEWS.includes(view)) return;
+  if (!esVista(view)) return;
   if (extra && extra.segment) setSegment(extra.segment, false);
   if (location.hash !== `#${view}`) location.hash = view;   // deja historial: Atrás funciona
   else switchView(view);
 }
 function switchView(name) {
-  if (!VIEWS.includes(name)) return;
+  if (!esVista(name)) return;
+  const deja = state.view;
   state.view = name;
-  $$(".nav-item").forEach((a) => {
-    if (a.dataset.view === name) a.setAttribute("aria-current", "page");
+  const madre = CUELGA[name] || name;
+  $$(".nav-item, .barra5 a").forEach((a) => {
+    const suya = a.closest(".barra5") ? BARRA5[madre] || "mas" : madre;
+    if (a.dataset.view === suya) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
   $$(".view").forEach((v) => { v.hidden = v.id !== `view-${name}`; });
@@ -1259,6 +1274,8 @@ function switchView(name) {
   if (name === "analisis") { void loadInsights(false); void loadVirtual(); void loadVisibility(); }
   if (name === "ajustes") { void loadDefense(); void loadNotif(); void loadRoutedInterface(); void loadBackup(); void loadDb(); }
   if (name === "resumen" && state.overviewSupported !== false) void loadOverview();
+  if (deja !== name && vistas[deja] && vistas[deja].salir) vistas[deja].salir();
+  if (vistas[name] && vistas[name].entrar) void vistas[name].entrar();
   renderView();
   syncUrl();
 }
@@ -1266,13 +1283,13 @@ function switchView(name) {
 function renderView() {
   renderSubtitle();
   switch (state.view) {
-    case "resumen": renderOverview(); break;
     case "dispositivos": renderDevices(); break;
     case "alertas": renderAlertsView(); break;
     case "reglas": renderRulesView(); break;
     case "analisis": renderInsights(); break;
     default: break;
   }
+  if (vistas[state.view] && vistas[state.view].pintar) vistas[state.view].pintar();
 }
 
 function renderSubtitle() {
@@ -1280,10 +1297,8 @@ function renderSubtitle() {
   const devs = state.devices;
   const online = devs.filter((d) => d.online).length;
   let text = "";
-  if (state.view === "resumen") {
-    const last = state.status && state.status.scanner && state.status.scanner.last_scan_at;
-    const hoy = FMT_FECHA_LARGA.format(new Date());
-    text = `${hoy.charAt(0).toUpperCase()}${hoy.slice(1)}${last ? ` · último escaneo ${cuando(last)}` : ""}`;
+  if (vistas[state.view] && vistas[state.view].sub) {
+    text = vistas[state.view].sub();
   } else if (state.view === "dispositivos") {
     const redes = new Set(devs.map((d) => d.network_key).filter(Boolean)).size;
     text = devs.length ? `${plural(devs.length, "registrado", "registrados")} en ${plural(redes, "red", "redes")} · ${online} en línea` : "";
@@ -1317,6 +1332,10 @@ function renderChrome() {
   const crit = sinLeer.critical > 0;
   badge.classList.toggle("quiet", !crit);
   badge.title = crit ? "Hay alertas críticas sin leer" : "Alertas sin leer";
+  const enBarra = $("#barra-badge-alerts");       // la misma cuenta, en la barra del móvil
+  enBarra.hidden = badge.hidden;
+  enBarra.textContent = badge.textContent;
+  enBarra.classList.toggle("quiet", !crit);
   const counts = segmentCounts();
   Object.entries(counts).forEach(([k, n]) => {
     const el = $(`#seg-n-${k}`);
@@ -1344,13 +1363,13 @@ function renderStatus() {
   const banner = $("#cap-banner");
   if (caps.can_scan === false) {
     banner.className = "banner banner-crit";
-    banner.innerHTML = "<b>Faltan requisitos para escanear.</b><ul>" +
-      (caps.messages || []).map((m) => `<li>${esc(m)}</li>`).join("") + "</ul>";
+    paint(banner, "<b>Faltan requisitos para escanear.</b><ul>" +
+      (caps.messages || []).map((m) => `<li>${esc(m)}</li>`).join("") + "</ul>");
     banner.hidden = false;
   } else if (caps.is_admin === false) {
-    banner.className = "banner banner-warn";
-    banner.innerHTML = "<b>Ahora no se puede cortar internet a nadie.</b> Para poder hacerlo, cierra la aplicación y " +
-      "ábrela con clic derecho › Ejecutar como administrador. Lo demás funciona igual.";
+    banner.className = "linea-admin";
+    paint(banner, `<details><summary>${icon("info", "ico-sm")}<span>Sin permisos de administrador: se ve todo, pero no se le puede bloquear internet a ningún equipo.</span>` +
+      "<span class=\"como\">Cómo activarlo</span></summary><p>Cierra la aplicación y ábrela con clic derecho › Ejecutar como administrador.</p></details>");
     banner.hidden = false;
   } else {
     banner.hidden = true;
@@ -1456,202 +1475,18 @@ function renderNetCard() {
   renderNetNotice();
 }
 
-/* ===================================== RESUMEN ===================================== */
-function renderOverview() {
-  const devs = state.devices;
-  const online = devs.filter((d) => d.online);
-  const nuevos = devs.filter((d) => d.is_new_device);
-  const nuevosPrivados = nuevos.filter((d) => d.is_random_mac).length;
-  const vigilados = devs.filter((d) => d.is_watched);
-  const vigiladosCaidos = vigilados.filter(ausente);
-  const vigiladosSinVer = vigilados.filter(sinSaber);
-  const unread = state.alerts.filter((a) => !a.acknowledged);
-  // Total y críticas según el servidor (cuenta todas), no según lo cargado.
-  const sinLeer = unreadCounts();
-  const unack = sinLeer.total;
-  const criticas = sinLeer.critical;
-  const redesOnline = new Set(online.map((d) => d.network_label).filter(Boolean));
-
-  // Latencia: la del servidor (24 h) si la ofrece; si no, la mediana actual de
-  // los equipos que responden. Nunca un promedio inflado por un único pico.
-  const ov = state.overview || {};
-  let latV = null, latNote = "";
-  if (ov.latency && ov.latency.median_ms != null) {
-    latV = ov.latency.median_ms;
-    const win = Number(ov.latency.window_minutes || 0);
-    const ventana = !win ? "" : win < 60 ? ` · últimos ${win} min` : win % 60 === 0 ? ` · últimas ${win / 60} h` : ` · últimos ${win} min`;
-    latNote = `${ov.latency.samples ? `Mediana de ${plural(ov.latency.samples, "medición", "mediciones")}` : "Mediana"}${ventana}`;
-  } else {
-    // «Actual» es de los últimos minutos: al abrir la app tras dos meses, aquí salían
-    // las mediciones de entonces hasta la primera ronda nueva.
-    const cada = ((state.status && state.status.config) || {}).health_interval || 60;
-    const reciente = (d) => !d.metric_at || Date.now() - toDate(d.metric_at) < Math.max(15 * 60, 3 * cada) * 1e3;
-    const medidos = online.filter((d) => reciente(d) && (d.metric_at || d.latency_ms != null));
-    const vals = medidos.map((d) => d.latency_ms).filter((v) => v != null);
-    latV = median(vals);
-    latNote = vals.length ? `Mediana actual de ${plural(vals.length, "equipo que responde", "equipos que responden")}`
-      : medidos.length ? "Ningún equipo contesta ahora" : "Todavía sin mediciones recientes";
-  }
-
-  const kpi = (go, k, v, small, note, noteCls) => `
-    <button type="button" class="kpi" data-go="${go}">
-      <span class="kpi-k">${esc(k)}</span>
-      <span class="kpi-v"><b>${esc(v)}</b>${small ? `<small>${esc(small)}</small>` : ""}</span>
-      <span class="kpi-n ${noteCls || ""}">${esc(note || "")}</span>
-    </button>`;
-  const net = cifraInternet();
-  paint($("#kpis"), [
-    net ? kpi("settings:aj-velocidad", "Internet", net[0], "", net[1], net[2]) : "",
-    kpi("seg:online", "En línea", online.length, `de ${devs.length} registrados`,
-      redesOnline.size === 1 ? `Todos en ${[...redesOnline][0]}` : (redesOnline.size ? `En ${redesOnline.size} redes` : nadieSeSabe() ? "No se sabe ahora" : "Ninguno ahora")),
-    kpi("seg:new", "Nuevos · 24 h", nuevos.length, "",
-      nuevos.length ? (nuevosPrivados ? (nuevosPrivados === nuevos.length ? `Los ${nuevos.length === 1 ? "" : nuevos.length + " "}con MAC privada`.replace("Los con", "Con") : `${nuevosPrivados} con MAC privada`) : "Con MAC de fábrica") : "Ninguno"),
-    kpi("seg:watched", "Vigilados", vigilados.length, "",
-      !vigilados.length ? "Ninguno" : vigiladosCaidos.length ? `${vigiladosCaidos.length} sin conexión`
-        : vigiladosSinVer.length ? `${vigiladosSinVer.length} no se ${vigiladosSinVer.length === 1 ? "puede" : "pueden"} ver ahora` : "Todos en línea",
-      vigiladosCaidos.length ? "warn" : (vigilados.length && !vigiladosSinVer.length ? "ok" : "")),
-    kpi("view:alertas", "Alertas sin leer", unack, "",
-      criticas ? plural(criticas, "crítica", "críticas") : (unack ? "Ninguna crítica" : "Al día"), criticas ? "crit" : ""),
-    kpi("view:analisis", "Latencia en la LAN", latV == null ? "—" : fmtMs(latV).replace(" ms", ""), latV == null ? "" : "ms", latNote),
-  ].join(""));
-
-  renderAttention({ online, nuevos, vigiladosCaidos, vigiladosSinVer, unread });
-  renderOnlineNow(online);
-  renderActivity();
-  renderNetworks();
-}
-
+/* ============================ lo que comparten las vistas ============================ */
 /* ¿Se sabe algo de la red? Sin la lista cargada o sin un solo escaneo terminado,
    «nada pendiente» sería un «no lo sé» pintado de verde. Devuelve qué falta, o "".
    Con un servidor que no informa del escaneo, se supone que ya terminó alguno. */
 function sinDatosAun() {
   if (state.carga === "fallo") return "No se pudo leer la lista de equipos. Se vuelve a intentar sola en unos segundos.";
-  if (!state.carga) return "Cargando los equipos…";
+  if (!state.carga) return "Leyendo tu red…";
   const esc_ = state.overview && state.overview.scanner;
   return !!esc_ && !esc_.last_scan_at && !state.devices.some((d) => d.online)
     ? "Todavía no hay datos: la aplicación no ha terminado ningún escaneo de la red." : "";
 }
 const FALLO_INTERNET = ["sin_red", "router", "proveedor", "sin_distinguir", "dns", "portal", "vpn"];
-function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread }) {
-  const items = [];
-  // 0) Internet caído: es lo que todo el mundo viene a mirar.
-  const net = state.internet;
-  if (net && FALLO_INTERNET.includes(net.status)) {
-    items.push({ sev: "crit", ico: "wifi-off", title: net.title, text: [net.explanation, net.action].filter(Boolean).join(" "),
-      meta: net.outage && net.outage.started_at ? `Desde ${cuando(net.outage.started_at)}` : "" });
-  }
-  // 1) Alertas críticas sin leer, agrupadas: lo primero que hay que mirar.
-  groupAlerts(unread).filter((g) => g.severity === "critical").forEach((g) => {
-    const info = describeAlertGroup(g);
-    items.push({
-      sev: "crit", ico: "shield", title: info.title, badge: "Crítica",
-      text: info.lead, meta: `${plural(g.ids.length, "aviso", "avisos")} · ${rango(g.primera, g.ultima)}`,
-      actions: [{ label: "Revisar", go: `alert:${g.key}` }],
-    });
-  });
-  // Críticas que el servidor enumera y la bandeja todavía no tiene cargadas: se
-  // enseñan con su texto en vez de callarlas (antes desaparecían de aquí en
-  // cuanto quedaban fuera de las 500 alertas más recientes).
-  const sinCargar = missingCriticalAttention();
-  sinCargar.slice(0, 5).forEach((x) => {
-    items.push({
-      sev: "crit", ico: "shield", title: x.title || "Alerta crítica", badge: "Crítica",
-      text: x.detail || "", meta: x.at ? cuando(x.at) : "",
-      actions: [{ label: "Ver alertas", go: "view:alertas" }],
-    });
-  });
-  if (sinCargar.length > 5) {
-    items.push({ sev: "crit", ico: "shield", title: `${plural(sinCargar.length - 5, "alerta crítica", "alertas críticas")} más sin leer`,
-      text: "", actions: [{ label: "Ver alertas", go: "view:alertas" }] });
-  }
-  // 2) Un equipo que el dueño dijo no conocer y está dentro ahora mismo.
-  const intrusos = state.devices.filter((d) => d.trust === "desconocido" && d.online && !d.is_blocked);
-  intrusos.slice(0, 3).forEach((d) => {
-    items.push({ sev: "crit", ico: "alert", title: `${d.display_name} está conectado y lo marcaste como «No lo conozco»`,
-      text: `${d.ip || "sin IP"} · ${d.network_label || "red actual"}. Si no es de nadie de casa, cambia la contraseña del Wi‑Fi: es lo único que lo deja fuera de verdad.`,
-      actions: [{ label: "Ver equipo", go: `dev:${d.id}` }] });
-  });
-  if (intrusos.length > 3) {
-    items.push({ sev: "crit", ico: "alert", title: `${intrusos.length - 3} equipos más que no conoces están conectados`, text: "",
-      actions: [{ label: "Ver en línea", go: "seg:online" }] });
-  }
-  // 3) Equipos vigilados que no están: para eso se vigilan.
-  vigiladosCaidos.slice(0, 4).forEach((d) => {
-    const twin = relatedOnline(d);
-    items.push({
-      sev: "warn", ico: "eye", title: `${d.display_name} está vigilado y sin conexión`,
-      text: `${d.ip || "sin IP"} · ${d.network_label || "red anterior"} · visto por última vez ${cuando(d.last_seen)}`,
-      meta: twin ? `Un registro relacionado está en línea como ${twin.ip}${twin.mac !== d.mac ? ", con otra MAC" : ""}` : "",
-      actions: [{ label: "Ver equipo", go: `dev:${d.id}` }],
-    });
-  });
-  if (vigiladosCaidos.length > 4) {
-    items.push({ sev: "warn", ico: "eye", title: `${vigiladosCaidos.length - 4} vigilados más sin conexión`,
-      text: "", actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
-  }
-  if (vigiladosSinVer.length) {
-    items.push({ sev: "info", ico: "eye", title: `No se ${vigiladosSinVer.length === 1 ? "puede" : "pueden"} comprobar ${plural(vigiladosSinVer.length, "equipo vigilado", "equipos vigilados")}`,
-      text: `${vigiladosSinVer.slice(0, 3).map((d) => d.display_name).join(", ")}${vigiladosSinVer.length > 3 ? "…" : ""}. Motivo: ${vigiladosSinVer[0].presence_unknown}.`,
-      actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
-  }
-  // 4) Bloqueos activos: que nadie olvide que un equipo está sin internet.
-  const bloqueados = state.devices.filter((d) => d.is_blocked);
-  if (bloqueados.length) {
-    items.push({ sev: "crit", ico: "ban", title: `${plural(bloqueados.length, "equipo", "equipos")} con internet bloqueado`,
-      text: bloqueados.slice(0, 3).map((d) => d.display_name).join(", ") + (bloqueados.length > 3 ? "…" : ""),
-      actions: [{ label: "Ver", go: "seg:blocked" }] });
-  }
-  // 5) Por revisar: quién es cada equipo solo lo sabe el dueño.
-  const revisar = state.devices.filter(porRevisar);
-  if (revisar.length) {
-    const dentro = revisar.filter((d) => d.online).length;
-    items.push({ sev: "info", ico: "user", title: `${plural(revisar.length, "equipo", "equipos")} por revisar`,
-      text: `Aún no has dicho si son tuyos, de casa o de una visita. ${dentro ? `${dentro === 1 ? "Uno está conectado" : `${dentro} están conectados`} ahora.` : "Ninguno está conectado ahora."}`,
-      actions: [{ label: "Revisar", go: "seg:revisar" }] });
-  }
-  // 6) Sin identificar: se puede hacer algo al respecto con un clic. Mismo criterio
-  //    que la pestaña: con otro, la portada y la lista daban cifras distintas.
-  const desconocidos = state.devices.filter(SEGMENTS.unknown).length;
-  if (desconocidos) {
-    items.push({ sev: "info", ico: "unknown", title: `${plural(desconocidos, "equipo", "equipos")} sin identificar`,
-      text: "No anuncian nombre ni servicios y su fabricante no basta para saber qué son.",
-      actions: [{ label: "Identificar ahora", run: "identify" }, { label: "Ver", go: "seg:unknown" }] });
-  }
-  // 7) Nuevos en 24 h.
-  if (nuevos.length) {
-    const priv = nuevos.filter((d) => d.is_random_mac).length;
-    const ejemplos = nuevos.slice(0, 3).map((d) => `${d.display_name} (${d.ip || "sin IP"})`).join(", ");
-    items.push({ sev: "info", ico: "plus-circle", title: `${plural(nuevos.length, "equipo nuevo", "equipos nuevos")} en 24 h`,
-      text: ejemplos + (nuevos.length > 3 ? "…" : "") +
-        (priv ? `. ${priv === nuevos.length ? (priv === 1 ? "Oculta" : "Todos ocultan") : priv === 1 ? "1 oculta" : `${priv} ocultan`} su marca: puede ser un teléfono de casa que cambió de dirección o alguien que no conoces.` : "."),
-      actions: [{ label: "Revisar", go: "seg:new" }] });
-  }
-
-  $("#att-count").textContent = items.length || "";
-  const falta = items.length ? "" : sinDatosAun();
-  if (falta) {
-    paint($("#attention"), `<li class="all-clear"><span class="att-ico info">${icon("scan")}</span>
-      <span>${esc(falta)}</span></li>`);
-    return;
-  }
-  if (!items.length) {
-    paint($("#attention"), `<li class="all-clear"><span class="att-ico">${icon("check")}</span>
-      <span>Nada pendiente: ninguna alerta crítica, ${state.devices.some((d) => d.is_watched) ? "los vigilados en línea" : "ningún equipo vigilado"} y todos los equipos revisados.</span></li>`);
-    return;
-  }
-  paint($("#attention"), items.map((it) => `
-    <li class="att">
-      <span class="att-ico ${it.sev}">${icon(it.ico)}</span>
-      <div class="att-body">
-        <span class="att-title">${esc(it.title)}${it.badge ? `<span class="att-sev crit">${esc(it.badge)}</span>` : ""}</span>
-        ${it.text ? `<span class="att-text">${esc(it.text)}</span>` : ""}
-        ${it.meta ? `<span class="att-meta">${esc(it.meta)}</span>` : ""}
-      </div>
-      <div class="att-act">${(it.actions || []).map((a) => `<button type="button" class="btn btn-sm"
-        ${a.go ? `data-go="${esc(a.go)}"` : ""} ${a.run ? `data-run="${esc(a.run)}"` : ""}>${esc(a.label)}</button>`).join("")}</div>
-    </li>`).join(""));
-}
-
 /* Otro registro que parece el mismo equipo y sí está en línea (p. ej. el mismo
    iPhone con otra MAC privada en la red Wi-Fi nueva). */
 function relatedOnline(d) {
@@ -1685,80 +1520,11 @@ function latencyText(d) {
   return { text: "—", dim: true };
 }
 
-function renderOnlineNow(online) {
-  const list = [...online].sort((a, b) => ipSortKey(a.ip) - ipSortKey(b.ip));
-  $("#online-count").textContent = list.length || "";
-  if (!list.length) {
-    const motivo = nadieSeSabe();
-    paint($("#online-now"), `<li class="more-row muted">${motivo ? `No se sabe quién está conectado: ${esc(motivo)}.` : "Ningún equipo en línea en este momento."}</li>`);
-    return;
-  }
-  const max = 10;
-  paint($("#online-now"), list.slice(0, max).map((d) => {
-    const lat = latencyText(d);
-    return `<li><button type="button" class="mini" data-dev="${d.id}">
-      ${devIcon(d)}
-      <span class="mini-id"><span class="mini-name"><span>${esc(d.display_name)}</span>${isSelf(d) ? '<span class="tag accent">Este equipo</span>' : ""}</span>
-        <span class="mini-sub mono">${esc(d.ip || "sin IP")}</span></span>
-      <span class="mini-val${lat.dim ? " dim" : ""}">${esc(lat.text)}</span></button></li>`;
-  }).join("") + (list.length > max
-    ? `<li class="more-row"><a href="#dispositivos" data-seg="online">y ${list.length - max} más</a></li>` : ""));
-}
-
-function renderActivity() {
-  let items = [];
-  const ov = state.overview;
-  if (ov && Array.isArray(ov.activity) && ov.activity.length) {
-    $("#act-note").textContent = "Conexiones, desconexiones y cambios de IP";
-    items = ov.activity.slice(0, 9).map((e) => {
-      const type = e.event_type || e.type;
-      const verb = type === "disconnected" ? (e.inferred ? "ya no estaba" : "se desconectó") : type === "ip_changed" ? "cambió de IP" : "se conectó";
-      const dev = state.byId.get(e.device_id);
-      return {
-        at: e.timestamp || e.at, id: e.device_id, name: e.name || e.display_name || (dev && dev.display_name) || `#${e.device_id}`,
-        ip: e.ip || (dev && dev.ip) || "", verb, off: type === "disconnected", info: type === "ip_changed",
-        note: type === "ip_changed" && e.detail
-          ? ((/^\s*(\S+)\s*->\s*\S+/.exec(e.detail) || [])[1] ? `Antes: ${/^\s*(\S+)\s*->/.exec(e.detail)[1]}` : e.detail)
-          : e.inferred ? "Se fue con la aplicación cerrada: esa es la última vez que se vio" : "",
-      };
-    });
-  } else {
-    // Sin el endpoint de actividad, se deriva de lo que dicen los propios equipos:
-    // inicio de la sesión actual y última desconexión de las últimas 24 h.
-    $("#act-note").textContent = "Conexiones y desconexiones · 24 h";
-    const desde = Date.now() - 86400e3;
-    state.devices.forEach((d) => {
-      if (d.online && d.connected_since && toDate(d.connected_since) > desde) {
-        items.push({ at: d.connected_since, id: d.id, name: d.display_name, ip: d.ip, verb: "se conectó" });
-      }
-      if (!d.online && d.last_disconnected && toDate(d.last_disconnected) > desde) {
-        items.push({ at: d.last_disconnected, id: d.id, name: d.display_name, ip: d.ip, verb: "se desconectó", off: true });
-      }
-    });
-    items.sort((a, b) => (toDate(b.at) || 0) - (toDate(a.at) || 0));
-    items = items.slice(0, 9);
-  }
-  if (!items.length) {
-    paint($("#activity"), `<li class="more-row muted">Sin conexiones ni desconexiones registradas en las últimas 24 h.</li>`);
-    return;
-  }
-  paint($("#activity"), items.map((e) => `
-    <li class="act">
-      <span class="act-time">${esc(cuando(e.at))}</span>
-      <span class="act-dot${e.off ? " off" : e.info ? " info" : ""}" aria-hidden="true"></span>
-      <div class="act-body">
-        <button type="button" class="act-link" data-dev="${esc(e.id)}"><b>${esc(e.name)}</b>
-          <span class="act-verb">${esc(e.verb)}</span> <span class="mono">${esc(e.ip || "")}</span></button>
-        ${e.note ? `<span class="act-note">${esc(e.note)}</span>` : ""}
-      </div>
-    </li>`).join(""));
-}
-
 function networkGroups() {
   const nets = new Map();
   state.devices.forEach((d) => {
     const key = d.network_key || "sin-red";
-    const n = nets.get(key) || { key, label: d.network_label || "Red desconocida", total: 0, online: 0, active: false, kind: d.network_kind };
+    const n = nets.get(key) || { key, label: d.network_label || "Red desconocida", cidr: d.network_cidr || "", total: 0, online: 0, active: false, kind: d.network_kind };
     n.total += 1;
     if (d.online) n.online += 1;
     if (d.network_active) n.active = true;
@@ -1767,27 +1533,14 @@ function networkGroups() {
   return [...nets.values()].sort((a, b) => Number(b.active) - Number(a.active) || b.online - a.online || b.total - a.total);
 }
 
-function renderNetworks() {
-  const nets = networkGroups();
-  if (!nets.length) { paint($("#networks"), `<li class="more-row muted">Todavía no hay equipos registrados.</li>`); return; }
-  paint($("#networks"), nets.map((n) => {
-    const pct = n.total ? Math.round((n.online / n.total) * 100) : 0;
-    const ico = n.kind === "wifi" ? "wifi" : n.kind === "routed" ? "route" : n.active ? "wifi" : "";
-    return `<li class="net">
-      <div class="net-top">${ico && n.active ? icon(ico, "ico-sm") : ""}<b>${esc(n.label)}</b>
-        ${n.active ? '<span class="tag ok">Actual</span>' : ""}
-        <span class="net-n">${n.online ? `${n.online} de ${n.total} en línea` : plural(n.total, "equipo", "equipos")}</span></div>
-      <div class="meter" aria-hidden="true"><i style="width:${pct}%"></i></div>
-    </li>`;
-  }).join(""));
-}
-
 /* =================================== DISPOSITIVOS =================================== */
-const REVISAR_DIAS = 30;
-/* «Por revisar»: equipos vistos en los últimos 30 días a los que el dueño aún no
-   ha dicho si son suyos, de casa o una visita. Los de hace meses no piden nada,
-   y esta PC tampoco. */
+const REVISAR_DIAS = 7;
+/* «Por revisar»: equipos vistos esta semana a los que el dueño aún no ha dicho si son
+   suyos, de casa o una visita. Los de hace meses no piden nada, y esta PC tampoco. La
+   cuenta es la del servidor (needs_review), para que portada, lista y Seguridad digan
+   lo mismo; con uno anterior que no la manda, se hace aquí igual. */
 function porRevisar(d) {
+  if ("needs_review" in d) return !!d.needs_review;
   if (d.trust || isSelf(d)) return false;
   const visto = toDate(d.last_seen);
   return !!d.online || (!!visto && Date.now() - visto.getTime() <= REVISAR_DIAS * 86400e3);
@@ -5390,7 +5143,7 @@ function connectWS() {
       const nuevos = s.new || [];
       // Muchos equipos de golpe (primer escaneo) en un solo aviso, no veinte.
       if (nuevos.length > 3) toast(`${nuevos.length} equipos nuevos en la red`, "warn");
-      else nuevos.forEach((x) => toast(x.random_mac ? `Nueva MAC privada: ${x.label} (${x.ip})` : `Equipo nuevo: ${x.label} (${x.ip})`, x.random_mac ? "" : "warn"));
+      else nuevos.forEach((x) => toast(x.random_mac ? `Equipo nuevo con dirección cambiante: ${x.label} (${x.ip})` : `Equipo nuevo: ${x.label} (${x.ip})`, x.random_mac ? "" : "warn"));
       const bajas = s.disconnected || [];
       if (bajas.length > 3) toast(`${bajas.length} equipos se desconectaron`, "");
       else bajas.forEach((x) => toast(`Se desconectó: ${x.label}`, ""));
@@ -5402,6 +5155,8 @@ function connectWS() {
       ponerInternet(msg.data);
     } else if (msg.type === "devices" || msg.type === "alerts" || msg.type === "rules") {
       scheduleRefresh();
+    } else {
+      emitir(msg.type, msg.data);     // internet_check, speedtest, device_diagnose…: los escucha su vista
     }
   };
 }
@@ -5425,11 +5180,13 @@ function comandosGlobales() {
     { ico: "search", texto: "Identificar toda la red", run: identifyAll },
     { ico: "chart", texto: "Medir la salud de la red", run: refreshHealth },
     { ico: "resumen", texto: "Ir a Resumen", pista: "1", run: () => navigate("resumen") },
-    { ico: "devices", texto: "Ir a Dispositivos", pista: "2", run: () => navigate("dispositivos") },
-    { ico: "bell", texto: "Ir a Alertas", pista: "3", run: () => navigate("alertas") },
-    { ico: "calendar", texto: "Ir a Reglas y horarios", claves: "quitar cortar bloquear internet castigar castigo noche dormir hijos", pista: "4", run: () => navigate("reglas") },
-    { ico: "chart", texto: "Ir a Análisis", pista: "5", run: () => navigate("analisis") },
-    { ico: "sliders", texto: "Ir a Ajustes", pista: "6", run: () => navigate("ajustes") },
+    { ico: "globo", texto: "Ir a Internet", claves: "conexión corte caído lento wifi velocidad", pista: "2", run: () => navigate("internet") },
+    { ico: "bolt", texto: "Comprobar internet: qué falla", claves: "no hay internet caído corte router proveedor", run: () => { navigate("internet"); void acciones["medir-internet"](); } },
+    { ico: "devices", texto: "Ir a Dispositivos", pista: "3", run: () => navigate("dispositivos") },
+    { ico: "bell", texto: "Ir a Alertas", pista: "4", run: () => navigate("alertas") },
+    { ico: "calendar", texto: "Ir a Reglas y horarios", claves: "quitar cortar bloquear internet castigar castigo noche dormir hijos", pista: "5", run: () => navigate("reglas") },
+    { ico: "chart", texto: "Ir a Análisis", pista: "6", run: () => navigate("analisis") },
+    { ico: "sliders", texto: "Ir a Ajustes", pista: "7", run: () => navigate("ajustes") },
     { ico: "check", texto: "Marcar todas las alertas como leídas", run: ackAllAlerts },
     { ico: "table", texto: "Ver la lista como tabla", pista: "V", run: () => { navigate("dispositivos"); setLayout("table"); } },
     { ico: "cards", texto: "Ver la lista como tarjetas", pista: "V", run: () => { navigate("dispositivos"); setLayout("cards"); } },
@@ -5581,6 +5338,12 @@ function onGlobalClick(ev) {
   if (go) { ev.preventDefault(); handleGo(go.dataset.go); return; }
   const segLink = t.closest("a[data-seg]");
   if (segLink) { ev.preventDefault(); navigate("dispositivos", { segment: segLink.dataset.seg }); return; }
+  const hacer = t.closest("[data-hacer]");
+  if (hacer) {
+    const fn = acciones[hacer.dataset.hacer];
+    if (fn && hacer.getAttribute("aria-disabled") !== "true") { ev.preventDefault(); void fn(hacer, ev); }
+    return;
+  }
   const run = t.closest("[data-run]");
   if (run) { if (run.dataset.run === "identify") void identifyAll(); return; }
   const copy = t.closest(".copy-btn");
@@ -5703,7 +5466,7 @@ function onKeydown(e) {
   else if (k === "?") { e.preventDefault(); openHelp(); }
   else if ((k === "j" || k === "J") && state.drawerId != null) { e.preventDefault(); stepDrawer(1); }
   else if ((k === "k" || k === "K") && state.drawerId != null) { e.preventDefault(); stepDrawer(-1); }
-  else if (k >= "1" && k <= "6") { e.preventDefault(); navigate(VIEWS[Number(k) - 1]); }
+  else if (k >= "1" && k <= String(VIEWS.length)) { e.preventDefault(); navigate(VIEWS[Number(k) - 1]); }
 }
 
 /* ===================================== arranque ===================================== */
@@ -5962,7 +5725,7 @@ function init() {
   onRuleFormChange();
 
   void Promise.all([loadStatus(), loadDevices(), loadAlerts()]).then(() => {
-    void loadOverview();
+    void loadOverview().then(() => setTimeout(() => emitir("abierto"), 500));
     void loadRelated();
     void loadInsights(false).then(renderRouterIntegration);
   });

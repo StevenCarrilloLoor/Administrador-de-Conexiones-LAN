@@ -221,7 +221,7 @@ def test_el_panel_solo_envia_campos_que_el_servidor_conoce():
     from pathlib import Path
 
     from api.routers.alerts import AckManyIn
-    js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as js
     cuerpos = re.findall(r'api\("/api/alerts/ack",\s*\{[^}]*?JSON\.stringify\((\{[^}]*\})\)', js)
     assert len(cuerpos) == 2, cuerpos
     campos = {campo for cuerpo in cuerpos for campo in re.findall(r"(\w+)\s*:", cuerpo)}

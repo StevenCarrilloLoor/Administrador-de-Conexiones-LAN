@@ -62,7 +62,8 @@ def test_los_textos_tratan_de_tu_y_llevan_tildes():
     malos = re.compile(r"\b(jugáis|compartís|vuestr[ao]s?|tenéis|podéis|[Ss]egui los|[Pp]odes|volve a|[Cc]ompletá|"
                        r"continuara|automaticamente\.|instalacion\.)\b")
     revisados = 0
-    for ruta in ("dashboard/app.js", "dashboard/index.html", "dashboard/login.js", "launcher.py"):
+    from panel import GUIONES
+    for ruta in (*(f"dashboard/{g}" for g in GUIONES), "dashboard/index.html", "dashboard/login.js", "launcher.py"):
         for n, linea in enumerate((RAIZ / ruta).read_text(encoding="utf-8").splitlines(), 1):
             revisados += 1
             if not linea.strip().startswith(("#", "//", "/*", "*")):
