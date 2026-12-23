@@ -11,6 +11,7 @@ def con_router(app):
     falso = RouterFalso([puerto(8081, "192.168.1.10", 80, nombre="cam")])
     app.state.router_service.upnp = upnp(falso)
     app.state.router_service._router_ip = lambda: ROUTER
+    app.state.router_service._clave = lambda: ROUTER      # si no, seria el router que tenga de verdad la PC que prueba
     return falso
 
 

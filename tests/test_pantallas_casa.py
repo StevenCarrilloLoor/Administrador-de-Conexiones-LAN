@@ -337,9 +337,13 @@ async def test_un_router_que_anuncia_el_consumo_y_no_lo_da(app, client, con_rout
     assert await disponible() is None, "volvio a contar: en un minuto habra cifra"
 
 
-async def test_con_la_red_sin_mirar_la_api_dice_desde_cuando(app, client, seed):
+async def test_con_la_red_sin_mirar_la_api_dice_desde_cuando(app, client, seed, monkeypatch):
     """Lo que lee la pantalla: PeopleService recibe de verdad la ultima mirada."""
-    ultima = datetime.now(UTC) - timedelta(hours=3)
+    ahora = datetime.now().astimezone().replace(hour=15, minute=0, second=0, microsecond=0)     # de madrugada toca el de ayer
+    app.state.people._now = app.state.digest._now = lambda: ahora
+    from api.routers import home
+    monkeypatch.setattr(home, "datetime", type("Hora", (datetime,), {"now": classmethod(lambda cls, tz=None: ahora.astimezone(tz))}))
+    ultima = ahora - timedelta(hours=3)
     tramo(app.state.db, ultima - timedelta(hours=1), ultima)
     app.state.people.opened_at = ultima - timedelta(days=1)
     m = (await client.get("/api/people")).json()["watching"]

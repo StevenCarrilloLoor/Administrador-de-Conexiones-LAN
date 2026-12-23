@@ -169,6 +169,11 @@ Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows 
   sale vacío: `gh api repos/<dueño>/<repo>/actions/jobs/<id del trabajo>/logs`.
 - **Python 3.11 lee menos que el de esta PC:** repetir la misma comilla dentro de las llaves de una f-string aquí funciona y
   allí no deja abrir la aplicación. Lo busca `tests/test_python_311.py`.
+- **GitHub va con la hora UTC y sin router:** una prueba que lee la hora de verdad o la red de la PC pasa aquí y falla allí.
+  Para verlo en esta PC, desde Git Bash: `TZ=UTC0 .venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`; con
+  `TZ=XXX3` (UTC−3) u otro huso de América se prueba otra hora. Con +12 o más fallan las de copias, que fijan las 12:00 UTC.
+- **El resumen del día tiene tres relojes** (`people._now`, `digest._now` y el `datetime` de `api/routers/home.py`): una prueba
+  que cambie la hora fija los tres.
 - **SonarCloud**, sin clave: `https://sonarcloud.io/api/issues/search?componentKeys=StevenCarrilloLoor_Administrador-de-Conexiones-LAN&pullRequest=<n>&types=BUG,VULNERABILITY&ps=200`.
 - En `app.js`, una función asíncrona que no se espera lleva `void` delante, y captura sus propios errores.
 - Lo que llega en una petición (dirección, archivo, cantidad) no se usa tal cual: se elige de una lista propia o tiene tope.
