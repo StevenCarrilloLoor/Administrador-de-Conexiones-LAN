@@ -14,7 +14,8 @@ por entregas (no hay `CAMBIOS.md`).
 | Para | Comando |
 |---|---|
 | Python del proyecto | `.venv\Scripts\python.exe` (crear el entorno: doble clic en `setup.bat`) |
-| Pruebas (todo) | `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` |
+| Pruebas (todo, 70 s) | `.venv\Scripts\python.exe tools\pruebas.py`: reparte la suite en 8 procesos sobre una foto del árbol, así que se puede seguir editando. En un solo proceso: `-m pytest -q -p no:cacheprovider` |
+| Romper a propósito | `.venv\Scripts\python.exe tools\mutar.py lista.py`: cada rotura en su copia; la que sobrevive pide una prueba |
 | Contar pruebas | `.venv\Scripts\python.exe -m pytest --co -q -p no:cacheprovider` |
 | Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log`. Desde PowerShell, con ruta completa: `& "<raíz>\build.bat"` (`cmd /c build.bat` arranca en otra carpeta y no lo encuentra) |
 | Comprobar qué lleva el `.exe` | `.venv\Scripts\python.exe tools\verify_bundle.py dist\AdministradorLAN.exe agent.identity_explain …`: el panel byte a byte igual al repo y los módulos pedidos en el PYZ; sale con 0 si cuadra |
