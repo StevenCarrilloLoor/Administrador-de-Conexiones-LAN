@@ -183,10 +183,14 @@ def _comprobar_regla(st: Any, clave: str, leido: dict) -> dict:
     nombre = visible_name(fila, perfil)
     tipo = fila.get("custom_type") or perfil.get("detected_type") or fila.get("device_type")
     # Los puertos que mira la app son TCP: de una regla UDP no se sabe si en casa sigue abierto.
-    abierto = None if partes["protocol"].upper() != "TCP" else True if puerto in abiertos(perfil, visto) else (
-        False if (visto.get(puerto) or {}).get("state") == CERRADO else None)
-    return {**comprobar_regla(clave, leido, quien=nombre, puerto=evaluar(puerto, tipo, nombre=nombre), abierto=abierto),
-            "device_id": i, "page_url": paginas_web(st, *_clasificar(st, [i])).get(i)}
+    vistos, anotado = abiertos(perfil, visto), visto.get(puerto) or {}
+    abierto = None if partes["protocol"].upper() != "TCP" else True if puerto in vistos else (
+        False if anotado.get("state") == CERRADO else None)
+    web = paginas_web(st, *_clasificar(st, [i])).get(i)
+    return {**comprobar_regla(clave, leido, quien=nombre, puerto=evaluar(puerto, tipo, nombre=nombre, page_url=web),
+                              abierto=abierto, mirado=max(filter(None, (vistos.get(puerto), anotado.get("last_checked"))),
+                                                          default=None), page_url=web),
+            "device_id": i, "page_url": web}
 
 
 @router.post("/api/security/check")
@@ -206,10 +210,17 @@ async def security_check(request: Request, body: Optional[ComprobarIn] = None):
 
 @router.post("/api/security/accept")
 def accept(body: ClaveIn, request: Request):
-    """Da por bueno un hallazgo: deja de contar, pero no se borra."""
-    AceptadosRepository(request.app.state.db).aceptar(body.key, datetime.now(timezone.utc))
-    audit("security_accept", key=body.key)
-    return {"ok": True}
+    """Da por bueno un hallazgo: deja de contar, pero no se borra.
+
+    `forgotten`: era una regla que el router ya no contesta y el dueño miró que no está; se olvida, no se da por
+    buena, para que avise si vuelve. No hay nada que reabrir.
+    """
+    st = request.app.state
+    olvidada = st.router_service.olvidar(body.key)
+    if not olvidada:
+        AceptadosRepository(st.db).aceptar(body.key, datetime.now(timezone.utc))
+    audit("security_accept", key=body.key, forgotten=olvidada)
+    return {"ok": True, "forgotten": olvidada}
 
 
 @router.post("/api/security/reopen")

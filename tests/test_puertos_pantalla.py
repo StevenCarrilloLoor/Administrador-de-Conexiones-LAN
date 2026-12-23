@@ -345,7 +345,14 @@ async def test_la_automatica_dice_que_le_falta(client, app, red, monkeypatch):  
     await hacer(client, app, {})
     r = (await client.get("/api/ports")).json()
     assert (r["automatic_covers"], r["known_devices"], r["network_reviewed"]) == (1, 1, True)
-    assert r["automatic_note"] == "Ahora son 1 de los 1 en línea."
+    assert r["automatic_note"] == "Ahora es el único en línea."
+    with app.state.db.connect() as c:                   # la red está revisada, pero no conoce a nadie
+        c.execute("UPDATE devices SET owner = NULL WHERE id = ?", (red,))
+    r = (await client.get("/api/ports")).json()
+    # «Ahora son 0» no ayuda: la pantalla dice en su lugar qué falta.
+    assert (r["automatic_covers"], r["network_reviewed"], r["automatic_note"]) == (0, True, None)
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET owner = 'Ana' WHERE id = ?", (red,))
     with app.state.db.connect() as c:                   # lo conoce y revisó la red, pero ese equipo no está
         c.execute("UPDATE devices SET last_seen = ?", (iso(datetime.now(timezone.utc) - timedelta(hours=5)),))
     r = (await client.get("/api/ports")).json()

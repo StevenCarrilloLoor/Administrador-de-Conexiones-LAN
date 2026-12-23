@@ -55,7 +55,8 @@ class Riesgo(NamedTuple):
     """Un puerto que es un riesgo, contado para quien no sabe de puertos.
 
     `titulo` y `varios` dicen que pasa ({equipo}: su nombre; {equipos}: «3 camaras»). El
-    nombre de verdad va aparte, en pequeño. En `pasos`, "" es el de llegar a su pagina.
+    nombre de verdad va aparte, en pequeño. En `pasos`, "" es el de llegar a su pagina. {donde}: «su página», o
+    «su configuración» si no se conoce ninguna.
     """
     gravedad: str
     servicio: str                        # como sale en las listas
@@ -84,12 +85,12 @@ _NAVEGAR = ("Otros pueden navegar con la conexión de {equipo}", "Otros pueden n
 _TELNET = dict(
     porque="Cuando alguien entra por ahí, su contraseña queda a la vista de cualquiera en tu red. Además, es por donde "
            "entran los virus de cámaras y routers.",
-    hacer="Busca «Telnet» en su página, en Red o en Seguridad, y apágalo. Si no aparece, actualiza su programa interno "
+    hacer="Busca «Telnet» en {donde}, en Red o en Seguridad, y apágalo. Si no aparece, actualiza su programa interno "
           "o quítale internet.",
     pasos=("", "Busca «Telnet» en Red o en Seguridad y apágalo.",
            "Si no aparece, actualiza su programa interno o quítale internet."),
-    si_sigue="Si «Telnet» no aparece en su página, actualiza su programa interno o quítale internet.",
-    del_todo="Para cerrarlo del todo, apaga «Telnet» en su página.", tecnico="Telnet")
+    si_sigue="Si «Telnet» no aparece en {donde}, actualiza su programa interno o quítale internet.",
+    del_todo="Para cerrarlo del todo, apaga «Telnet» en {donde}.", tecnico="Telnet")
 _VNC = dict(porque="Deja ver y manejar la pantalla.",
             hacer="Ponle una contraseña larga o apágalo cuando no lo uses.")
 _ANTIGUO = dict(porque="Es un servicio antiguo e inseguro.", hacer="Desactívalo en su configuración.")
@@ -168,9 +169,9 @@ FICHAS: dict[int, Riesgo] = {
     554: Riesgo("baja", "Vídeo en directo (RTSP)", "Comprueba que el vídeo de {equipo} pida contraseña",
                 "Comprueba que el vídeo de {equipos} pida contraseña", "",
                 "En el programa VLC, abre Medio → Abrir ubicación de red y escribe {rtsp}. Si el vídeo sale sin pedir "
-                "contraseña, ponle una en su página.", modo=PROTEGER,
+                "contraseña, ponle una en {donde}.", modo=PROTEGER,
                 hacer_varios="En el programa VLC, abre Medio → Abrir ubicación de red y escribe rtsp:// y la dirección que "
-                             "sale junto a su nombre. Si el vídeo sale sin pedir contraseña, ponle una en su página."),
+                             "sale junto a su nombre. Si el vídeo sale sin pedir contraseña, ponle una en {donde}."),
     7547: Riesgo("baja", "Gestión del proveedor (TR-069)", "Tu proveedor puede configurar {equipo}",
                  "Tu proveedor puede configurar {equipos}", "La usa tu proveedor para configurar el router.",
                  "Si el router es tuyo, desactívala en su configuración.", bien=True),
@@ -213,8 +214,9 @@ def pagina(ip: Optional[str], puertos: Iterable[int]) -> Optional[str]:
 
 
 # (que tipos, como se llaman varios, «todas» o «todos»). Lo que puede ser otra cosa («PC / impresora HP») es un equipo.
+# «PC / Servidor Windows» sí es una PC: es como llama la app a cualquiera con el escritorio remoto abierto.
 _VARIOS = ((re.compile(r"c[aá]mara(?!.*(grabador|nvr|dvr))", re.I), "cámaras", "todas"),
-           (re.compile(r"(?!.*(impresora|router|servidor|server|\bnas\b|shield|consola))"
+           (re.compile(r"(?!.*(impresora|router|\bnas\b|shield|consola))"
                        r".*(\bpc\b|computador|port[aá]til|laptop|windows)", re.I), "PC", "todas"))
 
 
@@ -249,6 +251,17 @@ def _abrir(equipos: list[dict], todos: str) -> str:
         "" if con == len(equipos) else " Si no tiene botón, entra en su configuración.")
 
 
+def _donde(*paginas: Optional[str]) -> str:
+    """Dónde se cambia: si de alguno no se conoce su página, no se manda a ella."""
+    return "su página" if paginas and all(paginas) else "su configuración"
+
+
+def cerrar_del_todo(puerto: int, page_url: Optional[str] = None) -> Optional[str]:
+    """Tras quitar la regla del router, cómo se cierra también en casa. None = no hay frase propia."""
+    r = FICHAS.get(int(puerto))
+    return r.del_todo.format(donde=_donde(page_url)) if r and r.del_todo else None
+
+
 def explicar(puerto: int, equipos: list[dict]) -> dict:
     """{title, technical, text, action, steps, mode, buttons} de un puerto con riesgo, para un equipo o para varios iguales.
 
@@ -259,7 +272,8 @@ def explicar(puerto: int, equipos: list[dict]) -> dict:
     grupo, todos = cuantos([e.get("type") for e in equipos])
     ip = uno.get("ip")
     pon = lambda t: t.format(equipo=uno.get("name") or "el equipo", equipos=grupo,  # noqa: E731
-                             rtsp=f"rtsp://{ip}" if ip else "rtsp:// y su dirección")
+                             rtsp=f"rtsp://{ip}" if ip else "rtsp:// y su dirección",
+                             donde=_donde(*(e.get("page_url") for e in equipos)))
     return {"title": pon(r.varios if varios else r.titulo), "technical": tecnico(puerto), "text": r.porque,
             "action": pon(r.hacer_varios if varios and r.hacer_varios else r.hacer),
             "steps": [p or _abrir(equipos, todos) for p in r.pasos], "mode": r.modo,
@@ -299,7 +313,7 @@ def evaluar(puerto: int, tipo: object = None, *, nombre: Optional[str] = None, i
     return {**base, **cuento, **({"title": None, "mode": None, "buttons": botones(None)} if normal else {})}
 
 
-def resultado(puerto: int, nombre: str, arreglado: Optional[bool]) -> dict:
+def resultado(puerto: int, nombre: str, arreglado: Optional[bool], page_url: Optional[str] = None) -> dict:
     """{title, text, note}: qué se le dice a quien pulsó «Ya lo cerré, compruébalo»."""
     if arreglado is None:
         return {"title": "No se sabe", "note": "",
@@ -310,7 +324,8 @@ def resultado(puerto: int, nombre: str, arreglado: Optional[bool]) -> dict:
                 "note": "Queda guardado en «Ya cerrado» con su fecha."}
     r = FICHAS.get(int(puerto))
     return {"title": "Sigue abierto", "text": f"{nombre}: el puerto {puerto} sigue abierto.",
-            "note": (r.si_sigue or explicar(puerto, [{"name": nombre}])["action"]) if r else ""}
+            "note": "" if r is None else r.si_sigue.format(donde=_donde(page_url)) if r.si_sigue else
+            explicar(puerto, [{"name": nombre, "page_url": page_url}])["action"]}
 
 
 # --------------------------------------------------------------------------- #

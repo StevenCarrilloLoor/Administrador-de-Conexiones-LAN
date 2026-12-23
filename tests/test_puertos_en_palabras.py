@@ -112,7 +112,7 @@ def test_tras_comprobar_hay_tres_respuestas_distintas():
     assert resultado(23, "Cámara patio", True) == {
         "title": "Cerrado", "text": "Cámara patio: el puerto 23 ya está cerrado.",
         "note": "Queda guardado en «Ya cerrado» con su fecha."}
-    sigue = resultado(23, "Cámara patio", False)
+    sigue = resultado(23, "Cámara patio", False, "http://192.168.1.20/")
     assert (sigue["title"], sigue["text"]) == ("Sigue abierto", "Cámara patio: el puerto 23 sigue abierto.")
     assert sigue["note"] == ("Si «Telnet» no aparece en su página, actualiza su programa interno o quítale internet."), (
         "solo el paso que falta, no todo otra vez")

@@ -3,6 +3,7 @@ minúsculas en mitad de una frase.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, tzinfo
 from typing import Optional, Union
 
@@ -28,9 +29,16 @@ def cuando(marca: Union[datetime, str, None], ahora: datetime) -> Optional[str]:
     return None if t is None else dia_y_hora(t, ahora)
 
 
+# Las marcas con que empiezan los tipos que pone la app («Apple (iPhone)», «Samsung (movil/TV)»).
+_MARCAS = {"amazon", "apple", "axis", "chromebook", "dahua", "google", "hisense", "huawei", "lenovo", "microsoft", "roku",
+           "samsung", "sonos", "sony", "windows", "xiaomi"}
+
+
 def minuscula(texto: str) -> str:
-    """La primera letra en minúscula, salvo en las siglas: «Cámara IP» → «cámara IP», «PC con Windows» se queda."""
-    return texto if len(texto) > 1 and texto[1].isupper() else texto[:1].lower() + texto[1:]
+    """La primera letra en minúscula, salvo en siglas y marcas: «Cámara IP» → «cámara IP»; «PC», «IoT» y «Apple», igual."""
+    primera = re.split(r"[^\w]", texto, maxsplit=1)[0]
+    propia = any(c.isupper() for c in primera[1:]) or primera.lower() in _MARCAS
+    return texto if propia else texto[:1].lower() + texto[1:]
 
 
 def mayuscula(texto: str) -> str:

@@ -253,7 +253,8 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
     puertos, i, nombre = [], int(d["id"]), d["display_name"]
     # La dirección de un equipo ausente puede ser ya la de otro: lo que el router abre hacia ella no es suyo.
     fuera = desde_fuera(igd) if pega is None or pega["owns_ip"] else None
-    se_llega, sin_leer = pega is None or pega["reachable"], fuera is None or not igd.get("complete", True)
+    se_llega = pega is None or pega["reachable"]
+    sin_leer = fuera is None or not igd.get("complete", True) or bool(igd.get("failed_at"))
     vistos = abiertos(d, filas)
     web = pagina(d["ip"], vistos) if se_llega else None
     for puerto, visto in vistos.items():
@@ -272,7 +273,9 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
             else:                         # aquí no hay nada que cerrar: el riesgo es que se llegue desde internet
                 suya = next(x for x in reglas if x["key"] == clave)
                 r.update({k: suya[k] for k in ("title", "text", "action", "steps", "mode", "buttons")})
-        puertos.append({**r, "internet": True if reglas else None if sin_leer else False, "last_open": visto,
+        # Una regla que el router ya no contesta: se llegaba, y no se sabe si se llega.
+        llegan = any(x["internet"] for x in reglas) or (None if reglas or sin_leer else False)
+        puertos.append({**r, "internet": llegan, "last_open": visto,
                         "first_seen": fila.get("first_seen"), "last_checked": fila.get("last_checked") or visto,
                         "banner": fila.get("banner"), "accepted": clave in buenos, "accepted_at": buenos.get(clave),
                         "security_key": clave, "rules": reglas,
@@ -313,11 +316,16 @@ def _fichas(st: Any, request: Request, solo: Optional[int] = None) -> list[dict]
 
 
 def _grupos(fichas: list[dict]) -> list[dict]:
-    """Los puertos con riesgo pendientes, los iguales juntos: la misma forma que `groups` de /api/security."""
+    """Los puertos con riesgo pendientes, los iguales juntos: la misma forma que `groups` de /api/security.
+
+    Si el router deja entrar a él desde internet, sale como allí: con su regla y el botón de preguntar por ella.
+    """
     return agrupar([
         {**p, "key": p["security_key"], "device_id": f["device_id"], "name": f["name"], "ip": f["ip"], "type": f["type"],
-         "page_url": f["page_url"], "seen_at": p["last_open"], "checked_at": p["last_checked"], "to_review": None,
-         "rule": next((r["rule"] for r in p["rules"] if r["key"] == p["security_key"]), None)}
+         "page_url": f["page_url"], "seen_at": p["last_open"], "to_review": None, "rule": None, "failed_at": None,
+         **{k: r[k] for r in p["rules"] if r["key"] == p["security_key"]
+            for k in ("title", "text", "action", "steps", "mode", "buttons", "rule", "seen_at", "failed_at")},
+         "checked_at": p["last_checked"]}
         for f in fichas for p in f["ports"] if p["severity"] and not p["accepted"]])
 
 
@@ -406,8 +414,10 @@ def ports(request: Request):
             "automatic_covers": cubre,
             # False: la automática no hace nada aquí hasta que alguien revise esta red a mano.
             "network_reviewed": revisada,
-            "automatic_note": f"Ahora son {cubre} de los {resumen['online']} en línea." if revisada and resumen["online"]
-            else None,
+            # Si no cubre a ninguno, la pantalla dice qué falta: «son 0» no ayuda a nadie.
+            "automatic_note": None if not (revisada and cubre and resumen["online"]) else
+            "Ahora es el único en línea." if resumen["online"] == 1 else
+            f"Ahora {'es 1' if cubre == 1 else f'son {cubre}'} de los {resumen['online']} en línea.",
             "known_devices": sum(registrado(f) for f in st.device_repo.all()), "summary": resumen, "groups": _grupos(fichas),
             "not_reviewable": [{k: n[k] for k in ("device_id", "name", "type", "ip", "code", "reason", "action")}
                                for n in sorted(no, key=lambda n: str(n["name"]).casefold()) if n["online"]],
@@ -469,5 +479,5 @@ async def check_port(device_id: int, request: Request, port: int = Path(ge=1, le
     except CambioDeRed as exc:
         raise HTTPException(status_code=409, detail=f"No se pudo comprobar el puerto {port}. {exc}") from exc
     audit("port_check", device_id=device_id, port=port, state=r["state"])
-    return {"device_id": device_id, **r, "checked_at": preguntado, **resultado(port, si[0]["name"], r["fixed"]),
-            "page_url": paginas_web(st, si, []).get(device_id)}
+    web = paginas_web(st, si, []).get(device_id)
+    return {"device_id": device_id, **r, "checked_at": preguntado, "page_url": web, **resultado(port, si[0]["name"], r["fixed"], web)}
