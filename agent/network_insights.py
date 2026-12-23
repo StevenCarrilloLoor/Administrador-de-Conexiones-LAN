@@ -275,14 +275,18 @@ class DeviceHealthService:
                       "packet_loss_pct": None, "source": "icmp"}
         if result.get("reachable"):
             return result
+        enrutado = False
         if self.fallback_probe is not None:
             try:
                 fallback = self.fallback_probe(ip)
                 if fallback.get("reachable"):
                     return fallback
+                enrutado = not fallback.get("not_routed")
             except Exception:
                 log.warning("Fallo el sondeo enrutado de %s", ip, exc_info=True)
-        ports = known_tcp_ports(profile)
+        # Detras de otro router, un rechazo (o el 443 aceptado) puede ser del
+        # router y no del equipo: alli solo vale la sonda enrutada.
+        ports = [] if enrutado else known_tcp_ports(profile)
         if ports:
             probe = self.tcp_probe or tcp_confirm
             try:

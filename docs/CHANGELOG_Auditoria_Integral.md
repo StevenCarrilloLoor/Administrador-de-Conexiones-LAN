@@ -1652,6 +1652,19 @@ pantalla lo dijera.
 SQLite insiste 1,5 s antes de decir que otro programa tiene el archivo, y con diez intentos el cuadro de recuperación tardaba
 18 s en salir. Ahora se abre a secas primero, que contesta en el acto; en total son los 3 s que se pretendían.
 
+### La red de detrás de otro router (`agent/routed_presence.py`)
+
+- **La tarjeta se guarda por su nombre.** El número que le da Windows cambia; al cambiar, la red dejaba de mirarse y el
+  desplegable de Ajustes enseñaba «Automático». Si la elegida no está, se usa la automática y Ajustes lo dice.
+- **La ruta sigue a la PC** (`follow_network`): se rehace al pasar del cable al Wi‑Fi y se reintenta cada 5 min si no se pudo
+  poner. Antes solo se ponía al arrancar.
+- **Señuelos:** hay routers que aceptan el 443 para cualquier dirección, así que cada ronda pregunta también
+  a 3 direcciones que nadie usa. El puerto que aceptan 2 no prueba nada en esa red durante una hora (`false_ports`). Sin esto,
+  arreglar la tarjeta habría metido equipos falsos.
+- **Una red donde nadie ha contestado nunca no se da por mirada** (`answers`): sus equipos salen «No se sabe», no «ausentes».
+- `probe_ip`, que usa la medición de salud, aplica el mismo control, y detrás de otro router ya no se cree un rechazo TCP.
+- `tests/test_red_de_detras.py`; 19 mutantes, todos cazados.
+
 ---
 
 ## 7. Cómo se verificó

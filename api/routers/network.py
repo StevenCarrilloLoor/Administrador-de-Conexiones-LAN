@@ -73,7 +73,7 @@ def configure_routed_interface(body: RoutedInterfaceIn, request: Request):
     try:
         # Primero se comprueba que config.ini se podra guardar: si no, se
         # responde 400 SIN haber cambiado la interfaz en uso.
-        Config.check_routed_interface(body.interface)
+        Config.check_routed_interface(service.lasting_preference(body.interface))
         status = service.set_interface_preference(body.interface)
         Config.save_routed_interface(status["interface_preference"])
         request.app.state.config.routed_interface = status["interface_preference"]

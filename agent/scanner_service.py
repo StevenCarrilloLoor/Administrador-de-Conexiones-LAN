@@ -1059,6 +1059,9 @@ class ScannerService:
             # anterior y preferimos siempre una observacion ARP local real.
             local_macs = {item.mac for item in discovered}
             try:
+                seguir = getattr(self.routed_presence, "follow_network", None)
+                if seguir is not None:
+                    seguir(subnets)
                 routed = self.routed_presence.probe_known(known_rows)
             except Exception:
                 # Fallo PARCIAL: lo observado en la LAN local sigue valiendo. Las
@@ -1561,7 +1564,12 @@ class ScannerService:
                 listed.add(cidr)
                 self._known_networks[cidr] = network
                 next_hop = route.get("gateway")
-                if routed_ok and (not next_hop or str(next_hop) in local_ips):
+                if route.get("answers") is False:
+                    # Nadie de detras ha contestado nunca por su cuenta: que uno
+                    # calle no prueba que se fuera.
+                    blind[cidr] = {"cidr": cidr, "reason": (
+                        f"nadie ha contestado detrás de {next_hop}, así que desde aquí no se ve quién está")}
+                elif routed_ok and (not next_hop or str(next_hop) in local_ips):
                     observed.append(network)
                 else:
                     blind[cidr] = {"cidr": cidr, "reason": (

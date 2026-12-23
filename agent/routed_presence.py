@@ -10,6 +10,11 @@ inventar MAC ni confundir la MAC del router con la del cliente.
 Las rutas creadas aqui no son persistentes y se retiran al cerrar la aplicacion.
 No se crean dispositivos nuevos a partir de una IP: solo se refresca presencia
 de filas que ya tienen una MAC real guardada.
+
+Hay routers que contestan ellos mismos por lo que tienen detras: medido en uno
+que acepta el 443 para CUALQUIER direccion, exista o no. Por eso cada ronda
+pregunta tambien a direcciones que nadie usa (los senuelos): el puerto que
+contesta por ellas no prueba nada y no cuenta para nadie.
 """
 from __future__ import annotations
 
@@ -17,6 +22,7 @@ import atexit
 import ipaddress
 import json
 import logging
+import random
 import socket
 import subprocess
 import sys
@@ -32,6 +38,18 @@ from .interfaces import is_virtual_description, list_active_subnets
 
 log = logging.getLogger("lanmanager.routed")
 _SCAPY_PROBE_LOCK = threading.Lock()
+
+PROBE_PORTS = (62078, 443, 80)
+# Direcciones sin dueno conocido a las que se pregunta en cada ronda. Con dos
+# que acepten basta: una sola podria ser un equipo que aun no se conoce.
+DECOYS = 3
+DECOYS_NEEDED = 2
+# Un puerto mentiroso lo sigue siendo un rato aunque en una ronda se pierda la
+# respuesta de los senuelos: si no, los equipos aparecerian y desaparecerian.
+FALSE_PORT_TTL = 3600.0
+# Si la ruta no se pudo poner (sin permisos, tarjeta desconectada), cada cuanto
+# se vuelve a intentar sin que nadie lo pida.
+ROUTE_RETRY = 300.0
 
 # Red de seguridad, igual que la del control ARP. Este modulo instala rutas IPv4
 # REALES en la tabla del sistema operativo: si el proceso muere sin pasar por el
@@ -272,7 +290,7 @@ def _route_line_matches(
 def tcp_presence_probe(
     ip: str,
     *,
-    ports: tuple[int, ...] = (62078, 443, 80),
+    ports: tuple[int, ...] = PROBE_PORTS,
     timeout: float = 0.35,
 ) -> dict:
     """Comprueba presencia TCP; solo una conexion aceptada prueba el host.
@@ -405,13 +423,14 @@ def _scapy_tcp_presence_probe_unlocked(
     }
 
 
-def _scapy_tcp_presence_probe_many(
+def _scapy_open_ports_many(
     ips: Iterable[str],
     *,
-    ports: tuple[int, ...] = (62078, 443, 80),
+    ports: tuple[int, ...] = PROBE_PORTS,
     timeout: float = 0.45,
-) -> Optional[dict[str, dict]]:
-    """Sondea todas las IP en una sola captura para evitar carreras de Npcap."""
+) -> Optional[dict[str, dict[int, float]]]:
+    """{ip: {puerto que acepta: ms}} en una sola captura, para evitar carreras de
+    Npcap. None si no se pudo sondear."""
     try:
         from scapy.all import IP, TCP, RandShort, send, sr
     except Exception:
@@ -419,7 +438,6 @@ def _scapy_tcp_presence_probe_many(
     targets = list(dict.fromkeys(str(ip) for ip in ips))
     if not targets:
         return {}
-    priority = {int(port): index for index, port in enumerate(ports)}
     packets = [
         IP(dst=ip) / TCP(sport=int(RandShort()), dport=int(port), flags="S")
         for ip in targets for port in ports
@@ -433,20 +451,15 @@ def _scapy_tcp_presence_probe_many(
                 retry=0,
                 verbose=False,
             )
-            found: dict[str, dict] = {}
+            found: dict[str, dict[int, float]] = {}
             resets = []
             for sent, answer in answered:
                 target = str(sent[IP].dst)
                 if IP not in answer or TCP not in answer or str(answer[IP].src) != target:
                     continue
+                if not _tcp_flags_prove_host(int(answer[TCP].flags)):
+                    continue
                 port = int(sent[TCP].dport)
-                existing = found.get(target)
-                if existing and priority.get(existing["port"], 999) <= priority.get(port, 999):
-                    continue
-                flags = int(answer[TCP].flags)
-                is_open = _tcp_flags_prove_host(flags)
-                if not is_open:
-                    continue
                 try:
                     latency = max(
                         0.1,
@@ -454,14 +467,7 @@ def _scapy_tcp_presence_probe_many(
                     )
                 except (AttributeError, TypeError, ValueError):
                     latency = max(0.1, (time.perf_counter() - started) * 1000)
-                found[target] = {
-                    "reachable": True,
-                    "latency_ms": round(latency, 2),
-                    "packet_loss_pct": 0.0,
-                    "source": "tcp-routed-raw-batch",
-                    "port": port,
-                    "result": "open",
-                }
+                found.setdefault(target, {})[port] = round(latency, 2)
                 resets.append(
                     IP(dst=target) / TCP(
                         sport=int(sent[TCP].sport),
@@ -479,6 +485,19 @@ def _scapy_tcp_presence_probe_many(
     except Exception:
         log.debug("Sonda TCP en lote no disponible", exc_info=True)
         return None
+
+
+def pick_decoys(spec: RoutedSubnet, known: Iterable[str], *, count: int = DECOYS,
+                rng: Optional[random.Random] = None) -> list[str]:
+    """Direcciones de esa red que nadie conocido usa: ni equipos vistos alguna
+    vez, ni las que suele quedarse el router (la primera y la ultima)."""
+    network = spec.network
+    used = {str(ip) for ip in known} | {
+        spec.gateway, str(network.network_address), str(network.broadcast_address),
+        str(network.network_address + 1), str(network.broadcast_address - 1),
+    }
+    free = [ip for ip in map(str, network) if ip not in used]
+    return (rng or random).sample(free, min(count, len(free)))
 
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -502,6 +521,7 @@ class RoutedPresenceService:
         platform: Optional[str] = None,
         interfaces_ttl: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
+        rng: Optional[random.Random] = None,
     ):
         self.specs = list(specs)
         self.runner = runner
@@ -514,6 +534,15 @@ class RoutedPresenceService:
         self._installed: set[tuple[str, str]] = set()
         self._bindings: dict[tuple[str, str], RouteInterface] = {}
         self._errors: dict[tuple[str, str], str] = {}
+        # Puertos que contestan por direcciones que nadie usa: {red: {puerto: hasta}}.
+        self._false_ports: dict[tuple[str, str], dict[int, float]] = {}
+        # Redes en las que algun equipo ha contestado de verdad: solo en ellas
+        # el silencio de otro quiere decir algo.
+        self._answered: set[tuple[str, str]] = set()
+        self._rng = rng or random.Random()
+        self._interface_missing = False
+        self._network_mark: Optional[frozenset] = None
+        self._retry_at = 0.0
         # start/stop/cambio de interfaz pueden llegar a la vez desde la API, el
         # arranque y la retirada de emergencia. Sin exclusion, dos cambios de
         # interfaz seguidos podian intercalar PRINT/ADD/DELETE y dejar
@@ -576,15 +605,26 @@ class RoutedPresenceService:
             if self.specs and spec == self.specs[0]:
                 return self._recommended()
             return self.interface_resolver(spec)
-        wanted = self.interface_preference.casefold()
-        for item in self._interfaces():
-            if (
-                str(item.index) == wanted
-                or item.name.casefold() == wanted
-                or item.local_ip.casefold() == wanted
-            ):
-                return item
-        return None
+        chosen = self._preferred()
+        self._interface_missing = chosen is None
+        if chosen is not None:
+            return chosen
+        # El numero que Windows da a una tarjeta cambia (actualizar el
+        # controlador, enchufarla en otro sitio) y la VPN elegida puede estar
+        # apagada. Antes la red se quedaba sin mirar y solo lo decia Ajustes.
+        log.warning("La interfaz elegida (%s) no esta disponible: se usa la automatica",
+                    self.interface_preference)
+        return self.interface_resolver(spec)
+
+    def _preferred(self) -> Optional[RouteInterface]:
+        # El nombre manda sobre el numero: es lo que no cambia.
+        return self._match(self.interface_preference, (
+            lambda i: i.name.casefold(), lambda i: str(i.index), lambda i: i.local_ip))
+
+    def _match(self, wanted: str, keys: Iterable[Callable]) -> Optional[RouteInterface]:
+        wanted = wanted.casefold()
+        items = self._interfaces()
+        return next((item for key in keys for item in items if key(item) == wanted), None)
 
     def interface_options(self) -> list[dict]:
         recommended = self._recommended()
@@ -602,21 +642,63 @@ class RoutedPresenceService:
         preference = self._normalise_preference(value)
         # El usuario puede acabar de activar el adaptador que elige: se valida
         # contra una enumeracion fresca, que luego aprovecha start().
-        self.invalidate_interfaces()
         if preference != "auto":
-            try:
-                wanted_index = int(preference)
-            except ValueError as exc:
-                raise ValueError("Selecciona 'auto' o el indice numerico de un adaptador.") from exc
-            if not any(item.index == wanted_index for item in self._interfaces()):
-                raise ValueError(f"La interfaz IF {wanted_index} no esta activa.")
-            preference = str(wanted_index)
+            preference = self.lasting_preference(preference)
+        else:
+            self.invalidate_interfaces()
         with self._routes_lock:
             self.stop()
             self.interface_preference = preference
             self._errors.clear()
+            self._interface_missing = False
             self.start()
         return self.status
+
+    def lasting_preference(self, value: str | int | None) -> str:
+        """Lo elegido, dicho de forma que siga valiendo manana: el nombre de la
+        tarjeta, que no cambia; el numero lo reparte Windows. No cambia nada;
+        ValueError si esa tarjeta no esta."""
+        wanted = self._normalise_preference(value)
+        if wanted == "auto":
+            return wanted
+        self.invalidate_interfaces()
+        chosen = self._match(wanted, (lambda i: str(i.index), lambda i: i.name.casefold()))
+        if chosen is None:
+            raise ValueError(f"La tarjeta de red «{wanted}» no está conectada.")
+        # Un nombre que config.ini leeria a medias o que son solo cifras no sirve.
+        name = chosen.name.strip()
+        usable = name and not name.isdigit() and not set(name) & set(";#%\n\r")
+        return name if usable else str(chosen.index)
+
+    def follow_network(self, subnets: Iterable) -> bool:
+        """Rehace las rutas si la PC cambio de red, y reintenta la que no se pudo
+        poner. Devuelve si hizo algo. La llama el escaner en cada ciclo.
+
+        Antes la ruta se ponia solo al arrancar: al pasar del cable al Wi-Fi, o si
+        la red tardaba en estar lista, la red de detras quedaba sin mirar hasta
+        reiniciar la aplicacion.
+        """
+        if not self.specs or self.platform != "win32":
+            return False
+        mark = frozenset((str(getattr(s, "local_ip", "")), str(getattr(s, "cidr", ""))) for s in subnets or ())
+        if not mark:
+            return False                # sin red no hay por donde: se espera
+        changed = self._network_mark is not None and mark != self._network_mark
+        self._network_mark = mark
+        pending = any(self._key(spec) not in self._installed for spec in self.specs)
+        if not changed and not (pending and self._clock() >= self._retry_at):
+            return False
+        self._retry_at = self._clock() + ROUTE_RETRY
+        self.invalidate_interfaces()
+        with self._routes_lock:
+            if changed:
+                self.stop()
+                # En otra red puede haber otro router con la misma direccion.
+                self._false_ports.clear()
+                self._answered.clear()
+            self._errors.clear()
+            self.start()
+        return True
 
     @staticmethod
     def _key(spec: RoutedSubnet) -> tuple[str, str]:
@@ -744,12 +826,97 @@ class RoutedPresenceService:
                 return spec
         return None
 
+    def false_ports(self, spec: RoutedSubnet) -> set[int]:
+        """Los puertos en los que ese router contesta por cualquiera."""
+        now = self._clock()
+        return {port for port, until in self._false_ports.get(self._key(spec), {}).items() if until > now}
+
+    def _judge_decoys(self, spec: RoutedSubnet, accepted: Iterable[Iterable[int]]) -> set[int]:
+        """Apunta que puertos aceptaron por direcciones que nadie usa y da los
+        que no valen en esta red."""
+        votes: dict[int, int] = {}
+        total = 0
+        for ports in accepted:
+            total += 1
+            for port in ports:
+                votes[port] = votes.get(port, 0) + 1
+        needed = min(DECOYS_NEEDED, total)
+        known = self._false_ports.setdefault(self._key(spec), {})
+        for port, count in votes.items():
+            if count >= needed:
+                if port not in known:
+                    log.warning("El router %s contesta en el puerto %d por direcciones que nadie usa: "
+                                "ese puerto no dice quien esta en %s", spec.gateway, port, spec.cidr)
+                known[port] = self._clock() + FALSE_PORT_TTL
+        return self.false_ports(spec)
+
+    def _probe_ports(self, ip: str, ports: tuple[int, ...]) -> dict:
+        """La sonda de siempre, sin los puertos que no prueban nada."""
+        if not ports:
+            return {"reachable": False, "source": "tcp-routed"}
+        if self.probe is tcp_presence_probe:
+            return self.probe(str(ip), ports=ports)
+        result = self.probe(str(ip))
+        port = result.get("port")
+        return {**result, "reachable": False} if port is not None and port not in ports else result
+
     def probe_ip(self, ip: str) -> dict:
-        if self.matching_spec(ip) is None:
+        spec = self.matching_spec(ip)
+        if spec is None:
             return {"reachable": False, "source": "tcp-routed", "not_routed": True}
-        return self.probe(str(ip))
+        false = self.false_ports(spec)
+        return self._probe_ports(ip, tuple(p for p in PROBE_PORTS if p not in false))
+
+    def _check_batch(self, candidates: list[dict], decoys: dict) -> Optional[list[tuple[dict, dict]]]:
+        """Todos a la vez por Npcap; None si no se puede y hay que ir uno a uno."""
+        if self.platform != "win32" or self.probe is not tcp_presence_probe:
+            return None
+        ips = [str(row["ip"]) for row in candidates]
+        opened = _scapy_open_ports_many([*ips, *(ip for group in decoys.values() for ip in group)])
+        if opened is None:
+            return None
+        false = {self._key(spec): self._judge_decoys(
+                    spec, [opened.get(ip, {}) for ip in decoys.get(self._key(spec), ())])
+                 for spec in self.specs if self._key(spec) in decoys}
+        checked = []
+        for row in candidates:
+            spec = self.matching_spec(row["ip"])
+            real = [port for port in PROBE_PORTS if port in opened.get(str(row["ip"]), {})
+                    and port not in false.get(self._key(spec), ())] if spec else []
+            checked.append((row, {
+                "reachable": bool(real), "port": real[0] if real else None,
+                "latency_ms": opened[str(row["ip"])][real[0]] if real else None,
+                "source": "tcp-routed-raw-batch",
+            }))
+        return checked
+
+    def _check_one_by_one(self, candidates: list[dict], decoys: dict) -> list[tuple[dict, dict]]:
+        jobs = [(spec, ip) for spec in self.specs for ip in decoys.get(self._key(spec), ())]
+
+        def ask_decoy(job):
+            _, ip = job
+            if self.probe is tcp_presence_probe:
+                return [port for port in PROBE_PORTS if self.probe(ip, ports=(port,)).get("reachable")]
+            result = self.probe(ip)
+            # Una sonda que no dice por que puerto entro vale por todos.
+            port = result.get("port")
+            return [] if not result.get("reachable") else list(PROBE_PORTS) if port is None else [port]
+
+        with ThreadPoolExecutor(max_workers=min(24, len(candidates) + len(jobs))) as pool:
+            answers = list(pool.map(ask_decoy, jobs))
+            false = {self._key(spec): self._judge_decoys(
+                        spec, [ports for (sp, _), ports in zip(jobs, answers) if sp == spec])
+                     for spec in self.specs if self._key(spec) in decoys}
+
+            def check(row: dict):
+                spec = self.matching_spec(row["ip"])
+                bad = false.get(self._key(spec), set()) if spec else set()
+                return row, self._probe_ports(str(row["ip"]), tuple(p for p in PROBE_PORTS if p not in bad))
+
+            return list(pool.map(check, candidates))
 
     def probe_known(self, rows: Iterable[dict]) -> list[DiscoveredDevice]:
+        rows = list(rows)
         # Varias filas pueden compartir la ultima IP conocida (en la base real,
         # 8 IPs con 17 filas: moviles que rotaron la MAC y DHCP que reasigno la
         # direccion). La sonda solo prueba que ALGO contesta en esa IP: se
@@ -770,26 +937,20 @@ class RoutedPresenceService:
         if not candidates:
             return []
 
+        known_ips = {str(row.get("ip")) for row in rows if row.get("ip")}
+        specs = {spec for row in candidates if (spec := self.matching_spec(row["ip"]))}
+        decoys = {self._key(spec): pick_decoys(spec, known_ips, rng=self._rng) for spec in specs}
         found: list[DiscoveredDevice] = []
-        checked = None
-        if self.platform == "win32" and self.probe is tcp_presence_probe:
-            batch = _scapy_tcp_presence_probe_many(row["ip"] for row in candidates)
-            if batch is not None:
-                checked = [
-                    (row, batch.get(str(row["ip"]), {"reachable": False}))
-                    for row in candidates
-                ]
+        checked = self._check_batch(candidates, decoys)
         if checked is None:
-            def check(row: dict):
-                return row, self.probe(str(row["ip"]))
-
-            with ThreadPoolExecutor(max_workers=min(24, len(candidates))) as pool:
-                checked = list(pool.map(check, candidates))
+            checked = self._check_one_by_one(candidates, decoys)
 
         for row, result in checked:
             if not result.get("reachable"):
                 continue
             spec = self.matching_spec(row.get("ip"))
+            if spec is not None:
+                self._answered.add(self._key(spec))
             found.append(DiscoveredDevice(
                 mac=str(row["mac"]),
                 ip=str(row["ip"]),
@@ -817,6 +978,11 @@ class RoutedPresenceService:
                 "installed": key in self._installed,
                 "managed": key in self._owned,
                 "error": self._errors.get(key),
+                # Puertos en los que el router contesta por cualquiera, y si
+                # algun equipo de detras ha contestado de verdad: sin eso, que
+                # uno calle no dice nada de el.
+                "false_ports": sorted(self.false_ports(spec)),
+                "answers": key in self._answered,
                 "interface_index": binding.index if binding else None,
                 "interface_ip": binding.local_ip if binding else None,
                 "interface_name": binding.name if binding else None,
@@ -824,6 +990,7 @@ class RoutedPresenceService:
         return {
             "enabled": bool(self.specs),
             "interface_preference": self.interface_preference,
+            "interface_missing": self._interface_missing and self.interface_preference != "auto",
             "routes": routes,
             "installed_count": sum(bool(item["installed"]) for item in routes),
         }

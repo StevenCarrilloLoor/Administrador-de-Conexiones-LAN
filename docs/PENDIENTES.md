@@ -42,11 +42,8 @@ El barrido ve entera la red a la que está conectada esta PC. No busca en cascad
 sale, y ninguna pantalla lo dice en Equipos. Orden de arreglo, porque el segundo sin el tercero mete equipos falsos:
 
 1. Hecho: un dato viejo ya no gana para siempre (§6.septendecies de la bitácora).
-2. **La tarjeta de la red enrutada se guarda por su número de Windows** (`routed_interface`), y ese número cambia. Si ya no existe,
-   `_select_interface` devuelve `None` y no prueba la automática. Solo lo dice Ajustes, y el desplegable enseña «Automático».
-3. **La sonda enrutada da por presente lo que no existe** (`_tcp_flags_prove_host`, puertos 62078, 443 y 80): hay routers (medido en
-   un Cudy) que aceptan el 443 para cualquier dirección. Hace falta un control: si una dirección inventada también acepta, ese
-   puerto no prueba nada.
+2. Hecho: la tarjeta se guarda por su nombre y la ruta sigue a la PC.
+3. Hecho: la sonda enrutada lleva señuelos y ya no da por presente lo que no existe.
 4. **Decir que hay más routers:** cuál va delante (la dirección de salida por UPnP ya se lee y es privada), cuál reparte su propia
    red y que lo de dentro no se ve. Desde fuera de un router con NAT no se puede listar lo de dentro: o el router pasa a modo punto de
    acceso, o se lee su lista de clientes, o la PC se conecta a él. No prometer una cascada que inventa equipos.

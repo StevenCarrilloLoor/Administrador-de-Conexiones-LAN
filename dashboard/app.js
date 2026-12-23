@@ -4423,14 +4423,21 @@ async function loadRoutedInterface() {
     const r = await api("/api/network/routed-interface");
     const current = String(r.interface_preference || "auto");
     const recommended = (r.interfaces || []).find((i) => i.recommended);
-    paint(select, `<option value="auto">${esc(recommended ? `Automático (recomendado) — ${recommended.name} · ${recommended.local_ip}` : "Automático (recomendado)")}</option>` +
+    // La preferencia se guarda por el nombre de la tarjeta; las opciones van por su número de hoy. Si ya no
+    // está se enseña tal cual: poner «Automático» aquí escondía que la elegida había desaparecido.
+    const elegida = (r.interfaces || []).find((i) => [i.name, i.index, i.local_ip].some((v) => String(v).toLowerCase() === current.toLowerCase()));
+    const falta = current !== "auto" && !elegida;
+    paint(select, (falta ? `<option value="${esc(current)}">La que elegiste (${esc(current)}) ya no está</option>` : "") +
+      `<option value="auto">${esc(recommended ? `Automático (recomendado) — ${recommended.name} · ${recommended.local_ip}` : "Automático (recomendado)")}</option>` +
       (r.interfaces || []).map((i) => `<option value="${i.index}">${esc(i.name)} (IF ${i.index}) · ${esc(i.local_ip)} · ${i.is_virtual ? "VPN/virtual" : "física"}${i.recommended ? " · recomendada" : ""}</option>`).join(""));
-    select.value = [...select.options].some((o) => o.value === current) ? current : "auto";
+    select.value = falta ? current : elegida ? String(elegida.index) : "auto";
     const route = (r.routes || [])[0];
     if (!r.enabled) { box.textContent = "No hay redes enrutadas configuradas (routed_subnets en config.ini)."; box.className = "status-line"; }
     else if (route && route.installed) {
       box.textContent = `Activa: ${route.cidr} vía ${route.gateway} · ${route.interface_name || "interfaz"} (IF ${route.interface_index}) · ${route.interface_ip}`;
-      box.className = "status-line good";
+      if (falta) box.textContent += ". La tarjeta que elegiste ya no está conectada: mientras tanto se usa esta. Para que quede así, elige Automático y pulsa «Aplicar y probar».";
+      else if ((route.false_ports || []).length) box.textContent += `. Ese router contesta él mismo por el puerto ${route.false_ports.join(" y ")}, así que ese puerto no cuenta para saber quién está.`;
+      box.className = falta ? "status-line" : "status-line good";
     } else { box.textContent = `Ruta no disponible: ${(route && route.error) || "sin interfaz compatible"}`; box.className = "status-line bad"; }
   } catch (e) { box.textContent = "No se pudo leer la ruta: " + e.message; box.className = "status-line bad"; }
 }
