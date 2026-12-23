@@ -271,7 +271,7 @@ def overview(request: Request,
                 "samples": len(latencias), "window_minutes": ventana_min}
 
     # --- red y escaner --------------------------------------------------------
-    redes = [describe_network(subnet) for subnet in subredes]
+    redes = [describe_network(subnet) for subnet in subredes if not subnet.down]
     fisicas = [red for red in redes if red["kind"] != "routed"]
     principal = next((red for red in fisicas if red["gateway"]), None) \
         or (fisicas[0] if fisicas else (redes[0] if redes else None))

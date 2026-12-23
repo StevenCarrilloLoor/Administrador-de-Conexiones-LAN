@@ -35,6 +35,7 @@ class ActiveSubnet:
     gateway: Optional[str]  # gateway si se conoce
     host_count: int       # cantidad de hosts direccionables
     description: str = ""  # descripcion del adaptador (Windows)
+    down: str = ""        # por que no se llega a ella (una ruta configurada que no esta puesta)
 
     def as_dict(self) -> dict:
         return {

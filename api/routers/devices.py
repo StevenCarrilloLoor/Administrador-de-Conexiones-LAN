@@ -195,7 +195,8 @@ def current_networks(request: Request | None = None, *,
             state = getattr(getattr(request, "app", None), "state", None)
         service = getattr(state, "routed_presence", None)
         if service is not None:
-            for spec in service.active_specs():
+            activas = service.active_specs()
+            for spec in [*activas, *(s for s in service.specs if s not in activas)]:
                 networks.append(ActiveSubnet(
                     iface=f"routed:{spec.gateway}",
                     local_ip="",
@@ -203,6 +204,8 @@ def current_networks(request: Request | None = None, *,
                     gateway=spec.gateway,
                     host_count=max(0, spec.network.num_addresses - 2),
                     description="Red enrutada",
+                    # Una ruta caida no es una mudanza: sin esto, los equipos de detras pasaban a «Red anterior».
+                    down="" if spec in activas else f"no está puesta la ruta que pasa por {spec.gateway}",
                 ))
         return networks
     except Exception:
@@ -284,7 +287,8 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet], *,
                 "network_kind": kind,
                 "network_label": f"{prefix} · {_short_network(cidr)}",
                 "network_cidr": cidr,
-                "network_active": True,
+                "network_active": not subnet.down,
+                "network_down": subnet.down or None,
             }
 
     # Un equipo de otra subred no se borra del inventario: queda identificado
@@ -332,6 +336,8 @@ def presence_unknown(online: bool, contexto: dict, vista: dict | None) -> str | 
         return None
     if vista.get("stale"):
         return vista["stale"]
+    if contexto.get("network_down"):
+        return f"no se pudo mirar su red: {contexto['network_down']}"
     if not contexto.get("network_active"):
         return "es de otra red y desde aquí no se puede ver"
     ciega = (vista.get("blind") or {}).get(contexto.get("network_cidr"))

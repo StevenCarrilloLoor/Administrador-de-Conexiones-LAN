@@ -122,6 +122,14 @@ def test_el_router_con_su_red_ya_configurada_no_cuenta_como_ciego():
     assert papel(r, 2)["role"] == "watched" and "10.9.9.x" in papel(r, 2)["text"] and r["line"] is None
 
 
+def test_si_su_red_esta_configurada_y_no_se_puede_mirar_se_dice_por_que():
+    r = ver(PRINCIPAL, PASILLO, papeles={PASILLO["mac"]: tp.AMPLIA}, redes=[
+        *RED, {"cidr": "10.9.9.0/24", "gateway": "192.168.1.50", "routed": True, "blind": "no está puesta la ruta"}])
+    x = papel(r, 2)
+    assert x["role"] == "own" and x["text"].endswith("(10.9.9.x), pero ahora no se puede mirar: no está puesta la ruta.")
+    assert not x["can_set"] and not x["set_by_user"] and r["line"].endswith("no sale.")
+
+
 @pytest.mark.parametrize("cambio", [{"tipo": "Televisor"}, {"visto": AHORA - timedelta(days=8)}, {"tipo": "PC / router ASUS"},
                                     {"tipo": "Huawei (movil/red)"}])
 def test_solo_cuentan_los_routers_que_siguen_aqui(cambio):

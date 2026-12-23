@@ -126,10 +126,13 @@ def _repartian(equipos: list[dict], antiguas: Iterable[tuple[str, str]], filas: 
     return salida
 
 
-def _papel(r: dict, principal: str, puesto: Optional[str], detras: list[str], repartia: Optional[dict],
+def _papel(principal: str, puesto: Optional[str], detras: list[dict], repartia: Optional[dict],
            ahora: datetime) -> tuple[str, str]:
     if detras:
-        return "watched", f"También se mira la red que hay detrás de él ({', '.join(map(corta, detras))})."
+        suyas, motivo = ", ".join(corta(d["cidr"]) for d in detras), next((d["blind"] for d in detras if d.get("blind")), None)
+        if motivo:
+            return PROPIA, f"Reparte su propia red ({suyas}), pero ahora no se puede mirar: {motivo}."
+        return "watched", f"También se mira la red que hay detrás de él ({suyas})."
     if puesto == AMPLIA:
         return AMPLIA, "Solo amplía el Wi‑Fi: lo que se conecte a él sale en la lista. Lo dijiste tú."
     if puesto == PROPIA:
@@ -164,16 +167,16 @@ def _linea(red: Optional[str], delante: dict, routers: list[dict]) -> Optional[s
 def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = None,
               antiguas: Iterable[tuple[str, str]] = (), papeles: Optional[dict[str, str]] = None, nadie: bool = False,
               anotadas: Optional[dict[int, str]] = None, propias: Iterable[str] = (), ahora: Optional[datetime] = None) -> dict:
-    """`filas`: equipos (id, mac, ip, name, type, online, last_seen). `redes`: las de ahora ({cidr, gateway, routed}).
+    """`filas`: equipos (id, mac, ip, name, type, online, last_seen). `redes`: las de ahora ({cidr, gateway, routed, blind}).
     `papeles`: lo que dijo el dueño, por MAC. `propias`: las MAC de esta PC."""
     ahora, papeles, propias = ahora or datetime.now(timezone.utc), papeles or {}, set(propias)
     fisicas = [r for r in redes if not r.get("routed") and r.get("gateway")]
     aqui = [ipaddress.ip_network(r["cidr"], strict=False) for r in fisicas]
     puertas = {str(r["gateway"]) for r in fisicas}
-    detras: dict[str, list[str]] = {}
+    detras: dict[str, list[dict]] = {}
     for r in redes:
         if r.get("routed") and r.get("gateway"):
-            detras.setdefault(str(r["gateway"]), []).append(r["cidr"])
+            detras.setdefault(str(r["gateway"]), []).append(r)
 
     def de_aqui(f: dict) -> bool:
         visto = parse_iso(f.get("last_seen"))
@@ -195,9 +198,9 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
              for f in principales]
     for f in sorted(otros, key=lambda f: (not f.get("online"), str(f["name"]).lower())):
         puesto = papeles.get(f["mac"])
-        papel, texto = _papel(f, red or "", puesto, detras.get(f["ip"], []), repartian.get(f["id"]), ahora)
+        papel, texto = _papel(red or "", puesto, detras.get(f["ip"], []), repartian.get(f["id"]), ahora)
         lista.append({"device_id": int(f["id"]), "name": f["name"], "ip": f["ip"], "online": bool(f.get("online")), "role": papel,
-                      "text": texto, "set_by_user": papel == puesto, "can_set": papel != "watched"})
+                      "text": texto, "set_by_user": papel == puesto and f["ip"] not in detras, "can_set": f["ip"] not in detras})
     delante = por_delante(salida, nadie)
     linea = _linea(red, delante, lista)
     return {"network": red, "upstream": delante, "routers": lista, "line": linea, "how": COMO_VERLO if linea else []}

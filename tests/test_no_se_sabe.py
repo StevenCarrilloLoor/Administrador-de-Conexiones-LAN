@@ -49,6 +49,33 @@ def test_otra_red_con_el_mismo_rango_tampoco_se_sabe():
     assert "otra red" in salida("AA:02")["presence_unknown"]
 
 
+async def test_una_ruta_caida_no_convierte_la_red_de_detras_en_una_red_anterior(client, app, seed, monkeypatch):
+    """Quien cuelga del otro router sigue en casa: si la ruta no está puesta, no se sabe de él, pero no es de «otra red»."""
+    from agent.routed_presence import RoutedSubnet
+    from api.routers import devices
+
+    monkeypatch.setattr(devices, "_physical_subnets", lambda max_age=None: [RED])
+    monkeypatch.setattr(app.state.scanner, "presence_gaps", lambda: {"stale": None, "blind": {}})
+    ruta = RoutedSubnet("10.9.9.0/24", "192.168.1.50")
+    did = seed(app, mac="AA:BB:CC:00:00:01", ip="10.9.9.7").device_id
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?", (iso(AHORA - timedelta(hours=2)), did))
+    servicio = app.state.routed_presence
+    monkeypatch.setattr(servicio, "specs", [ruta])
+
+    async def ver(puestas):
+        monkeypatch.setattr(servicio, "active_specs", lambda: puestas)
+        return next(d for d in (await client.get("/api/devices")).json() if d["id"] == did), (await client.get("/api/overview")).json()
+
+    caida, portada = await ver([])
+    assert "Red anterior" not in caida["network_label"] and caida["network_kind"] == "routed" and not caida["network_active"]
+    assert caida["presence_unknown"] == "no se pudo mirar su red: no está puesta la ruta que pasa por 192.168.1.50"
+    assert "10.9.9.0/24" not in [r["cidr"] for r in portada["networks"]], "no se está en esa red"
+    bien, portada = await ver([ruta])
+    assert bien["network_label"] == caida["network_label"] and bien["network_active"] and bien["presence_unknown"] is None
+    assert "10.9.9.0/24" in [r["cidr"] for r in portada["networks"]]
+
+
 def test_el_escaner_dice_cuando_dejo_de_mirar(db):
     svc = ScannerService(db, interval_seconds=30, online_ttl=90)
     assert svc.presence_gaps() is None                    # sin poner en marcha
