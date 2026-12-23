@@ -20,9 +20,13 @@ SUB = ActiveSubnet(iface="eth0", local_ip="192.168.0.83", cidr="192.168.0.0/24",
                    gateway="192.168.0.1", host_count=254)
 
 
+_NETSH_REAL = discovery._tabla_de_netsh       # antes de que conftest lo sustituya
+
+
 @pytest.fixture
 def windows(monkeypatch):
     monkeypatch.setattr(discovery.sys, "platform", "win32")
+    monkeypatch.setattr(discovery, "_tabla_de_netsh", _NETSH_REAL)      # con subprocess de mentira
 
 
 # --------------------------------------------------------------------------- #

@@ -21,6 +21,7 @@ from agent.discovery import _filas_de_vecinos
 
 # Los originales, antes de que el fixture autouse de conftest los sustituya.
 _NATIVA_REAL = discovery._tabla_nativa
+_NETSH_REAL = discovery._tabla_de_netsh
 _TABLA_REAL = discovery.windows_neighbor_scan_subnet
 
 INALCANZABLE, INCOMPLETO, SONDEO, ESPERA, VIEJO, CONFIRMADO, FIJO = range(7)
@@ -177,6 +178,7 @@ def _netsh(monkeypatch, texto="", codigo=0):
         ordenes.append(args[0])
         return types.SimpleNamespace(returncode=codigo, stdout=texto)
     monkeypatch.setattr(discovery.subprocess, "run", run)
+    monkeypatch.setattr(discovery, "_tabla_de_netsh", _NETSH_REAL)
     return ordenes
 
 

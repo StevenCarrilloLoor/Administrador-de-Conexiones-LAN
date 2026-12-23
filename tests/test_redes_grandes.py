@@ -174,6 +174,24 @@ async def test_si_ahi_no_contesta_nadie_no_se_culpa_al_router(client):
     assert avisos["recortada"].endswith("así que no se sabe si contesta. En esa parte no contestó nadie.")
 
 
+@pytest.mark.parametrize("router, contesto", [("10.40.0.1", None), ("10.40.7.1", False)])
+async def test_del_router_al_que_no_se_pregunto_no_se_dice_que_callo(client, router, contesto):
+    recortada = ActiveSubnet(iface="cable", local_ip="10.40.7.9", cidr="10.40.7.0/24", gateway=router,
+                             host_count=254, full_cidr="10.40.0.0/16")
+    discovery._anotar_barrido(recortada, [{"ip": "10.40.7.20"}], 1, 1, 0, False)
+    red, = (await client.get("/api/network/visibility")).json()["networks"]
+    assert red["gateway_seen"] is contesto
+
+
+@pytest.mark.parametrize("entera, avisos", [("10.40.0.0/16", {"recortada"}), (None, {"solo_router"})])
+async def test_si_no_se_miro_entera_no_se_dice_que_aisla_a_sus_clientes(client, entera, avisos):
+    """Los demás equipos pueden estar en la parte que no se mira."""
+    red = ActiveSubnet(iface="cable", local_ip="10.40.7.9", cidr="10.40.7.0/24", gateway="10.40.7.1",
+                       host_count=254, full_cidr=entera)
+    discovery._anotar_barrido(red, [{"ip": "10.40.7.1"}], 1, 1, 0, False)
+    assert set(await _avisos(client)) == avisos
+
+
 async def test_una_red_entera_no_lleva_ese_aviso(client):
     entera = ActiveSubnet(iface="cable", local_ip="10.40.7.9", cidr="10.40.7.0/24",
                           gateway="10.40.7.1", host_count=254)

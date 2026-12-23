@@ -166,6 +166,23 @@ def test_quien_cambio_de_direccion_sale_enseguida_con_la_nueva(red, reloj):  # n
     assert _barrer(_conocido(20))[0][REPETIDOR] == "192.168.50.31"
 
 
+def test_aunque_npcap_pierda_la_suya_no_salta_a_otra(red, reloj):  # noqa: F811
+    """Windows confirma la de siempre y Npcap solo oyó otra: cada salto apuntaba un cambio de dirección falso."""
+    red.tabla = [EL_ROUTER, *_de_uno(20, 31, 44)]
+    red.vivos.update({f"192.168.50.{n}": REPETIDOR for n in (20, 31, 44)})
+    for oidas in ((20, 31, 44), (31, 44), (44,), (20, 31)):
+        red.npcap = [EL_ROUTER, *_de_uno(*oidas)]
+        assert _barrer(_conocido(20))[0][REPETIDOR] == "192.168.50.20", oidas
+    assert red.preguntadas == ["192.168.50.20"] * 2, "solo se pregunta cuando Npcap no la oyó"
+
+
+def test_con_npcap_sordo_quien_cambio_de_direccion_sale_con_la_nueva(red, reloj):  # noqa: F811
+    red.npcap = []
+    red.tabla = [EL_ROUTER, *_de_uno(20)]
+    red.vivos["192.168.50.31"] = REPETIDOR
+    assert _barrer(_conocido(20))[0][REPETIDOR] == "192.168.50.31"
+
+
 def test_el_router_sale_siempre_en_su_direccion(red, reloj):  # noqa: F811
     """Con otra, la red parecería «sin router» y se quedaría sin observar."""
     red.npcap = [{"ip": "192.168.50.254", "mac": ROUTER_MAC}, EL_ROUTER]
@@ -389,3 +406,23 @@ async def test_se_explica_como_ver_la_red_de_otro_router(client):
     discovery._anotar_barrido(otra, [], 0, 0, 0, False)
     assert await consejo() == ("Esta PC está conectada a 2 redes con direcciones distintas "
                                "(192.168.50.0/24 y 192.168.60.0/24) y se miran todas.")
+
+
+async def test_el_consejo_no_contradice_a_los_avisos(client):
+    """Cable y Wi‑Fi en la misma red enorme son dos trozos de UNA red, y no se mira entera."""
+    async def consejo():
+        return (await client.get("/api/network/visibility")).json()["hint"]
+
+    def trozo(n, entera="10.40.0.0/16", **mas):
+        return ActiveSubnet(iface=f"eth{n}", local_ip=f"10.40.{n}.9", cidr=f"10.40.{n}.0/24", gateway=f"10.40.{n}.1",
+                            host_count=254, full_cidr=entera, **mas)
+    discovery._anotar_barrido(trozo(7), [], 0, 0, 0, False)
+    discovery._anotar_barrido(trozo(9), [], 0, 0, 0, False)
+    assert (await consejo()).startswith("¿Hay otro router en casa"), "una sola red, no dos"
+    discovery._anotar_barrido(trozo(200, "10.50.0.0/16"), [], 0, 0, 0, False)
+    assert await consejo() == ("Esta PC está conectada a 2 redes con direcciones distintas "
+                               "(10.40.0.0/16 y 10.50.0.0/16).")
+    # Ya está conectada a los dos: decirle que lo haga sobra, y el aviso ya cuenta qué pasa.
+    otra = {"iface": "wifi", "local_ip": "10.40.7.8", "gateway": "10.40.7.1", "description": "Wi-Fi"}
+    discovery._anotar_barrido(trozo(7), [], 0, 0, 0, False, otra_red=otra)
+    assert await consejo() is None

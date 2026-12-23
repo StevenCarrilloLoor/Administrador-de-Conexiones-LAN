@@ -215,9 +215,12 @@ def _consejo_redes(redes: list[dict]) -> str | None:
     from agent.household import _lista
     if not redes:
         return None
-    if len(redes) > 1:
-        return (f"Esta PC está conectada a {len(redes)} redes con direcciones distintas "
-                f"({_lista([r['cidr'] for r in redes])}) y se miran todas.")
+    if any(r.get("other_network") for r in redes):
+        return None                 # ya lo está, y el aviso de esa red cuenta qué hacer
+    distintas = list(dict.fromkeys(r.get("full_cidr") or r["cidr"] for r in redes))
+    if len(distintas) > 1:
+        todas = "" if any(r.get("full_cidr") for r in redes) else " y se miran todas"
+        return f"Esta PC está conectada a {len(distintas)} redes con direcciones distintas ({_lista(distintas)}){todas}."
     return ("¿Hay otro router en casa con su propia red? Conecta esta PC a los dos a la vez, a uno por cable "
             "y al otro por Wi‑Fi. Si cada uno reparte direcciones distintas, aquí salen los equipos de los dos.")
 
@@ -239,7 +242,7 @@ def network_visibility():
             avisos.append({"kind": "nadie", "text": (
                 "No contestó nadie, ni el router: el adaptador puede estar desconectado "
                 "o la red no responde.")})
-        elif b["gateway"] and b["gateway_seen"] and b["others"] == 0 and b["complete"]:
+        elif b["gateway"] and b["gateway_seen"] and b["others"] == 0 and b["complete"] and not b.get("full_cidr"):
             avisos.append({"kind": "solo_router", "text": (
                 "Solo contesta el router. Si sabes que hay más equipos conectados, esta red "
                 "aísla a los clientes entre sí (habitual en el Wi-Fi de invitados o de "
@@ -274,7 +277,8 @@ def network_visibility():
             avisos.append({"kind": "otra_red_igual", "text": _aviso_otra_red_igual(b)})
         avisos += [{"kind": "varias_ip", "text": _aviso_varias_ip(fila["ips"])}
                    for fila in b.get("multi_ip") or () if fila["repeated"]]
-        redes.append({**b, "notices": avisos})
+        # Al router que queda en la parte que no se mira no se le preguntó: null, «no se sabe».
+        redes.append({**b, "gateway_seen": None if _fuera(b) else b["gateway_seen"], "notices": avisos})
     return {"networks": redes, "hint": _consejo_redes(redes)}
 
 

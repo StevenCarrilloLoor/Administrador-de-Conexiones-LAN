@@ -1024,8 +1024,12 @@ def _plazo_de_confirmacion(cuantos: int) -> float:
 
 
 def _conocidos_que_faltan(sub: ActiveSubnet, conocidos: Optional[list],
-                          by_ip: dict[str, dict]) -> list[str]:
+                          by_ip: dict[str, dict], contestaron: set[str]) -> list[str]:
     """IP de los equipos conocidos de ESTA red fisica que todavia no contestaron.
+
+    Y la de quien contesto en otra mientras Windows sigue confirmando la suya: sin
+    preguntar no se sabe si cambio de direccion o si Npcap solo oyo una de las varias que
+    tiene, y daba un cambio falso cada vez que se perdia una respuesta.
 
     El rango no dice que sean de aqui (medio mundo usa el mismo): se compara la MAC del
     router con el que se les vio con la que contesta ahora. Si una de las dos no se sabe,
@@ -1033,6 +1037,7 @@ def _conocidos_que_faltan(sub: ActiveSubnet, conocidos: Optional[list],
     """
     network = ipaddress.ip_network(sub.cidr, strict=False)
     router = normalize_mac((by_ip.get(str(getattr(sub, "gateway", None))) or {}).get("mac"))
+    oidas = {by_ip[ip]["mac"] for ip in contestaron}
     faltan = []
     for fila in conocidos or ():
         ip = str(fila.get("ip") or "")
@@ -1040,7 +1045,9 @@ def _conocidos_que_faltan(sub: ActiveSubnet, conocidos: Optional[list],
             dentro = ipaddress.ip_address(ip) in network
         except ValueError:
             continue
-        if not dentro or ip in by_ip or ip == str(sub.local_ip):
+        if not dentro or ip in contestaron or ip == str(sub.local_ip):
+            continue
+        if ip in by_ip and by_ip[ip]["mac"] not in oidas:
             continue
         anotado = normalize_mac(fila.get("gateway_mac"))
         if not anotado or not router or anotado == router:
@@ -1156,7 +1163,7 @@ def discover(
                     # nadie oyo (antes recibian la baja sin preguntar).
                     pendientes = list(dict.fromkeys(
                         [d["ip"] for d in dudosos if d["ip"] not in by_ip]
-                        + _conocidos_que_faltan(sub, conocidos, by_ip)))
+                        + _conocidos_que_faltan(sub, conocidos, by_ip, contestaron)))
                     if pendientes:
                         confirmados = windows_sendarp_scan_subnet(
                             sub.cidr, sub.local_ip, own_macs=self_macs, ips=pendientes,

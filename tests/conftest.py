@@ -36,6 +36,7 @@ def _sin_red_de_windows(monkeypatch):
     monkeypatch.setattr(discovery, "_sendarp", lambda ip, origen=None: None)
     # La tabla de vecinos de esta PC cambia de un minuto a otro y en GitHub es otra.
     monkeypatch.setattr(discovery, "_tabla_nativa", lambda indice: None)
+    monkeypatch.setattr(discovery, "_tabla_de_netsh", lambda indice: None)
     monkeypatch.setattr(discovery, "_tablas_por_adaptador", lambda: {})
     # Lo que vio cada barrido vive en el modulo: una prueba no puede dejarle a
     # otra una red "barrida a medias" (el escaner no daria bajas en ella).

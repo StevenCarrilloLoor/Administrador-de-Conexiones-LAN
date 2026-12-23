@@ -114,6 +114,12 @@ def test_dudosos_y_conocidos_se_preguntan_juntos_y_una_vez(red):
     assert sorted(red.preguntadas) == ["192.168.50.30", "192.168.50.31", "192.168.50.32"]
 
 
+def test_a_quien_ya_confirma_windows_no_se_le_pregunta_otra_vez(red):
+    red.tabla = [EL_ROUTER, _item(30)]
+    vistos, _ = _barrer(_conocidos(30))
+    assert vistos == {ROUTER, "192.168.50.30"} and red.preguntadas == []
+
+
 def test_el_que_no_contesta_no_aparece_y_el_barrido_vale(red):
     """Control: apagado de verdad. Se le preguntó y no contestó, así que cuenta como ausente."""
     vistos, registro = _barrer(_conocidos(30))
@@ -229,6 +235,14 @@ def test_el_plazo_da_para_las_tandas_que_hacen_falta(cuantos, plazo):
     """Una IP que no contesta ocupa su hilo unos 3 s: con el plazo de una sola tanda, a más de
     128 ausentes no se terminaba nunca de preguntar y esa red no volvía a tener bajas."""
     assert discovery._plazo_de_confirmacion(cuantos) == plazo
+
+
+def test_el_barrido_usa_ese_plazo(red, monkeypatch):
+    plazos = []
+    monkeypatch.setattr(discovery, "windows_sendarp_scan_subnet",
+                        lambda *a, budget=None, resumen=None, **k: plazos.append(budget) or [])
+    _barrer(_conocidos(*range(20, 220)))
+    assert plazos == [12.0]
 
 
 # --------------------------------------------------------------------------- #

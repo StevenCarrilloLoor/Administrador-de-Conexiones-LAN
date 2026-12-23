@@ -18,6 +18,7 @@ from test_revision_vision import _servicio_virtual, _sub
 # Los originales, antes de que el fixture autouse de conftest los sustituya.
 _SENDARP_REAL = discovery._sendarp
 _TABLA_REAL = discovery.windows_neighbor_scan_subnet
+_NETSH_REAL = discovery._tabla_de_netsh
 
 CASA = _sub("192.168.0.0/24", "192.168.0.83", "192.168.0.1")
 
@@ -26,6 +27,7 @@ CASA = _sub("192.168.0.0/24", "192.168.0.83", "192.168.0.1")
 def windows(monkeypatch):
     monkeypatch.setattr(discovery.sys, "platform", "win32")
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
+    monkeypatch.setattr(discovery, "_tabla_de_netsh", _NETSH_REAL)      # con subprocess de mentira
 
 
 class _IphlpapiFalsa:
