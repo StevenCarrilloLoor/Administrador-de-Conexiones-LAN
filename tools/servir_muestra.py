@@ -168,6 +168,8 @@ def main() -> None:
         if que not in ("ok", "lento", "proveedor", "router", "sin_red", "dns", "portal"):
             raise HTTPException(404, "No conozco ese estado")
         ESTADO["que"] = que
+        # El portal se pregunta cada diez minutos: sin esto, el cambio no se vería.
+        app.state.connectivity.monitor._portal = (float("-inf"), "", False)
         return {"internet": que}
 
     @app.post("/muestra/enlinea/{cuantos}")
