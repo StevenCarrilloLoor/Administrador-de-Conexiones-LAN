@@ -197,6 +197,11 @@ class RouterUpnp:
         return rx, tx
 
 
+def clave_de_regla(m: dict) -> str:
+    """La misma regla da siempre la misma clave: con ella se acepta en Seguridad y se pregunta si sigue."""
+    return f"abierto:{m['protocol']}:{m['external_port']}:{m['internal_ip']}:{m['internal_port']}"
+
+
 def avance(antes: int, ahora: int, segundos: float) -> Optional[int]:
     """Bytes entre dos lecturas del contador; None si no se puede saber.
 

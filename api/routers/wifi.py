@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from agent import wifi_info
 from agent.network_insights import ping_probe
+from agent.security_review import AceptadosRepository, clave_de_wifi
 from db.connectivity import WifiSpotRepository
 
 from ..logging_setup import audit
@@ -22,13 +23,19 @@ class SpotIn(BaseModel):
 
 
 @router.get("")
-def wifi(scan: bool = Query(default=False)):
+def wifi(request: Request, scan: bool = Query(default=False)):
     """Conexión propia, redes vecinas y si conviene cambiar de canal.
 
     `scan=true` pide a Windows un barrido nuevo: la lista nueva sale en la
-    lectura siguiente, unos 4 s después.
+    lectura siguiente, unos 4 s después (`searching`), y entonces `searched_at` dice
+    cuándo se buscaron. `searched_at` null = no se sabe: Windows buscó por su cuenta.
     """
-    return wifi_info.leer(scan=scan)
+    r = wifi_info.leer(scan=scan)
+    avisos = r["analysis"]["warnings"]
+    buenos = AceptadosRepository(request.app.state.db).todos() if avisos else {}
+    for a in avisos:
+        a.update(security_key=clave_de_wifi(a), accepted=clave_de_wifi(a) in buenos)
+    return r
 
 
 @router.get("/signal")
