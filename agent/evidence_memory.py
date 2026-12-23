@@ -67,6 +67,12 @@ def vigencia(item: dict, ahora: datetime) -> int:
     return round(puntos(item) * 0.5 ** ((dias - DIAS_DE_GRACIA) / VIDA_MEDIA))
 
 
+def sigue_abierto(servicio: dict, ahora: datetime) -> bool:
+    """Un servicio no se da por cerrado porque falte unas rondas: la misma regla que `vigencia`, con su fecha."""
+    dias = _dias(servicio.get("seen_at"), ahora)
+    return not callado(servicio) or dias is not None and dias <= DIAS_DE_GRACIA
+
+
 def da_senales(fresco: dict) -> bool:
     """Si en esta ronda el equipo contestó o anunció algo: despierto."""
     return bool(fresco.get("services") or fresco.get("open_ports") or any(

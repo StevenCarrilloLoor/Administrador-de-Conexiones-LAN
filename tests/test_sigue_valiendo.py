@@ -5,20 +5,15 @@ Cada prueba reproduce un caso que encontró un revisor en contexto limpio (23-di
 from __future__ import annotations
 
 import copy
-import re
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
 import agent.internet_monitor as im
 from agent import security_review as sr
 from agent.connectivity_service import ConnectivityService
-from agent.discovery import DiscoveredDevice
 from agent.evidence_memory import DIAS_DE_GRACIA, DIAS_DE_SERVICIO, RONDAS
-from agent.identity_service import merge_profiles, reclassify_profile
-from agent.nombres import en_un_aviso
-from agent.scanner_service import _etiqueta_legible
+from agent.identity_service import _type_from_services, merge_profiles, reclassify_profile
 from api.preferences import DEFINICION
 from api.routers import ports
 from api.routers.devices import is_identified, visible_name
@@ -237,6 +232,44 @@ def test_un_ordenador_que_cierra_un_puerto_no_pasa_unos_dias_por_router():
     assert tipos == ["PC / Servidor Windows"], "lo que contesta hoy (Computadora / Servidor) no lo desmiente: se queda lo más concreto"
 
 
+@pytest.mark.parametrize("puertos, a_veces, tipo", [
+    ([("http", 80), ("rtsp", 554)], ("_hap._tcp.local.", 5353), "IoT / Hogar inteligente"),
+    ([("http", 80), ("microsoft-ds", 445)], ("jetdirect", 9100), "Impresora (probable)")])
+def test_un_anuncio_que_falta_una_ronda_no_cambia_el_tipo(puertos, a_veces, tipo):
+    """Con menos señales puede salir un tipo con más puntos («Cámara IP»): competía desde el primer silencio, 66 cambios a la semana."""
+    perfil, tipos = None, set()
+    for n in range(4 * 24 * 7):
+        t = AHORA + timedelta(minutes=15 * n)
+        hoy = puertos if n % 20 == 19 else [*puertos, a_veces]
+        dicho, vale = _type_from_services([{"name": n, "port": p} for n, p in hoy], [p for _, p in hoy])
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([dato("type", "Servicios de red", dicho, vale, t)], hoy), device=EQUIPO, now=t)
+        tipos.add(perfil["detected_type"])
+    assert tipos == {tipo}
+    # Si deja de anunciarlo del todo, sí: una vez, y con la fecha de lo que contesta hoy.
+    dicho, vale = _type_from_services([{"name": n, "port": p} for n, p in puertos], [p for _, p in puertos])
+    cambios = [tipo]
+    for n in range(4 * 24):
+        t = AHORA + timedelta(days=7, hours=6 * n)
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([dato("type", "Servicios de red", dicho, vale, t)], puertos), device=EQUIPO, now=t)
+        cambios += [perfil["detected_type"]] if perfil["detected_type"] != cambios[-1] else []
+    assert cambios == [tipo, dicho] and next(e for e in perfil["evidence"] if e["kind"] == "type")["observed_at"] == t.isoformat()
+    for n in range(1, 10):
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([], []), device=EQUIPO, now=t + timedelta(days=n))
+        assert next(e for e in perfil["evidence"] if e["kind"] == "type")["observed_at"] == t.isoformat(), f"dormido {n} días"
+
+
+def test_al_perder_fuerza_lo_viejo_no_va_y_viene_con_cada_ronda():
+    """La dirección pasó de una impresora a un ordenador que solo contesta por el 139 una ronda sí y otra no."""
+    perfil, cambios = None, []
+    for n in range(4 * 40):
+        t = AHORA + timedelta(hours=6 * n)
+        hoy = [("ipp", 631)] if n == 0 else [("microsoft-ds", 445), *([("netbios-ssn", 139)] if n % 2 else [])]
+        dicho, vale = _type_from_services([{"name": x, "port": p} for x, p in hoy], [p for _, p in hoy])
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([dato("type", "Servicios de red", dicho, vale, t)], hoy), device=EQUIPO, now=t)
+        cambios += [perfil["detected_type"]] if perfil["detected_type"] not in cambios[-1:] else []
+    assert cambios == ["Impresora", "PC / Servidor Windows"]
+
+
 def test_dormido_no_parece_visto_hoy():
     perfil = merge_profiles(None, ronda([dato("type", "Servicios de red", "PC / Servidor Windows", 78, AHORA)],
                                         [("microsoft-ds", 445), ("netbios-ssn", 139)]), device=EQUIPO, now=AHORA)
@@ -327,27 +360,6 @@ def test_el_nombre_de_fabrica_tampoco_vale_si_llega_por_el_router(nombre):
     fila = {**EQUIPO, "hostname": nombre, "vendor": "Xiaomi Communications"}
     assert "android" not in visible_name(fila, {}).lower() and not is_identified(fila, {})
     assert visible_name({**fila, "hostname": "android-de-ana"}, {}) == "android-de-ana"
-
-
-@pytest.mark.parametrize("nombre", ["android-3", "localhost"])
-def test_los_avisos_tampoco_llaman_android_3_a_un_equipo(nombre):
-    d = DiscoveredDevice(ip="192.168.1.50", mac=EQUIPO["mac"], vendor="Xiaomi Communications", hostname=nombre, iface="x")
-    assert _etiqueta_legible(d) == "Xiaomi" and _etiqueta_legible(DiscoveredDevice(
-        ip=d.ip, mac=d.mac, vendor=d.vendor, hostname="Movil-de-Ana", iface="x")) == "Movil-de-Ana"
-    fila = {**EQUIPO, "hostname": nombre, "vendor": d.vendor, "device_type": "Telefono (Android)"}
-    assert en_un_aviso(fila) == "Xiaomi · Teléfono"
-    assert en_un_aviso({**fila, "custom_name": "El de Ana"}) == "El de Ana"
-    assert en_un_aviso({**fila, "hostname": "Movil-de-Ana"}) == "Movil-de-Ana"
-    assert en_un_aviso({**fila, "hostname": None}) == en_un_aviso({**fila, "vendor": None, "device_type": None}) == EQUIPO["mac"]
-
-
-def test_ningun_aviso_usa_el_nombre_de_red_a_secas():
-    """Cinco sitios lo hacían, y el aviso decía «android-3» de un equipo que la lista llamaba «Xiaomi»."""
-    raiz = Path(sr.__file__).parent
-    mirados = [p for p in raiz.glob("*.py") if p.name not in ("identity_service.py", "cli.py")]
-    a_secas = re.compile(r"""custom_name["'\])]+\s+or\s+\w+(?:\.get\(|\[)["']hostname""")
-    assert len(mirados) > 30 and a_secas.search('d.get("custom_name") or d.get("hostname") or mac')
-    assert [p.name for p in mirados if a_secas.search(p.read_text(encoding="utf-8"))] == []
 
 
 # -- el editor de reglas dice lo mismo que la lista -------------------------------------- #

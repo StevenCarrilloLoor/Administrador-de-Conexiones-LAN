@@ -38,7 +38,8 @@ from .http_fingerprint import (
 )
 from .device_type import familia_de_tipo, infer_device_type
 from .evidence_memory import (
-    callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sin_repetir, ultima_vez, vigencia,
+    callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sigue_abierto, sin_repetir,
+    ultima_vez, vigencia,
 )
 from .nombres import ANDROID_DE_FABRICA, NOMBRES_DE_NADIE
 from .passive_listener import nombre_generico, sistema_por_vendor_class
@@ -1872,14 +1873,18 @@ def _tipo_final(device: dict, perfil: dict, guardados: list[dict], ahora: dateti
             visto = uno["model"].get("observed_at") or visto
         item = {"kind": "type", "source": source, "value": label, "confidence": score, "observed_at": visto}
         if source == _FUENTE_SERVICIOS:
-            item = _fecha_por_servicios(item, perfil, guardados)
-            # Lo que dicen hoy los que siguen contestando compite por su lado: con el 139 callado y el 445 abierto sigue
-            # siendo un ordenador, y sin esto pasaba unos dias por router hasta que el 139 caducaba.
-            vivos = [s for s in perfil.get("services") or [] if isinstance(s, dict) and not s.get("missed")]
-            hoy, puntos_hoy = _type_from_services(vivos, sorted({int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()}
-                                                                | _tcp_ports_from_services(vivos)), perfil.get("manufacturer"))
-            if hoy and hoy != label:
-                candidatos.append((puntos_hoy, {**item, "value": hoy, "confidence": puntos_hoy, "observed_at": visto, "missed": 0}))
+            viejo = _fecha_por_servicios(item, perfil, guardados)
+            if vigencia(viejo, ahora) < score:
+                # Ya ha perdido fuerza: compite tambien lo que dicen los servicios que no la han perdido. Con el 139 callado
+                # y el 445 abierto sigue siendo un ordenador, y sin esto pasaba unos dias por router hasta que el 139
+                # caducaba. No vale mirar solo los de esta ronda: un anuncio que falta una vez cambiaba el tipo, y volvia.
+                vivos = [s for s in perfil.get("services") or [] if isinstance(s, dict) and sigue_abierto(s, ahora)]
+                abiertos = {int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()} | _tcp_ports_from_services(vivos)
+                hoy, puntos_hoy = _type_from_services(vivos, sorted(abiertos), perfil.get("manufacturer"))
+                if hoy and hoy != label:
+                    vivo = _fecha_por_servicios({**item, "value": hoy, "confidence": puntos_hoy}, perfil, guardados)
+                    candidatos.append((vigencia(vivo, ahora), vivo))
+            item = viejo
         candidatos.append((_puntos_de_tipo(item, uno["name"], uno["model"], device.get("hostname"), ahora), item))
     if nombre and pc:
         candidatos.append((puntos_pc * vigencia(nombre, ahora) // max(1, puntos(nombre)),
