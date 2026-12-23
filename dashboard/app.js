@@ -4822,24 +4822,34 @@ function rellenarNotif(c) {
   $("#n-smtp-to").value = (c.email && c.email.to) || "";
   fillNotifEmail(c.email);
 }
+/* Lo guardado lo leen el formulario de Ajustes, «Avisos en el móvil» y «Para empezar»: una sola
+   lectura (state.notif) para los tres. undefined = todavía no se leyó. */
+function ponerNotif(r) {
+  const c = r.config || {};
+  if (!notifSucio) rellenarNotif(c);
+  // «Activo» solo si puede avisar de verdad: un Telegram sin token no avisa.
+  const falta = r.missing || {};
+  state.avisosFalta = falta;
+  const estado = (on, configurado, texto, canal) => on && falta[canal] ? { t: `No puede avisar: ${falta[canal].toLowerCase()}`, on: false }
+    : on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
+  const sets = [
+    ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`, "telegram")],
+    ["#ch-st-ntfy", estado(c.ntfy && c.ntfy.enabled, c.ntfy && c.ntfy.topic, `canal ${(c.ntfy && c.ntfy.topic) || ""}`, "ntfy")],
+    ["#ch-st-smtp", estado(c.email && c.email.enabled, c.email && c.email.host, (c.email && c.email.to) || "correo", "email")],
+  ];
+  state.hayAvisos = sets.some(([, s]) => s.on);
+  sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
+  state.notif = r;
+  state.notifError = "";
+  emitir("notificaciones", r);
+}
 async function loadNotif() {
-  try {
-    const r = await api("/api/notifications");
-    const c = r.config || {};
-    if (!notifSucio) rellenarNotif(c);
-    // «Activo» solo si puede avisar de verdad: un Telegram sin token no avisa.
-    const falta = r.missing || {};
-    state.avisosFalta = falta;
-    const estado = (on, configurado, texto, canal) => on && falta[canal] ? { t: `No puede avisar: ${falta[canal].toLowerCase()}`, on: false }
-      : on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
-    const sets = [
-      ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`, "telegram")],
-      ["#ch-st-ntfy", estado(c.ntfy && c.ntfy.enabled, c.ntfy && c.ntfy.topic, `tópico ${(c.ntfy && c.ntfy.topic) || ""}`, "ntfy")],
-      ["#ch-st-smtp", estado(c.email && c.email.enabled, c.email && c.email.host, (c.email && c.email.to) || "correo", "email")],
-    ];
-    state.hayAvisos = sets.some(([, s]) => s.on);
-    sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
-  } catch (e) { console.error("notif", e); }
+  try { ponerNotif(await api("/api/notifications")); }
+  catch (e) {
+    console.error("notif", e);
+    state.notifError = e.message || "La aplicación no contestó.";
+    emitir("notificaciones", null);
+  }
 }
 /* Lo que el servidor dice tener guardado para el correo. `tls` null = no lo
    informa (servidor anterior al contrato de notificaciones). */
@@ -5140,6 +5150,7 @@ function comandosGlobales() {
     { ico: "unknown", texto: "Ver los equipos sin identificar", run: () => navigate("dispositivos", { segment: "unknown" }) },
     { ico: "ban", texto: "Ver los equipos bloqueados", run: () => navigate("dispositivos", { segment: "blocked" }) },
     { ico: "plus", texto: "Crear una regla de horario", claves: "quitar cortar bloquear internet castigar noche", run: () => { navigate("reglas"); setTimeout(() => $("#rule-target").focus(), 60); } },
+    { ico: "phone", texto: "Poner avisos en el móvil, paso a paso", claves: "notificaciones telegram ntfy correo email teléfono qr prueba", run: () => navigate("avisos") },
     { ico: "bell", texto: "Ajustes: avisos en el móvil", claves: "notificaciones telegram ntfy correo email teléfono alertas", run: () => goToSetting("aj-avisos") },
     { ico: "router", texto: "Ajustes: conectar con el router", claves: "gateway nombres dhcp integración contraseña", run: () => goToSetting("aj-router") },
     { ico: "route", texto: "Ajustes: redes que se escanean", claves: "subred rango interfaz red adaptador", run: () => goToSetting("aj-red") },
