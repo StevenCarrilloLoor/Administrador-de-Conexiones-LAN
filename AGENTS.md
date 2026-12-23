@@ -159,6 +159,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **La primera de `list_active_subnets` es la red por la que se sale a internet.** «El principal» sale de ahí.
 - **El mismo rango no prueba que sean la misma red:** dos routers repiten 192.168.0.x de fábrica. Lo prueba la MAC de su otra cara;
   la dirección que contó el router, solo si la tiene un router o uno de su marca. Si queda en duda, `maybe`: «puede no salir».
+- **Una red puesta como ruta no está vista entera:** solo se sigue a los equipos ya conocidos (`partial`). No decir de ella «sale en la
+  lista» a secas.
 - **`blind` del escáner no es «no se ve nada»:** es «no se pueden confirmar bajas», y basta un silencio del router para ponerlo.
 - **Lo que se da por bueno en Seguridad caduca si cambian sus condiciones:** la tabla se lee con `security_review.vigentes`.
 - **`presence_unknown` y `maybe_asleep` son para pintar.** Reglas, vigilados, historial y a quién se llama siguen con `online`.

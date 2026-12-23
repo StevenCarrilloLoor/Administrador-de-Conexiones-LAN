@@ -7,6 +7,7 @@ const casaRed = { datos: null, fallo: "", intento: "", leyendo: false, ocupado: 
 const RED_PAPEL = {   // [tramo del hilo, etiqueta, color de la etiqueta]
   main: ["ok", "El principal", "ok"], watched: ["ok", "Se mira también", "ok"], extends: ["ok", "Lo suyo sale en la lista", "ok"],
   own: ["suelto", "Lo suyo no se ve desde aquí", "warn"], blind: ["suelto", "Ahora no se puede mirar", "warn"], was_own: ["nd", "Puede que no se vea lo suyo", "warn"], unknown: ["nd", "No se sabe", ""],
+  conocidos: ["ok", "Solo los que ya se conocían", ""],     // por una ruta: uno nuevo no se descubre
 };
 const RED_TAPA = new Set(["own", "was_own", "unknown", "yes"]);      // lo que hay que averiguar o cambiar; «blind» se arregla solo
 const RED_DELANTE = { yes: ["suelto", "Lo suyo no se ve desde aquí", "warn"], blind: RED_PAPEL.blind,
@@ -25,22 +26,22 @@ const redBoton = (texto, equipo, papel, puesto) => segBoton(texto, { "data-hacer
   { clase: `btn-sm${puesto ? " red-puesto" : ""}`, ocupado: !!casaRed.ocupado });
 
 function redFila(r) {
-  const [tramo, etiqueta, color] = RED_PAPEL[r.role] || RED_PAPEL.unknown, hoy = r.set_by_user ? r.role : "";
+  const [tramo, etiqueta, color] = RED_PAPEL[r.partial ? "conocidos" : r.role] || RED_PAPEL.unknown, hoy = r.set_by_user ? r.role : "";
   const botones = r.can_set ? redApuntar(r.device_id, [["Solo amplía el Wi‑Fi", "extends", hoy === "extends"], ["Reparte su propia red", "own", hoy === "own"]]) : "";
   return `<li class="red-r red-${esc(r.role)}" data-sitio="r:${esc(r.device_id)}">${redDibujo(tramo, HILO_OBJ.router, `${color === "warn" ? " tapa" : ""}${r.online ? "" : " lejos"}`)}
     <div class="red-t"><div class="red-n"><button type="button" class="act-link" id="red-n-${esc(r.device_id)}" data-dev="${esc(r.device_id)}"><b>${esc(r.name)}</b></button><span class="mono muted">${esc(r.ip)}</span>${r.online ? "" : '<span class="muted">fuera de línea</span>'}${redEtiqueta(etiqueta, color)}</div>
-      <p>${esc(segunQuienMira(r.text))} ${redComo(RED_TAPA.has(r.role), r.device_id)}</p>${botones}</div></li>`;
+      <p>${esc(segunQuienMira(r.text))} ${redComo(r.partial || RED_TAPA.has(r.role), r.device_id)}</p>${botones}</div></li>`;
 }
 function redDelante(d) {
   // Lo que contó hace meses, o puede ser una red que ya se mira, no se pinta como cierto: «Ninguno a la vista» en verde encima
   // de «no se sabe si sigue igual».
   const viejo = d.since && d.state !== "nobody", puesto = d.state === "nobody";
-  const [tramo, etiqueta, color] = viejo || d.maybe ? (d.state === "yes" ? RED_PAPEL.was_own : RED_DELANTE.unknown) : RED_DELANTE[d.state] || RED_DELANTE.unknown;
+  const [tramo, etiqueta, color] = viejo || d.maybe ? (d.state === "yes" ? RED_PAPEL.was_own : RED_DELANTE.unknown) : d.partial ? RED_PAPEL.conocidos : RED_DELANTE[d.state] || RED_DELANTE.unknown;
   const boton = d.state === "yes" || puesto ? redApuntar("delante", [["No tiene nada más conectado", "nobody", puesto]]) : "";
   const hay = ["yes", "blind", "watched", "nobody"].includes(d.state);
   return `<li class="red-r red-delante" data-sitio="r:delante">${redDibujo(tramo, hay ? HILO_OBJ.router : hiloPoste(tramo === "ok" ? "cerrado" : "abierto", tramo, tramo), color === "warn" ? " tapa" : "")}
     <div class="red-t"><div class="red-n"><b id="red-n-delante">${esc(d.title)}</b>${redEtiqueta(etiqueta, color)}</div>
-      <p>${esc(segunQuienMira(d.text))}${d.checked_at ? ` <span class="red-hora">Lo contó el router ${esc(segHora(d.checked_at))}.</span>` : ""} ${redComo(RED_TAPA.has(d.state), "delante")}</p>${boton}</div></li>`;
+      <p>${esc(segunQuienMira(d.text))}${d.checked_at ? ` <span class="red-hora">Lo contó el router ${esc(segHora(d.checked_at))}.</span>` : ""} ${redComo(d.partial || RED_TAPA.has(d.state), "delante")}</p>${boton}</div></li>`;
 }
 function pintarRouters() {
   const caja = $("#red-routers"), d = casaRed.datos;

@@ -53,6 +53,16 @@ def test_si_puede_ser_una_red_que_ya_se_mira_no_se_pinta_como_que_no_se_ve(js): 
 
 
 @con_node
+def test_de_lo_que_se_mira_por_una_ruta_se_dice_que_un_equipo_nuevo_no_sale(js):  # noqa: F811
+    rutas = [{"cidr": "10.9.9.0/24", "gateway": PASILLO["ip"], "routed": True}, {"cidr": "10.20.30.0/24", "gateway": PRINCIPAL["ip"], "routed": True}]
+    html = js(VER.format(J(casa(redes=[*RED, *rutas], filas=[PRINCIPAL, PASILLO], papeles={}))) + "return caja();")
+    for quien in (2, "delante"):
+        f = fila(html, quien)
+        assert "Solo los que ya se conocían" in f and "Se mira también" not in f and 'class="h-tramo"' in f and "Cómo ver lo suyo" in f
+    assert "Lo que se conecte a cualquiera" not in html and "Solo los que ya se conocían" not in fila(html, 1)
+
+
+@con_node
 def test_decir_que_hace_un_router_lo_apunta_y_quita_la_linea(js):  # noqa: F811
     listo = casa(salida=None, papeles={PASILLO["mac"]: "extends"}, filas=[PRINCIPAL, PASILLO])
     antes, puesto, voz, pedido, linea = js(VER.format(J(casa(salida=None, papeles={}, filas=[PRINCIPAL, PASILLO]))) + f"""

@@ -1704,11 +1704,13 @@ ninguno: se junta lo que ya se sabía.
   de menor métrica (`list_active_subnets` ya viene en ese orden; antes, en el de la tabla de rutas).
 - **Dos redes con el mismo rango no son la misma red.** De qué router cuelga el principal lo dice su otra cara (la MAC), y si no,
   quien tenga hoy la dirección que contó, si es un router o de la marca del principal: por su lado de internet, un Huawei o un ASUS
-  no dice que lo es. El rango solo no vale: un proveedor y un segundo router repiten 192.168.0.x, y se
+  no dice que lo es (`brand_only`: de él no se sabe más que la marca; una tele de la misma marca no es el router). El rango solo no vale: un proveedor y un segundo router repiten 192.168.0.x, y se
   escondía el aviso del que de verdad está delante.
 - **Si no se sabe cuál es, se dice** (`maybe`): la PC está en una red con las direcciones que contó el router, pero ningún equipo de la
   lista tiene esa (la misma MAC por sus dos lados sale una sola vez) o la tiene uno que no parece un router. «Puede no salir», no «no sale».
-- **La red de delante puesta como ruta a través del principal** cuenta como mirada: `10.20.30.0/24@<principal>` en Ajustes.
+- **Lo que se mira por una ruta es solo lo ya conocido** (`partial`), sea de detrás o de delante (`10.20.30.0/24@<principal>` en
+  Ajustes): al otro lado de un router no se ve la MAC de nadie, y un equipo nuevo no se puede apuntar. La pantalla decía «lo que se
+  conecte a cualquiera de estos routers sale en la lista»; ahora la línea lo aclara y se enseña cómo ver los demás.
 - **Un repetidor visto en otra casa con el mismo rango** no cuenta como de esta: se compara el router con el que se vio
   (`anotadas`), igual que hace Dispositivos con «Red anterior».
 - **Una red que ahora no se puede mirar** no se da por vista aunque la PC esté conectada a ella: se dice por qué, en ella y en sus

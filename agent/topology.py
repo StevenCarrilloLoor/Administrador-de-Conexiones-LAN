@@ -30,6 +30,7 @@ _PASAJERAS = tuple(map(ipaddress.ip_network, (
 _CERCA = 8                          # las MAC de un mismo aparato (su red, internet, radios) van seguidas
 PROPIA, AMPLIA, NADIE, CIEGA = "own", "extends", "nobody", "blind"
 PAPELES = {PROPIA, AMPLIA}
+_SOLO_CONOCIDOS = "pero solo los equipos que ya se conocían: uno nuevo no sale en la lista."
 _ORDEN = {CIEGA: 0, PROPIA: 0, "was_own": 1, "unknown": 2}
 
 DOS_A_LA_VEZ = {
@@ -101,8 +102,9 @@ def por_delante(salida: Optional[dict], nadie: bool = False, *, tambien: Optiona
                 por_ruta: bool = False, quizas: Optional[str] = None, ahora: Optional[datetime] = None) -> dict:
     """¿Hay otro router entre el principal e internet? `salida`: lo ultimo que conto el principal. `tambien`: el nombre de
     ese otro ("" si no se sabe) cuando su red tambien se mira: esta PC esta conectada a los dos o, `por_ruta`, llega a
-    traves del principal; `ciega`: por que no se puede mirar ahora. `quizas`: la red de esta PC que puede ser la de ese
-    otro, sin que se sepa. `since`: el dia, si lo conto hace mucho."""
+    traves del principal, y entonces solo sigue a los que ya se conocian (`partial`). `quizas`: la red de esta PC que puede
+    ser la de ese otro, sin que se sepa. `ciega`: por que no se puede mirar ahora la una o la otra. `since`: el dia, si lo
+    conto hace mucho."""
     ahora = ahora or datetime.now(timezone.utc)
     tipo, cuando = (salida or {}).get("tipo"), (salida or {}).get("at")
     leido = parse_iso(cuando) if tipo else None
@@ -113,8 +115,8 @@ def por_delante(salida: Optional[dict], nadie: bool = False, *, tambien: Optiona
         estado, titulo = CIEGA if ciega else "watched", "Hay otro router por delante"
         texto = (f"Tu router principal cuelga de otro. Su red también se mira, a través del principal, pero ahora no se puede: {ciega}."
                  if por_ruta and ciega else
-                 "Tu router principal cuelga de otro, y la red de ese otro también se mira, a través del principal: lo suyo sale "
-                 "en la lista." if por_ruta else
+                 f"Tu router principal cuelga de otro. Su red también se mira, a través del principal, {_SOLO_CONOCIDOS}"
+                 if por_ruta else
                  f"Tu router principal cuelga de {tambien or 'otro'}. Esta PC también está conectada a él, pero ahora no se puede "
                  f"mirar su red: {ciega}." if ciega else
                  f"Tu router principal cuelga de {tambien or 'otro'}, y esta PC también está conectada a él: lo suyo sale en "
@@ -126,8 +128,9 @@ def por_delante(salida: Optional[dict], nadie: bool = False, *, tambien: Optiona
         estado, titulo = "yes", "Hay otro router por delante"
         texto = ("Tu router principal no sale directo a internet: cuelga de otro"
                  + (f", que le da la dirección {ip}" if ip else "")
-                 + (f". Esta PC también está en una red con esas direcciones ({quizas}): si es la de ese otro, lo suyo ya sale en "
-                    "la lista; si no, no sale." if quizas else ". Lo que esté conectado a ese otro no sale en la lista.")
+                 + (f". Esta PC también está en una red con esas direcciones ({quizas}): si es la de ese otro, lo suyo "
+                    + (f"sale en la lista, aunque ahora no se puede mirar ({ciega})" if ciega else "ya sale en la lista")
+                    + "; si no, no sale." if quizas else ". Lo que esté conectado a ese otro no sale en la lista.")
                  + " Suele ser el aparato que puso el proveedor.")
     elif tipo == "cgnat":
         estado, titulo = "provider", "Sales a internet por la red del proveedor"
@@ -143,7 +146,7 @@ def por_delante(salida: Optional[dict], nadie: bool = False, *, tambien: Optiona
         titulo = titulo.replace("Hay ", "Había ").replace("se ve ", "se veía ")
         texto += f" Lo contó el router el {dia}; desde entonces no ha vuelto a decirlo, así que no se sabe si sigue igual."
     return {"state": estado, "title": titulo, "text": texto, "checked_at": None if dia else cuando, "since": dia,
-            "maybe": estado == "yes" and bool(quizas)}
+            "maybe": estado == "yes" and bool(quizas), "partial": estado == "watched" and por_ruta}
 
 
 def _repartian(equipos: list[dict], principales: list[dict], antiguas: Iterable[tuple[str, str]], filas: list[dict],
@@ -175,7 +178,8 @@ def _papel(principal: str, puesto: Optional[str], detras: list[dict], repartia: 
         ven = ", ".join(corta(d["cidr"]) for d in detras if not d.get("blind"))
         no = [(corta(d["cidr"]), d["blind"]) for d in detras if d.get("blind")]
         if not no:
-            return "watched", f"También se mira la red que hay detrás de él ({ven})."
+            return "watched", (f"También se mira la red que hay detrás de él ({ven})"
+                               + (f", {_SOLO_CONOCIDOS}" if any(d.get("partial") for d in detras) else "."))
         if not ven and len(no) == 1:
             return PROPIA, f"Reparte su propia red ({no[0][0]}), pero ahora no se puede mirar: {no[0][1]}."
         cuales = "; ".join(f"{red}: {motivo}" for red, motivo in no)
@@ -199,15 +203,23 @@ def _papel(principal: str, puesto: Optional[str], detras: list[dict], repartia: 
                        f"da: si es del tipo {principal}, lo suyo sale en la lista; si no, no.")
 
 
-def _linea(redes: list[str], delante: dict, routers: list[dict], contado: bool = False) -> Optional[str]:
+def _linea(redes: list[str], delante: dict, routers: list[dict], contado: bool = False,
+           conocidas: Iterable[str] = (), calladas: Iterable[tuple[str, str]] = ()) -> Optional[str]:
     """La frase que va bajo la lista de equipos. None: no hay nada que advertir. `redes`: las que se pueden mirar.
-    `contado`: el de delante es uno de `routers`."""
+    `contado`: el de delante es uno de `routers`. `conocidas`: las que se miran por una ruta, donde un equipo nuevo no sale.
+    `calladas`: (red, motivo) de las que tienen ruta y ahora no se pueden mirar, si ningun router de la lista lo dice ya."""
     ciegos = [r for r in routers if r["role"] in (CIEGA, PROPIA, "was_own", "unknown")]
     hay, dia = delante["state"] in ("yes", CIEGA) and not contado, delante.get("since")
     seguros = all(r["role"] in (PROPIA, CIEGA) for r in ciegos) and not (hay and (dia or delante.get("maybe")))
-    if not redes or not hay and not ciegos:
+    n, conocidas, calladas = len(ciegos), list(conocidas), list(calladas)
+    if not redes or not hay and not ciegos and not conocidas and not calladas:
         return None
-    n = len(ciegos)
+    solo = "" if not conocidas else (
+        f" De la red de otro router ({conocidas[0]})" if len(conocidas) == 1 else
+        f" De las redes de otros routers ({', '.join(conocidas[:-1])} y {conocidas[-1]})") + " solo salen los equipos que ya se conocían."
+    if calladas:
+        solo += (f" La red de otro router ({calladas[0][0]}) ahora no se puede mirar: {calladas[0][1]}." if len(calladas) == 1 else
+                 f" Las redes de otros routers ahora no se pueden mirar ({'; '.join(f'{red}: {motivo}' for red, motivo in calladas)}).")
     if hay and dia:
         quien = f"El {dia} había otro router por delante" + (f", y hay {'otro' if n == 1 else n} más en casa" if n else "")
     elif hay:
@@ -217,16 +229,19 @@ def _linea(redes: list[str], delante: dict, routers: list[dict], contado: bool =
     de = (f"la de tu router principal ({redes[0]})" if len(redes) == 1 else
           f"la de los routers a los que está conectada esta PC ({', '.join(redes[:-1])} y {redes[-1]})")
     a_quien = "él" if hay + n == 1 else "ellos"
+    if not hay and not ciegos:
+        return f"La lista de equipos es {de}.{solo}"
     if all(r["role"] == CIEGA for r in ciegos) and (not hay or delante["state"] == CIEGA):
-        return f"La lista de equipos es {de}. {quien}: ahora no se puede mirar lo que se conecte a {a_quien}."
-    return f"La lista de equipos es {de}. {quien}: lo que se conecte a {a_quien} {'no sale' if seguros else 'puede no salir'}."
+        return f"La lista de equipos es {de}. {quien}: ahora no se puede mirar lo que se conecte a {a_quien}.{solo}"
+    return f"La lista de equipos es {de}. {quien}: lo que se conecte a {a_quien} {'no sale' if seguros else 'puede no salir'}.{solo}"
 
 
 def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = None,
               antiguas: Iterable[tuple[str, str]] = (), papeles: Optional[dict[str, str]] = None, nadie: bool = False,
               anotadas: Optional[dict[int, str]] = None, propias: Iterable[str] = (), ahora: Optional[datetime] = None) -> dict:
-    """`filas`: equipos (id, mac, ip, name, type, brand, online, last_seen). `redes`: las de ahora ({cidr, gateway, routed,
-    blind, silent}), primero aquella por la que se sale a internet. `silent`: a ciegas solo porque su router callo.
+    """`filas`: equipos (id, mac, ip, name, type, brand, brand_only, online, last_seen). `brand_only`: de ese equipo no se
+    sabe mas que la marca. `redes`: las de ahora ({cidr, gateway, routed, blind, silent}), primero aquella por la que se sale
+    a internet. `silent`: a ciegas solo porque su router callo.
     `anotadas`: la MAC del router con el que se vio cada equipo.
     `papeles`: lo que dijo el dueño, por MAC. `propias`: las MAC de esta PC."""
     ahora, papeles, propias = ahora or datetime.now(timezone.utc), papeles or {}, set(propias)
@@ -243,6 +258,10 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
     fisicas = [r for r in redes if not r.get("routed") and r.get("gateway")]
     aqui = [ipaddress.ip_network(r["cidr"], strict=False) for r in fisicas]
     puertas = [str(r["gateway"]) for r in fisicas]
+    # A la red de otro router se llega por una ruta: se sigue a los que ya se conocian y uno nuevo no se descubre, salvo que
+    # esta PC este ademas conectada a ella.
+    for r in redes:
+        r["partial"] = bool(r.get("routed")) and not any(ipaddress.ip_network(r["cidr"], strict=False).overlaps(a) for a in aqui)
     detras: dict[str, list[dict]] = {}
     for r in redes:
         if r.get("routed") and r.get("gateway"):
@@ -273,22 +292,25 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
              and donde(suyo["ip"]) != donde(f["ip"])}
     # De que red cuelga el principal: donde este su otra cara.
     otra = next((donde(f["ip"]) for f in sueltos if (caras.get(f["id"]) or {}).get("ip") == puertas[0]), None)
-    leida, por_ruta, quizas = parse_iso((salida or {}).get("at")), None, None
+    leida, contada = parse_iso((salida or {}).get("at")), (salida or {}).get("ip")
+    ruta_delante = next((r for r in detras.get(puertas[0] if puertas else "", ()) if _dentro(contada, r["cidr"])), None)
+    por_ruta, duda = None, None
     if otra is None and (salida or {}).get("tipo") == "privada" and leida is not None and ahora - leida <= PASADO:
         # O donde otro router tenga la direccion que conto, si su MAC no lo dice. El rango solo no basta, porque dos routers
         # repiten 192.168.0.x: tampoco vale un movil con esa direccion, la red de uno que cuelga del principal, ni una
-        # direccion de hace meses. Por su cara de internet muchos routers no dicen que lo son: ahi vale la marca del principal.
-        contada = salida.get("ip")
+        # direccion de hace meses. Por su cara de internet muchos routers no dicen que lo son: ahi vale la marca del principal,
+        # si es lo unico que se sabe de el. Una tele de la misma marca no es el router.
         cuelgan = {donde(suyo["ip"]) for f in sueltos if (suyo := caras.get(f["id"])) is not None and donde(f["ip"]) == 0}
         marca = next((f.get("brand") for f in principales if f["ip"] == puertas[0]), None)
         cara = next((f for f in sueltos if f["ip"] == contada and donde(f["ip"]) not in {0, *cuelgan} and (
-            familia_de_tipo(f.get("type")) == "red" or marca and f.get("brand") == marca)), None)
-        por_ruta = next((r for r in detras.get(puertas[0] if puertas else "", ()) if _dentro(contada, r["cidr"])), None)
+            familia_de_tipo(f.get("type")) == "red" or marca and f.get("brand") == marca and f.get("brand_only"))), None)
         if cara is not None:
             otra, caras[cara["id"]] = donde(cara["ip"]), cara
-        elif donde(contada) not in {None, 0, *cuelgan}:
-            # Ni que si ni que no: la misma MAC en sus dos caras, o una copiada de otro aparato.
-            quizas = corta(aqui[donde(contada)])
+        else:
+            # Si el dueño dijo que ese otro no tiene nada mas, que nadie conteste alli es lo normal.
+            por_ruta = None if nadie else ruta_delante
+            # Ni que si ni que no: la misma MAC en sus dos caras, una copiada de otro aparato, o una red puesta a mano.
+            duda = next((r for r in redes if not r.get("routed") and _dentro(contada, r["cidr"]) and donde(contada) not in {0, *cuelgan}), None)
     resto = [f for f in sueltos if f["id"] not in caras]
     # El que se vio repartiendo una red es un router aunque hoy se identifique mal: no depende del tipo.
     repartian = _repartian(resto, principales, antiguas, filas, anotadas or {}, propias, aqui)
@@ -299,7 +321,8 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
 
     def ficha(f: dict, papel: str, texto: str, puesto: bool = False, se_puede: bool = False) -> dict:
         return {"device_id": int(f["id"]), "name": f["name"], "ip": f["ip"], "online": bool(f.get("online")), "role": papel,
-                "text": texto, "set_by_user": puesto, "can_set": se_puede}
+                "text": texto, "set_by_user": puesto, "can_set": se_puede,
+                "partial": papel == "watched" and any(r["partial"] for r in detras.get(f["ip"], ()))}
 
     def principal(f: dict) -> dict:
         if f["ip"] == puertas[0]:
@@ -318,13 +341,19 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
             continue
         suyos.append(ficha(f, papel, texto, papel == puesto and sin_ruta, sin_ruta))
     # Primero los que tapan algo: con ocho routers, el que hay que mirar quedaba al final.
-    suyos.sort(key=lambda r: (_ORDEN.get(r["role"], len(_ORDEN)), not r["online"], str(r["name"]).lower()))
+    suyos.sort(key=lambda r: (_ORDEN.get(r["role"], len(_ORDEN) - r["partial"]), not r["online"], str(r["name"]).lower()))
     lista += suyos
     nombre = next((str(f["name"]) for f in principales if otra is not None and donde(f["ip"]) == otra), "")
     delante = por_delante(salida, nadie, tambien=nombre if otra is not None or por_ruta else None, por_ruta=bool(por_ruta),
-                          ciega=por_ruta["blind"] if por_ruta else ciegas.get(otra), quizas=quizas, ahora=ahora)
-    linea = _linea(se_ven, delante, lista, contado=bool(nombre))
-    falta = delante["state"] == "yes" or any(r["role"] in (PROPIA, "was_own", "unknown") for r in lista)
+                          ciega=ciegas.get(otra) if otra is not None else (por_ruta or duda or {}).get("blind"),
+                          quizas=corta(duda["cidr"]) if duda else None, ahora=ahora)
+    rutas = [r for r in redes if r["partial"] and not (r is ruta_delante and delante["state"] == NADIE)]
+    conocidas = dict.fromkeys(corta(r["cidr"]) for r in rutas if not r.get("blind"))
+    con_fila = {f["ip"] for f in otros}
+    calladas = [(corta(r["cidr"]), str(r["blind"])) for r in rutas
+                if r.get("blind") and r is not por_ruta and str(r.get("gateway")) not in con_fila]
+    linea = _linea(se_ven, delante, lista, contado=bool(nombre), conocidas=conocidas, calladas=calladas)
+    falta = delante["state"] == "yes" or conocidas or any(r["role"] in (PROPIA, "was_own", "unknown") for r in lista)
     # Con esta PC ya en dos redes, aconsejar que se conecte a dos no ayuda a saber cual es la del otro.
     como = [c for c in COMO_VERLO if c is not DOS_A_LA_VEZ] if delante["maybe"] else COMO_VERLO
     return {"network": nombres[0] if nombres else None, "upstream": delante, "routers": lista, "line": linea,

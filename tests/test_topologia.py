@@ -118,9 +118,23 @@ def test_los_equipos_de_otra_casa_con_las_mismas_direcciones_no_se_cuentan():
     assert "Un equipo que se vio en ella no ha vuelto a salir." in papel(r, 2)["text"]
 
 
-def test_el_router_con_su_red_ya_configurada_no_cuenta_como_ciego():
-    r = ver(PRINCIPAL, PASILLO, redes=[*RED, {"cidr": "10.9.9.0/24", "gateway": "192.168.1.50", "routed": True}])
-    assert papel(r, 2)["role"] == "watched" and "10.9.9.x" in papel(r, 2)["text"] and r["line"] is None
+def test_de_la_red_de_otro_router_por_una_ruta_solo_salen_los_ya_conocidos():
+    """Al otro lado de un router no se ve la MAC de nadie: un equipo nuevo no se puede apuntar, y no se promete."""
+    ruta = {"cidr": "10.9.9.0/24", "gateway": "192.168.1.50", "routed": True}
+    r = ver(PRINCIPAL, PASILLO, redes=[*RED, ruta])
+    x = papel(r, 2)
+    assert x["role"] == "watched" and x["partial"] and "(10.9.9.x), pero solo los equipos que ya se conocían: uno nuevo no sale" in x["text"]
+    assert r["line"] == ("La lista de equipos es la de tu router principal (192.168.1.x). De la red de otro router (10.9.9.x) solo salen los "
+                         "equipos que ya se conocían.") and len(r["how"]) == 3
+    dos = ver(PRINCIPAL, PASILLO, SALA, redes=[*RED, ruta, {**ruta, "cidr": "10.9.8.0/24"}])
+    assert "a él puede no salir. De las redes de otros routers (10.9.9.x y 10.9.8.x) solo salen" in dos["line"]
+    fijo = {**equipo(9, "C4:00:00:00:00:01", "192.168.1.60", "Ampliador"), "online": True}
+    r = ver(PRINCIPAL, fijo, PASILLO, redes=[*RED, ruta], papeles={fijo["mac"]: "extends"})
+    assert [x["device_id"] for x in r["routers"]] == [1, 2, 9], "antes el que tapa algo"
+    # A ciegas ya se dice que no se puede mirar; y con esta PC conectada también a esa red, salen todos.
+    assert "solo salen" not in ver(PRINCIPAL, PASILLO, redes=[*RED, {**ruta, "blind": "no contestó"}])["line"]
+    entera = ver(PRINCIPAL, PASILLO, redes=[*RED, {"cidr": "10.9.9.0/24", "gateway": "10.9.9.1"}, ruta])
+    assert not papel(entera, 2)["partial"] and papel(entera, 2)["text"].endswith("(10.9.9.x).") and entera["line"] is None
 
 
 def test_si_su_red_esta_configurada_y_no_se_puede_mirar_se_dice_por_que():
@@ -263,12 +277,13 @@ def test_un_movil_con_la_direccion_que_conto_el_router_no_es_su_otra_cara():
 def test_la_otra_cara_vale_si_es_de_la_marca_del_principal(tipo):
     """Por el lado de internet un router no dice que lo es: su tipo sale solo de la marca, y su MAC puede no parecerse."""
     marca = {**PRINCIPAL, "brand": "Acme"}
-    cara = {**equipo(7, "00:11:22:33:44:55", "10.20.30.5", tipo=tipo), "brand": "Acme"}
+    cara = {**equipo(7, "00:11:22:33:44:55", "10.20.30.5", tipo=tipo), "brand": "Acme", "brand_only": True}
     r = ver(marca, cara, DE_FUERA, redes=DOS, salida=PRIVADA)
     assert r["upstream"]["state"] == "watched" and r["line"] is None and r["how"] == [] and not r["upstream"]["maybe"]
     assert [x["device_id"] for x in r["routers"]] == [1, 6]
-    # De otra marca, o sin saber la del principal, no se asegura nada.
-    for principal, otra in ((marca, {**cara, "brand": "Otra"}), ({**PRINCIPAL, "brand": None}, {**cara, "brand": None})):
+    # De otra marca, sin saber la del principal, o si se sabe que es otra cosa (una tele de la marca), no se asegura nada.
+    for principal, otra in ((marca, {**cara, "brand": "Otra"}), ({**PRINCIPAL, "brand": None}, {**cara, "brand": None}),
+                            (marca, {**cara, "type": "TV (Acme)", "brand_only": False})):
         u = ver(principal, otra, DE_FUERA, redes=DOS, salida=PRIVADA)["upstream"]
         assert u["state"] == "yes" and u["maybe"]
 
@@ -279,6 +294,10 @@ def test_si_puede_ser_una_red_que_ya_se_mira_no_se_dice_que_no_sale():
     assert r["upstream"]["maybe"] and r["line"].endswith("Hay otro router por delante: lo que se conecte a él puede no salir.")
     assert "en una red con esas direcciones (10.20.30.x)" in r["upstream"]["text"] and "Lo que esté conectado" not in r["upstream"]["text"]
     assert [c["title"] for c in r["how"]] == ["Cambiarlo a punto de acceso", "Mirarlo en su página"], "ya está conectada a dos"
+    # Si esa red no se puede mirar ahora, no se dice que lo suyo ya sale; y vale también una red puesta a mano, sin router.
+    ciega = ver(PRINCIPAL, redes=[RED[0], {**DOS[1], "blind": "nadie contestó"}], salida=PRIVADA)["upstream"]["text"]
+    assert "sale en la lista, aunque ahora no se puede mirar (nadie contestó); si no, no sale." in ciega and "ya sale" not in ciega
+    assert ver(PRINCIPAL, redes=[RED[0], {**DOS[1], "gateway": None}], salida=PRIVADA)["upstream"]["maybe"]
     # Sin ninguna red con esas direcciones, o si es la de un router que cuelga del principal, no hay duda.
     redes, filas, salida = _proveedor_y_patio()
     for r in (ver(PRINCIPAL, salida=PRIVADA), ver(*filas, redes=redes, salida=salida),
@@ -289,13 +308,31 @@ def test_si_puede_ser_una_red_que_ya_se_mira_no_se_dice_que_no_sale():
 def test_la_red_de_delante_puesta_como_ruta_tambien_se_mira():
     ruta = {"cidr": "10.20.30.0/24", "gateway": "192.168.1.1", "routed": True}
     r = ver(PRINCIPAL, redes=[*RED, ruta], salida=PRIVADA)
-    assert r["upstream"]["state"] == "watched" and "a través del principal: lo suyo sale" in r["upstream"]["text"] and r["line"] is None
+    assert r["upstream"]["state"] == "watched" and r["upstream"]["partial"] and "pero solo los equipos que ya se conocían" in r["upstream"]["text"]
+    assert r["line"].endswith("De la red de otro router (10.20.30.x) solo salen los equipos que ya se conocían.") and r["how"]
     ciega = ver(PRINCIPAL, redes=[*RED, {**ruta, "blind": "nadie contestó"}], salida=PRIVADA)
     assert ciega["upstream"]["state"] == "blind" and ciega["upstream"]["text"].endswith("pero ahora no se puede: nadie contestó.")
-    assert "ahora no se puede mirar lo que se conecte a él" in ciega["line"] and ciega["how"] == []
+    assert "ahora no se puede mirar lo que se conecte a él" in ciega["line"] and ciega["how"] == [] and not ciega["upstream"]["partial"]
+    # Quien dijo que ese otro no tiene nada más lo sigue diciendo: que nadie conteste allí es lo normal.
+    for motivo in (None, "nadie contestó"):
+        nada = ver(PRINCIPAL, redes=[*RED, {**ruta, "blind": motivo}], salida=PRIVADA, nadie=True)
+        assert nada["upstream"]["state"] == "nobody" and nada["line"] is None and nada["how"] == []
     # Una ruta a otra red, o por otro router, no dice nada del de delante.
     for otra in ({**ruta, "cidr": "10.9.9.0/24"}, {**ruta, "gateway": "192.168.1.50"}):
         assert ver(PRINCIPAL, redes=[*RED, otra], salida=PRIVADA)["upstream"]["state"] == "yes"
+
+
+def test_una_ruta_que_no_se_puede_mirar_se_dice_aunque_su_router_no_tenga_fila():
+    """Se avisaba de que solo salían los conocidos y, al caerse la ruta, la línea se iba: parecía que ya se veía todo."""
+    ruta = {"cidr": "10.9.9.0/24", "gateway": "192.168.1.1", "routed": True, "blind": "no está puesta la ruta"}
+    r = ver(PRINCIPAL, redes=[*RED, ruta])
+    assert r["line"] == ("La lista de equipos es la de tu router principal (192.168.1.x). La red de otro router (10.9.9.x) ahora no se puede "
+                         "mirar: no está puesta la ruta.") and r["how"] == []
+    dos = ver(PRINCIPAL, redes=[*RED, ruta, {**ruta, "cidr": "10.9.8.0/24", "blind": "nadie contestó"}])["line"]
+    assert dos.endswith("Las redes de otros routers ahora no se pueden mirar (10.9.9.x: no está puesta la ruta; 10.9.8.x: nadie contestó).")
+    # Si lo dice ya la fila de su router, o la del de delante, no se repite.
+    assert "La red de otro router" not in ver(PRINCIPAL, PASILLO, redes=[*RED, {**ruta, "gateway": PASILLO["ip"]}])["line"]
+    assert "La red de otro router" not in ver(PRINCIPAL, redes=[*RED, {**ruta, "cidr": "10.20.30.0/24"}], salida=PRIVADA)["line"]
 
 
 def test_que_calle_el_router_que_lleva_a_una_red_no_la_deja_a_ciegas_si_sigue_en_linea():
@@ -525,10 +562,15 @@ async def test_la_marca_llega_a_la_otra_cara_del_principal(client, casa, seed, a
         c.execute("UPDATE devices SET vendor = 'HUAWEI TECHNOLOGIES CO.,LTD' WHERE ip = '192.168.1.1'")
     casa.topology.anotar("10.20.30.5")
     assert (await client.get("/api/topology")).json()["upstream"]["state"] == "watched"
-    # Dos MAC al azar no son una marca en común.
+    # Una cámara de la marca no es el router. Ni son marca en común dos MAC al azar o dos prefijos sin dueño publicado.
+    for cambio in ("device_type = 'Cámara'", "device_type = NULL, vendor = 'MAC aleatoria / localmente administrada'",
+                   "vendor = 'IEEE Registration Authority'", "vendor = 'Private'"):
+        with app.state.db.connect() as c:
+            c.execute(f"UPDATE devices SET {cambio} WHERE ip IN ('192.168.1.1', '10.20.30.5')")
+        assert (await client.get("/api/topology")).json()["upstream"]["maybe"], cambio
     with app.state.db.connect() as c:
-        c.execute("UPDATE devices SET vendor = 'MAC aleatoria / localmente administrada'")
-    assert (await client.get("/api/topology")).json()["upstream"]["state"] == "yes"
+        c.execute("UPDATE devices SET vendor = 'zte corporation' WHERE ip IN ('192.168.1.1', '10.20.30.5')")
+    assert (await client.get("/api/topology")).json()["upstream"]["state"] == "watched"
 
 
 async def test_que_calle_el_router_que_lleva_a_otra_red_tampoco_hace_ir_y_venir_la_linea(client, casa, monkeypatch):
@@ -546,7 +588,7 @@ async def test_que_calle_el_router_que_lleva_a_otra_red_tampoco_hace_ir_y_venir_
     for vistos in ({"192.168.1.1", "192.168.1.50"}, {"192.168.1.1"}, {"192.168.1.1", "192.168.1.50"}):
         escaner._observability([cable], vistos, True)
         lineas.append((await client.get("/api/overview")).json()["scope_line"])
-    assert lineas == [None] * 3
+    assert len(set(lineas)) == 1 and lineas[0].endswith("(10.9.9.x) solo salen los equipos que ya se conocían.")
     escaner._observability([cable], {"192.168.1.1"}, True)
     assert "10.9.9.0/24" in escaner.presence_gaps()["silent"], "y el escáner sigue sin confirmar bajas"
     # Callado y además sin ruta: eso no lo arregla que el router esté en línea.
@@ -559,7 +601,7 @@ async def test_que_calle_el_router_que_lleva_a_otra_red_tampoco_hace_ir_y_venir_
         estado["answers"] = contesta
         escaner._observability([cable], {"192.168.1.1", "192.168.1.50"}, rutas_bien)
         assert "10.9.9.0/24" in (vista := escaner.presence_gaps())["blind"] and not vista["silent"]
-        assert (await client.get("/api/overview")).json()["scope_line"]
+        assert "no sale" in (await client.get("/api/overview")).json()["scope_line"]
 
 
 async def test_decir_que_hace_un_router_y_arrepentirse(client, casa):
