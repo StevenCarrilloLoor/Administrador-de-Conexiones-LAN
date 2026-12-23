@@ -38,7 +38,8 @@ sale, y ahora se dice (Dispositivos, portada y Análisis › «Redes y routers»
 
 1. Hecho: un dato viejo ya no gana para siempre (§6.septendecies de la bitácora).
 2. Hecho: la tarjeta se guarda por su nombre y la ruta sigue a la PC.
-3. Hecho: la sonda enrutada lleva señuelos y ya no da por presente lo que no existe.
+3. Hecho: la sonda enrutada lleva señuelos y ya no da por presente lo que no existe. Por una ruta solo se sigue a los ya conocidos, y
+   la pantalla lo dice: para dar de alta a los demás hay que conectar esta PC a ese router una vez.
 4. Hecho: se dice cuál va delante, cuál repartía su propia red y de cuáles no se sabe, y el dueño puede apuntarlo
    (`agent/topology.py`). Desde fuera de un router con NAT no se puede listar lo de dentro: o el router pasa a modo punto de acceso, o
    se lee su lista de clientes, o la PC se conecta a él. No prometer una cascada que inventa equipos.
