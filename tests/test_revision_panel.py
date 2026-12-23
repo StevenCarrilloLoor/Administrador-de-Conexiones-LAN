@@ -202,7 +202,7 @@ def test_gateway_con_nombre_largo_va_en_una_linea_con_title(js):
         return __el("#nc-gw").innerHTML;
     """)
     # El nombre completo en el title y en un solo elemento recortable; la IP aparte.
-    assert f'<span class="nc-gw-name" title="Gateway {largo}">Gateway {largo}</span>' in r
+    assert f'<span class="nc-gw-name" title="Router {largo}">Router {largo}</span>' in r
     assert '<span class="mono nc-gw-ip">192.168.0.1</span>' in r
     assert " · .1" not in r
 
@@ -220,7 +220,7 @@ def test_gateway_sin_equipo_conocido_muestra_solo_la_ip(js):
         renderNetCard();
         return [conGateway, __el("#nc-gw").innerHTML];
     """)
-    assert r[0] == '<span class="nc-gw-name">Gateway</span><span class="mono nc-gw-ip">10.0.0.1</span>'
+    assert r[0] == '<span class="nc-gw-name">Router</span><span class="mono nc-gw-ip">10.0.0.1</span>'
     # Lo que viene del servidor sale escapado, tambien dentro del title.
     assert "&lt;AX201&gt;" in r[1] and "<AX201>" not in r[1]
     assert r[1].startswith('<span class="nc-gw-name" title="Intel(R) Wi-Fi 6 &lt;AX201&gt; 160MHz">')
@@ -464,7 +464,7 @@ def test_sin_portada_del_servidor_se_cuenta_lo_cargado_y_no_se_duplica_lo_ya_car
     assert r["sinPortada"]["warning"] == 3 and r["sinPortada"]["truncated"] is False
     assert r["faltan"] == 0
     assert "TITULO DEL SERVIDOR" not in r["atencion"]
-    assert r["atencion"].count("Cambió la MAC del gateway 192.168.0.1") == 1
+    assert r["atencion"].count("Cambió la dirección (MAC) del router 192.168.0.1") == 1
 
 
 @con_node
@@ -1035,7 +1035,7 @@ def test_todas_las_vistas_se_pintan_sin_errores_con_datos_de_todas_las_correccio
         }};
     """)
     assert r["errores"] == []
-    assert 'title="Gateway EC220-G5 AC1300 MU-MIMO Wi-Fi Router"' in r["red"]
+    assert 'title="Router EC220-G5 AC1300 MU-MIMO Wi-Fi Router"' in r["red"]
     assert "En horario, sin bloquear" in r["reglas"] and SIN_ADMIN in r["reglas"]
     assert "Pendiente de aplicar" in r["reglas"] and ROUTER in r["reglas"]
     assert "Bloqueando" not in r["reglas"]
@@ -1348,7 +1348,7 @@ def test_la_defensa_muestra_si_la_entrada_esta_fijada(js):
     assert r["libre"]["quitar"] is True and r["libre"]["fijar"] is False
     assert r["sinDato"]["fila"] == [True, True]
     assert r["sinDato"]["quitar"] is True and r["sinDato"]["fijar"] is False
-    assert r["sinGateway"] == [True, True, "Sin gateway detectado"]
+    assert r["sinGateway"] == [True, True, "No se encontró el router"]
 
 
 @con_node
@@ -1398,7 +1398,7 @@ def test_fijar_la_entrada_pide_confirmacion_y_muestra_la_negativa_del_servidor(j
                  rutas: __peticiones.map((p) => `${{p.metodo}} ${{p.ruta}}`), dialogo: __dialogos[0].titulo }};
     """)
     assert r["cancelado"] == 0
-    assert r["dialogo"] == "¿Fijar la entrada ARP del gateway?"
+    assert r["dialogo"] == "¿Fijar la dirección del router?"
     # El mensaje del servidor tal cual, sin achacarlo a la falta de administrador.
     assert r["negada"]["avisos"] == [[negativa, "bad"]]
     assert r["negada"]["mensaje"] == [False, negativa]
