@@ -154,10 +154,41 @@ def test_si_solo_falta_mirar_la_red_no_se_manda_a_cambiar_de_red():
     assert "En «" not in r["layers"][0]["short"]
 
 
-def test_sin_red_esta_pc_no_sale_como_conectada():
-    r = probar(NADA, en_linea=False, desconocido="es de otra red", medio_pc="sin_red")
+@pytest.mark.parametrize("caso", [dict(en_linea=False, desconocido="es de otra red"), dict(en_linea=False),
+                                  dict(en_linea=True)])
+def test_sin_red_el_veredicto_es_de_esta_pc_y_no_se_mide(caso):
+    """Decia «Tele no está conectada» y mandaba a mirar si estaba encendida: la que no tenia red era la PC."""
+    def nadie(*a, **k):
+        raise AssertionError("sin red no se pregunta a nadie")
+    r = diagnosticar(TELE, ROUTER, nombre="Tele", medio_pc="sin_red", ping=nadie, tcp=nadie, **caso)
+    assert r["verdict"] == "pc" and r["title"] == "Esta PC no está conectada a ninguna red"
+    assert r["text"] == "Ni por cable ni por Wi‑Fi, así que no se puede saber qué le pasa a Tele."
+    assert r["action"] == "Conecta el Wi‑Fi o el cable de esta PC y vuelve a probar." and r["steps"] == []
     assert dibujo(r) == ([("pc", "mal", "Sin red"), ("router", "nd", "No se sabe"), ("equipo", "nd", "No se sabe")],
                          ["roto", "nd"])
+    solo = diagnosticar(ROUTER, ROUTER, nombre="Router", medio_pc="sin_red", es_router=True, ping=nadie, tcp=nadie,
+                        **caso)
+    assert [x["layer"] for x in solo["layers"]] == ["pc", "equipo"] and solo["links"] == ["roto"]
+
+
+def test_sin_saber_si_esta_pc_tiene_red_no_se_pinta_en_verde():
+    """Con la vigilancia de internet apagada no se sabe: solo lo dice que alguien conteste."""
+    r = probar(NADA, NADA, medio_pc=None)
+    assert dibujo(r)[0][0] == ("pc", "nd", "No se sabe")
+    for contesta in (dict(equipo=NADA), dict(equipo=m(4.0), router=NADA),
+                     dict(equipo=NADA, router=NADA, tcp={ROUTER: ABRE})):
+        assert dibujo(probar(medio_pc=None, **contesta))[0][0] == ("pc", "ok", "Conectada"), contesta
+    lejos = probar(NADA, en_linea=False, desconocido="es de otra red", medio_pc=None)
+    assert dibujo(lejos) == ([("pc", "nd", "No se sabe"), ("router", "nd", "No se sabe"), ("equipo", "nd", "No se sabe")],
+                             ["nd", "nd"])
+    for pista in (dict(red="Casa"), dict(otra_red=False)):
+        r = probar(NADA, en_linea=False, desconocido="no se sabe", medio_pc=None, **pista)
+        assert r["layers"][0]["state"] == "ok" and r["links"] == ["ok", "nd"], pista
+
+
+def test_un_router_que_esta_pero_no_se_pudo_medir_no_es_uno_que_no_contesta():
+    r = probar(m(92.0), NADA, tcp={ROUTER: ABRE}, router_habitual=True)
+    assert "pero el router no se pudo medir, así que no se pudo comparar" in r["text"]
 
 
 # -- sus funciones de red se comprueban de verdad ------------------------------------- #
@@ -238,6 +269,31 @@ async def test_la_api_difunde_los_pasos_y_contesta_al_final(app, client, seed, m
     assert dicho[0]["layer"] == "pc" and {x["layer"] for x in dicho} >= {"pc", "equipo"}
     assert {x["device_id"] for x in dicho} == {i} and r["verdict"] == "ok" and r["layers"]
     assert antes <= datetime.fromisoformat(r["measured_at"]) <= datetime.now(timezone.utc)
+
+
+async def test_la_api_sabe_que_esta_pc_no_tiene_red(app, client, seed, monkeypatch):
+    import api.routers.home as home
+    visto = []
+    monkeypatch.setattr(home, "diagnosticar", lambda *a, **k: visto.append(k) or {"verdict": "x"})
+    ident = seed(app).device_id
+    app.state.scanner._current_gateways = {"192.168.1.0/24": "3C:5A:10:00:00:01"}
+    app.state.defense.remember_name("3C:5A:10:00:00:01", "Casa")
+    for estado, medio in (("sin_red", "sin_red"), ("ok", "wifi")):
+        monkeypatch.setattr(app.state.connectivity.monitor, "current", lambda: {"status": estado, "medium": "wifi"})
+        await client.post(f"/api/devices/{ident}/diagnose")
+        assert visto[-1]["medio_pc"] == medio
+    assert [v["red"] for v in visto] == [None, "Casa"], "sin red no esta en ninguna"
+
+
+async def test_la_api_distingue_otra_red_de_red_sin_mirar(app, client, seed, monkeypatch):
+    import api.routers.home as home
+    visto = []
+    monkeypatch.setattr(home, "diagnosticar", lambda *a, **k: visto.append(k["otra_red"]) or {"verdict": "x"})
+    ident = seed(app).device_id
+    for activa in (True, False):
+        monkeypatch.setattr(home, "network_context", lambda *a, **k: {"network_active": activa})
+        await client.post(f"/api/devices/{ident}/diagnose")
+    assert visto == [False, True]
 
 
 async def test_la_api_dice_el_nombre_de_la_red(app, client, seed, monkeypatch):

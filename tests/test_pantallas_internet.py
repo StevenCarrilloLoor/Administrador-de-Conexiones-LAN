@@ -217,6 +217,8 @@ def test_un_ping_perdido_suelto_no_es_ir_a_ratos(casa):  # noqa: F811
     actual = casa.m.current()
     assert actual["slow"] is False and actual["title"] == "Internet funciona"
     assert actual["quality"]["uses"] == {"videollamadas": True, "juegos": True, "video": True}
+    internet = capas(actual)["internet"]
+    assert (internet["state"], internet["detail"]) == ("ok", "Responde en 18 ms"), "ni «se pierde el 25 %» al lado"
 
 
 @pytest.mark.parametrize("latencia, lento", [(149.0, False), (150.0, True)])
@@ -225,6 +227,28 @@ def test_el_umbral_de_lento_es_el_de_las_videollamadas(casa, latencia, lento):  
     casa.medir(2)
     actual = casa.m.current()
     assert actual["slow"] is lento and actual["quality"]["uses"]["videollamadas"] is not lento
+
+
+def test_lo_lento_de_antes_de_un_corte_no_cuenta(casa):  # noqa: F811
+    casa.internet = (True, 300.0)
+    casa.medir(4)
+    casa.cae_el_proveedor()
+    casa.medir(3, cada=15)
+    casa.vuelve()
+    casa.medir(1)
+    assert casa.m.current()["slow"] is None, "con una sola medicion desde que volvio, no se sabe"
+    casa.medir(1)
+    assert casa.m.current()["slow"] is False
+
+
+def test_con_la_vigilancia_apagada_solo_vale_la_medicion_de_ahora(casa):  # noqa: F811
+    casa.internet = (True, 300.0)
+    casa.medir(4)
+    casa.m._enabled = lambda: False
+    casa.internet = (True, 18.0)
+    r = casa.m.diagnosticar()
+    assert r["title"] == "Internet funciona" and r["slow"] is None
+    assert capas(r)["internet"]["detail"] == "Responde en 18 ms"
 
 
 def test_lo_lento_de_otra_red_o_de_antes_de_un_hueco_no_cuenta(casa):  # noqa: F811
@@ -257,6 +281,23 @@ def test_cada_paso_de_que_falla_llega_con_su_frase(casa):  # noqa: F811
         ("pc", "Esta PC", "ok", "Conectada por Wi‑Fi, señal 25 %"), ("router", "Router", "ok", "Responde en 2 ms"),
         ("internet", "Internet", "ok", "Responde en 18 ms"), ("dns", "Las páginas", "ok", "Se encuentran en 9 ms")]
     assert pasos[1][1]["ip"] == "192.168.1.1" and pasos[1][1]["ms"] == 2.0      # lo de antes sigue
+
+
+def test_con_el_router_caido_los_pasos_dicen_lo_mismo_que_el_final(casa):  # noqa: F811
+    """Paso a paso decia «Nadie de fuera contesta» y, al acabar, «No se sabe»."""
+    casa.medir(2)                         # el router ya contesto alguna vez
+    casa.cae_el_proveedor()
+    casa.router, pasos = (False, None), []
+    final = capas(casa.m.diagnosticar(lambda capa, d: pasos.append((capa, d["state"], d["detail"], d["ok"]))))
+    assert pasos[1:4] == [("router", "mal", "No contesta", False), ("internet", "nd", "No se sabe", None),
+                          ("dns", "nd", "No se sabe", None)]
+    assert [(c, x["state"], x["detail"], x["ok"]) for c, x in final.items()] == pasos[:4]
+
+
+def test_un_router_callado_que_deja_pasar_internet_no_falla_en_ningun_paso(casa):  # noqa: F811
+    casa.router, pasos = (False, None), []
+    final = capas(casa.m.diagnosticar(lambda capa, d: pasos.append((capa, d["state"], d["ok"]))))
+    assert [(c, x["state"], x["ok"]) for c, x in final.items()] == pasos and pasos[1][1] != "mal"
 
 
 # -- el historial, por periodos ------------------------------------------------------------ #
@@ -333,6 +374,45 @@ def test_siete_dias_una_fila_por_dia(casa):  # noqa: F811
     assert hoy["segments"][-1]["to"] == casa.t.isoformat(), "lo que queda de hoy no se dibuja"
     assert domingo["segments"] == [{"state": "sin_datos", "from": "2026-12-21T00:00:00+00:00",
                                     "to": "2026-12-22T00:00:00+00:00", "seconds": 86400}]
+
+
+def test_un_dia_del_que_solo_queda_el_resumen_no_es_no_se_midio(casa):  # noqa: F811
+    """Las mediciones se borran antes que el resumen del dia (ajuste «Mediciones»)."""
+    con_cortes(casa)                      # 20 y 22 de diciembre
+    antes = casa.m.report(hours=168)["week"]
+    casa.m.samples_retention_days = 1
+    casa.m.prune()
+    semana = casa.m.report(hours=168)["week"]
+    domingo, lunes = semana["days"][4], semana["days"][5]
+    assert (domingo["text"], domingo["level"]) == ("10 min de corte", "bad") and domingo["note"] == im.SOLO_RESUMEN
+    assert domingo["observed_seconds"] == antes["days"][4]["observed_seconds"] > 0
+    assert domingo["down_seconds"] == 600 and domingo["unstable_seconds"] is None, "eso el resumen no lo guarda"
+    assert [s["state"] for s in domingo["segments"]] == ["sin_datos"], "las horas ya no se saben"
+    assert (lunes["text"], lunes["note"]) == ("No se midió", None)
+    for clave in ("observed_seconds", "down_seconds", "availability_pct", "outages"):
+        assert semana["summary"][clave] == antes["summary"][clave], clave
+    assert semana["days"][6]["note"] is None and semana["days"][6]["segments"] == antes["days"][6]["segments"]
+
+
+def test_un_dia_en_otra_red_lo_dice(casa):  # noqa: F811
+    casa.cidr = "10.0.0.0/24"
+    casa.medir(20)
+    casa.m.rollup()
+    casa.pasar(86400)
+    casa.cidr = "192.168.1.0/24"
+    casa.medir(20)
+    ayer = casa.m.report(hours=168)["week"]["days"][-2]
+    assert (ayer["text"], ayer["level"], ayer["note"]) == ("Medido en otra red", "none", im.OTRA_RED)
+    assert ayer["observed_seconds"] == 0
+
+
+def test_una_perdida_suelta_en_la_casilla_no_es_ir_a_ratos(casa):  # noqa: F811
+    casa.medir(2)
+    casa.perdida = 100.0
+    casa.medir(1)
+    casa.perdida = 0.0
+    casa.medir(10)
+    assert [s["state"] for s in casa.m.report(hours=1)["segments"] if s["state"] != "sin_datos"] == ["ok"]
 
 
 def test_un_dia_sin_cortes_y_otro_a_ratos(casa):  # noqa: F811

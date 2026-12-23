@@ -248,8 +248,8 @@ def traffic(request: Request, hours: int = Query(default=24, ge=1, le=168),
 def _da_consumo(servicio: Any, datos: dict) -> bool | None:
     if datos["down_bytes"] is not None or datos["now"]:
         return True
-    # Lo que el router anunció la última vez que se le buscó; anunciarlo no es haberlo contado.
-    return False if datos["enabled"] and servicio.upnp.anuncia_consumo(servicio.router_ip()) is False else None
+    # Anunciarlo no es haberlo contado: hasta tener una resta, «todavía no se sabe».
+    return False if datos["enabled"] and servicio.upnp.da_consumo(servicio.router_ip()) is False else None
 
 
 @router.get("/api/devices/{device_id}/changes")

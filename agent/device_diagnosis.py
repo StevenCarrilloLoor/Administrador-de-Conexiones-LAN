@@ -208,15 +208,26 @@ def diagnosticar(ip: str, router_ip: Optional[str], *, nombre: str, en_linea: bo
     conectada = medio_pc != SIN_RED
     pc = _nodo("pc", "Esta PC", "ok" if conectada else "mal",
                capa_pc(conectada, medio_pc if medio_pc in ("wifi", "cable") else None, None)["short"])
+    if not conectada:                    # sin red no hay prueba que valga: nadie iba a contestar
+        lejos = [] if es_router else [_nodo("router", "Router", "nd", "No se sabe")]
+        return {"verdict": "pc", "title": "Esta PC no está conectada a ninguna red",
+                "text": f"Ni por cable ni por Wi‑Fi, así que no se puede saber qué le pasa a {nombre}.",
+                "action": "Conecta el Wi‑Fi o el cable de esta PC y vuelve a probar.",
+                "steps": [], "other_network": False, "links": ["roto", "nd"][:len(lejos) + 1],
+                "layers": [pc, *lejos, _nodo("equipo", nombre, "nd", "No se sabe")]}
     if desconocido and not en_linea:
+        # Sin la vigilancia de internet no se sabe ni si esta PC tiene red.
+        sabe = medio_pc is not None or bool(red) or not otra_red
+        if not sabe:
+            pc = _nodo("pc", "Esta PC", "nd", "No se sabe")
         if red and otra_red:
             pc["short"] = f"En «{red}»"
-        suyo = ("neutro", f"De «{red}»" if red and otra_red else "De esta red") if conectada else ("nd", "No se sabe")
+        suyo = ("neutro", f"De «{red}»" if red and otra_red else "De esta red") if sabe else ("nd", "No se sabe")
         return {"verdict": "no_se_sabe", "title": f"No se puede comprobar {nombre} desde aquí",
                 "text": f"No se sabe si está en línea: {desconocido}.",
                 "action": "Conecta esta PC a la misma red que el equipo y vuelve a probar." if otra_red
                 else "Vuelve a probar en unos minutos, cuando la app haya mirado la red.",
-                "steps": [], "other_network": otra_red, "links": ["ok" if conectada else "roto", "nd"],
+                "steps": [], "other_network": otra_red, "links": ["ok" if sabe else "nd", "nd"],
                 "layers": [pc, _nodo("router", "Router", *suyo), _nodo("equipo", nombre, "nd", "No se sabe")]}
     if es_router:
         router_ip = None
@@ -226,6 +237,8 @@ def diagnosticar(ip: str, router_ip: Optional[str], *, nombre: str, en_linea: bo
     contesta = equipo["reachable"] or bool(respuesta.get("reachable"))
     router_mudo = router is not None and not router["reachable"] and not router["por_puerto"]
     wifi = medio_pc == "wifi"
+    if medio_pc is None and not contesta and not (router and (router["reachable"] or router["por_puerto"])):
+        marcha.pc.update(state="nd", short="No se sabe")      # nadie contesto: puede ser ella la que no tiene red
 
     def r(veredicto: str, titulo: str, texto: str, accion: str) -> dict:
         return {"verdict": veredicto, "title": titulo, "text": texto, "action": accion, "steps": marcha.pasos,
@@ -273,7 +286,8 @@ def diagnosticar(ip: str, router_ip: Optional[str], *, nombre: str, en_linea: bo
         if router and router["reachable"]:
             texto = f"{_lo_que_falla(equipo, router)}: el problema está en su lado."
         else:
-            motivo = "el router no contesta" if router else "no se sabe cuál es el router"
+            motivo = ("no se sabe cuál es el router" if router is None else
+                      "el router no se pudo medir" if router["por_puerto"] else "el router no contesta")
             texto = f"{_lo_que_falla(equipo)}, pero {motivo}, así que no se pudo comparar."
         return r("equipo", f"La conexión de {nombre} va mal", texto[0].upper() + texto[1:],
                  "Acércalo al router o ponlo por cable. Si está lejos y usa la red de 5 GHz, prueba la de 2,4 GHz, "
