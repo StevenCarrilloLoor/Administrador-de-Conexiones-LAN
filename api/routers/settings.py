@@ -1,20 +1,23 @@
 """Ajustes de la aplicación desde el panel: preferencias, config.ini y arranque."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
-from agent import startup
+from agent import relaunch, startup
 
 from .. import settings_spec
-from ..config import ConfigError
+from ..config import Config, ConfigError, url_host
 from ..logging_setup import audit
 from ..settings_spec import SOLO_LOCAL
 from .network import _require_local_secret_action
 
+log = logging.getLogger("lanmanager.api")
 router = APIRouter(prefix="/api", tags=["settings"])
 
 MOTIVO_SOLO_LOCAL = "Por seguridad, esto solo se cambia desde la PC donde está instalada la aplicación."
@@ -31,7 +34,7 @@ def _solo_local(request: Request) -> None:
         raise HTTPException(status_code=403, detail=MOTIVO_SOLO_LOCAL) from exc
 
 
-def _desde_esta_pc(request: Request) -> bool:
+def desde_esta_pc(request: Request) -> bool:
     try:
         _solo_local(request)
     except HTTPException:
@@ -39,7 +42,7 @@ def _desde_esta_pc(request: Request) -> bool:
     return True
 
 
-def _invalido(exc: ValueError) -> JSONResponse:
+def _invalido(exc: ValueError, codigo: int = 422) -> JSONResponse:
     """422 con el texto de siempre en `detail` y, aparte, a que campo pertenece.
 
     Se devuelve en vez de lanzarse porque HTTPException solo lleva `detail`, y el
@@ -48,7 +51,7 @@ def _invalido(exc: ValueError) -> JSONResponse:
     cuerpo = {"detail": str(exc), "field": getattr(exc, "campo", None)}
     if getattr(exc, "tecnico", None):
         cuerpo["technical"] = exc.tecnico
-    return JSONResponse(cuerpo, status_code=422)
+    return JSONResponse(cuerpo, status_code=codigo)
 
 
 @router.get("/preferences")
@@ -80,7 +83,7 @@ def put_preferences(body: CambiosIn, request: Request):
 
 def _ajustes(request: Request) -> dict:
     return {**settings_spec.describir(request.app.state.config),
-            "from_this_pc": _desde_esta_pc(request), "local_only_reason": MOTIVO_SOLO_LOCAL}
+            "from_this_pc": desde_esta_pc(request), "local_only_reason": MOTIVO_SOLO_LOCAL}
 
 
 @router.get("/settings")
@@ -106,6 +109,50 @@ def put_settings(body: CambiosIn, request: Request):
         raise HTTPException(status_code=500, detail=f"No se pudo escribir config.ini: {exc}") from exc
     audit("settings_updated", keys=",".join(sorted(body.changes)))
     return _ajustes(request)
+
+
+def _direccion(request: Request, cfg: Config) -> str:
+    """Donde estara el panel, visto desde este mismo navegador. Se conserva el nombre
+    con el que se entro (localhost o 127.0.0.1): la sesion es de ese nombre."""
+    host = cfg.host
+    if host in ("127.0.0.1", "localhost", "0.0.0.0", "::", ""):
+        host = request.url.hostname if request.url.hostname in ("localhost", "127.0.0.1") else "localhost"
+    return f"{request.url.scheme}://{url_host(host)}:{cfg.port}/"
+
+
+@router.post("/restart")
+def restart(request: Request):
+    """«Cerrar y abrir ahora»: deja la aplicación nueva lista, contesta y luego se cierra.
+
+    Si la nueva no se puede abrir, esta sigue como estaba (agent/relaunch.py).
+    """
+    _solo_local(request)
+    st = request.app.state
+    relevo = getattr(st, "relevo", None)
+    if relevo is None:
+        raise HTTPException(status_code=409, detail="Cierra y abre la aplicación a mano.")
+    try:
+        guardado = Config.load()
+    except ConfigError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    try:
+        if guardado.port != st.config.port:     # con el puerto ocupado no volveria a abrirse
+            settings_spec.comprobar_puerto_libre(guardado.host, guardado.port)
+    except ValueError as exc:
+        return _invalido(exc, 409)
+    try:
+        relevo.abrir()
+    except relaunch.NoSePudoAbrir as exc:
+        log.warning("No se pudo cerrar y abrir: %s", exc)
+        return JSONResponse({"detail": "No se pudo abrir la aplicación otra vez, así que esta sigue abierta y no ha "
+                                       "cambiado nada. Ciérrala y ábrela a mano.", "technical": str(exc)},
+                            status_code=500)
+    audit("app_restart", run_id=st.run_id)
+    url = _direccion(request, guardado)
+    return JSONResponse({"restarting": True, "run_id": st.run_id, "url": url,
+                         "same_address": url == _direccion(request, st.config),
+                         "wait_seconds": int(relaunch.ESPERA_CIERRE + relaunch.ESPERA_ARRANQUE)},
+                        background=BackgroundTask(relevo.cerrar))      # despues de contestar
 
 
 class StartupIn(BaseModel):
