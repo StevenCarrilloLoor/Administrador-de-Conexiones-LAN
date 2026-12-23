@@ -158,9 +158,12 @@ class WatchIn(BaseModel):
 
 class BulkActionIn(BaseModel):
     """Accion aplicada a varios dispositivos de una vez."""
-    action: str = Field(description="'block' | 'unblock' | 'watch' | 'unwatch' | 'group'")
+    action: str = Field(description="'block' | 'unblock' | 'watch' | 'unwatch' | 'group' | 'trust' | 'owner'")
     device_ids: list[DbId] = Field(min_length=1, max_length=500)
+    # El valor de su accion ("" = quitar). Mismos limites que en DeviceUpdateIn.
     device_group: Optional[str] = Field(default=None, max_length=60)
+    trust: Optional[str] = Field(default=None, max_length=20)
+    owner: Optional[str] = Field(default=None, max_length=60)
 
 
 class ForgetIn(BaseModel):
@@ -174,6 +177,9 @@ class BulkResultOut(BaseModel):
     requested: int
     succeeded: list[int] = Field(default_factory=list)
     failed: list[dict] = Field(default_factory=list)
+    # Lo que tenia cada equipo cambiado, para «Deshacer»: {device_id, <campo>: valor o
+    # null}. Vacio en bloquear y desbloquear: ahi mandan las reglas, no un valor.
+    previous: list[dict] = Field(default_factory=list)
     enforcement: Optional[dict] = None
     message: str = ""
 

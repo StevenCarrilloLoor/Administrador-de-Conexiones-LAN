@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from db.repositories import parse_iso
+from db.repositories import iso, parse_iso, utcnow
 
 from ..logging_setup import audit
 
@@ -799,8 +799,10 @@ class CopiaIn(BaseModel):
 
 @router.get("/api/backup/copies")
 def backup_copies(request: Request):
-    """Todas las copias que hay, con cuantos equipos, nombres y reglas lleva cada una."""
-    return {"copies": request.app.state.backup.listar()}
+    """Todas las copias que hay, con cuantos equipos, nombres y reglas lleva cada una,
+    y lo que hay ahora, para comparar antes de volver a una."""
+    st = request.app.state
+    return {"copies": st.backup.listar(), "now": st.backup.ahora(), "schema_version": st.db.schema_version()}
 
 
 @router.post("/api/backup/restore")
@@ -948,9 +950,10 @@ def test_notifications(request: Request):
             "; ".join(f"{canal}: {texto}" for canal, texto in falta.items())
             or "No hay ningún canal de avisos activado."))
     # force: probar dos veces seguidas es normal y no es un aviso repetido.
-    results = nm.notify("Administrador de Conexiones LAN",
-                        "Notificación de prueba: los avisos funcionan.", force=True)
-    return {"results": results}
+    enviado = iso(utcnow())
+    results = nm.notify("Administrador LAN", "Aviso de prueba: los avisos funcionan.", force=True)
+    # Cuando se envio, si alguno llego: con todos fallidos no hubo aviso que esperar.
+    return {"results": results, "sent_at": enviado if any(r.get("ok") for r in results) else None}
 
 
 # --------------------------------------------------------------------------- #
