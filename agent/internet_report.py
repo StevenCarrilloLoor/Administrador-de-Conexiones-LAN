@@ -11,13 +11,18 @@ from typing import Optional
 
 from db.repositories import parse_iso
 
-from .internet_monitor import CAUSA_CORTA, PROVEEDOR, SIN_DISTINGUIR, duracion
+from .internet_monitor import PROVEEDOR, SIN_DISTINGUIR, causa_corta, con_coma, duracion
 
 
 def _fecha(d: Optional[datetime], tz=None, con_hora: bool = True) -> str:
     if d is None:
         return "—"
     return d.astimezone(tz).strftime("%d/%m/%Y %H:%M" if con_hora else "%d/%m/%Y")
+
+
+def _parte(caido: float, medido: float) -> str:
+    pct = round(100 * caido / medido, 2)
+    return f"{con_coma(pct)} %" if pct else "menos del 0,01 %"
 
 
 def informe_texto(informe: dict, velocidad: dict, *, dias: int, tz=None) -> str:
@@ -39,7 +44,7 @@ def informe_texto(informe: dict, velocidad: dict, *, dias: int, tz=None) -> str:
         f"- Período: desde el {'/'.join(reversed(primero.split('-')))} (últimos {dias} días como máximo).",
         f"- Tiempo medido: {duracion(medido)}. Con la PC apagada no se mide.",
         f"- Tiempo sin internet: {duracion(caido)} "
-        f"({100 * caido / medido:.2f} % de lo medido)." if caido else "- Sin tiempo de corte medido.",
+        f"({_parte(caido, medido)} de lo medido)." if caido else "- Sin tiempo de corte medido.",
         f"- Cortes: {total}; de ellos {ajenos} con el fallo fuera de casa o sin poder descartarlo.",
         ""]
     if cortes:
@@ -51,16 +56,16 @@ def informe_texto(informe: dict, velocidad: dict, *, dias: int, tz=None) -> str:
             else:
                 marca = "al menos " if c.get("unknown_end") else ""
                 rango = f"{_fecha(desde, tz)}, {marca}{duracion((hasta - desde).total_seconds())}"
-            lineas.append(f"- {rango}: {CAUSA_CORTA.get(c['cause'], c['cause'])}.")
+            lineas.append(f"- {rango}. {causa_corta(c['cause'], sigue=hasta is None)}")
         if total > 60:
             lineas.append(f"- … y {total - 60} más.")
         lineas.append("")
     pruebas = velocidad["tests"]
     if pruebas:
         plan = velocidad["plan"].get("down_mbps")
-        lineas.append("PRUEBAS DE VELOCIDAD" + (f" (contratado: {plan:g} Mbps de bajada)" if plan else ""))
+        lineas.append("PRUEBAS DE VELOCIDAD" + (f" (contratado: {con_coma(plan)} Mbps de bajada)" if plan else ""))
         for p in pruebas[:20]:
-            numero = lambda v, u: f"{v:g} {u}" if v is not None else "sin dato"  # noqa: E731
+            numero = lambda v, u: f"{con_coma(v)} {u}" if v is not None else "sin dato"  # noqa: E731
             medio = {"cable": "por cable", "wifi": "por Wi‑Fi", "vpn": "por VPN"}.get(p["medium"], "")
             lineas.append(
                 f"- {_fecha(parse_iso(p['timestamp']), tz)}: bajada {numero(p['download_mbps'], 'Mbps')}, "
