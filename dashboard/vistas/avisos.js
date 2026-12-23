@@ -409,7 +409,7 @@ async function aviProbar() {
     if (cuerpo.telegram_token) avi.claves.telegram = true;
     if (cuerpo.smtp_password) avi.claves.email = true;
     const falta = aviFalta(avi.via);
-    if (falta) { aviMover({ paso: 2 }); aviFallo(`${falta.replace("el tópico", "el nombre del canal")}.`, avi.via === "telegram" ? (/token/.test(falta) ? "avi-token" : "avi-chat") : ""); return; }
+    if (falta) { aviMover({ paso: 2 }); aviFallo(`${falta}.`, avi.via === "telegram" ? (/código/.test(falta) ? "avi-token" : "avi-chat") : ""); return; }
     avi.borrador = {};
   }
   avi.ocupado = true;

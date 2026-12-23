@@ -275,7 +275,11 @@ def revisar(filas: list[dict], perfiles: dict, *, now: datetime, nombre: Callabl
             "Todavía no dijiste si son tuyos, de casa o de visita. Un intruso se escondería ahí.",
             "Repásalos en Dispositivos y marca de quién es cada uno.",
             to_review=[{"device_id": int(f["id"]), "name": nombre(f), "type": _tipo(f, perfiles)} for f in faltan]))
-    aceptados = aceptados or {}
+    aceptados = dict(aceptados or {})
+    # Se dio por bueno con los que había: uno que llegó después es otro asunto.
+    visto = parse_iso(aceptados.get("sin_revisar"))
+    if visto and any((parse_iso(f.get("first_seen")) or visto) > visto for f in faltan):
+        del aceptados["sin_revisar"]
     hallazgos.sort(key=lambda h: (ORDEN[h["severity"]], h["title"]))
     pendientes = [h for h in hallazgos if h["key"] not in aceptados]
     return {

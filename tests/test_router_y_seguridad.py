@@ -274,6 +274,20 @@ def test_equipos_sin_revisar_y_desconocido_que_sigue_entrando():
     assert {h["key"] for h in r["findings"]} == {"sin_revisar", "desconocido:A4:00:00:00:00:02"}
 
 
+def test_dar_por_buenos_a_los_que_faltan_no_tapa_al_que_llega_despues():
+    """Se aceptó con los que había; un intruso que entra luego es justo lo que ese aviso busca."""
+    hace = lambda h: (AHORA - timedelta(hours=h)).isoformat()  # noqa: E731
+    viejo = fila(1, "A4:00:00:00:00:01", "192.168.1.20", trust=None, custom_name=None, first_seen=hace(50))
+    nuevo = fila(2, "A4:00:00:00:00:02", "192.168.1.21", trust=None, custom_name=None, first_seen=hace(1))
+    r = hacer([viejo], aceptados={"sin_revisar": hace(5)})
+    assert r["findings"] == [] and [h["key"] for h in r["accepted"]] == ["sin_revisar"]
+    r = hacer([viejo, nuevo], aceptados={"sin_revisar": hace(5)})
+    assert [h["key"] for h in r["findings"]] == ["sin_revisar"] and r["accepted"] == []
+    # Vuelto a aceptar con los dos delante, se calla otra vez. Una fecha que falta no lo despierta.
+    assert hacer([viejo, nuevo], aceptados={"sin_revisar": hace(0)})["findings"] == []
+    assert hacer([{**viejo, "first_seen": None}], aceptados={"sin_revisar": hace(5)})["findings"] == []
+
+
 def test_los_puertos_de_la_revision_se_sondean_de_verdad():
     """Una comprobacion de un puerto que nadie prueba siempre saldria limpia."""
     from agent.identity_service import COMMON_PORTS
