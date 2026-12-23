@@ -2350,7 +2350,7 @@ function motivoRelacion(reason) {
   const txt = String(reason || "");
   const i = txt.indexOf(":");
   const cabeza = (i > 0 ? txt.slice(0, i) : txt).trim();
-  return { cabeza: cabeza ? cabeza[0].toLowerCase() + cabeza.slice(1) : "", resto: i > 0 ? txt.slice(i + 1).trim() : "" };
+  return { cabeza: cabeza ? cabeza[0].toLowerCase() + cabeza.slice(1) : "", resto: i > 0 ? txt.slice(i + 1).trim().replace(/^./, (l) => l.toUpperCase()) : "" };
 }
 function unirFrases(partes) {
   return partes.length < 2 ? partes.join("") : `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}`;

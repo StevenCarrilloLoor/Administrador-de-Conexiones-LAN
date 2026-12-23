@@ -155,9 +155,15 @@ NOMBRES_DE_NADIE = {"localhost", "host.docker.internal", "gateway.docker.interna
 _TELE_SIN_NOMBRE = re.compile(r"^(?:(?:smart|android|google)[ -]?)?tv$", re.I)
 
 
+# El que Android trae puesto («android-3», «Android_1f2e3d4c…»): dice que es, no cual.
+_ANDROID_DE_FABRICA = re.compile(r"^android(?:[-_ ]?(?:\d{1,3}|[0-9a-f]{8,}))?$", re.I)
+
+
 def _generic_name(value: str | None) -> bool:
     text = (value or "").lower().rstrip(".")
-    return not text or bool(_TELE_SIN_NOMBRE.match(text)) or text in NOMBRES_DE_NADIE or text in {
+    if _TELE_SIN_NOMBRE.match(text) or _ANDROID_DE_FABRICA.match(text):
+        return True
+    return not text or text in NOMBRES_DE_NADIE or text in {
         "router", "unknown", "desconocido",
         # Nombres de fabrica que describen el tipo, no al equipo concreto.
         "ipc", "ipcam", "ip camera", "network camera", "camera", "webcam",
@@ -1474,6 +1480,9 @@ def _name_value(value: object) -> Optional[str]:
 def _tipo_de_nombre_de_fabrica(name: object) -> tuple[Optional[str], int]:
     """El tipo que dice un nombre que no vale como nombre: «Smart TV» es una tele."""
     text = _IP_AL_FINAL.sub("", _clean(name) or "")
+    if _ANDROID_DE_FABRICA.match(text):
+        # Una caja de tele da el mismo que un movil: vale poco, como su «android-dhcp».
+        return infer_device_type(None, "android"), 72
     return _type_from_text(text) if _TELE_SIN_NOMBRE.match(text) else (None, 0)
 
 

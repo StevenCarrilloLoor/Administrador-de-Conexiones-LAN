@@ -1757,6 +1757,8 @@ salía como equipo de Apple, un teléfono que contaba como varios y un router qu
   puerta de enlace. En el título pone «Router» o «Equipo de red», no «Red».
 - **El mismo equipo.** «Misma dirección de fábrica» (97), la que anuncia el propio iPhone o iPad, y «misma tarjeta de red» (90). Esa
   dirección es un dato personal: no va en frases ni claves. La ficha ofrece poner el nombre que dijo el otro registro.
+- **«android-3» no es un nombre:** es el que trae puesto Android. Dice qué es (72) y el título pasa a ser la marca y el modelo.
+- **El motivo de un vínculo se dice en palabras:** «los dos dicen llamarse «X»», sin nombrar el protocolo que lo dijo.
 - **Router por sus dos lados** (80): dice qué red «repartía» y hasta cuándo se vio. Nunca «reparte».
 - **Confianza.** La de la ficha es la de qué es el equipo; sin tipo, 64 como mucho. Antes decía «alta» si solo se sabía bien el nombre.
 - **Dahua** (`agent/dahua_discovery.py`): una pregunta fija de 90 bytes por ronda, directa al equipo, y solo si es de la marca o tiene

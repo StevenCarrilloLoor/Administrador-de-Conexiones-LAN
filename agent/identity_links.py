@@ -64,7 +64,7 @@ _KIND_LABEL = {
     "anunciado": "Mismo nombre anunciado",
     "dns": "Mismo nombre en el DNS local",
     "usuario": "Mismo nombre que le asignaste",
-    "mac-contigua": "MAC contiguas del mismo fabricante en redes distintas",
+    "mac-contigua": "Direcciones físicas seguidas y del mismo fabricante",
 }
 
 _USER_TYPE_SOURCES = {
@@ -424,18 +424,17 @@ def _candidates(nodes: dict[int, _Node]) -> dict[tuple[int, int], _Candidate]:
             for b in holders[i + 1:]:
                 cls = min((a.names[key][0], b.names[key][0]), key=lambda c: _BASE[c])
                 text = a.names[key][1]
-                sources = sorted({a.names[key][2], b.names[key][2]})
-                offer(a.id, b.id, cls, f'nombre "{text}" ({" / ".join(sources)})', key)
+                offer(a.id, b.id, cls, f"los dos dicen llamarse «{text}»", key)
     for key, holders in by_custom.items():
         if len(holders) < 2 or _placeholder(holders, False):
             continue
         for i, a in enumerate(holders):
             for b in holders[i + 1:]:
-                offer(a.id, b.id, "usuario", f'nombre asignado "{a.customs[key]}"', key)
+                offer(a.id, b.id, "usuario", f"a los dos les pusiste «{a.customs[key]}»", key)
     for serial, holders in by_serial.items():
         for i, a in enumerate(holders):
             for b in holders[i + 1:]:
-                offer(a.id, b.id, "serie", f"numero de serie {serial}", serial.lower())
+                offer(a.id, b.id, "serie", f"número de serie {serial}", serial.lower())
     for kind, indice, evidence in (
             ("direccion-real", by_real, "la dijo el propio equipo al anunciarse en la red"),
             ("misma-tarjeta", by_cola,
@@ -463,7 +462,7 @@ def _candidates(nodes: dict[int, _Node]) -> dict[tuple[int, int], _Candidate]:
                     continue
                 por_fuera = _router_por_fuera(a, b)
                 offer(a.id, b.id, "mac-contigua",
-                      por_fuera or f"MAC del mismo fabricante con diferencia {delta}",
+                      por_fuera or f"se llevan {delta}, como las de dos tarjetas de un mismo aparato",
                       f"{min(a.id, b.id)}-{max(a.id, b.id)}", BASE_ROUTER_POR_FUERA if por_fuera else 0)
     return found
 
@@ -580,7 +579,7 @@ def find_related(devices: Iterable[dict],
             extra = sorted({_KIND_LABEL[item[1].kind].lower() for item in links[1:]}
                            - {_KIND_LABEL[best.kind].lower()})
             if extra:
-                reason += "; ademas: " + ", ".join(extra)
+                reason += "; además: " + ", ".join(extra)
         clusters.append({
             "key": f"{signal}:{best.token}@{ids[0]}",
             "reason": reason,

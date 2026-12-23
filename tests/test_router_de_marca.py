@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from agent.identity_service import _type_from_services, reclassify_profile, type_from_model
+from agent.identity_links import find_related
+from agent.identity_service import _type_from_services, informative_name, reclassify_profile, type_from_model
 from api.routers.devices import display_name
 
 CUDY = "Shenzhen Cudy Technology Co., Ltd."
@@ -88,3 +89,34 @@ def test_el_nombre_que_se_ponen_muchos_routers_no_es_el_titulo(host, titulo):
     ("Cisco Systems, Inc", "Red (Cisco)", "Cisco · Equipo de red · .2")])
 def test_el_titulo_dice_que_aparato_es_y_no_solo_red(vendor, tipo, titulo):
     assert display_name({**_equipo(tipo), "vendor": vendor}) == titulo
+
+
+# --------------------------------------------------------------------------- #
+# El nombre que Android trae puesto
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("nombre, vale", [
+    ("android-3", False), ("Android", False), ("Android_1f2e3d4c5b6a7980", False), ("android-1f2e3d4c", False),
+    ("android de ana", True), ("android-salon", True), ("androide", True), ("android-1234", True)])
+def test_el_nombre_que_trae_android_no_es_un_nombre(nombre, vale):
+    assert informative_name(nombre) is vale
+
+
+def _con_nombre(nombre, **mas):
+    pruebas = [{"kind": "name", "value": nombre, "source": "mDNS/Bonjour", "confidence": 84}]
+    return {"evidence": pruebas, "detected_name": nombre, "services": [], "open_ports": [],
+            "last_identified": "2026-12-23T14:00:00+00:00", **mas}
+
+
+def test_pero_dice_que_es_android_salvo_que_algo_diga_mas():
+    fila = {**_equipo(None), "vendor": "MAC aleatoria / localmente administrada"}
+    movil = reclassify_profile(fila, _con_nombre("android-3"))
+    assert (movil["detected_name"], movil["detected_type"], movil["confidence"]) == (None, "Movil (Android)", 72)
+    tele = reclassify_profile(fila, _con_nombre("android-3", open_ports=[8008, 8009]))
+    assert (tele["detected_name"], tele["detected_type"]) == (None, "TV / Streaming (Google Cast)")
+
+
+def test_el_motivo_del_vinculo_se_lee_sin_jerga():
+    filas = [{**_equipo(None), "id": n, "ip": f"192.168.5{n}.9", "mac": f"7E:00:00:00:00:0{n}", "vendor": None} for n in (1, 2)]
+    grupo, = find_related(filas, {n: {**_con_nombre("Tele del salón"), "device_id": n} for n in (1, 2)})
+    assert grupo["reason"].startswith("Mismo nombre de equipo anunciado: los dos dicen llamarse «Tele del salón»")
+    assert not any(jerga in grupo["reason"] for jerga in ("mDNS", "DNS-SD", "MAC", '"'))
