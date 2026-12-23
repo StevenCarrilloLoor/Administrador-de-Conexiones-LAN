@@ -1,6 +1,7 @@
 """Ajustes de la aplicación desde el panel: preferencias, config.ini y arranque."""
 from __future__ import annotations
 
+import ipaddress
 import logging
 from typing import Any
 
@@ -15,6 +16,7 @@ from .. import settings_spec
 from ..config import Config, ConfigError, url_host
 from ..logging_setup import audit
 from ..settings_spec import SOLO_LOCAL
+from .devices import current_networks
 from .network import _require_local_secret_action
 
 log = logging.getLogger("lanmanager.api")
@@ -109,6 +111,60 @@ def put_settings(body: CambiosIn, request: Request):
         raise HTTPException(status_code=500, detail=f"No se pudo escribir config.ini: {exc}") from exc
     audit("settings_updated", keys=",".join(sorted(body.changes)))
     return _ajustes(request)
+
+
+def _direcciones_en_casa(cfg: Config, redes: list) -> list[str]:
+    """Como se escribe en el movil: http://<IP de esta PC en la red fisica>:<puerto>.
+
+    Las redes enrutadas y las que no llegaron a dar direccion (169.254.x) no valen:
+    vacia si no hay ninguna de fiar. Delante, las que tienen router.
+    """
+    if cfg.host not in ("0.0.0.0", "::"):       # escucha en una sola: en las demas no contesta
+        return [f"http://{url_host(cfg.host)}:{cfg.port}"]
+    validas = [r for r in redes if r.local_ip and not str(r.iface).startswith("routed:")
+               and not ipaddress.ip_address(r.local_ip).is_link_local]
+    return [f"http://{url_host(r.local_ip)}:{cfg.port}" for r in sorted(validas, key=lambda r: not r.gateway)]
+
+
+@router.get("/access")
+def get_access(request: Request):
+    """«Ver desde el móvil»: la dirección que se escribe allí, o por qué no la hay.
+
+    `url` es la que contesta AHORA; `next_url`, la que habrá al cerrar y abrir.
+    """
+    st = request.app.state
+    ahora: Config = st.config
+    try:
+        guardado = Config.load()
+    except ConfigError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    redes = current_networks(state=st, max_age=0)       # la red de ahora, no la de hace un rato
+    abiertas = _direcciones_en_casa(ahora, redes) if ahora.exposed_on_lan else []
+    luego = _direcciones_en_casa(guardado, redes) if guardado.exposed_on_lan else []
+    pendiente = ((ahora.exposed_on_lan or guardado.exposed_on_lan)      # cerrado antes y despues: nada que decir
+                 and (ahora.host, ahora.port) != (guardado.host, guardado.port))
+    salida = {"state": "abierto", "url": next(iter(abiertas), None), "other_urls": abiertas[1:],
+              "asks_password": bool(ahora.auth_required), "reason": None, "fix": None, "technical": None,
+              "pending": pendiente, "pending_text": None, "next_url": luego[0] if pendiente and luego else None}
+    if ahora.exposed_on_lan:
+        if not abiertas:
+            salida.update(state="sin_direccion", reason="No se sabe qué dirección tiene esta PC en la red de casa.",
+                          fix="Comprueba que esté conectada al router, por cable o por Wi‑Fi, y vuelve a mirar.")
+        if pendiente:
+            salida["pending_text"] = "Al cerrar y abrir la aplicación, " + (
+                "la dirección cambiará." if guardado.exposed_on_lan else "dejará de abrirse desde otros equipos.")
+    elif guardado.exposed_on_lan:
+        salida.update(state="falta_abrir", reason="Ya elegiste «Toda la red», pero falta cerrar y abrir la aplicación.",
+                      fix="Cierra y abre la aplicación y podrás verlo en el móvil.")
+    else:
+        salida.update(state="solo_esta_pc", reason="Ahora el panel solo se abre en esta PC.",
+                      fix="Para verlo en el móvil, elige «Toda la red» en Acceso.")
+        fijo = settings_spec.fijado_por_windows("host")
+        if fijo:
+            salida.update(fix="Quién puede abrirlo lo fija un ajuste de Windows: quítalo para que "
+                              "se pueda abrir desde otros equipos.",
+                          technical=fijo)
+    return salida
 
 
 def _direccion(request: Request, cfg: Config) -> str:
