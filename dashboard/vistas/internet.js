@@ -209,7 +209,7 @@ function inetSemanaHtml(d) {
   const w = d.week, ancho = inet.ancho.linea, movil = ancho < 600, linea = movil ? ancho : ancho - 224;
   const dias = w.days.map((x) => {
     const nombre = esHoy(x.from) ? "Hoy" : inetMayus(INET_SEMANA.format(toDate(x.from)).replace(/[.,]/g, ""));
-    return `<li><b>${esc(nombre)}</b><div class="tiempo">${inetDibujo(x.segments, { desde: inetMs(x.from), largo: INET_DIA, ancho: linea, alto: 30, y: 15, grosor: 5 })}</div><span class="n-${{ warn: "warn", bad: "bad", none: "none" }[x.level] || "ok-gris"}">${esc(segunQuienMira(x.text))}</span></li>`;
+    return `<li><b>${esc(nombre)}</b><div class="tiempo">${inetDibujo(x.segments, { desde: inetMs(x.from), largo: INET_DIA, ancho: linea, alto: 30, y: 15, grosor: 5 })}</div><span class="n-${{ warn: "warn", bad: "bad", none: "none" }[x.level] || "ok-gris"}">${esc(segunQuienMira(x.text))}</span>${x.note ? `<small>${esc(segunQuienMira(x.note))}</small>` : ""}</li>`;
   }).join("");
   const hay = !!w.summary.observed_seconds;
   return `<div class="hist"><div class="hist-cab"><p class="frase">${inetFrase(w.summary, "en 7 días", true)}</p>${movil || !hay ? "" : inetLeyenda()}</div><ul class="sem">${dias}</ul><div class="sem-h">${inetHoras([0, 6, 12, 18, 24].map((h) => [`${String(h).padStart(2, "0")}:00`, h / 24 * 100]))}</div>${movil && hay ? inetLeyenda() : ""}</div>` +
