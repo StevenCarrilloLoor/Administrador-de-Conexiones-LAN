@@ -174,6 +174,7 @@
           <button id="scan-btn" class="btn" type="button" aria-label="Escanear ahora" aria-keyshortcuts="R">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg><span class="scan-text">Escanear ahora</span>
           </button>
+          <button type="button" class="btn" id="avi-luego" data-view-only="avisos" data-hacer="avi-luego" aria-label="Dejarlo para luego" hidden><span class="largo">Dejarlo para luego</span><span class="corto">Luego</span></button>
         </div>
       </header>
 
@@ -185,9 +186,9 @@
 
         <!-- ============================ RESUMEN ============================ -->
         <section class="view" id="view-resumen" data-title="Resumen" aria-labelledby="page-title">
-          <div id="empezar" hidden></div>
           <!-- Se lee en este orden: internet, lo que requiere atención, quién está en casa. -->
           <section class="inet viva" id="inet-resumen" aria-label="Internet"></section>
+          <section class="panel emp" id="empezar" aria-labelledby="emp-titulo" hidden></section>
 
           <div class="fila f21">
             <section class="panel p-atencion" aria-labelledby="att-title">
@@ -221,6 +222,7 @@
                 <a href="#ajustes" class="panel-link" data-go="settings:aj-avisos">Recibirlo cada noche</a>
               </header>
               <ul class="hoy" id="hoy"></ul>
+              <p class="panel-foot" id="emp-hoy" hidden></p>
             </section>
           </div>
 
@@ -233,6 +235,7 @@
                 <span class="panel-note">Conexiones y desconexiones</span>
               </header>
               <ol class="activity" id="activity"></ol>
+              <ol class="activity" id="emp-act" hidden></ol>
             </section>
             <section class="panel p-redes" aria-labelledby="net-title">
               <header class="panel-head"><h2 id="net-title">Redes donde se vieron equipos</h2><span class="count" id="net-count"></span></header>
@@ -258,7 +261,12 @@
         <section class="view" id="view-wifi" data-title="Wi‑Fi de casa" aria-labelledby="page-title" hidden></section>
 
         <!-- =============================== AVISOS EN EL MÓVIL =============================== -->
-        <section class="view" id="view-avisos" data-title="Avisos en el móvil" aria-labelledby="page-title" hidden></section>
+        <section class="view" id="view-avisos" data-title="Avisos en el móvil" aria-labelledby="page-title" hidden>
+          <ol class="avi-pasos" id="avi-pasos" aria-label="Pasos"></ol>
+          <div class="avi-cuerpo" id="avi-cuerpo"></div>
+          <p class="avi-fallo" id="avi-fallo" role="alert" hidden></p>
+          <div class="avi-pie" id="avi-pie"></div>
+        </section>
 
         <!-- =============================== MÁS =============================== -->
         <section class="view" id="view-mas" data-title="Más" aria-labelledby="page-title" hidden>
@@ -607,8 +615,10 @@
               <section class="panel" id="aj-avisos" aria-labelledby="aj-avisos-t">
                 <header class="panel-head stacked"><h2 id="aj-avisos-t">Notificaciones</h2>
                   <p>Avisos fuera de la aplicación cuando se cae un equipo vigilado, vuelve internet o aparece un equipo
-                    nuevo. Los teléfonos nuevos que ocultan su marca salen en Alertas, no aquí. Los secretos se
-                    guardan cifrados en esta PC y nunca se vuelven a mostrar.</p></header>
+                    nuevo. Los nuevos con dirección cambiante, como muchos teléfonos, no avisan: salen en Alertas. En la
+                    pantalla «En casa» puedes pedir también quién llega o se va y el resumen de cada noche. Las claves se
+                    guardan cifradas en esta PC y nunca se vuelven a mostrar.</p>
+                  <button type="button" class="btn avi-asistente" data-go="view:avisos"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-phone"/></svg>Ponerlos paso a paso</button></header>
                 <form id="notif-form" class="channels">
                   <details class="channel">
                     <summary><span class="ch-ico"><svg class="ico" aria-hidden="true"><use href="#i-send"/></svg></span>
@@ -627,7 +637,7 @@
                     <div class="ch-body form-grid">
                       <label class="check span-all"><input type="checkbox" id="n-ntfy-en" /> Enviar avisos por ntfy</label>
                       <label class="field">Servidor <input id="n-ntfy-server" type="text" placeholder="https://ntfy.sh" /></label>
-                      <label class="field">Tópico <input id="n-ntfy-topic" type="text" placeholder="mi-red-privada" /></label>
+                      <label class="field">Nombre del canal <input id="n-ntfy-topic" type="text" placeholder="mi-red-privada" /></label>
                     </div>
                   </details>
                   <details class="channel">
