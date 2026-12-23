@@ -32,8 +32,9 @@ from db.repositories import (
 )
 
 from .en_palabras import con_tildes, varios
-from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
-                        motivo_incompleto, interrumpir_barridos, reanudar_barridos)
+from .discovery import (DiscoveredDevice, cobertura_completa, discover,
+                        interrumpir_barridos, macs_con_varias_ip, macs_propias,
+                        motivo_incompleto, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .device_events import DeviceChangeRepository, IpConflicts, avisar_conflicto
 from .oui import is_locally_administered, short_vendor
@@ -1101,10 +1102,12 @@ class ScannerService:
 
     def _conocidos_recientes(self, known_rows: list[dict]) -> list[dict]:
         """Los equipos por los que el barrido pregunta si no los oye, con el router de
-        la red donde se les vio (el rango no basta: ver discovery._conocidos_que_faltan)."""
+        la red donde se les vio (el rango no basta: ver discovery._conocidos_que_faltan)
+        y la direccion que ya tenian (quien contesta en varias la conserva)."""
         desde = datetime.now(timezone.utc) - CONOCIDO_RECIENTE
         gateways = self._known_gateways()
-        return [{"ip": row["ip"], "gateway_mac": gateways.get(row.get("id"))}
+        return [{"mac": row.get("mac"), "ip": row["ip"],
+                 "gateway_mac": gateways.get(row.get("id"))}
                 for row in known_rows
                 if row.get("ip") and (parse_iso(row.get("last_seen")) or desde) > desde]
 
@@ -2294,8 +2297,9 @@ class ScannerService:
                            previous_by_mac: dict) -> None:
         """Dos equipos que se turnan la misma IP (agent/device_events.py)."""
         propias = self._propias() | {d.mac for d in discovered if getattr(d, "is_self", False)}
+        # Un repetidor contesta por los que tiene detras: turnarse con ellos es lo normal.
         for ip, mac_a, mac_b in self._ip_conflicts.anotar(
-                cycle.seen_ips, cycle.mono, ignorar_macs=propias,
+                cycle.seen_ips, cycle.mono, ignorar_macs=propias | macs_con_varias_ip(),
                 ignorar_ips=[s.gateway for s in subnets if getattr(s, "gateway", None)]):
             a, b = (previous_by_mac.get(m) or batch.devices.get_by_mac(m) or {"mac": m}
                     for m in (mac_a, mac_b))

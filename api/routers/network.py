@@ -167,6 +167,42 @@ async def router_status(request: Request, refresh: bool = False):
     return result
 
 
+def _por(red: dict) -> str:
+    from agent.internet_monitor import medio_de
+    return "Wi‑Fi" if medio_de(red.get("description"), red.get("iface")) == "wifi" else "cable"
+
+
+def _aviso_otra_red_igual(b: dict) -> str:
+    aqui, alli, mirada = _por(b), _por(b["other_network"]), ""
+    if aqui == alli:
+        aqui, alli = f"«{b['description']}»", f"«{b['other_network']['description']}»"
+        mirada = "la primera"
+    return ("Esta PC parece estar conectada a dos redes distintas que usan las mismas direcciones "
+            f"({b['cidr']}): una por {aqui} y otra por {alli}. Solo se mira "
+            f"{mirada or 'la del ' + aqui}, así que los equipos de la otra no salen en la lista. Si en "
+            "uno de los dos routers cambias las direcciones que reparte, saldrán los de las dos.")
+
+
+def _aviso_varias_ip(ips: list[str]) -> str:
+    # La lista va por direccion fisica: de los que tape un repetidor solo se ve uno.
+    from agent.household import _lista
+    return (f"{_lista(ips)} contestan como si fueran un solo equipo, y en la lista solo sale uno. "
+            "Puede ser un repetidor o un aparato que contesta por los que tiene detrás, y a esos no "
+            "se les ve desde esta PC; o un solo equipo con varias direcciones.")
+
+
+def _consejo_redes(redes: list[dict]) -> str | None:
+    """Con la PC conectada a dos routers ya se ven las dos redes, y nada lo contaba."""
+    from agent.household import _lista
+    if not redes:
+        return None
+    if len(redes) > 1:
+        return (f"Esta PC está conectada a {len(redes)} redes con direcciones distintas "
+                f"({_lista([r['cidr'] for r in redes])}) y se miran todas.")
+    return ("¿Hay otro router en casa con su propia red? Conecta esta PC a los dos a la vez, a uno por cable "
+            "y al otro por Wi‑Fi. Si cada uno reparte direcciones distintas, aquí salen los equipos de los dos.")
+
+
 @router.get("/visibility")
 def network_visibility():
     """Que vio el ultimo barrido de cada red fisica y como interpretarlo.
@@ -213,8 +249,12 @@ def network_visibility():
             avisos.append({"kind": "incompleto", "text": (
                 f"{motivo[:1].upper()}{motivo[1:]}{cifras}: en este barrido no se dan bajas "
                 "en esta red.")})
+        if b.get("other_network"):
+            avisos.append({"kind": "otra_red_igual", "text": _aviso_otra_red_igual(b)})
+        avisos += [{"kind": "varias_ip", "text": _aviso_varias_ip(fila["ips"])}
+                   for fila in b.get("multi_ip") or () if fila["repeated"]]
         redes.append({**b, "notices": avisos})
-    return {"networks": redes}
+    return {"networks": redes, "hint": _consejo_redes(redes)}
 
 
 @router.get("/virtual")

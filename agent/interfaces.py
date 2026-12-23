@@ -35,6 +35,9 @@ class ActiveSubnet:
     gateway: Optional[str]  # gateway si se conoce
     host_count: int       # cantidad de hosts direccionables
     description: str = ""  # descripcion del adaptador (Windows)
+    # Los otros adaptadores con router propio y las mismas direcciones: no se barren.
+    # Suelen estar en la misma red; si es otra, discovery lo avisa.
+    same_range: tuple["ActiveSubnet", ...] = ()
 
     def as_dict(self) -> dict:
         return {
@@ -134,7 +137,7 @@ def list_active_subnets(max_prefixlen_hosts: int = 4096,
 
     descriptions = ip_to_description()
     _refresh_if_network_changed(conf, descriptions)
-    results: dict[str, tuple[tuple[int, int, int], ActiveSubnet]] = {}
+    candidates: dict[str, list[tuple[tuple[int, int, int], ActiveSubnet]]] = {}
     gateways: dict[str, tuple[str, int]] = {}
 
     def route_metric(value) -> int:
@@ -203,10 +206,15 @@ def list_active_subnets(max_prefixlen_hosts: int = 4096,
                 default_route[1] if default_route else 2**31 - 1,
                 route_metric(metric),
             )
-            current = results.get(sub.cidr)
-            if current is None or score < current[0]:
-                results[sub.cidr] = (score, sub)
+            candidates.setdefault(sub.cidr, []).append((score, sub))
         except Exception:
             continue
 
-    return [item[1] for item in results.values()]
+    results = []
+    for same in candidates.values():
+        best, *rest = [sub for _, sub in sorted(same, key=lambda item: item[0])]
+        # Sin ruta por defecto es la que Windows conserva de un adaptador apagado.
+        best.same_range = tuple(sub for sub in rest
+                                if sub.gateway and sub.local_ip != best.local_ip)
+        results.append(best)
+    return results

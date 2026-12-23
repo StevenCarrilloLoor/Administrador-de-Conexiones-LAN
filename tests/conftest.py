@@ -33,13 +33,15 @@ def _sin_red_de_windows(monkeypatch):
     propio doble encima de este."""
     import agent.discovery as discovery
     monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", lambda *a, **k: [])
-    monkeypatch.setattr(discovery, "_sendarp", lambda ip: None)
+    monkeypatch.setattr(discovery, "_sendarp", lambda ip, origen=None: None)
     # La tabla de vecinos de esta PC cambia de un minuto a otro y en GitHub es otra.
     monkeypatch.setattr(discovery, "_tabla_nativa", lambda indice: None)
+    monkeypatch.setattr(discovery, "_tablas_por_adaptador", lambda: {})
     # Lo que vio cada barrido vive en el modulo: una prueba no puede dejarle a
     # otra una red "barrida a medias" (el escaner no daria bajas en ella).
     monkeypatch.setattr(discovery, "_ULTIMOS", {})
     monkeypatch.setattr(discovery, "_EN_CURSO", {})
+    monkeypatch.setattr(discovery, "_VARIAS_IP", discovery._VariasIp())
     discovery.reanudar_barridos()
 
 
