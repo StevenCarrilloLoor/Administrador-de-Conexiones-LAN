@@ -3,7 +3,7 @@
 **Qué es:** el material para `/design` de todo lo que el servidor ya sabe hacer y todavía no tiene pantalla.
 **Cuándo leerlo:** antes de tocar la portada, de añadir una vista o de diseñar cualquiera de las piezas de abajo.
 **Estado:** LIENZO APROBADO por el dueño el 22-dic-2026: https://claude.ai/artifact/A924WMu8m6ofvvYWxmWVqR, dirección A («El
-hilo») y con el movimiento de la muestra. Cómo va la programación: `docs/PENDIENTES.md`.
+hilo») y con el movimiento de la muestra. Programado ese mismo día: §6.sexdecies del CHANGELOG.
 **Guía que se sigue:** `C:\Users\steve\.claude\prompts\diseno-de-interfaces.md` entera. No es un escaparate: es una
 herramienta de uso diario, pero con color e identidad.
 
