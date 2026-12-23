@@ -591,7 +591,6 @@ async function loadStatus() {
    de la portada y la vista Internet, que deciden qué se mueve. */
 function ponerInternet(actual) {
   state.internet = actual;
-  anotarLentitud(actual);
   emitir("internet", actual);
 }
 /* El mismo margen con el que el servidor deja de fiarse de lo último que vio. */
@@ -4763,20 +4762,6 @@ async function dbComprobar() {
   } finally { b.classList.remove("is-busy"); b.disabled = false; }
 }
 
-async function runSpeedtest() {
-  const b = $("#speed-btn");
-  b.classList.add("is-busy"); b.disabled = true;
-  b.querySelector("span").textContent = "Midiendo…";
-  try {
-    const r = await api("/api/network/speedtest", { method: "POST" });
-    $("#speed-result").hidden = false;
-    $("#speed-lat").textContent = fmtMs(r.latency_ms);
-    $("#speed-down").textContent = `${FMT_NUM1.format(r.download_mbps)} Mbps`;
-    $("#speed-up").textContent = `${FMT_NUM1.format(r.upload_mbps)} Mbps`;
-    toast(r.truncated ? "Prueba completada (se cortó por tiempo)" : "Prueba de velocidad completada", r.truncated ? "warn" : "good");
-  } catch (e) { toast("No se pudo medir la velocidad: " + e.message, "bad"); }
-  finally { b.classList.remove("is-busy"); b.disabled = false; b.querySelector("span").textContent = "Medir ahora"; }
-}
 function defenseMessage(texto, cls) {
   const el = $("#def-msg");
   el.hidden = !texto;
@@ -5680,7 +5665,6 @@ function bindUI() {
   $("#routed-interface-form").addEventListener("submit", saveRoutedInterface);
   $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
   $("#ri-forget").addEventListener("click", forgetRouterIdentity);
-  $("#speed-btn").addEventListener("click", runSpeedtest);
   $("#backup-btn").addEventListener("click", backupAhora);
   $("#stale-btn").addEventListener("click", staleBuscar);
   $("#stale-result").addEventListener("click", (ev) => {

@@ -4,20 +4,15 @@
    Se animan los cuatro estados del hilo vivo (hilo.js); los demás se dibujan quietos (dibujo.js). */
 "use strict";
 
-/* Un paquete perdido no hace lenta una conexión: hacen falta dos medidas seguidas, como para contar un corte. */
-const lentitud = { medida: null, seguidas: 0 };
-function anotarLentitud(net) {
-  if (!net || !net.measured_at || net.measured_at === lentitud.medida) return;
-  lentitud.medida = net.measured_at;
-  lentitud.seguidas = net.status === "ok" && net.quality && ["floja", "mala"].includes(net.quality.level) ? lentitud.seguidas + 1 : 0;
-}
 const horaDe = (iso) => { const t = cuando(iso); return /^\d/.test(t) && !t.includes(",") ? `hoy a las ${t}` : t.replace(", ", " a las "); };
 /** «las 21:03» si fue hoy; «ayer a las 21:03» si no. Va detrás de «desde». */
 const desdeLas = (iso) => { const t = cuando(iso); return t.includes(",") ? t.replace(", ", " a las ") : `las ${t}`; };
+/** «hace 9 minutos», con la unidad entera: aquí es la cifra que se dice al proveedor. */
+function haceCuanto(iso) {
+  const m = Math.floor((Date.now() - toDate(iso).getTime()) / 60000);
+  return m < 1 ? "hace menos de un minuto" : m < 60 ? `hace ${plural(m, "minuto", "minutos")}` : `hace ${durationText(m * 60)}`;
+}
 const NO_SE_SABE = ["No se sabe", "No se sabe"];
-const ENTONCES = { ok: "funcionaba", sin_red: "esta PC no tenía red", router: "esta PC no llegaba al router", proveedor: "no había internet",
-  sin_distinguir: "no había internet", dns: "no se encontraban las páginas", vpn: "no había internet por la VPN", portal: "la red pedía iniciar sesión" };
-
 function piePc(net) {
   const medio = { wifi: "por Wi‑Fi", cable: "por cable", vpn: "por VPN" }[net.medium];
   const corto = { wifi: "Wi‑Fi", cable: "Por cable", vpn: "Por VPN" }[net.medium];
@@ -29,6 +24,13 @@ function pieRouter(net) {
   const r = net.router || {};
   if (r.ok) return responde(r.ms);
   return net.internet && net.internet.ok ? ["No contesta, pero deja pasar internet", "Deja pasar"] : ["No contesta", "No contesta"];
+}
+
+/* Las cuatro capas llegan escritas del servidor, con la frase y su forma corta. Lo de arriba queda para cuando no vienen. */
+const capaDe = (net, k) => (net.layers || []).find((c) => c.layer === k) || null;
+function pieCapa(net, k, si) {
+  const c = capaDe(net, k);
+  return c && c.detail ? [segunQuienMira(c.detail), segunQuienMira(c.short || c.detail)] : si;
 }
 
 /* Lo que se lee y se dibuja en cada estado. `vivo` es el nombre del estado en hilo.js; sin él, `quieto` es el dibujo. */
@@ -47,17 +49,16 @@ function vistaInternet(net) {
     return { ...base, clave: "apagada", vivo: "nosesabe", titulo: "Internet no se está comprobando", boton: "Medir ahora", encender: true,
       frase: "La vigilancia está apagada, así que no se sabe cómo va. Puedes medirlo ahora o encenderla.", voz: "No se sabe: la vigilancia de internet está apagada.", cifra: null };
   }
-  const anterior = net.measured_at ? `La última es de ${horaDe(net.measured_at)}${ENTONCES[net.last_status] ? `, y entonces ${segunQuienMira(ENTONCES[net.last_status])}` : ""}. Lo de ahora no se sabe.` : "";
   if (!net.status) {
     if (net.checking) {
-      return { ...base, clave: "comprobando", titulo: net.title, frase: "La primera medida falló. Se repite para estar seguros.", boton: "Midiendo…", ocupado: true,
+      return { ...base, clave: "comprobando", titulo: net.title, frase: segunQuienMira(net.explanation), boton: "Midiendo…", ocupado: true,
         voz: "Comprobando la conexión.", cifra: ["Midiendo…", ""],
-        quieto: { pc: { nombre: ["Esta PC", "La PC"], detalle: "", estado: "nd" }, router: { nombre: "Router", detalle: "Midiendo…", estado: "nd" }, calle: { nombre: "Internet", detalle: "En espera", estado: "nd" }, pagina: { nombre: "Las páginas", detalle: "En espera", estado: "nd" }, a: "nd", b: "nd", c: "nd", punto: "abierto" } };
+        quieto: { pc: { nombre: ["Esta PC", "La PC"], detalle: pieCapa(net, "pc", ""), estado: capaDe(net, "pc") ? "ok" : "nd" }, router: { nombre: "Router", detalle: "Midiendo…", estado: "nd" }, calle: { nombre: "Internet", detalle: "En espera", estado: "nd" }, pagina: { nombre: "Las páginas", detalle: "En espera", estado: "nd" }, a: "nd", b: "nd", c: "nd", punto: "abierto" } };
     }
     return { ...base, clave: "nosesabe", vivo: "nosesabe", titulo: net.title || "Sin una medición reciente", boton: "Medir ahora",
-      frase: anterior || net.error || "En cuanto se mida, sale aquí.", voz: "No se sabe: no hay una medición reciente." };
+      frase: segunQuienMira(net.explanation) || net.error || "En cuanto se mida, sale aquí.", voz: "No se sabe: no hay una medición reciente." };
   }
-  const pc = piePc(net), router = pieRouter(net), i = net.internet || {}, d = net.dns || {};
+  const i = net.internet || {}, d = net.dns || {}, pc = pieCapa(net, "pc", piePc(net)), router = pieCapa(net, "router", pieRouter(net));
   const inicio = net.outage && net.outage.started_at;
   const v = { ...base, clave: net.status, titulo: net.title, frase: segunQuienMira(net.explanation), hacer: segunQuienMira(net.action),
     hora: net.measured_at ? `Medido ${horaDe(net.measured_at)}` : "", desde: inicio ? `Desde ${desdeLas(inicio)}, y sigue.` : "",
@@ -66,12 +67,13 @@ function vistaInternet(net) {
   const no = ["Nadie de fuera contesta", "No contesta"], pag = nd("Las páginas");
   switch (net.status) {
     case "ok": {
-      const pies = { pc, router, internet: responde(i.ms), paginas: d.ok ? responde(d.ms, "Se encuentran") : d.ok === false ? ["No se encuentran", "No"] : ["Sin comprobar", "Sin comprobar"] };
-      if (lentitud.seguidas >= 2 && net.quality && ["floja", "mala"].includes(net.quality.level)) {
-        const perdida = i.loss_pct ? `Responde, pero se pierde el ${FMT_NUM1.format(i.loss_pct)} % de lo que se envía.` : `Responde, pero tarda ${fmtMs(i.ms)}.`;
-        return { ...v, clave: "lento", mal: false, desde: "", titulo: "Va lento o a ratos", frase: `${perdida} Las videollamadas pueden cortarse.`,
-          hacer: "Mira si alguien está descargando algo grande y mide la velocidad. Si sigue así, llama a tu proveedor.", voz: "La línea llega a internet, pero a ratos.", cifra: ["A ratos", i.loss_pct ? `se pierde el ${FMT_NUM1.format(i.loss_pct)} %` : `tarda ${fmtMs(i.ms)}`], aviso: true,
-          quieto: { pc: PC, router: RO, calle: { nombre: "Internet", detalle: [`${fmtMs(i.ms)}, a ratos`, "A ratos"], estado: "aviso" }, pagina: { nombre: "Las páginas", detalle: pies.paginas, estado: d.ok ? "ok" : "nd" }, b: "onda" } };
+      const pies = { pc, router, internet: pieCapa(net, "internet", responde(i.ms)),
+        paginas: pieCapa(net, "dns", d.ok ? responde(d.ms, "Se encuentran") : d.ok === false ? ["No se encuentran", "No"] : ["Sin comprobar", "Sin comprobar"]) };
+      if (net.slow === true) {   // lo dice el servidor, con sus últimas mediciones: una suelta no cambia el estado
+        const [cuanto, perdida] = pies.internet[0].split(", ");
+        return { ...v, clave: "lento", mal: false, desde: "", voz: "La línea llega a internet, pero a ratos.", aviso: true,
+          cifra: ["A ratos", perdida || cuanto.charAt(0).toLowerCase() + cuanto.slice(1)],
+          quieto: { pc: PC, router: RO, calle: { nombre: "Internet", detalle: pies.internet, estado: "aviso" }, pagina: { nombre: "Las páginas", detalle: pies.paginas, estado: d.ok ? "ok" : "nd" }, b: "onda" } };
       }
       return { ...v, vivo: "funciona", mal: false, azul: false, desde: "", hacer: "", pies, voz: segunQuienMira("Esta PC, el router e internet responden: la línea está entera."),
         cifra: ["Funciona", ""] };
@@ -105,14 +107,15 @@ function comoActual(r, pasos, previa) {
   return { enabled: !(previa && previa.enabled === false), a_mano: true, status: r.status, title: r.title, explanation: r.explanation, action: r.action,
     measured_at: r.measured_at, checking: false, medium: paso("pc").medium || (previa && previa.medium) || null,
     signal_pct: paso("pc").signal_pct ?? null, router: de("router"), internet: { ...de("internet"), loss_pct: paso("internet").loss_pct ?? null },
-    dns: de("dns"), outage: sigue ? previa.outage : null, quality: r.quality || null };
+    dns: de("dns"), outage: sigue ? previa.outage : null, quality: r.quality || null, slow: r.slow ?? null, layers: r.layers || [] };
 }
 
 const PASO_FRASE = { pc: "Primero se pregunta al router.", router: "El router ya contestó. Ahora se pregunta fuera de casa.", internet: "Internet contesta. Falta ver si se encuentran las páginas." };
 const RITMO = 420;        // una respuesta detrás de otra: con 3 y 21 ms llegarían a la vez y no se vería por dónde va
 const CADA_CUANTO = 55000; // estando todo igual, la onda pasa como mucho una vez por minuto
 
-/** El bloque de internet dentro de `sel`. paginas: añade «Las páginas» como cuarto punto. pie(v): HTML de debajo. */
+/** El bloque de internet dentro de `sel`. paginas: añade «Las páginas» como cuarto punto.
+    pie(v, net): lo llama en cada cambio; quien lo pasa pinta debajo del dibujo el «Qué hacer» y lo demás. */
 function crearConexion(sel, { paginas = false, pie = null } = {}) {
   const raiz = $(sel), q = (k) => raiz.querySelector(`[data-i="${k}"]`), pieDe = (k) => raiz.querySelector(`[data-pie="${k}"]`);
   let motor = null, montado = false, ultima, midiendo = false, pasos = {}, cola = [], turno = null, pasada = 0, animada = 0, acabar = null;
@@ -121,9 +124,9 @@ function crearConexion(sel, { paginas = false, pie = null } = {}) {
   function montar() {
     if (montado) return;
     montado = true;
-    raiz.innerHTML = `${HILO_CALLE}<div class="inet-txt"><div class="inet-que"><h2 data-i="titulo"></h2><p class="desde" data-i="desde" hidden></p><p data-i="frase"></p></div>
+    raiz.innerHTML = `${HILO_CALLE}<div class="inet-txt"><div class="inet-que"><h2 data-i="titulo"></h2><p class="desde" data-i="desde" hidden></p><p class="inet-frase"><span data-i="frase"></span>${pie ? ' <span class="solo-movil" data-i="hora-m"></span>' : ""}</p></div>
       <div class="inet-hacer"><h3 data-i="hacer-t" hidden>Qué hacer</h3><p data-i="hacer" hidden></p><div class="btn-row"><button type="button" class="btn" data-i="medir" data-hacer="medir-internet">¿Qué falla?</button><button type="button" class="btn" data-i="encender" data-go="settings:aj-general" hidden>Encenderla</button><span class="inet-hora" data-i="hora"></span></div></div></div>
-      ${htmlHiloVivo({ paginas })}<div data-i="quieto" hidden></div>${pie ? '<div class="int-pie" data-i="pie"></div>' : ""}`;
+      ${htmlHiloVivo({ paginas })}<div data-i="quieto" hidden></div>`;
     raiz.classList.add("viva");
     raiz.classList.toggle("con-paginas", paginas);
     if (paginas && angosto && angosto.addEventListener) angosto.addEventListener("change", () => { if (ultima !== undefined && !midiendo) dibujo(vistaInternet(ultima)); });
@@ -140,8 +143,10 @@ function crearConexion(sel, { paginas = false, pie = null } = {}) {
   function textos(v) {
     ponerFijo("titulo", v.titulo);
     ponerFijo("frase", v.frase);
-    for (const k of ["desde", "hacer"]) { q(k).hidden = !v[k]; if (v[k]) ponerTexto(q(k), v[k]); }
-    q("hacer-t").hidden = !v.hacer;
+    const hacer = pie ? "" : v.hacer;
+    const inicio = pie && v.desde && ultima && ultima.outage && ultima.outage.started_at;
+    q("desde").hidden = !v.desde; if (v.desde) ponerTexto(q("desde"), inicio ? `Desde ${desdeLas(inicio)}, ${haceCuanto(inicio)}` : v.desde);
+    q("hacer").hidden = q("hacer-t").hidden = !hacer; if (hacer) ponerTexto(q("hacer"), hacer);
     if (v.hora) ponerTexto(q("hora"), v.hora); else { q("hora").textContent = ""; delete q("hora").dataset.t; }
     const b = q("medir");
     b.textContent = v.boton;
@@ -151,12 +156,18 @@ function crearConexion(sel, { paginas = false, pie = null } = {}) {
     if (!v.ocupado || !midiendo) b.classList.toggle("btn-primary", v.azul && !v.ocupado);
     q("encender").hidden = !v.encender;
     q("hilo").setAttribute("aria-label", v.voz);
-    if (pie) paint(q("pie"), pie(v, ultima));
+    if (pie) { ponerFijo("hora-m", v.hora ? `${v.hora}.` : ""); pie(v, ultima); }
   }
   function ponerFijo(k, t) { if (q(k).textContent !== t) q(k).textContent = t; }
+  /** El rótulo de un punto; el largo de Internet se acorta en ventanas medianas. */
+  function rotular(k, t) {
+    const n = pieDe(k);
+    ponerDos(n, t);
+    if (n) n.classList.toggle("pie-largo", hiloLargo(t));
+  }
   function pies(v, quien) {
     for (const k of ["pc", "router", "internet", "paginas"]) {
-      if ((!quien || quien === k) && (paginas || k !== "paginas")) ponerDos(pieDe(k), v.pies[k]);
+      if ((!quien || quien === k) && (paginas || k !== "paginas")) rotular(k, v.pies[k]);
     }
   }
   function dibujo(v) {   // hilo vivo o dibujo quieto
@@ -222,6 +233,7 @@ function crearConexion(sel, { paginas = false, pie = null } = {}) {
   function medirTextos(frase) {
     textos({ titulo: "Comprobando la conexión…", desde: "", frase: segunQuienMira(frase), hacer: "", boton: "Midiendo…", ocupado: true, azul: false, hora: "", voz: "Comprobando la conexión." });
   }
+  const dePaso = (d, si) => (d.detail ? [segunQuienMira(d.detail), segunQuienMira(d.short || d.detail)] : si);
   function paso(d) {        // {"type":"internet_check"}: pc, router, internet y dns, en ese orden
     if (!midiendo || !d) return;
     const v = { pies: { pc: NO_SE_SABE, router: ["Midiendo…", "Midiendo…"], internet: ["En espera", "En espera"], paginas: ["En espera", "En espera"] } };
@@ -235,18 +247,18 @@ function crearConexion(sel, { paginas = false, pie = null } = {}) {
           if (motor) motor.preguntar();
         });
       }
-      enCola(() => pies({ pies: { ...v.pies, pc: d.ok ? piePc(d) : ["Sin red", "Sin red"] } }));
+      enCola(() => pies({ pies: { ...v.pies, pc: dePaso(d, d.ok ? piePc(d) : ["Sin red", "Sin red"]) } }));
       return;
     }
     pasos[d.layer] = d;
     if (d.layer === "router" && d.ok) {
-      enCola(() => { contesta("router"); if (pasada === 1) ponerFijo("frase", PASO_FRASE.router); ponerDos(pieDe("router"), responde(d.ms)); ponerDos(pieDe("internet"), "Midiendo…"); });
+      enCola(() => { contesta("router"); if (pasada === 1) ponerFijo("frase", PASO_FRASE.router); ponerDos(pieDe("router"), dePaso(d, responde(d.ms))); ponerDos(pieDe("internet"), "Midiendo…"); });
     } else if (d.layer === "internet" && d.ok) {
       enCola(() => {
         if (!contestaron.has("router")) { contesta("router"); ponerDos(pieDe("router"), ["No contesta, pero deja pasar internet", "Deja pasar"]); }
         contesta("internet");
         ponerFijo("frase", PASO_FRASE.internet);
-        ponerDos(pieDe("internet"), responde(d.ms));
+        rotular("internet", dePaso(d, responde(d.ms)));
         if (paginas) ponerDos(pieDe("paginas"), "Midiendo…");
       });
     }
@@ -281,6 +293,7 @@ function crearConexion(sel, { paginas = false, pie = null } = {}) {
     crecer(cajas(), () => { soltar(); textos(v); });
     q("hora").textContent = "Medido ahora mismo";
     q("hora").dataset.t = "Medido ahora mismo";
+    if (pie) ponerFijo("hora-m", "Medido ahora mismo.");
     dibujo(v);
     if (v.vivo) {
       if (motor && v.vivo === "funciona") { contesta("router"); contesta("internet"); contesta("nombres"); }

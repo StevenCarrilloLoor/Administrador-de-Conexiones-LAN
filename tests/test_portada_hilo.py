@@ -42,27 +42,43 @@ def test_cada_estado_de_internet_tiene_su_dibujo_y_su_voz(js, estado, vivo, tram
 @con_node
 def test_lo_que_no_se_sabe_no_se_cuenta_como_fallo(js):  # noqa: F811
     casos = {"leyendo": "undefined", "sin-leer": "null", "apagada": J({**BIEN, "enabled": False, "status": None}),
-             "nosesabe": J({**BIEN, "status": None, "title": "Sin una medición reciente", "last_status": "proveedor"})}
+             "nosesabe": J({**BIEN, "status": None, "title": "Sin una medición reciente", "slow": None,
+                          "explanation": "La última es de hoy a las 14:20, y entonces esta PC no tenía red. Lo de ahora no se sabe."})}
     r = js("return {" + ",".join(f"{J(k)}: vistaInternet({v})" for k, v in casos.items()) + "};")
     for clave, v in r.items():
         assert v["clave"] == clave and v["vivo"] == "nosesabe"
         assert not v["desde"] and "mal" not in v
         assert v["cifra"] in (None, ["No se sabe", ""])
     assert r["apagada"]["encender"] is True and r["apagada"]["cifra"] is None
-    assert "no había internet" in r["nosesabe"]["frase"] and "Lo de ahora no se sabe" in r["nosesabe"]["frase"]
+    assert r["nosesabe"]["frase"].endswith("y entonces esta PC no tenía red. Lo de ahora no se sabe."), "la frase la escribe el servidor"
 
 
 @con_node
-def test_va_lento_solo_tras_dos_medidas_seguidas(js):  # noqa: F811
-    """Una medida suelta con pérdida no es «va lento»: la portada cambiaría de estado a cada bache."""
-    mala = {**BIEN, "internet": {"ok": True, "ms": 180, "loss_pct": 12}, "quality": {"level": "mala"}}
-    r = js(f"""
-        __equipos([]); state.view = "resumen"; const out = [];
-        const llega = (n, i) => {{ ponerInternet({{ ...n, measured_at: `2026-12-22T10:0${{i}}:00+00:00` }}); out.push(vistaInternet(state.internet).clave); }};
-        llega({J(BIEN)}, 0); llega({J(mala)}, 1); llega({J(mala)}, 1); llega({J(mala)}, 2); llega({J(BIEN)}, 3); llega({J(mala)}, 4);
-        return out;
-    """)
-    assert r == ["ok", "ok", "ok", "lento", "ok", "ok"], "la misma medida repetida tampoco cuenta dos veces"
+def test_va_lento_cuando_lo_dice_el_servidor(js):  # noqa: F811
+    """Lo decide el servidor con sus últimas mediciones: una suelta con pérdida no cambia el estado, y la cifra
+    que se enseña es la de esas mediciones (la de la capa), no la de la última."""
+    suelta = {**BIEN, "internet": {"ok": True, "ms": 180, "loss_pct": 12}, "quality": {"level": "mala"}, "slow": False}
+    lenta = {**BIEN, "slow": True, "title": "Va lento o a ratos", "action": "Mira si alguien está descargando.",
+             "explanation": "Responde, pero se pierde el 15 % de lo que se envía. Las videollamadas pueden cortarse.",
+             "layers": [{"layer": "internet", "label": "Internet", "ok": True, "state": "aviso",
+                         "detail": "Responde en 230 ms, se pierde el 15 %", "short": "230 ms, a ratos"}]}
+    tarda = {**lenta, "layers": [{**lenta["layers"][0], "detail": "Responde en 230 ms", "short": "230 ms"}]}
+    r = js(f"return [{J(suelta)}, {J({**suelta, 'slow': None})}, {J(lenta)}, {J(tarda)}].map(vistaInternet);")
+    assert [v["clave"] for v in r] == ["ok", "ok", "lento", "lento"]
+    assert r[2]["titulo"] == lenta["title"] and r[2]["frase"] == lenta["explanation"] and r[2]["hacer"] == lenta["action"]
+    assert r[2]["quieto"]["b"] == "onda" and r[2]["quieto"]["calle"]["detalle"] == ["Responde en 230 ms, se pierde el 15 %", "230 ms, a ratos"]
+    assert r[2]["cifra"] == ["A ratos", "se pierde el 15 %"] and r[3]["cifra"] == ["A ratos", "responde en 230 ms"]
+
+
+@con_node
+def test_las_capas_se_leen_como_las_escribe_el_servidor(js):  # noqa: F811
+    capas = [("pc", "Conectada por cable", "Por cable"), ("router", "No contesta a la prueba, pero deja pasar internet", "Funciona"),
+             ("internet", "Responde en 21 ms", "21 ms"), ("dns", "Se encuentran en 14 ms", "14 ms")]
+    net = {**BIEN, "router": {"ok": False, "ms": None}, "layers": [
+        {"layer": k, "label": k, "ok": True, "state": "ok", "detail": d, "short": c} for k, d, c in capas]}
+    r = js(f"return [vistaInternet({J(net)}).pies, vistaInternet({J(BIEN)}).pies];")
+    assert r[0] == {k: [d, c] for (_, d, c), k in zip(capas, ("pc", "router", "internet", "paginas"))}
+    assert r[1]["internet"] == ["Responde en 21 ms", "21 ms"], "sin capas se dice con los números de siempre"
 
 
 @con_node
