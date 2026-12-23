@@ -8,84 +8,168 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6fdb' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='6' r='2.5'/%3E%3Ccircle cx='5' cy='18' r='2.5'/%3E%3Ccircle cx='19' cy='18' r='2.5'/%3E%3Cpath d='M12 8.5v4M12 12.5l-5.2 3.6M12 12.5l5.2 3.6'/%3E%3C/svg%3E" />
   <!-- Estilos en línea a propósito: antes de iniciar sesión el servidor solo deja
        pasar /login y /login.js, así que la hoja styles.css no está disponible aquí.
-       Los colores son los mismos tokens que el panel. -->
+       Los colores y las medidas son los mismos tokens que el panel. -->
   <style>
     :root{color-scheme:dark;
-      --bg:#0e1116;--surface:#161b22;--surface-3:#222934;--line:#242b35;--line-2:#323b48;
-      --text:#e8ebf0;--muted:#a7b0bd;--muted-2:#8c96a5;--accent:#78aaff;--accent-fill:#2f6fdb;
-      --accent-fill-hover:#2961c2;--accent-soft:rgba(120,170,255,.13);--ok:#4cc38a;--crit:#ff8077;--focus:#8fb8ff;
+      --fs-xs:12px;--fs-sm:13px;--fs-md:14px;--fs-xl:20px;--fs-title:24px;--fw-semi:600;
+      --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:10px;--r-xl:12px;
+      --bg:#0e1116;--surface:#161b22;--surface-2:#1b2129;--surface-3:#222934;--line:#242b35;--field-line:#667180;
+      --text:#e8ebf0;--muted:#a7b0bd;--accent:#78aaff;--accent-fill:#2f6fdb;--accent-fill-hover:#2961c2;
+      --accent-soft:rgba(120,170,255,.13);--on-accent:#ffffff;--ok:#4cc38a;--crit:#ff8077;--crit-soft:rgba(255,128,119,.13);
+      --focus:#8fb8ff;--shadow-sm:0 2px 8px rgba(0,0,0,.35);
+      --hilo:#45bdd3;--hilo-bg:#12302f;--hilo-fuera:#0c2224;--hilo-fuera-2:#163436;--hilo-obj:#1a4142;
       --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
       --display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,sans-serif;
       --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace}
     @media (prefers-color-scheme: light){:root{color-scheme:light;
-      --bg:#f3f5f8;--surface:#ffffff;--surface-3:#eef1f5;--line:#e0e4ea;--line-2:#cdd3dc;
-      --text:#131820;--muted:#4a5462;--muted-2:#626c7a;--accent:#1d5ccc;--accent-fill:#1d5ccc;
-      --accent-fill-hover:#174ba8;--accent-soft:rgba(29,92,204,.09);--ok:#13794a;--crit:#b3261e;--focus:#1d5ccc}}
+      --bg:#f3f5f8;--surface:#ffffff;--surface-2:#f7f8fa;--surface-3:#eef1f5;--line:#e0e4ea;--field-line:#838d9b;
+      --text:#131820;--muted:#4a5462;--accent:#1d5ccc;--accent-fill:#1d5ccc;--accent-fill-hover:#174ba8;
+      --accent-soft:rgba(29,92,204,.09);--ok:#13794a;--crit:#b3261e;--crit-soft:rgba(179,38,30,.09);
+      --focus:#1d5ccc;--shadow-sm:0 2px 8px rgba(20,30,50,.10);
+      --hilo:#0a7285;--hilo-bg:#e3f2f0;--hilo-fuera:#cde5e4;--hilo-fuera-2:#bcdadb;--hilo-obj:#ffffff}}
     *{box-sizing:border-box}
-    body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
-      padding:40px 16px;background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.45;
-      -webkit-font-smoothing:antialiased}
-    main{width:100%;max-width:380px;display:flex;flex-direction:column;gap:24px}
-    .head{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}
-    .mark{width:52px;height:52px;border-radius:14px;background:var(--accent-soft);display:grid;place-items:center}
-    .mark svg{width:30px;height:30px;fill:none;stroke:var(--accent);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-    h1{margin:0;font-family:var(--display);font-size:22px;font-weight:600}
-    .sub{margin:4px 0 0;font-size:13px;color:var(--muted)}
-    form{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:24px;display:flex;flex-direction:column;gap:16px}
-    label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)}
-    .input{display:flex;align-items:center;height:40px;border:1px solid var(--line-2);border-radius:6px;background:var(--surface)}
-    .input:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-    .input input{flex:1;min-width:0;height:100%;padding:0 12px;border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:14px}
-    .reveal{display:grid;place-items:center;width:40px;height:38px;border:0;background:transparent;color:var(--muted);cursor:pointer;border-radius:0 6px 6px 0}
-    .reveal:hover{color:var(--text)}
-    .reveal svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-    .reveal[aria-pressed="true"] .eye-open,.reveal[aria-pressed="false"] .eye-closed{display:none}
-    button[type=submit]{height:42px;border:0;border-radius:6px;background:var(--accent-fill);color:#fff;font:inherit;font-weight:600;cursor:pointer}
-    button[type=submit]:hover{background:var(--accent-fill-hover)}
-    button[type=submit]:disabled{opacity:.6;cursor:progress}
+    body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:var(--fs-md);line-height:1.45;-webkit-font-smoothing:antialiased}
+    h1,h2,p,ol{margin:0}
+    button{font:inherit;cursor:pointer}
+    svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
     :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-    .msg{min-height:1.3em;margin:0;font-size:13px}
-    .msg.err{color:var(--crit)} .msg.ok{color:var(--ok)}
-    .note{margin:0;font-size:12px;color:var(--muted-2);text-align:center}
-    .hint{max-width:380px;margin:0;font-size:12px;color:var(--muted-2);text-align:center}
-    .hint code{font-family:var(--mono)}
     [hidden]{display:none !important}
+
+    /* El hilo cruza la pantalla de lado a lado y pasa por detrás de todo lo demás. */
+    .pagina{position:relative;isolation:isolate;overflow:hidden;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:32px 16px}
+    .juntos{display:flex;align-items:flex-start;justify-content:center;gap:28px;width:100%}
+    main{width:380px;max-width:100%;display:flex;flex-direction:column;gap:24px}
+    .cab{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center}
+    .cab::before,.cab::after{content:"";position:absolute;z-index:-1;left:-100vw;right:-100vw}
+    .cab::before{top:27px;height:6px;background:var(--hilo)}
+    .cab::after{z-index:-2;top:-100vh;height:calc(100vh + 30px);background:var(--hilo-bg)}
+    .marca{width:60px;height:60px;border-radius:var(--r-xl);background:var(--hilo-obj);border:4px solid var(--hilo);display:grid;place-items:center;margin-bottom:10px;color:var(--hilo)}
+    .marca svg{width:32px;height:32px}
+    h1{font-family:var(--display);font-size:var(--fs-title);line-height:1.2;font-weight:var(--fw-semi)}
+    .cab p{color:var(--muted)}
+
+    .caja{border:1px solid var(--line);background:var(--surface);border-radius:var(--r-xl);padding:24px;display:flex;flex-direction:column;gap:16px}
+    label{display:flex;flex-direction:column;gap:6px;font-size:var(--fs-sm);color:var(--muted)}
+    .input{display:flex;align-items:center;height:40px;border:1px solid var(--field-line);border-radius:var(--r-sm);background:var(--surface)}
+    .input:focus-within{border-color:var(--focus);outline:1px solid var(--focus)}
+    .input:has([aria-invalid="true"]){border-color:var(--crit)}
+    .input input{flex:1;min-width:0;height:100%;padding:0 12px;border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:var(--fs-md)}
+    .ver{display:grid;place-items:center;width:40px;height:38px;border:0;background:transparent;color:var(--muted);border-radius:var(--r-sm)}
+    .ver:hover{color:var(--text)}
+    .ver svg{width:18px;height:18px}
+    .ver[aria-pressed="true"] .abierto,.ver[aria-pressed="false"] .tachado{display:none}
+    .btn{height:44px;padding:0 16px;border-radius:var(--r-sm);border:1px solid var(--field-line);background:var(--surface);color:var(--text)}
+    .btn:hover{background:var(--surface-2)}
+    .btn-primary{border:0;background:var(--accent-fill);color:var(--on-accent);font-weight:var(--fw-semi)}
+    .btn-primary:hover{background:var(--accent-fill-hover)}
+    .btn-primary:disabled{opacity:.6;cursor:progress}
+    .enlace{align-self:center;height:32px;margin:-6px 0;padding:0 8px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--accent)}
+    .enlace:hover{text-decoration:underline;text-underline-offset:2px}
+    .msg{padding:10px 12px;border:1px solid transparent;border-radius:var(--r-md)}
+    .msg:empty{margin-top:-16px;padding:0;border:0}
+    .msg.err{border-color:var(--crit);background:var(--crit-soft)}
+    .msg.ok{padding:0;color:var(--ok)}
+    .nota,.hint{font-size:var(--fs-xs);color:var(--muted);text-align:center;text-wrap:pretty}
+    .hint{max-width:400px}
+    .caja code{font-family:var(--mono);font-size:var(--fs-sm);overflow-wrap:anywhere}
+    .falta p{color:var(--muted)}
+
+    /* La contraseña olvidada: el rincón del reloj, tres pasos y por qué solo desde ahí. */
+    .olvido{width:480px;max-width:100%;gap:14px}
+    .olvido h2,.falta h2{font-family:var(--display);font-size:var(--fs-xl);line-height:1.3;font-weight:var(--fw-semi)}
+    .rincon{position:relative;height:184px;border-radius:var(--r-lg);overflow:hidden;background:var(--hilo-fuera)}
+    .barra{position:absolute;left:0;right:0;bottom:0;height:48px;padding:0 14px;display:flex;align-items:center;justify-content:flex-end;gap:14px;border-top:1px solid var(--hilo-fuera-2);background:var(--surface-2);color:var(--muted)}
+    .barra>svg{width:16px;height:16px}
+    .reloj{font-size:var(--fs-xs);line-height:1.3;text-align:right;color:var(--text);font-variant-numeric:tabular-nums;white-space:pre-line}
+    .bandeja{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-sm);background:var(--accent-soft);box-shadow:0 0 0 2px var(--accent)}
+    .bandeja svg{width:20px;height:20px;stroke-linecap:butt}
+    .menu{position:absolute;right:96px;bottom:54px;width:204px;padding:6px;border-radius:var(--r-md);background:var(--surface);box-shadow:var(--shadow-sm);display:flex;flex-direction:column;font-size:var(--fs-sm)}
+    .menu span{padding:6px 10px;border-radius:var(--r-xs);color:var(--muted)}
+    .menu .es{background:var(--accent-fill);color:var(--on-accent);font-weight:var(--fw-semi)}
+    .olvido ol{padding-left:20px;display:flex;flex-direction:column;gap:6px}
+    .olvido>p{color:var(--muted)}
+    .porque{display:flex;gap:12px;padding:12px 14px;border-radius:var(--r-md);background:var(--surface-3)}
+    .porque svg{flex:none;width:18px;height:18px;margin-top:1px;color:var(--muted)}
+    .porque b{font-weight:var(--fw-semi)}
+    @media (max-width:940px){.juntos{flex-direction:column;align-items:center}}
+    @media (max-width:560px){
+      .pagina{justify-content:flex-start;padding-top:24px}
+      .caja{padding:20px 16px}
+      .btn,.input{height:44px}
+      .enlace{height:44px;margin:-10px 0}
+      .menu{right:14px}
+      .ver{width:44px;height:42px}
+    }
   </style>
 </head>
 <body>
-  <main>
-    <div class="head">
-      <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M5 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M19 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M12 8.5v4 M12 12.5l-5.2 3.6 M12 12.5l5.2 3.6"/></svg></span>
-      <div>
-        <h1>Administrador LAN</h1>
-        <p class="sub" id="mode-sub">Inicia sesión para ver y controlar tu red</p>
-      </div>
-    </div>
+  <div class="pagina">
+    <div class="juntos">
+      <main id="entrar">
+        <div class="cab">
+          <span class="marca" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M5 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M19 15.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z M12 8.5v4 M12 12.5l-5.2 3.6 M12 12.5l5.2 3.6"/></svg></span>
+          <h1>Administrador LAN</h1>
+          <p id="mode-sub">Inicia sesión para ver y controlar tu red</p>
+        </div>
 
-    <form id="form" autocomplete="off" novalidate>
-      <label for="username">Usuario
-        <span class="input"><input id="username" name="username" type="text" required minlength="3"
-          autocomplete="username" autofocus /></span>
-      </label>
-      <label for="password">Contraseña
-        <span class="input"><input id="password" name="password" type="password" required minlength="6"
-          autocomplete="current-password" />
-          <button type="button" class="reveal" id="reveal" aria-pressed="false" aria-label="Mostrar la contraseña">
-            <svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z"/></svg>
-            <svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18 M10.6 5.1A10.5 10.5 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9 M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
-          </button></span>
-      </label>
-      <div id="confirm-wrap" hidden>
-        <label for="confirm">Repetir la contraseña
-          <span class="input"><input id="confirm" type="password" minlength="8" autocomplete="new-password" /></span>
-        </label>
-      </div>
-      <button id="submit" type="submit">Entrar</button>
-      <p class="msg" id="msg" role="status" aria-live="polite"></p>
-      <p class="note" id="note">Tras varios intentos fallidos el acceso se frena unos minutos.</p>
-    </form>
-  </main>
-  <p class="hint" id="hint"></p>
+        <form class="caja" id="form" autocomplete="off" novalidate>
+          <label for="username">Usuario
+            <span class="input"><input id="username" name="username" type="text" required minlength="3"
+              autocomplete="username" autocapitalize="none" spellcheck="false" autofocus /></span>
+          </label>
+          <label for="password">Contraseña
+            <span class="input"><input id="password" name="password" type="password" required minlength="6"
+              autocomplete="current-password" />
+              <button type="button" class="ver" id="reveal" aria-pressed="false" aria-label="Mostrar la contraseña">
+                <svg class="abierto" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z"/></svg>
+                <svg class="tachado" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18 M10.6 5.1A10.5 10.5 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9 M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+              </button></span>
+          </label>
+          <div id="confirm-wrap" hidden>
+            <label for="confirm">Repetir la contraseña
+              <span class="input"><input id="confirm" type="password" minlength="8" autocomplete="new-password" /></span>
+            </label>
+          </div>
+          <p class="msg" id="msg" role="status" aria-live="polite"></p>
+          <button class="btn btn-primary" id="submit" type="submit">Entrar</button>
+          <button class="enlace" id="olvide" type="button" aria-expanded="false" aria-controls="olvido">¿Olvidaste la contraseña?</button>
+          <p class="nota" id="note">Si fallas varias veces, tendrás que esperar unos minutos para volver a probar.</p>
+        </form>
+
+        <!-- Sin cuenta y desde otro equipo: aquí no se puede crear. -->
+        <section class="caja falta" id="falta" aria-labelledby="falta-t" hidden>
+          <h2 id="falta-t">Falta crear la cuenta de administrador</h2>
+          <p>Por seguridad se crea en la PC donde está instalada la aplicación. Allí, abre <code id="falta-url"></code> o haz clic en «Abrir el panel» en el icono junto al reloj.</p>
+          <p>Cuando exista, podrás entrar desde aquí.</p>
+          <button class="btn" id="otra-vez" type="button">Volver a comprobar</button>
+        </section>
+      </main>
+
+      <section class="caja olvido" id="olvido" aria-labelledby="olvido-t" hidden>
+        <h2 id="olvido-t">Quítala en la PC donde está instalada la aplicación</h2>
+        <div class="rincon" role="img" aria-label="Junto al reloj de Windows, el menú del icono: Abrir el panel, Olvidé la contraseña… y Salir">
+          <div class="menu"><span>Abrir el panel</span><span class="es">Olvidé la contraseña…</span><span>Salir</span></div>
+          <div class="barra">
+            <svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>
+            <span class="bandeja"><svg viewBox="0 0 64 64"><path fill="#0e1420" stroke="none" d="M0 0h64v64H0z"/><path stroke="#3d8bff" stroke-width="5" d="M32 9a23 23 0 1 1 0 46a23 23 0 1 1 0-46z M32 32L52 14"/><path fill="#37d67a" stroke="none" d="M32 24a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"/></svg></span>
+            <svg viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0 M5.8 12.6a9 9 0 0 1 12.4 0 M9 16.1a4.4 4.4 0 0 1 6 0 M12 19.6v.01"/></svg>
+            <span class="reloj" id="reloj"></span>
+          </div>
+        </div>
+        <ol>
+          <li>Busca el icono junto al reloj. Si no está a la vista, abre la flecha de al lado.</li>
+          <li>Haz clic derecho en él y elige «Olvidé la contraseña…».</li>
+          <li>Acepta, y se abre el panel para que crees una contraseña nueva.</li>
+        </ol>
+        <p>Se cierran las sesiones abiertas. Tus equipos, nombres, reglas e historial no se tocan.</p>
+        <div class="porque">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3 M5.5 11h13v9h-13z"/></svg>
+          <p><b>Desde otro equipo no se puede.</b> Si se pudiera, cualquiera conectado a tu Wi‑Fi podría quitarla y entrar.</p>
+        </div>
+      </section>
+    </div>
+    <p class="hint" id="hint">La cuenta de administrador solo se crea en la PC donde está instalada la aplicación. Desde otros equipos solo se puede iniciar sesión.</p>
+  </div>
 
   <script src="login.js" defer></script>
 </body>
