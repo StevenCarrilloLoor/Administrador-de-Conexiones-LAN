@@ -205,24 +205,73 @@ def test_si_nadie_tiene_esa_direccion_no_se_da_por_vista():
     assert sin_principal["upstream"]["state"] == "watched", "aunque del principal no haya ni fila"
 
 
+CIEGA = [RED[0], {**DOS[1], "blind": "ningún equipo contestó al último escaneo"}]
+CALLADOS = [{**f, "online": False} for f in (OTRA_CARA, DE_FUERA)]
+
+
 def test_una_red_que_ahora_no_se_puede_mirar_no_se_da_por_vista():
-    ciega = [RED[0], {**DOS[1], "blind": "ningún equipo contestó al último escaneo"}]
-    r = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=ciega, salida=PRIVADA)
+    ciega = CIEGA
+    r = ver(PRINCIPAL, *CALLADOS, redes=ciega, salida=PRIVADA)
     x = papel(r, 6)
-    assert x["role"] == "own" and not x["can_set"] and not x["set_by_user"]
+    assert x["role"] == "blind" and not x["can_set"] and not x["set_by_user"]
     assert x["text"] == ("Esta PC también está conectada a él, pero ahora no se puede mirar su red: ningún equipo contestó al último "
                          "escaneo.")
     assert r["upstream"]["state"] == "blind" and r["upstream"]["text"].endswith("su red: ningún equipo contestó al último escaneo.")
-    assert r["line"] == ("La lista de equipos es la de tu router principal (192.168.1.x). Hay otro router en casa: lo que se "
-                         "conecte a él no sale."), "es el mismo: se cuenta una vez, y su red no se da por incluida"
-    assert len(r["how"]) == 3
-    sin_fila = ver(PRINCIPAL, OTRA_CARA, redes=ciega, salida=PRIVADA)
-    assert "Hay otro router por delante: lo que se conecte a él no sale." in sin_fila["line"], "ni aunque no se haya visto a ese router"
+    assert r["line"] == ("La lista de equipos es la de tu router principal (192.168.1.x). Hay otro router en casa: ahora no se puede "
+                         "mirar lo que se conecte a él."), "es el mismo: se cuenta una vez, y su red no se da por incluida"
+    assert r["how"] == [], "«Conectar esta PC a los dos» ya está hecho"
+    sin_fila = ver(PRINCIPAL, CALLADOS[0], redes=ciega, salida=PRIVADA)
+    assert "Hay otro router por delante: ahora no se puede mirar lo que se conecte a él." in sin_fila["line"], "ni sin haberlo visto"
     # Si la que no contesta es la del principal, sigue siendo el principal: eso ya lo dice «Red actual».
     primera = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=[{**RED[0], "blind": "x"}, DOS[1]], salida=PRIVADA)
     assert primera["line"] is None and papel(primera, 1)["role"] == "main"
     con_otro = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, PASILLO, redes=[{**RED[0], "blind": "x"}, DOS[1]], salida=PRIVADA)
     assert "(192.168.1.x y 10.20.30.x)" in con_otro["line"], "no se llama principal a la red del otro"
+
+
+def test_si_alguien_de_esa_red_esta_en_linea_lo_suyo_sale():
+    """`blind` también se pone si el router calló un escaneo o si no dio tiempo a mirarla entera: la línea iba y venía."""
+    portatil = equipo(9, "D0:00:00:00:00:09", "10.20.30.77", "Portátil de Ana", tipo="PC")
+    r = ver(PRINCIPAL, *CALLADOS, portatil, redes=CIEGA, salida=PRIVADA)
+    assert papel(r, 6)["role"] == r["upstream"]["state"] == "watched" and r["line"] is None
+    # Esta PC también tiene dirección en esa red, y siempre está en línea: no cuenta.
+    sola = ver(PRINCIPAL, *CALLADOS, portatil, redes=CIEGA, salida=PRIVADA, propias={portatil["mac"]})
+    assert papel(sola, 6)["role"] == "blind"
+
+
+def test_en_una_red_a_ciegas_ningun_router_dice_que_lo_suyo_sale():
+    repetidor, otro = (equipo(i, f"D8:00:00:00:{i}0:21", f"10.20.30.{i}", online=False) for i in (30, 31))
+    r = ver(PRINCIPAL, PASILLO, *CALLADOS, repetidor, otro, redes=CIEGA, salida=PRIVADA,
+            papeles={repetidor["mac"]: "extends", PASILLO["mac"]: "extends"})
+    for i in (30, 31):
+        assert papel(r, i)["role"] == "blind" and "sale en la lista" not in papel(r, i)["text"] and not papel(r, i)["can_set"]
+    assert papel(r, 2)["role"] == "extends" and "otros 3 routers en casa: ahora no se puede mirar lo que se conecte a ellos" in r["line"]
+    # Con uno del que de verdad falta saber algo, los consejos vuelven a servir.
+    assert len(ver(PRINCIPAL, PASILLO, *CALLADOS, redes=CIEGA, salida=PRIVADA)["how"]) == 3
+
+
+def test_un_movil_con_la_direccion_que_conto_el_router_no_es_su_otra_cara():
+    """Proveedor y patio reparten los dos 192.168.0.x, y la dirección de internet del patio no se parece a la de su red."""
+    redes, _, salida = _proveedor_y_patio()
+    patio, movil = equipo(3, "BC:00:00:00:10:21", "192.168.0.1", "Patio"), equipo(4, "D0:00:00:00:00:04", "192.168.0.5", tipo="Teléfono")
+    r = ver(PRINCIPAL, PASILLO, patio, movil, redes=redes, salida=salida)
+    assert r["upstream"]["state"] == "yes" and "Patio" not in r["upstream"]["text"] and "por delante" in r["line"]
+
+
+def test_lo_que_se_ve_hoy_manda_sobre_lo_que_conto_hace_meses():
+    hoy = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=DOS, salida={"tipo": "publica", "at": HACE_MUCHO.isoformat()})["upstream"]
+    assert hoy["state"] == "watched" and hoy["since"] is None
+    assert ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=DOS, salida={"tipo": "publica", "at": AHORA.isoformat()})["upstream"]["state"] == "none"
+
+
+def test_un_ajuste_guardado_a_medias_no_tumba_la_portada():
+    assert ver(PRINCIPAL, DE_FUERA, PASILLO, redes=DOS, salida={"tipo": "privada", "at": AHORA.isoformat()})["upstream"]["state"] == "yes"
+
+
+def test_tras_cambiar_de_router_solo_hay_un_principal():
+    viejo = equipo(5, "E4:00:00:00:00:50", "192.168.1.1", "El de antes", visto=AHORA - timedelta(days=2), online=False)
+    for filas in ([PRINCIPAL, viejo], [viejo, PRINCIPAL]):
+        assert [(x["device_id"], x["role"]) for x in ver(*filas)["routers"]] == [(1, "main")]
 
 
 def test_conectada_a_los_dos_saliendo_por_el_de_fuera():
@@ -375,6 +424,36 @@ async def test_la_portada_y_la_pantalla_dicen_lo_mismo_sin_preguntar_a_nadie(cli
     r = (await client.get("/api/topology")).json()
     assert r["upstream"]["state"] == "yes" and [x["role"] for x in r["routers"]] == ["main", "unknown"]
     assert (await client.get("/api/overview")).json()["scope_line"] == r["line"] and "por delante" in r["line"]
+
+
+async def test_que_el_router_calle_un_escaneo_no_hace_ir_y_venir_la_linea(client, casa, seed, app, monkeypatch):
+    from agent.interfaces import ActiveSubnet
+    from api.routers import devices, overview, topology
+    cable = ActiveSubnet("eth0", "192.168.1.2", "192.168.1.0/24", "192.168.1.1", 254, "Ethernet")
+    wifi = ActiveSubnet("wlan0", "10.20.30.7", "10.20.30.0/24", "10.20.30.1", 254, "Wi-Fi")
+    for m in (devices, overview, topology):
+        monkeypatch.setattr(m, "current_networks", lambda *a, **k: [cable, wifi])
+    escaner = app.state.scanner
+    escaner._scheduler, escaner._last_scan_at = object(), datetime.now(timezone.utc)
+    seed(app, mac="C4:00:00:00:00:01", ip="10.20.30.1", hostname="proveedor", dtype="Red (router/AP Acme)")
+    ana = seed(app, mac="D0:00:00:00:00:09", ip="10.20.30.77", hostname="Portatil-de-Ana", dtype="PC").device_id
+    todos, lineas = {"192.168.1.1", "10.20.30.1", "10.20.30.77"}, []
+
+    async def fila():
+        return next(x for x in (await client.get("/api/topology")).json()["routers"] if x["ip"] == "10.20.30.1")
+    for vistos in (todos, todos - {"10.20.30.1"}, todos, todos - {"10.20.30.1"}):
+        escaner._observability([cable, wifi], vistos, True)
+        lineas.append((await client.get("/api/overview")).json()["scope_line"])
+    assert escaner.presence_gaps()["blind"] and len(set(lineas)) == 1 and (await fila())["role"] == "watched"
+    # Un escaneo sin el Wi‑Fi, y Windows ya lo da otra vez: no se dice a la vez que está y que ya no está.
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = '2026-01-01T00:00:00+00:00' WHERE ip LIKE '10.20.30.%' AND id = ?", (ana,))
+        c.execute("UPDATE devices SET last_seen = ? WHERE ip = '10.20.30.1'", ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),))
+    escaner._observability([cable], {"192.168.1.1"}, True)
+    assert (await fila())["text"] == ("Esta PC también está conectada a él, pero ahora no se puede mirar su red: todavía no se ha "
+                                      "escaneado desde que esta PC se conectó a ella.")
+    de_ana = next(d for d in (await client.get("/api/devices")).json() if d["id"] == ana)
+    assert "todavía no se ha escaneado" in de_ana["presence_unknown"]
 
 
 async def test_decir_que_hace_un_router_y_arrepentirse(client, casa):

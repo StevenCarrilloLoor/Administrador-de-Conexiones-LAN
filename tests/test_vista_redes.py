@@ -106,9 +106,11 @@ def test_el_foco_vuelve_al_mismo_enlace_y_no_al_de_otro_router(js):  # noqa: F81
 
 @con_node
 def test_si_no_se_puede_mirar_la_red_del_de_delante_no_se_pregunta_lo_que_no_cambia_nada(js):  # noqa: F811
-    d = casa(redes=[RED[0], {**DOS[1], "blind": "nadie contestó"}], filas=[PRINCIPAL, OTRA_CARA, DE_FUERA], papeles={}, nadie=True)
-    delante = fila(js(VER.format(J(d)) + "return caja();"), "delante")
-    assert "Lo suyo no se ve desde aquí" in delante and "clavija" in delante and "nadie contestó" in delante
+    d = casa(redes=[RED[0], {**DOS[1], "blind": "nadie contestó"}], filas=[PRINCIPAL, *({**f, "online": False} for f in (OTRA_CARA, DE_FUERA))], papeles={}, nadie=True)
+    html = js(VER.format(J(d)) + "return caja();")
+    delante = fila(html, "delante")
+    assert "Ahora no se puede mirar" in delante and "clavija" in delante and "nadie contestó" in delante
+    assert "Ahora no se puede mirar" in fila(html, "6") and "red-como" not in html, "ya está conectada a los dos: no hay consejo que dar"
     assert "red-papel" not in delante, "esta PC está conectada a él: decir que no tiene nada no quita que no se vea"
 
 

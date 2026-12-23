@@ -10,7 +10,7 @@ from agent.topology import describir
 
 from ..logging_setup import audit
 from .devices import (compute_online, current_networks, local_mac_addresses, network_identity, normalize_mac, presence_gaps,
-                      visible_name)
+                      red_ciega, visible_name)
 
 router = APIRouter(prefix="/api/topology", tags=["topology"])
 
@@ -30,9 +30,9 @@ def topologia(st: Any, filas: Optional[list[dict]] = None, perfiles: Optional[di
             "id": int(f["id"]), "mac": normalize_mac(f["mac"]), "ip": f.get("ip"), "last_seen": f.get("last_seen"),
             "name": visible_name(f, perfil), "online": compute_online(f.get("last_seen"), st.config.online_ttl),
             "type": f.get("custom_type") or perfil.get("detected_type") or f.get("device_type")})
-    ciegas = (presence_gaps(st) or {}).get("blind") or {}
+    vista = presence_gaps(st)
     redes = [{"cidr": str(s.cidr), "gateway": s.gateway and str(s.gateway), "routed": str(s.iface).startswith("routed:"),
-              "blind": s.down or ciegas.get(str(s.cidr))} for s in current_networks(None, state=st)]
+              "blind": s.down or red_ciega(vista, str(s.cidr))} for s in current_networks(None, state=st)]
     return describir(
         filas=equipos, redes=redes, salida=st.topology.salida(), papeles=st.topology.papeles(),
         nadie=st.topology.nadie_delante(), propias={normalize_mac(m) for m in local_mac_addresses()},

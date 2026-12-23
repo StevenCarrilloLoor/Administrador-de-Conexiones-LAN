@@ -6,10 +6,10 @@
 const casaRed = { datos: null, fallo: "", intento: "", leyendo: false, ocupado: "", vuelta: 0, quietos: false };
 const RED_PAPEL = {   // [tramo del hilo, etiqueta, color de la etiqueta]
   main: ["ok", "El principal", "ok"], watched: ["ok", "Se mira también", "ok"], extends: ["ok", "Lo suyo sale en la lista", "ok"],
-  own: ["suelto", "Lo suyo no se ve desde aquí", "warn"], was_own: ["nd", "Puede que no se vea lo suyo", "warn"], unknown: ["nd", "No se sabe", ""],
+  own: ["suelto", "Lo suyo no se ve desde aquí", "warn"], blind: ["suelto", "Ahora no se puede mirar", "warn"], was_own: ["nd", "Puede que no se vea lo suyo", "warn"], unknown: ["nd", "No se sabe", ""],
 };
-const RED_TAPA = new Set(["own", "was_own", "unknown", "yes", "blind"]);      // lo que hay que averiguar o cambiar
-const RED_DELANTE = { yes: ["suelto", "Lo suyo no se ve desde aquí", "warn"], blind: ["suelto", "Lo suyo no se ve desde aquí", "warn"],
+const RED_TAPA = new Set(["own", "was_own", "unknown", "yes"]);      // lo que hay que averiguar o cambiar; «blind» se arregla solo
+const RED_DELANTE = { yes: ["suelto", "Lo suyo no se ve desde aquí", "warn"], blind: RED_PAPEL.blind,
   watched: ["ok", "Se mira también", "ok"], nobody: ["ok", "Sin nada más conectado", "ok"], provider: ["ok", "Del proveedor", ""], none: ["ok", "Ninguno a la vista", "ok"], unknown: ["nd", "No se sabe", ""] };
 const redEtiqueta = (texto, color) => `<span class="tag${color ? ` ${color}` : ""}">${esc(texto)}</span>`;
 const redComo = (tapa, id) => (tapa && casaRed.datos.how.length ? `<button type="button" class="inline-link" data-hacer="red-como" data-de="${esc(id)}">Cómo ver lo suyo</button>` : "");
