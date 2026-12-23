@@ -70,6 +70,7 @@ const state = {
 /* ================================ vistas aparte ================================ */
 /* registrarVista("casa", {sub, pintar, entrar, refrescar}): `sub()` da la línea bajo el título, `pintar()` se
    llama en cada repintado, `entrar()` al abrirla y `refrescar()` cuando el servidor avisa de cambios.
+   `direccion()`, si la vista tiene apartados, da lo que va detrás de #vista: "?ver=puertos".
    acciones["escanear"] = (elemento) => …   responde a cualquier botón con data-hacer="escanear".
    alLlegar("speedtest", (datos) => …)      escucha un tipo de mensaje del WebSocket (pueden ser varios). */
 const vistas = {};
@@ -1311,8 +1312,6 @@ function renderSubtitle() {
     else text = `${c.total} sin leer${grupos ? `, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : ""}`;
   } else if (state.view === "reglas") {
     text = "Quita internet a un equipo o a un grupo, al momento o según un horario";
-  } else if (state.view === "analisis") {
-    text = "Qué hay en la red, quién es quién y cómo responde · las cifras sin datos no se estiman";
   }
   sub.textContent = text;
 }
@@ -2053,7 +2052,8 @@ function syncUrl() {
   if ($("#presence-filter").value) p.set("presencia", $("#presence-filter").value);
   if (state.sortColumn !== "seen" || state.sortDir !== "desc") p.set("orden", `${state.sortColumn}:${state.sortDir}`);
   const qs = p.toString();
-  history.replaceState(null, "", `${location.pathname}${qs ? "?" + qs : ""}#${state.view}`);
+  const v = vistas[state.view];
+  history.replaceState(null, "", `${location.pathname}${qs ? "?" + qs : ""}#${state.view}${v && v.direccion ? v.direccion() : ""}`);
 }
 function restoreFromUrl() {
   const p = new URLSearchParams(location.search);
@@ -2535,7 +2535,7 @@ function renderDrawerResumen() {
         <p class="dw-notes">${esc(d.notes)}</p></section>`
       : '<p class="dw-note"><button type="button" class="inline-link" data-act="edit">Añadir una nota</button> (ubicación, de quién es, número de serie…)</p>'}
     ${relatedBox(d)}
-    <section class="dw-sec" id="dw-puertos"></section>
+    <section class="dw-sec sg-ficha" id="dw-puertos"></section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia, últimas 24 h</h3></div>${presence}</section>
     <section class="dw-sec" id="dw-presencia"></section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia, últimas 24 h</h3></div>${latency}</section>
@@ -2556,8 +2556,7 @@ function renderDrawerResumen() {
 /* ===================== puertos del equipo abierto =====================
    Qué tiene abierto, si es un riesgo y cómo se cierra. Revisar es siempre a
    petición: mientras dura se pregunta cada segundo y medio, y solo por la ficha
-   que está a la vista. */
-const RIESGO_PUERTO = { alta: [" crit", "Riesgo alto"], media: [" warn", "Riesgo medio"], baja: ["", "Riesgo bajo"] };
+   que está a la vista. Lo pinta segFicha() (vistas/seguridad.js). */
 let puertosEspera = null;
 function puertosEnCurso(p) {
   return (p && p.review && p.review.running && p.review.current.find((c) => c.device_id === p.id)) || null;
@@ -2597,6 +2596,7 @@ async function cargarPuertos(id) {
 }
 async function revisarPuertos(id, nivel) {
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
+  segEstado.ficha.clear();   // lo que contestó al comprobar es de antes de esta revisión
   try { await api("/api/ports/review", { method: "POST", body: JSON.stringify({ device_id: id, level: nivel }) }); }
   catch (e) { toast(`${quien}: ${e.message}`, "bad"); }
   await cargarPuertos(id);
@@ -2607,11 +2607,13 @@ async function pararPuertos(id) {
 }
 async function comprobarPuerto(id, puerto) {
   const clave = `${id}:${puerto}`;
+  if (state.portChecking.has(clave)) return;
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
   state.portChecking.add(clave);
   renderDrawerPorts();
   try {
     const r = await api(`/api/devices/${id}/ports/${puerto}/check`, { method: "POST" });
+    if (state.drawerId === id) segEstado.ficha.set(puerto, r);   // se queda en el sitio de ese puerto
     if (r.fixed) toast(`${quien}: el puerto ${puerto} ya está cerrado`, "good");
     else if (r.fixed === false) toast(`${quien}: el puerto ${puerto} sigue abierto`, "warn");
     else toast(`${quien} no contestó: no se sabe si el puerto ${puerto} quedó cerrado. Prueba otra vez con el equipo encendido`, "warn");
@@ -2619,54 +2621,17 @@ async function comprobarPuerto(id, puerto) {
   state.portChecking.delete(clave);
   if (state.drawerId === id) await cargarPuertos(id);
 }
-/* Los motivos del servidor vienen unas veces con punto y otras sin él. */
-const conPunto = (t) => { const s = String(t || "").trim(); return !s || /[.!?…]$/.test(s) ? s : `${s}.`; };
-function puertoFila(x) {
-  const riesgo = x.severity && !x.accepted ? RIESGO_PUERTO[x.severity] : null;
-  const comprobando = state.portChecking.has(`${state.drawerId}:${x.port}`);
-  const detalle = [
-    x.internet ? "<b>Se llega desde internet.</b>" : "", riesgo || !x.service ? esc(x.action || "") : "",
-    x.banner ? `Al conectarse dice: «${esc(x.banner)}».` : ""].filter(Boolean).join(" ");
-  const acciones = [
-    riesgo ? `<button type="button" class="inline-link" data-port-check="${esc(x.port)}"${comprobando ? " disabled" : ""}>${comprobando ? "Comprobando…" : "Ya lo cerré, compruébalo"}</button>` : "",
-    x.open_url ? `<a class="inline-link" href="${esc(x.open_url)}" target="_blank" rel="noopener noreferrer">Abrir su página</a>` : ""].filter(Boolean).join(" · ");
-  return `<li><span class="ev-k mono">${esc(x.port)}</span>
-    <span class="ev-v">${esc(x.service || "Servicio desconocido")}${detalle ? `<span class="sub small muted">${detalle}</span>` : ""}${acciones ? `<span class="sub small">${acciones}</span>` : ""}</span>
-    <span class="ev-s">${riesgo ? `<span class="tag${riesgo[0]}">${riesgo[1]}</span>` : x.accepted ? "Lo diste por bueno" : ""}</span></li>`;
-}
 function renderDrawerPorts() {
-  const box = $("#dw-puertos");
   const p = state.drawerPorts;
-  if (!box || state.drawerId == null) return;
+  if (!$("#dw-puertos") || state.drawerId == null) return;
   const titulo = (lado) => `<div class="dw-sec-head"><h3>Puertos abiertos</h3>${lado ? `<span class="aside">${esc(lado)}</span>` : ""}</div>`;
-  if (!p || p.id !== state.drawerId) { paint(box, `${titulo("")}<p class="loading">Cargando los puertos…</p>`); return; }
-  if (p.error) { paint(box, `${titulo("")}<p class="dw-note">No se pudieron cargar los puertos: ${esc(p.error)}</p>`); return; }
-  const curso = puertosEnCurso(p);
-  const marcha = p.review && p.review.running;
-  const fallo = p.review && !marcha && p.review.failed.find((f) => f.device_id === p.id);
-  let nota;
-  if (curso && p.review.cancelled) nota = "Parando…";
-  else if (curso) nota = curso.total ? `Revisando… ${curso.checked} de ${curso.total} puertos.` : "Revisando…";
-  else if (marcha) nota = p.review.total > 1 ? `Hay una revisión de la red en marcha: ${p.review.done} de ${p.review.total} equipos.` : "Hay otra revisión en marcha.";
-  else if (fallo) nota = `No se pudo revisar: ${conPunto(fallo.reason)}`;
-  else if (!p.reviewed_at) nota = p.ports.length ? "Esto es lo que se vio al identificarlo. La revisión mira muchos más." : "Todavía no se ha revisado este equipo.";
-  else if (!p.answered) nota = `La última vez no contestó a nada, así que no se sabe qué tiene abierto.${p.ports.length ? " Esto es lo último que se vio." : ""}`;
-  else if (!p.complete) nota = p.ports.length ? "Dejó de contestar a la mitad: puede haber más puertos abiertos que estos."
-    : `Dejó de contestar a la mitad: de los ${p.checked} puertos que dio tiempo a mirar ninguno está abierto, pero del resto no se sabe.`;
-  else nota = p.ports.length ? "" : `Ninguno de los ${p.checked} puertos que se miraron está abierto.`;
-  const apagado = !p.can_review || marcha;
-  const cerrados = p.closed.filter((c) => c.closed_at).sort((a, b) => String(b.closed_at).localeCompare(String(a.closed_at))).slice(0, 3);
-  paint(box, `${titulo(p.reviewed_at ? `Revisado: ${cuando(p.reviewed_at)}` : "Sin revisar")}
-    ${nota ? `<p class="dw-note" role="status">${esc(nota)}</p>` : ""}
-    ${p.sinActualizar ? `<p class="dw-note">No se pudo actualizar (${esc(p.sinActualizar)}). Se intenta otra vez.</p>` : ""}
-    ${p.ports.length ? `<ul class="evidence puertos">${p.ports.map(puertoFila).join("")}</ul>` : ""}
-    ${cerrados.length ? `<p class="dw-note">Ya cerrados: ${cerrados.map((c) => `${esc(c.port)}${c.service ? ` (${esc(c.service)})` : ""}, ${esc(cuando(c.closed_at))}`).join(" · ")}.</p>` : ""}
-    <div class="btn-row">
-      <button type="button" class="btn btn-sm" data-act="ports-review"${apagado ? " disabled" : ""}>${icon("search", "ico-sm")}${p.reviewed_at ? "Revisar otra vez" : "Revisar puertos"}</button>
-      ${curso && !p.review.cancelled ? '<button type="button" class="btn btn-sm" data-act="ports-stop">Parar</button>' : ""}
-      ${apagado ? "" : '<button type="button" class="inline-link" data-act="ports-full">Revisar los 65 535 (unos minutos)</button>'}
-    </div>
-    ${p.can_review ? "" : `<p class="dw-note">Ahora no se puede revisar: ${esc(conPunto(p.why_not))}</p>`}`);
+  if (!p || p.id !== state.drawerId) {
+    segEstado.ficha.clear();
+    segPintar("#dw-puertos", `${titulo("")}<p class="loading">Cargando los puertos…</p>`);
+  } else if (p.error) {
+    segPintar("#dw-puertos", `${titulo("")}${segDice("alert", "warn", "No se pudieron cargar los puertos", p.error)}
+      <div class="btn-row"><button type="button" class="btn btn-sm" data-hacer="seg-ficha-otra-vez">Volver a probar</button></div>`);
+  } else segPintar("#dw-puertos", titulo(p.reviewed_at ? `Puertos revisados: ${cuando(p.reviewed_at)}` : p.can_review ? "Puertos sin revisar" : "") + segFicha(p));
 }
 
 /* ===================== presencia por día (30 / 90 días) =====================
@@ -5300,9 +5265,10 @@ function handleGo(go) {
   else if (kind === "dev") { navigate("dispositivos"); openDrawer(Number(val)); }
   else if (kind === "alert") { state.alertSel = go.slice(6); state.alertState = "unread"; navigate("alertas"); }
   else if (kind === "settings") goToSetting(val);
+  else if (kind === "analisis") segIr(val);      // un apartado de Análisis: analisis:salud, analisis:puertos…
   else if (kind === "que-vio") {
     // Desde el aviso de la tarjeta: a la explicación larga, con el foco en ella.
-    navigate("analisis");
+    segIr("barrido");
     setTimeout(() => {
       const panel = $("#que-vio");
       if (!panel) return;

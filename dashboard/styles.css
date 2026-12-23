@@ -551,7 +551,6 @@ td.c-num{font-variant-numeric:tabular-nums}
 .evidence .ev-k{color:var(--muted)}
 .evidence .ev-v{overflow-wrap:anywhere}
 .evidence .ev-v .sub{display:block;margin-top:2px}
-.evidence.puertos li{grid-template-columns:48px minmax(0,1fr) auto}
 .evidence .ev-s{font-size:var(--fs-xs);color:var(--muted-2);text-align:right}
 .conf-bar{height:6px;border-radius:3px;background:var(--surface-3);overflow:hidden}
 .conf-bar i{display:block;height:100%;background:var(--accent)}
