@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from agent import security_review, wifi_info
 from agent.device_diagnosis import diagnosticar
-from agent.device_events import DeviceChangeRepository
+from agent.device_events import DeviceChangeRepository, contar_cambios
 from agent.en_palabras import cuando, mayuscula
 from agent.household import resumen_del_dia
 from agent.internet_monitor import resumir
@@ -22,7 +22,7 @@ from ..logging_setup import audit
 from . import devices as devices_router
 from .devices import (compute_online, current_networks, es_router_actual, is_identified, network_context,
                       network_identity, normalize_mac, presence_gaps, presence_unknown, visible_name)
-from .ports import _clasificar, cuantos_revisados, de_quien_es, del_router, paginas_web
+from .ports import _clasificar, _fichas, cuantos_revisados, de_quien_es, del_router, paginas_web
 
 router = APIRouter(tags=["home"])
 
@@ -213,11 +213,14 @@ def traffic(request: Request, hours: int = Query(default=24, ge=1, le=168),
 
 @router.get("/api/devices/{device_id}/changes")
 def device_changes(device_id: int, request: Request, limit: int = Query(default=100, ge=1, le=500)):
-    """Qué cambió en un equipo: fabricante, modelo, tipo y puertos que abrió."""
+    """Qué cambió en un equipo: fabricante, modelo, tipo y puertos que abrió o cerró, con sus palabras."""
     st = request.app.state
-    if not st.device_repo.get(device_id):
+    fila = st.device_repo.get(device_id)
+    if not fila:
         raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
-    return {"device_id": device_id, "changes": DeviceChangeRepository(st.db).for_device(device_id, limit)}
+    cambios, fichas = DeviceChangeRepository(st.db).for_device(device_id, limit), _fichas(st, request, solo=device_id)
+    return {"device_id": device_id, "first_seen": fila.get("first_seen"),
+            "changes": contar_cambios(cambios, fichas[0] if fichas else {"ports": [], "closed": []})}
 
 
 @router.post("/api/devices/{device_id}/diagnose")

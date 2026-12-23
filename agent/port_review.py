@@ -267,10 +267,15 @@ def explicar(puerto: int, equipos: list[dict]) -> dict:
                                todos=todos if varios else None)}
 
 
+def nombre_tecnico(puerto: int) -> Optional[str]:
+    """«Telnet». None = no se conoce."""
+    r = FICHAS.get(int(puerto))
+    return (r.tecnico or r.servicio) if r else NOMBRES.get(int(puerto))
+
+
 def tecnico(puerto: int) -> str:
     """«Telnet, puerto 23»: el nombre de verdad, para la letra pequeña."""
-    r = FICHAS.get(int(puerto))
-    nombre = (r.tecnico or r.servicio) if r else NOMBRES.get(int(puerto))
+    nombre = nombre_tecnico(puerto)
     return f"{nombre}, puerto {puerto}" if nombre else f"Puerto {puerto}"
 
 
