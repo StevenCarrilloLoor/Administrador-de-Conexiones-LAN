@@ -272,7 +272,6 @@ acciones["casa-guardar"] = async () => {
   casaPintar();
   if (casa.error) casaAlCampo();
 };
-unaVez.add("casa-guardar"); unaVez.add("casa-dar");
 function casaAlCampo() { const c = $$("#casa-escena [data-campo]")[0]; if (c) c.focus(); }
 acciones["casa-otro"] = () => {
   const lista = casaSinDueno(), i = lista.findIndex((d) => d.id === casa.turno);

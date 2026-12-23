@@ -13,6 +13,10 @@ from agent.household import _lista, resumen_del_dia
 from agent.interfaces import ActiveSubnet
 from db.repositories import iso
 from tests.test_casa_y_resumen import T0
+from tests.test_puertos_dificiles import router  # noqa: F401  (fixture)
+from tests.test_puertos_dificiles import OTRA_MAC as OTRO_ROUTER
+from tests.test_puertos_segunda_revision import _con_puertos
+from tests.test_revision_puertos import red  # noqa: F401  (fixture)
 from tests.test_router_y_seguridad import fila, hacer
 
 DESDE, CASA_MAC, OTRA_MAC = T0 - timedelta(hours=20), "A4:00:00:00:00:F1", "B8:00:00:00:00:F2"
@@ -106,6 +110,19 @@ async def test_la_api_lo_sabe_por_la_red_de_esta_pc(app, client, seed, monkeypat
     app.state.profile_repo.upsert(i, open_ports=[23])
     r = (await client.get("/api/security")).json()
     assert [d["other_network"] for g in r["groups"] for d in g["devices"] if d["device_id"] == i] == [lejos]
+
+
+async def test_puertos_lo_dice_igual_que_seguridad(client, app, red, router):  # noqa: F811
+    await _con_puertos(client, app, red, 23)
+
+    async def dice():
+        return {ruta: [d["other_network"] for g in (await client.get(ruta)).json()["groups"] for d in g["devices"] if d["device_id"] == red]
+                for ruta in ("/api/ports", "/api/security")}
+    assert await dice() == {"/api/ports": [False], "/api/security": [False]}
+    router.update(escaner=OTRO_ROUTER, arp=OTRO_ROUTER)   # la PC pasa a otra red con las mismas direcciones
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ?", (iso(datetime.now(timezone.utc) - timedelta(hours=2)),))
+    assert (await dice())["/api/ports"] == [True]
 
 
 # -- la portada ----------------------------------------------------------------------------- #

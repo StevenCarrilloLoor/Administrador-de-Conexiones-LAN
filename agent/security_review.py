@@ -327,9 +327,9 @@ def comprobar_regla(clave: str, leido: dict, *, quien: Optional[str] = None, pue
     otra = next((m for m in leido["mappings"] if m["enabled"] and m["internal_ip"] == ip and m["internal_port"] == dentro
                  and clave_de_regla(m) != clave), None)
     if otra:                              # borrar una no quita la otra: decir solo «ya no esta» tranquilizaria de mas
-        distinto = str(otra["protocol"]).upper() != str(partes.get("protocol")).upper()
+        distinto = f" ({otra['protocol']})" if str(otra["protocol"]).upper() != str(partes.get("protocol")).upper() else ""
         texto = ("Pero otra regla sigue dejando entrar a ese equipo desde internet, por el puerto "
-                 f"{otra['external_port']}{f' ({otra['protocol']})' if distinto else ''}.")
+                 f"{otra['external_port']}{distinto}.")
         nota = "Bórrala también en la página del router."
     return {**base, "fixed": True, "text": texto, "note": nota,
             "title": "El router ya no tiene esa regla" if regla is None else "El router tiene esa regla apagada"}

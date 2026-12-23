@@ -165,7 +165,10 @@ Sale con 0 y dice cuántos prefijos quedan; si una lista llegó mal, con 1 y sin
 Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows con Python 3.11, 3.12 y 3.13
 (`.github/workflows/tests.yml`) y el «Quality Gate» de SonarCloud, que pide 0 fallos y 0 vulnerabilidades en lo nuevo.
 
-- **Pruebas:** `gh run list --limit 3` y `gh run view <id> --log-failed`.
+- **Pruebas:** `gh run list --limit 3` y `gh run view <id> --log-failed`. Mientras quede otra versión en marcha ese registro
+  sale vacío: `gh api repos/<dueño>/<repo>/actions/jobs/<id del trabajo>/logs`.
+- **Python 3.11 lee menos que el de esta PC:** repetir la misma comilla dentro de las llaves de una f-string aquí funciona y
+  allí no deja abrir la aplicación. Lo busca `tests/test_python_311.py`.
 - **SonarCloud**, sin clave: `https://sonarcloud.io/api/issues/search?componentKeys=StevenCarrilloLoor_Administrador-de-Conexiones-LAN&pullRequest=<n>&types=BUG,VULNERABILITY&ps=200`.
 - En `app.js`, una función asíncrona que no se espera lleva `void` delante, y captura sus propios errores.
 - Lo que llega en una petición (dirección, archivo, cantidad) no se usa tal cual: se elige de una lista propia o tiene tope.

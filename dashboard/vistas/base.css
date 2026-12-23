@@ -72,7 +72,7 @@ html{scroll-padding-top:84px}
 .h-rot{position:absolute;left:50%;top:calc(var(--h) * .16);transform:translateX(-50%);display:inline-flex;align-items:center;gap:4px;white-space:nowrap;
   padding:3px 8px 3px 6px;border-radius:var(--r-xs);background:var(--crit-fill);color:#fff;font-size:var(--fs-sm);font-weight:var(--fw-semi)}
 .h-rot .ico path{stroke:currentColor;stroke-width:3;vector-effect:none}
-.h-rot .ico{width:14px;height:14px;stroke-width:2.6;height:14px !important;stroke-linecap:round}
+.h-rot .ico{width:14px;height:14px !important;stroke-width:2.6;stroke-linecap:round}
 .h-pie{position:absolute;top:calc(var(--h) + 10px);left:50%;transform:translateX(-50%);width:max-content;max-width:190px;text-align:center;line-height:1.3}
 .h-obj.izq .h-pie{left:6px;transform:none;text-align:left}
 .h-pie.der{left:auto;right:-14px;transform:none;text-align:right}

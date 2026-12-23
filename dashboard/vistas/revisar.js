@@ -38,7 +38,7 @@ function revPonerAlDia() {
   const antes = revActual(), acabada = revAcabada(), faltan = new Set(revPendientes());
   const queda = (id, k) => state.byId.has(id) && (rev.dicho.has(id) || faltan.has(id) || (k < rev.pos));
   const quitados = rev.cola.slice(0, rev.pos).filter((id, k) => !queda(id, k)).length;
-  rev.cola = rev.cola.filter(queda);
+  rev.cola = rev.cola.filter((id, k) => queda(id, k));
   rev.pos -= quitados;
   if (!acabada) { const puestos = new Set(rev.cola); faltan.forEach((id) => { if (!puestos.has(id)) rev.cola.push(id); }); }
   if (rev.paso != null && !state.byId.has(rev.paso)) { rev.paso = null; revSiguiente(); }
@@ -174,7 +174,7 @@ function revHilo() {
     const c = ya ? `ya${v === "desconocido" ? " desconocido" : ""}` : !v ? "falta" : v === REV_SALTO ? "salto" : `hecho ${v}`;
     return `<li class="${c}" title="${esc(d.display_name || "")}">${icon(r ? r.ico : visualOf(d).icon)}</li>`;
   };
-  const lista = n > REV_PUNTOS ? "" : `<ol class="rev-av${n > REV_ICONOS ? " puntos" : ""}${n > REV_PUNTOS_MOVIL ? " solo-ancho" : ""}">${rev.cola.map(cosa).join("")}</ol>`;
+  const lista = n > REV_PUNTOS ? "" : `<ol class="rev-av${n > REV_ICONOS ? " puntos" : ""}${n > REV_PUNTOS_MOVIL ? " solo-ancho" : ""}">${rev.cola.map((id, k) => cosa(id, k)).join("")}</ol>`;
   return `<div class="rev-hilo" role="img" aria-label="${voz}">${lista}${n > REV_PUNTOS ? barra("") : n > REV_PUNTOS_MOVIL ? barra("solo-movil") : ""}</div>`;
 }
 function revCabecera() {
@@ -204,7 +204,7 @@ function revPregunta(d) {
   const boton = (v, k) => `<button type="button" class="rev-r ${v}" data-hacer="rev-responder" data-es="${v}"${dicho === v ? ' aria-pressed="true"' : ""}${rev.guardando ? ' aria-disabled="true"' : ""}><span class="rev-ri">${icon(REV_RESP[v].ico, "ico-lg")}</span><b>${rev.guardando === v ? "Guardando…" : REV_RESP[v].texto}</b>${revTecla(k + 1)}</button>`;
   return `<div class="rev-resp"><div class="rev-bl rev-campos-bl"><h3>¿Lo conoces?</h3>
       <div class="rev-campos"><label class="field">Nombre (opcional)<input type="text" maxlength="120" autocomplete="off" placeholder="p. ej. Portátil del salón" data-campo="rev-nombre"></label><label class="field">De quién es (opcional)<input type="text" maxlength="60" autocomplete="off" list="owner-suggestions" placeholder="p. ej. Ana" data-campo="rev-dueno"></label></div>${chips}</div>
-    <div class="rev-bl rev-elige">${revFallo()}<p class="rev-gua">Al elegir se guarda lo que escribiste y pasa al siguiente.</p><div class="rev-cuatro" role="group" aria-label="¿Lo conoces?">${REV_ORDEN.map(boton).join("")}</div>
+    <div class="rev-bl rev-elige">${revFallo()}<p class="rev-gua">Al elegir se guarda lo que escribiste y pasa al siguiente.</p><div class="rev-cuatro" role="group" aria-label="¿Lo conoces?">${REV_ORDEN.map((v, k) => boton(v, k)).join("")}</div>
       <div class="rev-pie">${rev.pos ? `<button type="button" class="btn" data-hacer="rev-atras">Anterior ${revTecla("A")}</button>` : ""}<button type="button" class="btn" data-hacer="rev-saltar">${dicho && dicho !== REV_SALTO ? "Dejarlo así" : '<span>Saltar<span class="solo-movil"> este equipo</span></span>'} ${revTecla("S")}</button>${ultimo ? `<button type="button" class="btn solo-ancho" data-hacer="rev-deshacer" data-en="pie">${icon("undo", "ico-sm")}Deshacer ${revTecla("Z")}</button><span class="rev-ult solo-ancho" title="${esc(ultimo)}">${esc(ultimo)}</span>` : ""}</div></div></div>`;
 }
 /* «No lo conozco» ya está guardado: aquí, qué se puede hacer, de lo que sirve a lo que ayuda. */
@@ -367,7 +367,6 @@ acciones["rev-usar"] = (el) => {
   revPintar();
   decir("Copiado. Se guarda al elegir.");
 };
-["rev-responder", "rev-saltar", "rev-deshacer", "rev-seguir"].forEach((x) => unaVez.add(x));
 acciones["rev-identificar"] = (el) => identifyDevice(Number(el.dataset.id));
 acciones["rev-vigilar"] = (el) => toggleWatch(Number(el.dataset.id));
 acciones["rev-bloquear"] = (el) => toggleBlock(Number(el.dataset.id));

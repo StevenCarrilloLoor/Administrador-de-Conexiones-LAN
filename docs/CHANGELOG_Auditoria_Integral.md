@@ -1622,6 +1622,8 @@ sí engañaban. Cada uno se reprodujo antes de arreglarlo y tiene su prueba (`te
   `genteTurno`, `hoyTurno`).
 - **Un dato nuevo de `/api/overview` no llega al panel si no está en `OverviewOut`** (`api/models.py`): FastAPI lo quita sin
   avisar. La prueba tiene que leerlo por la API, no llamando a la función.
+- **Lo que pasa en esta PC puede no abrir en otra.** Una f-string que Python 3.11 no lee dejó en rojo las pruebas de GitHub;
+  con 3.13 no se notaba. El `.exe` lleva su propio Python y no le afectaba.
 
 ---
 

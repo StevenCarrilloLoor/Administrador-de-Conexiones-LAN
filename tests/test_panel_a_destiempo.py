@@ -69,6 +69,16 @@ def test_el_segundo_clic_no_cae_en_el_boton_que_ocupo_su_sitio(js):  # noqa: F81
     assert r == ["a", "c", "c"]
 
 
+@con_node
+def test_los_botones_que_pasan_al_siguiente_solo_valen_una_vez(js):  # noqa: F811
+    """El botón sigue siendo el mismo, pero lo que tiene delante ya no: el segundo clic contestaría por otro."""
+    r = js(CLIC + """
+        const van = {};
+        for (const x of unaVez) { van[x] = [typeof acciones[x], 0]; acciones[x] = () => { van[x][1] += 1; }; await clic({ hacer: x }, 1); await clic({ hacer: x }, 2, 100); }
+        return van;""")
+    assert r == {x: ["function", 1] for x in ("casa-guardar", "casa-dar", "rev-responder", "rev-saltar", "rev-deshacer", "rev-seguir")}
+
+
 # --- Revisar -------------------------------------------------------------------- #
 @con_node
 def test_el_error_de_un_equipo_no_se_queda_en_el_siguiente(js):  # noqa: F811
@@ -148,6 +158,17 @@ def test_volver_atras_mientras_se_guarda_se_manda(panel):  # noqa: F811
         await suelta(); await suelta(); await suelta();
         return { cambios: cambios(), valor: ajuFila("host").value, era, otro };""")
     assert r["cambios"] == [{"host": r["otro"]}, {"host": r["era"]}] and r["valor"] == r["era"]
+
+
+@con_node
+def test_volver_al_numero_de_antes_mientras_se_guarda_tambien_se_manda(panel):  # noqa: F811
+    r = panel(LENTA + SERVIDOR + """
+        const era = ajuFila("down_grace").value;
+        void ajuConfirmar("down_grace", "61", true); await respira(); void ajuConfirmar("down_grace", String(era), true); await respira();
+        await suelta(); await suelta(); return { cambios: cambios(), valor: ajuFila("down_grace").value, era };""")
+    assert r["era"] != 61
+    assert r["cambios"] == [{"down_grace": 61}, {"down_grace": r["era"]}]
+    assert r["valor"] == r["era"]
 
 
 @con_node
@@ -271,6 +292,15 @@ def test_en_la_ficha_tambien_manda_lo_mas_nuevo(js):  # noqa: F811
         con("2026-12-22T22:00:00+00:00"); await cargarPuertos(state.drawerId);
         __avisos.push(["ficha", JSON.stringify([vieja, segEstado.ficha.has(23)])]);""")
     assert '[false,true]' in json.dumps(r).replace("\\", "").replace(" ", "")
+
+
+@con_node
+def test_revisar_los_puertos_de_un_equipo_olvida_solo_lo_que_se_le_contesto_a_el(js):  # noqa: F811
+    r = js("""
+        __respuestas["POST /api/ports/review"] = { body: { running: true } };
+        const pon = (clave, id) => segEstado.respuestas.set(clave, { equipo: { device_id: id }, r: { fixed: true } });
+        pon("a", 5); pon("b", 6); await revisarPuertos(5); return [...segEstado.respuestas.keys()];""")
+    assert r == ["b"]
 
 
 # --- Lo que es de otra red ------------------------------------------------------------ #
@@ -399,6 +429,31 @@ def test_cero_nuevos_dice_cuanto_se_miro(js, pct, nota):  # noqa: F811
     r = js(f"""state.overview = {{ looked_24h_pct: {J(pct)} }}; __equipos({J([equipo(1)])}); renderCifras([], []);
         return __el("#kpis").innerHTML.split("Nuevos en 24 h")[1].split("</button>")[0];""")
     assert (nota in r) if nota else "<small>" not in r
+
+
+@con_node
+def test_el_resumen_que_no_se_pudo_leer_dice_por_que_y_deja_repetir(js):  # noqa: F811
+    r = js("""portada.hoy = null; renderHoy(); return __el("#hoy").innerHTML;""")
+    assert "No se pudo leer el resumen" in r
+    assert "La aplicación no contestó." in r
+    assert "Volver a probar" in r
+
+
+@con_node
+def test_quien_no_se_ha_revisado_esta_por_revisar(js):  # noqa: F811
+    """La misma palabra que en la ficha y en «Revisar»: «Sin revisar» es de los puertos."""
+    r = js(f"""return [{J(equipo(1))}, {{ ...{J(equipo(2))}, is_random_mac: true }}, {{ ...{J(equipo(3))}, owner: "Ana" }}]
+        .map((d) => deQuien({{ ...d, connected_since: null, trust: null }}));""")
+    assert r == ["Por revisar", "Dirección cambiante", "Ana"]
+
+
+@con_node
+def test_el_router_que_no_contesta_se_dibuja_apagado_en_la_ficha(js):  # noqa: F811
+    r = js(f"""
+        const capa = (layer, state) => ({{ layer, state, label: layer, short: "" }});
+        const con = (tramo, estado) => ficHilo([capa("pc", "neutro"), capa("router", estado), capa("equipo", "nd")], [tramo, "nd"], {J(equipo(1))});
+        return [con("roto", "mal"), con("ok", "ok")].map((h) => (h.match(/fic-apagado/g) || []).length);""")
+    assert r == [1, 0]
 
 
 @con_node

@@ -400,7 +400,7 @@ async function aviGuardar(cuerpo) {
   finally { avi.ocupado = false; if (b) b.disabled = false; }
 }
 /* Un «no» del servicio (HTTP 4xx, 535) no es lo mismo que no haber llegado a él. */
-const AVI_RECHAZO = /^HTTP \d|\b535\b|Authentication/i, AVI_DATOS = /HTTP 40[0134]|\b535\b|Authentication|getaddrinfo/i;
+const AVI_RECHAZO = /(?:^HTTP \d)|\b535\b|Authentication/i, AVI_DATOS = /HTTP 40[0134]|\b535\b|Authentication|getaddrinfo/i;
 async function aviProbar() {
   if (avi.ocupado) return;
   if (avi.paso === 2 || !aviEncendida(avi.via)) {
