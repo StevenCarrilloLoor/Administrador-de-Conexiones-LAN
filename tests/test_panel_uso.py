@@ -168,15 +168,17 @@ def test_la_mediana_actual_no_usa_mediciones_viejas(js):  # noqa: F811
 def test_siguiente_no_vuelve_atras_al_marcar_en_por_revisar(js):  # noqa: F811
     """Saltar el 2, marcar el 3 y pulsar «siguiente» tiene que llevar al 4."""
     r = js(f"""
-        __equipos({J([equipo(i, unknown_reason=None) for i in range(1, 6)])});
+        __equipos({J([equipo(i, unknown_reason=None, needs_review=True) for i in range(1, 6)])});
+        // Al marcar, la fila que devuelve el servidor trae la marca y que ya no está por revisar.
+        const marca = (id) => aplicarFila(id, {{ trust: "mio", needs_review: false }});
         fetchDrawerDetail = async () => {{}};
         state.segment = "revisar";
         const orden = visibleDevices().map((d) => d.id);
         openDrawer(orden[2]);
-        state.byId.get(orden[2]).trust = "mio";
+        marca(orden[2]);
         stepDrawer(1);
         const adelante = state.drawerId;
-        state.byId.get(adelante).trust = "mio";
+        marca(adelante);
         stepDrawer(-1);
         return {{ orden, adelante, atras: state.drawerId, quedan: visibleDevices().length }};
     """)
@@ -188,12 +190,14 @@ def test_siguiente_no_vuelve_atras_al_marcar_en_por_revisar(js):  # noqa: F811
 @con_node
 def test_al_acabar_la_lista_lo_dice(js):  # noqa: F811
     r = js(f"""
-        __equipos({J([equipo(1, unknown_reason=None)])});
+        __equipos({J([equipo(1, unknown_reason=None, needs_review=True)])});
         fetchDrawerDetail = async () => {{}};
         state.segment = "revisar";
-        openDrawer(1); state.byId.get(1).trust = "mio"; stepDrawer(1);
-        return {{ avisos: __avisos, id: state.drawerId }};
+        const antes = visibleDevices().length;
+        openDrawer(1); aplicarFila(1, {{ trust: "mio", needs_review: false }}); stepDrawer(1);
+        return {{ antes, avisos: __avisos, id: state.drawerId }};
     """)
+    assert r["antes"] == 1, "el caso no prueba nada si la lista ya estaba vacía"
     assert r["avisos"] == [["No queda ningún equipo en esta lista", "good"]] and r["id"] == 1
 
 
