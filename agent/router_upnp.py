@@ -228,6 +228,9 @@ def avance(antes: int, ahora: int, segundos: float) -> Optional[int]:
     return None
 
 
+_DE_CASA = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
 def tipo_de_ip(ip: Optional[str]) -> Optional[str]:
     """'publica' | 'cgnat' | 'privada' (doble router); None si no se sabe."""
     try:
@@ -236,6 +239,10 @@ def tipo_de_ip(ip: Optional[str]) -> Optional[str]:
         return None
     if d.version == 4 and d in ipaddress.ip_network("100.64.0.0/10"):
         return "cgnat"
-    if d.is_unspecified:
+    # Las tres redes de casa, dichas una a una: is_private incluye tambien rangos
+    # de pruebas y de documentacion, que no son «otro router por delante».
+    if d.version == 4 and any(d in red for red in _DE_CASA):
+        return "privada"
+    if d.is_unspecified or d.is_loopback or d.is_link_local or d.is_multicast:
         return None
-    return "privada" if d.is_private else "publica"
+    return "publica"

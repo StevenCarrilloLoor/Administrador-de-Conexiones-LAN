@@ -7,7 +7,7 @@ import pytest
 
 from agent import router_upnp as ru
 from agent.router_service import RouterService
-from agent.security_review import AceptadosRepository, revisar
+from agent.security_review import AceptadosRepository, comprobar_regla, revisar
 
 AHORA = datetime(2026, 12, 22, 20, 0, tzinfo=timezone.utc)
 ROUTER = "192.168.1.1"
@@ -113,7 +113,8 @@ def test_avance_del_contador(antes, ahora, seg, espera):
 
 
 @pytest.mark.parametrize("ip,tipo", [("8.8.8.8", "publica"), ("100.64.3.2", "cgnat"), ("192.168.0.2", "privada"),
-                                     ("0.0.0.0", None), ("", None), (None, None)])
+                                     ("0.0.0.0", None), ("", None), (None, None), ("172.16.0.9", "privada"),
+                                     ("172.32.0.9", "publica"), ("203.0.113.9", "publica"), ("169.254.3.4", None)])
 def test_tipo_de_ip(ip, tipo):
     assert ru.tipo_de_ip(ip) == tipo
 
@@ -220,6 +221,41 @@ def test_un_puerto_desactivado_no_expone_nada():
 @pytest.mark.parametrize("ip,clave", [("100.70.1.1", "ip:cgnat"), ("192.168.100.2", "ip:privada")])
 def test_cgnat_y_doble_router(ip, clave):
     assert clave in {h["key"] for h in hacer(igd=igd(ip=ip))["findings"]}
+
+
+# Otro router por delante, la red del proveedor, una dirección propia y no saberlo: (gravedad de un puerto sensible, ¿se llega?).
+@pytest.mark.parametrize("ip, gravedad, llega, dice, no_dice", [
+    ("8.8.8.8", "alta", True, "Desde internet se puede entrar a Equipo 1", "por delante"),
+    (None, "alta", True, "Desde internet se puede entrar a Equipo 1", "por delante"),
+    ("192.168.100.2", "media", None, "El router deja pasar a Equipo 1", "Desde internet se puede"),
+    ("100.70.1.1", "media", None, "El router deja pasar a Equipo 1", "otro router por delante")])
+def test_con_otro_router_por_delante_no_se_afirma_que_se_entra_desde_internet(ip, gravedad, llega, dice, no_dice):
+    """Decía en rojo «desde internet se puede entrar» y, al lado, que hay otro router delante: solo se llega si ese también
+    lo deja pasar, y eso desde aquí no se ve."""
+    leido = igd(puerto(8081, "192.168.1.20", 554), ip=ip or "")
+    r = next(h for h in hacer(igd=leido)["findings"] if h["key"].startswith("internet:") or h["rule"])
+    assert (r["severity"], r["internet"]) == (gravedad, llega)
+    assert dice in r["title"] and no_dice not in r["title"] + r["text"]
+    if llega is None:
+        assert "desde internet" in r["text"]
+    sigue = comprobar_regla(r["key"], leido, quien="Equipo 1", now=AHORA)
+    assert sigue["fixed"] is False and sigue["text"].startswith("Desde internet" if llega else "El router sigue dejando pasar")
+    vieja = hacer(igd={**leido, "failed_at": AHORA.isoformat()})["findings"][0]
+    assert vieja["title"].startswith("Desde internet se podía" if llega else "El router dejaba pasar")
+
+
+def test_un_puerto_de_juego_con_otro_router_por_delante_sigue_diciendo_para_que_es():
+    r = hacer(igd=igd(puerto(27015, "192.168.1.20", 27015), ip="192.168.100.2"))["findings"][0]
+    assert r["severity"] == "baja" and "Los juegos" in r["text"] and "Si no reconoces" in r["action"]
+
+
+def test_un_telnet_abierto_en_casa_no_baja_de_gravedad_por_tener_otro_router_delante():
+    """La regla baja un escalón; si sustituyera al hallazgo del puerto, se llevaría con ella lo grave de verdad."""
+    perfiles = {1: {"open_ports": [23], "last_identified": "x"}}
+    hallazgos = hacer(perfiles=perfiles, igd=igd(puerto(23, "192.168.1.20", 23), ip="192.168.100.2"))["findings"]
+    assert [(h["severity"], h["internet"]) for h in hallazgos if h["device_id"] == 1] == [("alta", None), ("media", None)]
+    solo = hacer(perfiles=perfiles, igd=igd(puerto(23, "192.168.1.20", 23)))["findings"]
+    assert [(h["severity"], h["internet"]) for h in solo] == [("alta", True)], "sin otro delante, una sola vez"
 
 
 def test_dar_por_bueno_uno_no_acepta_los_demas(db):

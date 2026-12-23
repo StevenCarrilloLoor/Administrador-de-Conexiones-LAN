@@ -535,6 +535,23 @@ async def test_abierto_a_internet_sube_la_gravedad(client, app, red, monkeypatch
     assert puertos[53]["internet"] is False                                            # la regla es UDP y esto TCP
 
 
+async def test_puertos_y_seguridad_dicen_lo_mismo_con_otro_router_por_delante(client, app, red, monkeypatch):
+    poner_sonda(app, Equipo({80: ABIERTO, 23: ABIERTO}))
+    await hacer(client, app, {})
+    regla = {"protocol": "TCP", "external_port": 1, "internal_ip": "192.168.1.9", "description": "", "enabled": True}
+    leido = {"available": True, "complete": True, "router_ip": "192.168.1.1", "external_ip": "10.0.0.5", "wan_status": None,
+             "uptime_seconds": None, "read_at": iso(datetime.now(timezone.utc)),
+             "mappings": [{**regla, "internal_port": 80}, {**regla, "external_port": 2, "internal_port": 23}]}
+    monkeypatch.setattr(type(app.state.router_service), "ultima", property(lambda self: leido))
+    puertos = {p["port"]: p for p in (await client.get("/api/ports")).json()["devices"][0]["ports"]}
+    assert (puertos[80]["internet"], puertos[80]["severity"]) == (None, "media")
+    assert (puertos[23]["internet"], puertos[23]["severity"]) == (None, "alta") and puertos[23]["rules"]
+    alli = {h["key"]: h for h in (await client.get("/api/security")).json()["findings"]}
+    for p in puertos.values():
+        h = alli[p["security_key"]]
+        assert (h["severity"], h["internet"], h["title"]) == (p["severity"], None, p["title"])
+
+
 @pytest.mark.parametrize("caso,motivo", [("pc", "Es esta PC"), ("fuera", "Es de otra red."), ("apagado", "apagado"),
                                          ("sin_ip", "No tiene una dirección"), ("ip_ajena", "Otro equipo usa ahora")])
 async def test_a_quien_no_se_mira_y_por_que(client, app, red, seed, caso, motivo):

@@ -1665,6 +1665,15 @@ SQLite insiste 1,5 s antes de decir que otro programa tiene el archivo, y con di
 - `probe_ip`, que usa la medición de salud, aplica el mismo control, y detrás de otro router ya no se cree un rechazo TCP.
 - `tests/test_red_de_detras.py`; 19 mutantes, todos cazados.
 
+### Seguridad no afirma que se entra desde internet si no lo sabe (`agent/security_review.py`)
+
+Con otro router por delante, una regla del de casa no basta para entrar: hace falta que el de delante también la reenvíe. La
+aplicación lo decía en rojo igualmente. Ahora, si el router sale con una dirección privada o compartida (`_por_delante`), la
+frase es «El router deja pasar a X», `internet` es `None` («no se sabe») y la gravedad baja un escalón; con dirección pública o
+desconocida, como antes. Puertos y Seguridad siguen saliendo del mismo sitio, y un puerto que ya es más grave por estar abierto
+en casa (Telnet) conserva su gravedad (`manda_la_regla`). `tipo_de_ip` mira las tres redes de casa una a una: `is_private`
+incluye rangos que no son «otro router».
+
 ---
 
 ## 7. Cómo se verificó

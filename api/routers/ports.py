@@ -20,7 +20,7 @@ from agent.port_review import (
     ABIERTO, CERRAR, CONOCIDOS, PESO, WEB, CambioDeRed, RevisionEnMarcha, abiertos, botones, direccion_web, evaluar,
     ip_de_casa, pagina, resultado, tecnico,
 )
-from agent.security_review import ORDEN, RECIENTE, AceptadosRepository, agrupar, contar_regla, desde_fuera
+from agent.security_review import ORDEN, RECIENTE, AceptadosRepository, agrupar, contar_regla, desde_fuera, manda_la_regla
 from db.repositories import iso
 
 from ..logging_setup import audit
@@ -267,6 +267,7 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
             peor = min(pendientes, key=lambda x: ORDEN[x["severity"]])
             reglas = [{**contar_regla(x, nombre, device_id=i, type=d["effective_type"], page_url=web),
                        "accepted": x["key"] in buenos} for x in reglas]
+        if manda_la_regla(reglas, r["severity"]):
             r["severity"], clave = peor["severity"], peor["key"]
             if r["mode"] == CERRAR:       # cerrarlo en el equipo se comprueba; darlo por bueno se hace con la regla
                 r["buttons"] = botones(CERRAR)
@@ -274,7 +275,9 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
                 suya = next(x for x in reglas if x["key"] == clave)
                 r.update({k: suya[k] for k in ("title", "text", "action", "steps", "mode", "buttons")})
         # Una regla que el router ya no contesta (`sin_leer`): se llegaba, y no se sabe si se llega.
-        llegan = any(x["internet"] for x in reglas) or (None if sin_leer else False)
+        # Con otro router por delante, su regla sola tampoco lo dice.
+        dudosa = any(x["internet"] is None for x in reglas)
+        llegan = any(x["internet"] for x in reglas) or (None if sin_leer or dudosa else False)
         puertos.append({**r, "internet": llegan, "last_open": visto,
                         "first_seen": fila.get("first_seen"), "last_checked": fila.get("last_checked") or visto,
                         "banner": fila.get("banner"), "accepted": clave in buenos, "accepted_at": buenos.get(clave),
