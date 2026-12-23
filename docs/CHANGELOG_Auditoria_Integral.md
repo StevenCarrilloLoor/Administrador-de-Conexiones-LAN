@@ -1557,6 +1557,18 @@ casi no lo enseñaba. **Pedido del dueño:** aprobó el lienzo (dirección A, «
 | `727a4eb` | Copias: una bloqueada por el antivirus ya no sale «dañada»; una rota por dentro ya no sale buena; lo dañado que se apartó no se ofrece para deshacer |
 | `4a2cd49` | Identidad: una conjetura dice en qué se apoya |
 | `9a35878` | «Cerrar y abrir»: si cambia la dirección, el navegador lo abre la nueva; no se cierra si no podría volver |
+| `63297c1` | Seguridad: lo que el router ya no contesta se dice en pasado; lo que da a la calle va aparte, con su regla |
+| `7694696` | Internet, En casa y «¿Qué le pasa?»: lo no medido no pasa por medido |
+
+Tres revisores en contexto limpio, uno por parte, encontraron los fallos de los cuatro últimos commits; cada uno se reprodujo
+antes de arreglarlo y lleva su prueba. Lo que se aprende de ellos:
+
+- **Un tramo de escaneo nuevo no es una interrupción.** `touch_run` abre otro, pegado al anterior, al encender una VPN. Quien
+  pregunte «desde cuándo se mira» o «cuándo no se miró» usa `mirando_desde` y `rato_sin_mirar` (`agent/household.py`).
+- **La app aconseja apagar UPnP y después el router no vuelve a contestar.** Por eso una regla puede quedar con `failed_at`: se
+  cuenta en pasado y «Lo miré y ya no está» la olvida (`forgotten`), en vez de darla por buena para siempre.
+- **Las mediciones se borran antes que su resumen del día.** Un día sin muestras no es un día sin medir: `_dias_resumidos`.
+- **Una prueba que sustituye el servicio entero no ve sus fallos:** las del router usan ahora el servicio de verdad.
 
 **«Cerrar y abrir ahora», probado con el `.exe`** (`tools/probar_cerrar_y_abrir.py`, dos vueltas seguidas): contesta en 3-5 s,
 vuelve en 9-16 s en la misma dirección, el proceso viejo termina, no queda su carpeta temporal y no se abre otra pestaña.
