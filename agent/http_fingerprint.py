@@ -25,6 +25,10 @@ WEB_PORTS = (80, 443, 8080, 8443, 5000, 5001, 8008)
 HTTPS_PORTS = {443, 8443, 5001}
 MAX_BODY = 32 * 1024
 MAX_ENDPOINTS = 2
+# La entrada de los routers con LuCI (Cudy, OpenWrt). Constante: a donde mande el
+# aparato no se le sigue. El modelo va al pie, y por eso se lee el doble.
+RUTA_LUCI = "/cgi-bin/luci/"
+MAX_LUCI = 64 * 1024
 # Tiempo TOTAL maximo de un intercambio HTTP (conexion + cabeceras + cuerpo).
 # El `timeout` de http.client es por operacion: un equipo que gotea un byte
 # cada 0,8 s mantenia viva la lectura indefinidamente.
@@ -248,7 +252,8 @@ def contexto_de_aparato() -> ssl.SSLContext:
 
 
 def _probe_http(ip: str, port: int, timeout: float,
-                total_timeout: float = TOTAL_TIMEOUT) -> dict:
+                total_timeout: float = TOTAL_TIMEOUT, *,
+                ruta: str = "/", tope: int = MAX_BODY) -> dict:
     secure = port in HTTPS_PORTS
     context = None
     if secure:
@@ -267,8 +272,8 @@ def _probe_http(ip: str, port: int, timeout: float,
         with HardDeadline(conn, max(timeout, total_timeout)) as guard:
             # Sin cabecera Range: los NVR/camaras Dahua de la captura real
             # contestaban "416 Range Not Satisfiable" y la huella quedaba vacia.
-            # El cuerpo ya se acota leyendo como maximo MAX_BODY bytes.
-            conn.request("GET", "/", headers={
+            # El cuerpo ya se acota leyendo como maximo ``tope`` bytes.
+            conn.request("GET", ruta, headers={
                 "Host": ip,
                 "User-Agent": "LANManager/2.0",
                 "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
@@ -283,12 +288,12 @@ def _probe_http(ip: str, port: int, timeout: float,
                     "set-cookie", "authorization", "proxy-authorization",
                 }
             }
-            body = read_bounded(response, MAX_BODY, deadline)
+            body = read_bounded(response, tope, deadline)
         # Si el vigilante corto la conexion, lo leido es parcial: se conserva
         # (el titulo suele ir al principio) pero marcado como truncado.
-        truncated = (len(body) > MAX_BODY or guard.fired
+        truncated = (len(body) > tope or guard.fired
                      or time.monotonic() >= deadline)
-        body = body[:MAX_BODY]
+        body = body[:tope]
         metadata = parse_http_metadata(body, headers, response.status)
         metadata["truncated"] = truncated
         tls = {}
@@ -307,9 +312,9 @@ def _probe_http(ip: str, port: int, timeout: float,
         conn.close()
 
 
-def _safe_probe(ip: str, port: int, timeout: float) -> Optional[dict]:
+def _safe_probe(ip: str, port: int, timeout: float, **mas) -> Optional[dict]:
     try:
-        return _probe_http(ip, port, timeout)
+        return _probe_http(ip, port, timeout, **mas)
     except (OSError, ssl.SSLError, http.client.HTTPException, ValueError):
         return None
     except Exception:
@@ -317,6 +322,40 @@ def _safe_probe(ip: str, port: int, timeout: float) -> Optional[dict]:
         # equipo (NetBIOS, puertos y SNMP ya medidos se perderian con el).
         log.debug("Huella HTTP fallida en %s:%s", ip, port, exc_info=True)
         return None
+
+
+_HW_DE_CUDY = re.compile(r"<span>\s*HW:\s*([A-Za-z0-9 .\-]{2,40}?)\s*</span>")
+_TITULO_DE_CUDY = re.compile(r"[A-Z]{1,4}\d{3,5}[A-Z]?")
+
+
+def router_luci(ip: str, port: int, es_cudy: bool, timeout: float = 0.9) -> list[dict]:
+    """Lo que ensena, antes de pedir la clave, la entrada de un router con LuCI.
+
+    Una sola lectura, sin clave ni redirecciones: la pagina que ve cualquiera que
+    lo abra. ``es_cudy`` es por la direccion: un «HW:» o un titulo con forma de
+    modelo no valen en otro aparato. Un Cudy gobernado por otro de su malla no
+    pide clave y puede que tampoco diga su modelo, pero sigue siendo un router.
+    """
+    if not eligible_private_ip(ip):
+        return []
+    result = _safe_probe(ip, port, timeout, ruta=RUTA_LUCI, tope=MAX_LUCI)
+    if result is None or result["metadata"].get("status") not in (200, 403):
+        return []
+    texto = result["body"].decode("utf-8", "replace")
+    hw = _HW_DE_CUDY.search(texto) if es_cudy else None
+    if not hw and "luci_password" not in texto and "luci-static" not in texto:
+        return []
+    halladas = [("type", "Router / Access Point", 90)]
+    if es_cudy:
+        halladas.append(("manufacturer", "Cudy", 92))
+        titulo = result["metadata"].get("title") or ""
+        if hw:
+            halladas.append(("model", hw.group(1), 95))
+        elif _TITULO_DE_CUDY.fullmatch(titulo):
+            halladas.append(("model", titulo, 88))
+    source = f"{'HTTPS' if port in HTTPS_PORTS else 'HTTP'} {port}"
+    return [{"kind": kind, "value": value, "confidence": confidence, "source": source}
+            for kind, value, confidence in halladas]
 
 
 def fingerprint_web_services(ip: str, open_ports: Iterable[int],
@@ -332,6 +371,7 @@ def fingerprint_web_services(ip: str, open_ports: Iterable[int],
     selected = [port for port in WEB_PORTS if port in available][:MAX_ENDPOINTS]
     observations: list[dict] = []
     services: list[dict] = []
+    luci_port = None
     if len(selected) > 1:
         with ThreadPoolExecutor(max_workers=len(selected)) as pool:
             results = list(pool.map(lambda port: _safe_probe(ip, port, timeout), selected))
@@ -343,6 +383,9 @@ def fingerprint_web_services(ip: str, open_ports: Iterable[int],
             continue
         metadata = result["metadata"]
         source = f"{scheme.upper()} {port}"
+        if luci_port is None and (b"cgi-bin/luci" in result.get("body", b"")
+                                  or "cgi-bin/luci" in str(metadata.get("location_path"))):
+            luci_port = port
         observations.extend(classify_http_fingerprint(
             metadata, result.get("body", b""), source,
         ))
@@ -362,4 +405,5 @@ def fingerprint_web_services(ip: str, open_ports: Iterable[int],
             "protocol": "tcp",
             "details": detail,
         })
-    return {"observations": observations, "services": services}
+    return {"observations": observations, "services": services,
+            **({"luci_port": luci_port} if luci_port else {})}

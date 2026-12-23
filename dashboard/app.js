@@ -2359,7 +2359,7 @@ function relatedBox(d) {
   const ad = state.adopt && state.adopt.id === d.id ? state.adopt : null;
   if (ad && ad.status === "done") {
     return `<section class="related rel-ok" aria-labelledby="rel-h-${d.id}">
-      <span class="rel-cab" id="rel-h-${d.id}">${icon("check", "ico-sm")}Etiqueta copiada</span>
+      <span class="rel-cab" id="rel-h-${d.id}">${icon("check", "ico-sm")}${ad.from ? "Etiqueta copiada" : "Nombre puesto"}</span>
       <p role="status">${ad.msg}</p>
       <div><button type="button" class="btn btn-sm" data-adopt-undo="${d.id}">${icon("undo", "ico-sm")}Deshacer</button></div></section>`;
   }
@@ -2385,9 +2385,11 @@ function relatedBox(d) {
       <p class="rel-txt">Con una coincidencia ${esc(confidenceLabel(conf))} no se ofrece copiar la etiqueta. Compáralos y, si es el mismo, ponle el nombre tú.</p></section>`;
   }
   const ocupado = ad && ad.status === "busy";
-  const boton = fuente ? `<div class="btn-row">
-        <button type="button" class="btn btn-sm${ocupado ? " is-busy" : ""}" data-adopt="${d.id}" data-adopt-from="${fuente.id}"${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}Usar su nombre y grupo</button>
-        ${ocupado ? '<span class="sub" role="status">Copiando la etiqueta…</span>' : ""}
+  // Nadie le puso nombre a ninguno, pero otro registro sí dijo el suyo.
+  const anunciado = fuente ? "" : nombreDelGrupo(d, otros);
+  const boton = fuente || anunciado ? `<div class="btn-row">
+        <button type="button" class="btn btn-sm${ocupado ? " is-busy" : ""}" ${fuente ? `data-adopt="${d.id}" data-adopt-from="${fuente.id}"` : `data-hacer="rel-nombre" data-de="${d.id}"`}${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}${fuente ? "Usar su nombre y grupo" : "Ponerle ese nombre"}</button>
+        ${ocupado ? `<span class="sub" role="status">${fuente ? "Copiando la etiqueta…" : "Guardando el nombre…"}</span>` : ""}
       </div>` : "";
   let pie = "";
   if (ad && ad.status === "nada") {
@@ -2395,7 +2397,7 @@ function relatedBox(d) {
   } else if (ad && ad.status === "error") {
     // 409 = el servidor dice que no se parecen: reintentar no cambia nada. Un fallo
     // pasajero (sin conexión, servidor ocupado) sí deja volver a intentarlo.
-    pie = `<div class="rel-err" role="alert">${icon("alert", "ico-sm")}<span><b>No se copió la etiqueta</b>${esc(ad.msg)}</span></div>
+    pie = `<div class="rel-err" role="alert">${icon("alert", "ico-sm")}<span><b>${fuente ? "No se copió la etiqueta" : "No se guardó el nombre"}</b>${esc(ad.msg)}</span></div>
       ${ad.code === 409 ? '<p class="rel-txt">Si sabes que es el mismo, ponle el nombre tú desde «Editar».</p>' : boton}`;
   } else if (fuente && !yaIgual) {
     const copia = isMobileLike(fuente) ? "Parece que este teléfono cambió de dirección." : "Parecen el mismo equipo con otra dirección.";
@@ -2403,12 +2405,21 @@ function relatedBox(d) {
     const sustituye = propio && propio !== fuente.custom_name ? ` Sustituye su nombre actual, «${esc(propio)}».` : "";
     pie = `<p class="rel-txt">${copia} Puedes darle la misma etiqueta: se copian el nombre, el grupo, el dueño, la confianza, el tipo y las notas que tenga ${esc(fuente.display_name)}, que no cambia.${sustituye}</p>
       ${boton}`;
+  } else if (anunciado) {
+    pie = `<p class="rel-txt">El otro registro dijo llamarse <b>${esc(anunciado)}</b>. Este todavía no tiene nombre: si es el mismo, puedes ponérselo.</p>
+      ${boton}`;
   }
   return `<section class="related" aria-labelledby="rel-h-${d.id}"${ad && ad.status === "busy" ? ' aria-busy="true"' : ""}>
     <span class="rel-cab" id="rel-h-${d.id}">${icon("link", "ico-sm")}Parece el mismo equipo que</span>
     ${lista}${fuerza}${pie}</section>`;
 }
 function isMobileLike(o) { return o._kind === "mobile" || !!o.is_random_mac; }
+/* El nombre que dijo otro registro del mismo equipo, si este no tiene ninguno. */
+function nombreDelGrupo(d, otros) {
+  if (d.custom_name || d.detected_name) return "";
+  const con = otros.filter((o) => String(o.detected_name || "").trim()).sort((a, b) => b._seen - a._seen)[0];
+  return con ? con.detected_name.trim() : "";
+}
 
 /* Tras un PATCH o una adopción: el equipo y su detalle abierto se ponen al día
    sin esperar al siguiente sondeo. */
@@ -2461,6 +2472,35 @@ async function adoptarEtiqueta(id, fromId) {
   }
   repintarEquipo(id);
 }
+/* Poner el nombre que dijo el otro registro. No es una adopción: aquel no tiene
+   etiqueta que copiar. Se deshace igual, y solo si nadie lo cambió después. */
+acciones["rel-nombre"] = async (el) => {
+  const id = Number(el.dataset.de), d = state.byId.get(id), c = state.related.get(id);
+  if (!d || !c || (state.adopt && state.adopt.status === "busy")) return;
+  const nombre = nombreDelGrupo(d, (c.device_ids || []).filter((x) => x !== id).map((x) => state.byId.get(x)).filter(Boolean));
+  if (!nombre) return;
+  state.adopt = { id, status: "busy" };
+  repintarEquipo(id);
+  try {
+    // Como al adoptar: otra pestaña pudo ponerle nombre, y ese no se pisa.
+    const actual = await api(`/api/devices/${id}`).catch(() => null);
+    if (actual && actual.custom_name) {
+      aplicarFila(id, actual);
+      state.adopt = { id, status: "nada", msg: "Ya tenía nombre: no se cambió." };
+      return repintarEquipo(id);
+    }
+    aplicarFila(id, await api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify({ custom_name: nombre }) }));
+    const puesto = { id, status: "done", cambios: ["custom_name"], antes: { custom_name: "" }, despues: { custom_name: nombre },
+      msg: `Ahora se llama <b>${esc(nombre)}</b>.`, textoBarra: `${nombre}: nombre puesto` };
+    puesto.revertir = () => revertirAdopcion(puesto);
+    state.adopt = puesto;
+    ofrecerDeshacer(puesto.textoBarra, puesto.revertir);
+    void loadRelated();
+  } catch (e) {
+    state.adopt = { id, status: "error", msg: e.message, code: e.status };
+  }
+  repintarEquipo(id);
+};
 /* Deshace una adopción una sola vez: devuelve a como estaban solo los campos que
    cambió y que siguen con el valor copiado. Lo que el dueño tocó después (marcar
    «Es mío», poner dueño) se queda: antes se mandaban los seis campos y se borraba. */

@@ -28,7 +28,9 @@ from .device_type import familia_de_tipo
 
 # Ayudantes del motor de identidad (mismo bloque): asi un nombre que la
 # identificacion no considera informativo tampoco sirve para vincular.
+from .en_palabras import MESES
 from .identity_service import (
+    _modelo,
     _name_value,
     _norm_key,
     _serial_like,
@@ -47,12 +49,17 @@ MAX_HOLDERS_PER_NAME = 8
 # Diferencia maxima entre MAC globales para considerarlas "contiguas"
 # (WAN/LAN de un router, cable/Wi-Fi de un portatil: +1..+4 habitualmente).
 MAX_MAC_DELTA = 4
+# Con una de las dos siendo la puerta de enlace de su red: es como se ve un
+# router por dentro y por fuera. No llega a los 85 de «usar su nombre».
+BASE_ROUTER_POR_FUERA = 80
 
 # Fuerza base de cada senal positiva.
-_BASE = {"serie": 97, "unico": 88, "anunciado": 85, "dns": 80,
-         "usuario": 75, "mac-contigua": 68}
+_BASE = {"serie": 97, "direccion-real": 97, "misma-tarjeta": 90, "unico": 88,
+         "anunciado": 85, "dns": 80, "usuario": 75, "mac-contigua": 68}
 _KIND_LABEL = {
     "serie": "Mismo numero de serie",
+    "direccion-real": "Misma dirección de fábrica",
+    "misma-tarjeta": "Misma tarjeta de red",
     "unico": "Mismo nombre de equipo anunciado",
     "anunciado": "Mismo nombre anunciado",
     "dns": "Mismo nombre en el DNS local",
@@ -85,6 +92,11 @@ class _Node:
     interval: Optional[tuple[datetime, datetime]] = None
     oui: Optional[int] = None
     mac_int: Optional[int] = None
+    reales: frozenset = frozenset()     # direcciones de fabrica que el equipo dijo tener
+    puede_ser_apple: bool = False
+    cola: Optional[int] = None          # los 5 ultimos octetos de su direccion
+    puerta: bool = False                # fue la puerta de enlace de su red
+    marca: Optional[str] = None         # la anunciada o, si no, la del prefijo
 
 
 @dataclass
@@ -123,6 +135,33 @@ def _mac_parts(mac: object) -> tuple[Optional[int], Optional[int]]:
         return None, None
     value = int(hexchars, 16)
     return value >> 24, value
+
+
+_ANUNCIO_DE_APPLE = re.compile(r"((?:[0-9a-f]{2}:){5}[0-9a-f]{2})@", re.I)
+
+
+def direcciones_anunciadas(profile: dict) -> frozenset:
+    """La direccion de fabrica que un iPhone o iPad dice en su propio anuncio.
+
+    Es lo unico guardado que no cambia aunque el telefono estrene direccion en
+    cada red. Va antes de la @; lo de detras es otra direccion, la de la red. Es
+    un dato de la persona: no se escribe en frases, claves ni registros.
+    """
+    halladas = set()
+    for item in profile.get("services") or []:
+        if isinstance(item, dict) and str(item.get("name") or "").lower().startswith("_apple-mobdev2."):
+            anuncio = _ANUNCIO_DE_APPLE.match(str(item.get("instance") or ""))
+            value = _mac_parts(anuncio.group(1))[1] if anuncio else None
+            if value and not value >> 40 & 1:
+                halladas.add(value)
+    return frozenset(halladas)
+
+
+def _cola(mac: object) -> Optional[int]:
+    """Los 5 ultimos octetos. Con casi todo a cero la invento un programa, no es de una tarjeta."""
+    hexchars = re.sub(r"[^0-9A-Fa-f]", "", str(mac or ""))
+    value = int(hexchars[2:], 16) if len(hexchars) == 12 else 0
+    return value if value >> 24 else None
 
 
 def _tcp_ports(profile: dict) -> frozenset:
@@ -176,7 +215,7 @@ def _build_node(device: dict, raw_profile: Optional[dict]) -> _Node:
     # Incluso sin perfil: la fila aporta tipo por OUI/hostname y nombre de usuario.
     profile = reclassify_profile(device, raw)
     node = _Node(id=int(device["id"]))
-    model = profile.get("model") or raw.get("model")
+    model = profile.get("model") or _modelo(raw.get("model"))
     manufacturers = (profile.get("manufacturer"), device.get("vendor"))
 
     def add_name(value: object, source: str) -> None:
@@ -226,7 +265,30 @@ def _build_node(device: dict, raw_profile: Optional[dict]) -> _Node:
     if first and last:
         node.interval = (min(first, last), max(first, last))
     node.oui, node.mac_int = _mac_parts(device.get("mac"))
+    node.cola = _cola(device.get("mac"))
+    node.puerta = device.get("device_type") == "Router / Gateway"
+    node.marca = node.brand or short_vendor(device.get("vendor"))
+    node.reales = direcciones_anunciadas(raw)
+    # Un repetidor puede dar por suyo el anuncio de un telefono de otra red.
+    vendor = str(device.get("vendor") or "")
+    node.puede_ser_apple = (
+        (not vendor or is_locally_administered(str(device.get("mac") or "")) or brand_of(vendor) == "Apple")
+        and node.brand in (None, "Apple") and familia_de_tipo(device.get("device_type")) != "red")
     return node
+
+
+def _lazo_directo(a: _Node, b: _Node) -> str:
+    """La senal que los hace el mismo aparato aunque el resto no cuadre; "" si no hay."""
+    if a.serials & b.serials:
+        return "serie"
+    if a.puede_ser_apple and b.puede_ser_apple and (
+            a.reales & b.reales or a.mac_int in b.reales or b.mac_int in a.reales):
+        return "direccion-real"
+    # Quien crea su propia red Wi-Fi le pone la direccion de su tarjeta con el
+    # principio cambiado. Dos de fabrica con ese final son de dos fabricantes.
+    if a.cola is not None and a.cola == b.cola and (a.mac_int is None or b.mac_int is None):
+        return "misma-tarjeta"
+    return ""
 
 
 def _coexist(a: _Node, b: _Node) -> bool:
@@ -256,7 +318,7 @@ def _veto(a: _Node, b: _Node, kind: str) -> Optional[str]:
     """Evidencia que demuestra que NO son el mismo equipo."""
     if a.serials and b.serials and not (a.serials & b.serials):
         return "numeros de serie distintos"
-    if kind == "serie":
+    if kind in ("serie", "direccion-real", "misma-tarjeta"):
         return None
     if a.model_key and b.model_key and a.model_key not in b.model_key \
             and b.model_key not in a.model_key:
@@ -289,7 +351,7 @@ def _score(candidate: _Candidate, a: _Node, b: _Node) -> tuple[int, list[str]]:
     if a.family and b.family and a.family != b.family:
         score -= 8
         notes.append("tipos detectados distintos (inferencia debil)")
-    if _coexist(a, b):
+    if candidate.kind != "direccion-real" and _coexist(a, b):
         score -= 5
         notes.append("presentes a la vez en la misma red (equipo con dos interfaces)")
     elif a.subnet and b.subnet and a.subnet != b.subnet:
@@ -298,17 +360,35 @@ def _score(candidate: _Candidate, a: _Node, b: _Node) -> tuple[int, list[str]]:
     return max(0, min(cap, score)), notes
 
 
+def _router_por_fuera(a: _Node, b: _Node) -> Optional[str]:
+    """La frase si una de las dos filas es el router que daba una red y la otra, su lado de fuera.
+
+    En pasado y con la fecha: solo consta que lo hacia cuando se vio.
+    """
+    if a.puerta == b.puerta:
+        return None
+    dentro, fuera = (a, b) if a.puerta else (b, a)
+    router = " ".join(filter(None, ("router", dentro.marca or fuera.marca, dentro.model or fuera.model)))
+    red = dentro.subnet.rsplit(".", 1)[0] + ".x"
+    frase = f"parece el {router} que repartía la red {red}, visto por fuera"
+    if dentro.interval:
+        dia = dentro.interval[1].astimezone()
+        frase += f"; lo repartía la última vez que se vio ahí, el {dia.day} {MESES[dia.month - 1]} de {dia.year}"
+    return frase
+
+
 def _candidates(nodes: dict[int, _Node]) -> dict[tuple[int, int], _Candidate]:
     found: dict[tuple[int, int], _Candidate] = {}
 
-    def offer(a: int, b: int, kind: str, evidence: str, token: str) -> None:
+    def offer(a: int, b: int, kind: str, evidence: str, token: str, base: int = 0) -> None:
         pair = (min(a, b), max(a, b))
+        base = base or _BASE[kind]
         current = found.get(pair)
         if current is None:
-            found[pair] = _Candidate(pair[0], pair[1], kind, _BASE[kind], [evidence], token)
+            found[pair] = _Candidate(pair[0], pair[1], kind, base, [evidence], token)
             return
-        if _BASE[kind] > current.base:
-            current.kind, current.base, current.token = kind, _BASE[kind], token
+        if base > current.base:
+            current.kind, current.base, current.token = kind, base, token
             current.evidence.insert(0, evidence)
         elif evidence not in current.evidence:
             current.evidence.append(evidence)
@@ -318,7 +398,13 @@ def _candidates(nodes: dict[int, _Node]) -> dict[tuple[int, int], _Candidate]:
     by_custom: dict[str, list[_Node]] = {}
     by_serial: dict[str, list[_Node]] = {}
     by_oui: dict[int, list[_Node]] = {}
+    by_real: dict[int, list[_Node]] = {}
+    by_cola: dict[int, list[_Node]] = {}
     for node in nodes.values():
+        for real in node.reales | {node.mac_int} - {None}:
+            by_real.setdefault(real, []).append(node)
+        if node.cola is not None:
+            by_cola.setdefault(node.cola, []).append(node)
         for key in node.names:
             by_name.setdefault(key, []).append(node)
         for key in node.customs:
@@ -350,6 +436,15 @@ def _candidates(nodes: dict[int, _Node]) -> dict[tuple[int, int], _Candidate]:
         for i, a in enumerate(holders):
             for b in holders[i + 1:]:
                 offer(a.id, b.id, "serie", f"numero de serie {serial}", serial.lower())
+    for kind, indice, evidence in (
+            ("direccion-real", by_real, "la dijo el propio equipo al anunciarse en la red"),
+            ("misma-tarjeta", by_cola,
+             "sus direcciones solo cambian al principio, como hace un aparato que crea su propia red Wi-Fi")):
+        for holders in indice.values():
+            for i, a in enumerate(holders):
+                for b in holders[i + 1:]:
+                    if _lazo_directo(a, b) == kind:
+                        offer(a.id, b.id, kind, evidence, f"{min(a.id, b.id)}-{max(a.id, b.id)}")
     for holders in by_oui.values():
         if len(holders) < 2:
             continue
@@ -366,9 +461,10 @@ def _candidates(nodes: dict[int, _Node]) -> dict[tuple[int, int], _Candidate]:
                 if not ("red" in (a.family, b.family)
                         or (a.family and a.family == b.family)):
                     continue
+                por_fuera = _router_por_fuera(a, b)
                 offer(a.id, b.id, "mac-contigua",
-                      f"MAC del mismo fabricante con diferencia {delta}",
-                      f"{min(a.id, b.id)}-{max(a.id, b.id)}")
+                      por_fuera or f"MAC del mismo fabricante con diferencia {delta}",
+                      f"{min(a.id, b.id)}-{max(a.id, b.id)}", BASE_ROUTER_POR_FUERA if por_fuera else 0)
     return found
 
 
@@ -408,15 +504,19 @@ def find_related(devices: Iterable[dict],
       ``kind``, ``reason``, ``confidence`` y ``evidence`` (list[str]).
 
     Senales positivas (lo unico que puede crear un vinculo): numero de serie
-    (97), nombre unico por protocolo NetBIOS/mDNS/instancia DNS-SD (88),
+    (97), direccion de fabrica que el propio iPhone o iPad anuncio (97), misma
+    tarjeta con el principio de la direccion cambiado (90), nombre unico por
+    protocolo NetBIOS/mDNS/instancia DNS-SD (88),
     nombre anunciado por SSDP/ONVIF/SNMP/router/web (85), nombre en el DNS
     local (80), nombre que asigno el usuario (75) y MAC globales contiguas del
     mismo fabricante en redes distintas, si uno es equipo de red o ambos son
-    del mismo tipo (68). Corroboran: mismo modelo (+5), mismo tipo no derivado
+    del mismo tipo (68; 80 si uno era la puerta de enlace de su red).
+    Corroboran: mismo modelo (+5), mismo tipo no derivado
     del nombre del usuario (+3), mismos puertos poco comunes (+3). Penalizan:
     tipos distintos (-8) y presencia simultanea en la misma red (-5).
 
-    Vetos (nunca se agrupan): numeros de serie distintos, modelos distintos,
+    Vetos (nunca se agrupan; los tres primeros vinculos solo admiten el de la
+    serie): numeros de serie distintos, modelos distintos,
     fabricantes ANUNCIADOS distintos (el OUI no cuenta: un PC puede tener
     tarjetas de dos fabricantes), tipos incompatibles con confianza >= 85 en
     ambos, y nombres que llevan a la vez dos equipos de la misma red (rotulos
@@ -457,8 +557,7 @@ def find_related(devices: Iterable[dict],
         ra, rb = root(candidate.a), root(candidate.b)
         if ra == rb:
             continue
-        if any(_veto(nodes[x], nodes[y],
-                     "serie" if nodes[x].serials & nodes[y].serials else "")
+        if any(_veto(nodes[x], nodes[y], _lazo_directo(nodes[x], nodes[y]))
                for x in members[ra] for y in members[rb]):
             continue
         if len(members[ra]) < len(members[rb]):

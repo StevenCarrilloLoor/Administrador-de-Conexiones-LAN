@@ -172,7 +172,10 @@ def test_router_con_wan_y_lan_por_mac_contigua():
     grupo = _grupo(clusters, 47, 74)
     assert grupo is not None
     assert grupo["links"][0]["kind"] == "mac-contigua"
-    assert grupo["confidence"] == MIN_LINK_CONFIDENCE
+    # Valia justo el minimo (60). Que una de las dos fuera la puerta de enlace de su
+    # red es el patron de un router visto por sus dos lados y ahora sube a 80, menos
+    # los 8 de tipos distintos: la otra fila sigue saliendo como una PC.
+    assert grupo["confidence"] == 72
     assert len(clusters) == 1  # el nodo 48 no se cuela
 
 

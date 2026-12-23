@@ -42,6 +42,7 @@ _FUENTE_LLANA = {
     "DHCP (sistema del equipo)": "lo que dice al conectarse",
     "DHCP del router (MAC exacta)": "lo que dice el router de él",
     "Alias del router (MAC exacta)": "el nombre que tiene en el router",
+    "Dahua (descubrimiento propio)": "lo que contesta el propio aparato cuando se le pregunta",
 }
 
 # Que hacer segun por que no se sabe que es.
@@ -138,6 +139,9 @@ _TIPO_LLANO = tuple((re.compile(patron, re.I), frase) for patron, frase in (
     (r"^apple \(iphone/ipod\)$", "un iPhone o un iPod"),
     (r"^apple \(iphone/.*mac", "un iPhone, un iPad o un Mac"),
     (r"^apple \(iphone/ipad", "un iPhone o un iPad"),
+    # Va antes que el de «Apple TV»: puede ser un Mac.
+    (r"^apple \(receptor airplay\)$", "un Apple TV, un HomePod o un Mac"),
+    (r"^altavoz o tv", "una tele o un altavoz"),
     (r"apple ?tv", "un Apple TV"),
     (r"^(samsung|hisense) \((?:movil/tv|tv/movil)\)$", "un móvil o una tele"),
     (r"^tv / movil", "un móvil o una tele"),
@@ -207,6 +211,7 @@ _LO_DICE = {
     "NetBIOS": "lo dice su nombre de Windows",
     "SNMP sysName": "lo dice su configuración",
     "SNMP sysDescr": "lo dice su configuración",
+    "Dahua (descubrimiento propio)": "lo dice el propio aparato cuando se le pregunta",
     "Servicios de red": "lo indican los servicios que ofrece",
     "Familia del modelo": "lo dice su modelo",
     "Puerta de enlace de la red": "por él sale a internet la red",

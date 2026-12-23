@@ -58,6 +58,15 @@ def _sin_llamar_a_puertos(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _sin_preguntar_segun_la_marca(monkeypatch):
+    """La identificacion pregunta algo mas a los equipos Dahua y a los routers con LuCI: una ronda de prueba con
+    uno de ellos mandaria un paquete de verdad. Quien prueba la respuesta pone su propio doble."""
+    import agent.identity_service as identity
+    monkeypatch.setattr(identity, "dahua_info", lambda ip: [])
+    monkeypatch.setattr(identity, "router_luci", lambda ip, port, es_cudy: [])
+
+
+@pytest.fixture(autouse=True)
 def _sin_sondas_de_internet(monkeypatch):
     """La vigilancia de internet y el Wi-Fi leen y sondean de verdad: en la suite,
     una app montada entera ve una PC sin red. Quien los prueba pasa sus sondas."""
