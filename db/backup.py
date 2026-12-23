@@ -653,7 +653,7 @@ class BackupService:
     def backup_now(self, now: Optional[datetime] = None) -> dict:
         """Copia la base AHORA como la copia de hoy (rehace la de hoy si ya habia)."""
         if not self.enabled:
-            raise BackupDisabled("Las copias de seguridad están desactivadas (backup_keep = 0).")
+            raise BackupDisabled("Las copias de seguridad están apagadas.")
         with self._lock:
             destino = self.daily_path(self._day(now))
             if destino.name == self._elegida():
@@ -699,7 +699,7 @@ class BackupService:
         entre ellas: se conservan las FORGET_KEEP mas recientes.
         """
         if not self.enabled:
-            raise BackupDisabled("Las copias de seguridad están desactivadas (backup_keep = 0).")
+            raise BackupDisabled("Las copias de seguridad están apagadas.")
         momento = now or datetime.now(timezone.utc)
         if momento.tzinfo is None:
             momento = momento.replace(tzinfo=timezone.utc)

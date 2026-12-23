@@ -63,7 +63,7 @@ function revTitulo(d) {
   // Una conjetura se dice como conjetura, con las palabras del servidor: «Podría ser un móvil o una tele».
   const quiza = /^(Podría ser [^:]+):/.exec(d.identity_summary || "");
   if (quiza) return quiza[1];
-  const marca = (makerOf(d) === "MAC privada" ? "" : makerOf(d)), tipo = String(effectiveType(d));
+  const marca = (makerOf(d) === DIR_CAMBIANTE ? "" : makerOf(d)), tipo = String(effectiveType(d));
   if (d._kind === "unknown") return marca ? `Equipo de ${marca}` : "Sin identificar";
   const que = d._kind === "mobile" ? (/tablet|ipad/i.test(tipo) ? "Tableta" : /reloj|watch/i.test(tipo) ? "Reloj" : "Móvil") : REV_NOMBRE[d._kind] || "Equipo";
   return marca ? `${que} ${marca}` : que;
@@ -149,7 +149,7 @@ function revFicha(d) {
   return `<div class="rev-quien"><div class="rev-id"><div class="rev-dib${d._kind === "unknown" || (!d.custom_name && /^Podría ser/.test(t)) ? " nd" : ""}">${REV_APARATO}<span>${icon(visualOf(d).icon)}</span></div>
       <div class="rev-tit"><h2${t.length > 18 ? ` class="medio${t.length > 60 ? " chico" : ""}"` : ""} title="${esc(t)}">${esc(t)}</h2><p class="rev-nom">${t === d.display_name ? "" : `${esc(d.display_name)}. `}${esc(casaConexion(d))}.</p></div></div>
     <p class="rev-raz">${revRazon(d)}</p>${revParecido(d)}${revCuando(d)}
-    <dl class="rev-datos"><div><dt>Fabricante</dt><dd>${esc(marca && marca !== "MAC privada" ? marca : "No se sabe")}</dd></div><div><dt>Dirección</dt><dd>${d.ip ? `<span class="mono">${esc(d.ip)}</span>` : "No se sabe"}</dd></div><div><dt>Se le vio</dt><dd>${esc(revSeLeVio(d))}</dd></div></dl></div>`;
+    <dl class="rev-datos"><div><dt>Fabricante</dt><dd>${esc(marca && marca !== DIR_CAMBIANTE ? marca : "No se sabe")}</dd></div><div><dt>Dirección</dt><dd>${d.ip ? `<span class="mono">${esc(d.ip)}</span>` : "No se sabe"}</dd></div><div><dt>Se le vio</dt><dd>${esc(revSeLeVio(d))}</dd></div></dl></div>`;
 }
 
 /* ---- El avance: cada equipo cuelga del hilo ---- */

@@ -119,7 +119,7 @@ async def test_ida_y_vuelta_por_excel_cambia_solo_lo_editado(client, app, monkey
 
     hecho = (await _importar(client, salida.getvalue(), apply=True, encoding="cp1252")).json()
     assert hecho["applied"] is True and hecho["updated"] == 2
-    assert hecho["message"] == "2 equipo(s) actualizado(s)."
+    assert hecho["message"] == "2 equipos actualizados."
     fila_tele = app.state.device_repo.get(tele)
     assert fila_tele["custom_name"] == "Televisión del salón"
     assert fila_tele["notes"] == "Debajo de la tele\nSerie: 4K-77"

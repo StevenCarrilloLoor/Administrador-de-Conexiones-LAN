@@ -45,7 +45,7 @@ def test_una_mac_privada_no_dispara_notificacion(db, monkeypatch):
 
     alerta = svc.alerts.list_recent(limit=1)[0]
     assert alerta["severity"] == "info", "no debe competir con las alertas reales"
-    assert "MAC privada" in alerta["message"]
+    assert "dirección cambiante" in alerta["message"]
 
 
 def test_un_equipo_normal_si_avisa(db, monkeypatch):

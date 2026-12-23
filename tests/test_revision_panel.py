@@ -326,8 +326,8 @@ def test_el_inventario_no_cae_en_el_asunto_de_mac_privada(js):
     assert "MAC privada" not in inventario["title"] + inventario["explain"]
     assert "iOS" not in inventario["explain"]
     privadas = por_clave["new_device|privada"]
-    assert privadas["n"] == 2 and privadas["title"] == "Equipos nuevos con MAC privada"
-    assert privadas["lead"].startswith("2 direcciones privadas")
+    assert privadas["n"] == 2 and privadas["title"] == "Equipos nuevos con dirección cambiante"
+    assert privadas["lead"].startswith("2 equipos sin marca a la vista")
 
 
 @con_node
@@ -340,7 +340,7 @@ def test_solo_el_inventario_no_titula_mac_privada_y_cuenta_las_privadas(js):
         return [uno, raro].map((gs) => ({{ n: gs.length, key: gs[0].key, ...describeAlertGroup(gs[0]) }}));
     """)
     assert r[0]["n"] == 1 and r[0]["title"] == "Inventario inicial de 10.10.10.0/24"
-    assert r[0]["lead"] == "5 equipos encontrados al entrar en esta red, 1 con MAC privada."
+    assert r[0]["lead"] == "5 equipos encontrados al entrar en esta red, 1 con dirección cambiante."
     # Texto que no casa con el patron: asunto propio igualmente y el mensaje ENTERO.
     assert r[1]["key"] == "new_device|inventario"
     assert r[1]["title"] == "Inventario inicial de una red nueva"
@@ -380,7 +380,7 @@ def test_el_detalle_del_inventario_muestra_el_texto_completo(js):
         return {{ lista: __el("#alert-groups").innerHTML, detalle: __el("#alert-detail").innerHTML }};
     """)
     assert "Inventario inicial de 10.10.10.0/24" in r["lista"]
-    assert "Equipos nuevos con MAC privada" not in r["lista"] + r["detalle"]
+    assert "dirección cambiante" not in r["lista"] + r["detalle"]
     # Antes se cortaba en 80 caracteres ("...No se avisa uno por uno; los e").
     assert INVENTARIO in r["detalle"]
     assert "Avisos de este asunto" in r["detalle"]
@@ -924,8 +924,8 @@ def test_el_lote_dice_el_motivo_de_cada_equipo(js):
 
 @con_node
 def test_el_aviso_del_lote_no_repite_que_hay_reglas_sin_aplicar(js):
-    servidor = ("1 de 2 dispositivo(s) procesado(s). 1 regla(s) de bloqueo quedaron guardadas sin aplicar: "
-                "se aplicarán solas cuando sea posible, o puedes borrarlas en Reglas.")
+    servidor = ("Hecho en 1 de 2 equipos. 1 regla de bloqueo quedó guardada sin aplicar: "
+                "se aplicará sola cuando sea posible, o puedes borrarla en Reglas.")
     r = js(f"""
         __equipos({json.dumps([equipo(1), equipo(2)])});
         const lote = async (mensaje, fallos) => {{
@@ -938,14 +938,14 @@ def test_el_aviso_del_lote_no_repite_que_hay_reglas_sin_aplicar(js):
         }};
         const fallo = [{{ device_id: 1, reason: "motivo" }}];
         return {{ guardadas: await lote({json.dumps(servidor)}, fallo),
-                 otro: await lote("1 de 2 dispositivo(s) procesado(s).", fallo),
-                 limpio: await lote("2 dispositivo(s) procesado(s).", []) }};
+                 otro: await lote("Hecho en 1 de 2 equipos.", fallo),
+                 limpio: await lote("Hecho en 2 equipos.", []) }};
     """)
     # El mensaje del servidor ya habla de las reglas sin aplicar: no se le añade nada.
     assert r["guardadas"] == [servidor, "warn"]
     # Un fallo cuyo mensaje no lo dice sí lleva el recuento; sin fallos, el mensaje tal cual.
-    assert r["otro"] == ["1 de 2 dispositivo(s) procesado(s). · 1 sin aplicar", "warn"]
-    assert r["limpio"] == ["2 dispositivo(s) procesado(s).", "good"]
+    assert r["otro"] == ["Hecho en 1 de 2 equipos. · 1 sin aplicar", "warn"]
+    assert r["limpio"] == ["Hecho en 2 equipos.", "good"]
 
 
 def test_el_fallo_de_un_bloqueo_ya_no_recarga_solo_los_equipos():
@@ -1042,7 +1042,7 @@ def test_todas_las_vistas_se_pintan_sin_errores_con_datos_de_todas_las_correccio
     # El detalle de la tablet (grupo Peques) ensena el horario de su grupo, sin aplicar.
     assert "En horario, sin bloquear" in r["detalleReglas"] and "Bloqueo pendiente" in r["cabecera"]
     assert "Inventario inicial de 10.10.10.0/24" in r["asuntos"]
-    assert "Equipos nuevos con MAC privada" in r["asuntos"]
+    assert "con dirección cambiante" in r["asuntos"]
     assert "1 crítica" in r["kpis"]
     assert "Posible suplantacion del router" in r["atencion"]
     # El telefono sin conexion no ensena su latencia vieja (60 ms) en la tabla.

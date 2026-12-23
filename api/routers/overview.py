@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Query, Request
 
+from agent.en_palabras import varios
 from agent.interfaces import ActiveSubnet
 from db.repositories import iso, parse_iso
 from ..models import OverviewOut
@@ -220,9 +221,9 @@ def overview(request: Request,
         conectadas = sum(1 for row in privadas if int(row["id"]) in online_ids)
         attention.append({
             "kind": "new_private_macs", "device_id": None,
-            "title": f"{len(privadas)} MAC privada(s) nueva(s) sin identificar",
-            "detail": ("Suelen ser moviles que rotan su direccion por privacidad; "
-                       f"{conectadas} en linea ahora."),
+            "title": f"{varios(len(privadas), 'equipo nuevo', 'equipos nuevos')} con dirección cambiante, sin identificar",
+            "detail": ("Suelen ser móviles que cambian de dirección por privacidad; "
+                       f"{conectadas} en línea ahora."),
             "at": ultima, "severity": "info", "alert_id": None,
         })
     attention = attention[:attention_limit]

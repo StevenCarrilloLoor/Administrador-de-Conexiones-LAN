@@ -42,7 +42,7 @@ def test_mac_privada_no_usa_el_texto_tecnico_como_nombre(db, monkeypatch):
     mensajes, _ = _escanear(db, monkeypatch, equipo)
     assert len(mensajes) == 1
     assert "localmente administrada" not in mensajes[0]
-    assert "MAC privada" in mensajes[0]
+    assert "dirección cambiante" in mensajes[0]
 
 
 def test_con_nombre_de_red_se_usa_el_nombre(db, monkeypatch):

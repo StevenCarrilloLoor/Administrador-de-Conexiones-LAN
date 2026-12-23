@@ -6,6 +6,7 @@ from typing import Optional, Union
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent.en_palabras import varios
 from db.repositories import SQLITE_INT_MAX, SQLITE_INT_MIN
 from ..logging_setup import audit
 from ..models import AlertGroupOut, AlertOut, DbId
@@ -89,7 +90,7 @@ def _agrupar(filas: list[dict], equipos: dict[int, dict], modo: str,
         grupo["device_id"] = unico
         grupo["device_name"] = equipos.get(unico, {}).get("name") if unico is not None else None
         if grupo["random_mac"] and grupo["device_name"] is None:
-            grupo["device_name"] = f"{len(grupo['device_ids'])} MAC privada(s)"
+            grupo["device_name"] = varios(len(grupo["device_ids"]), "dirección cambiante", "direcciones cambiantes")
         salida.append(grupo)
     # Primero lo pendiente; dentro de cada bloque, lo mas reciente.
     pendientes =sorted((g for g in salida if g["unread"]), key=lambda g: g["last_at"], reverse=True)
