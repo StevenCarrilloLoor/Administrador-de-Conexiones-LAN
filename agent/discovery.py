@@ -421,7 +421,8 @@ def windows_neighbor_scan_subnet(
 SENDARP_WORKERS = 128
 SENDARP_BUDGET = 15.0
 SENDARP_MAX_HOSTS = 1024
-# Para confirmar solo los dudosos de la tabla de Windows (pocos, en paralelo).
+# Para confirmar solo a unos cuantos: los dudosos de la tabla de Windows y los
+# conocidos que faltan (en paralelo). Ver _plazo_de_confirmacion.
 SENDARP_DOUBTFUL_BUDGET = 6.0
 
 # Senal para cortar los barridos SendARP en curso al cerrar la aplicacion.
@@ -787,6 +788,39 @@ def _motivo_de_interrupcion(exc: BaseException) -> tuple[str, Optional[str]]:
     return "fallo", (str(exc) or type(exc).__name__)[:200]
 
 
+def _plazo_de_confirmacion(cuantos: int) -> float:
+    """Plazo para confirmar a `cuantos`. Cada tanda de ausentes ocupa todos los hilos unos
+    3 s: con el plazo de una sola, con mas ausentes que hilos no se terminaria nunca de
+    preguntar y esa red se quedaria sin bajas para siempre."""
+    tandas = max(1, -(-cuantos // SENDARP_WORKERS))
+    return min(SENDARP_BUDGET, SENDARP_DOUBTFUL_BUDGET * tandas)
+
+
+def _conocidos_que_faltan(sub: ActiveSubnet, conocidos: Optional[list],
+                          by_ip: dict[str, dict]) -> list[str]:
+    """IP de los equipos conocidos de ESTA red fisica que todavia no contestaron.
+
+    El rango no dice que sean de aqui (medio mundo usa el mismo): se compara la MAC del
+    router con el que se les vio con la que contesta ahora. Si una de las dos no se sabe,
+    se pregunta igual: sobra una pregunta, no falta un equipo.
+    """
+    network = ipaddress.ip_network(sub.cidr, strict=False)
+    router = normalize_mac((by_ip.get(str(getattr(sub, "gateway", None))) or {}).get("mac"))
+    faltan = []
+    for fila in conocidos or ():
+        ip = str(fila.get("ip") or "")
+        try:
+            dentro = ipaddress.ip_address(ip) in network
+        except ValueError:
+            continue
+        if not dentro or ip in by_ip or ip == str(sub.local_ip):
+            continue
+        anotado = normalize_mac(fila.get("gateway_mac"))
+        if not anotado or not router or anotado == router:
+            faltan.append(ip)
+    return faltan
+
+
 def _npcap_ciego(sub: ActiveSubnet, directos: list[dict]) -> bool:
     """Si el barrido directo no sirvio en esta subred: nadie contesto, o su
     router (que siempre contesta) no aparece."""
@@ -808,8 +842,14 @@ def discover(
     timeout: float = 3.0,
     hostname_deadline: float = 4.0,
     prioridad: Optional[list] = None,
+    conocidos: Optional[list] = None,
 ) -> list[DiscoveredDevice]:
-    """Descubre dispositivos en todas las subredes activas y los enriquece."""
+    """Descubre dispositivos en todas las subredes activas y los enriquece.
+
+    `conocidos`: los equipos vistos hace poco, como {ip, gateway_mac} (la MAC del
+    router con el que se les vio, o None). A los de cada red que no contesten se les
+    pregunta uno a uno: que Npcap no oiga a alguien no prueba que se haya ido.
+    """
     if subnets is None:
         subnets = list_active_subnets()
 
@@ -829,6 +869,9 @@ def discover(
         perder parte del segmento (ocurría sobre todo al barrer Wi-Fi y Ethernet
         en paralelo). Por eso Windows ya no es solo un último recurso: se combina
         siempre, pero usando su estado NUD para no aceptar vecinos inalcanzables.
+
+        Y si Windows tampoco confirma a nadie, no queda con qué contrastar a Npcap: con
+        el router y cinco equipos oídos de veintiséis la red se daba por mirada entera.
         """
         try:
             entries = arp_scan_subnet(sub.cidr, iface=sub.iface, timeout=timeout)
@@ -846,11 +889,9 @@ def discover(
         cobertura: dict = {}
         if sys.platform == "win32":
             by_ip = {item["ip"]: item for item in entries}
-            if ciego:
-                # Con Npcap ciego, hasta que SendARP de su informe la cobertura es
-                # incompleta: si la tabla o SendARP fallaran, no se darian bajas
-                # a quien no se pregunto.
-                cobertura.update(completa=False, motivo="fallo")
+            # Hasta que SendARP de su informe la cobertura es incompleta: si la
+            # tabla o SendARP fallaran, no se darian bajas a quien no se pregunto.
+            cobertura.update(completa=False, motivo="fallo")
             interrumpido = None
             try:
                 neighbors = windows_neighbor_scan_subnet(
@@ -864,28 +905,35 @@ def discover(
             except RuntimeError as exc:
                 interrumpido = exc
             except Exception as exc:
-                # Con Npcap ciego se sigue con SendARP: es lo unico que queda.
+                # Se sigue con SendARP: es lo unico que queda para contrastar.
                 log.warning("La tabla de vecinos de Windows fallo en %s: %s", sub.cidr, exc)
             try:
                 if interrumpido is not None:
                     pass
-                elif ciego:
+                elif ciego or not neighbors:
                     # Npcap ciego en este adaptador (no oyo a nadie, o no oyo al
-                    # router de la red): se pregunta IP a IP a toda la subred.
+                    # router de la red), o una tabla de Windows que no confirma a
+                    # nadie (sin contar los ecos propios de un bloqueo): se
+                    # pregunta IP a IP a toda la subred.
                     confirmados = windows_sendarp_scan_subnet(
                         sub.cidr, sub.local_ip, gateway=sub.gateway, own_macs=self_macs,
                         resumen=cobertura, prioridad=prioridad,
                     )
                 else:
                     # Npcap funciona, pero puede perder algun equipo: se confirman
-                    # solo los que Windows recuerda sin confirmar y Npcap no oyo
-                    # (antes contaban como presentes sin preguntar).
-                    pendientes = [d["ip"] for d in dudosos if d["ip"] not in by_ip]
+                    # los que Windows recuerda sin confirmar (antes contaban como
+                    # presentes sin preguntar) y los conocidos de esta red a los que
+                    # nadie oyo (antes recibian la baja sin preguntar).
+                    pendientes = list(dict.fromkeys(
+                        [d["ip"] for d in dudosos if d["ip"] not in by_ip]
+                        + _conocidos_que_faltan(sub, conocidos, by_ip)))
                     if pendientes:
                         confirmados = windows_sendarp_scan_subnet(
                             sub.cidr, sub.local_ip, own_macs=self_macs, ips=pendientes,
-                            budget=SENDARP_DOUBTFUL_BUDGET,
+                            budget=_plazo_de_confirmacion(len(pendientes)), resumen=cobertura,
                         )
+                    else:
+                        cobertura.update(completa=True, motivo=None)
                 for item in confirmados:
                     by_ip.setdefault(item["ip"], item)
             except RuntimeError as exc:
@@ -895,9 +943,8 @@ def discover(
                     "Descubrimiento auxiliar de Windows fallo en %s: %s",
                     sub.cidr, exc,
                 )
-                if ciego:
-                    cobertura.update(completa=False, motivo="fallo",
-                                     detalle=(str(exc) or type(exc).__name__)[:200])
+                cobertura.update(completa=False, motivo="fallo",
+                                 detalle=(str(exc) or type(exc).__name__)[:200])
             if interrumpido is not None:
                 # Al cerrar la aplicacion en mitad de un barrido, el interprete ya
                 # no admite hilos nuevos: no es un fallo de la red. Otro
@@ -905,8 +952,7 @@ def discover(
                 motivo, detalle = _motivo_de_interrupcion(interrumpido)
                 (log.debug if motivo == "parada" else log.warning)(
                     "Descubrimiento auxiliar interrumpido en %s: %s", sub.cidr, interrumpido)
-                if ciego:
-                    cobertura.update(completa=False, motivo=motivo, detalle=detalle)
+                cobertura.update(completa=False, motivo=motivo, detalle=detalle)
             entries = list(by_ip.values())
             log.info(
                 "Descubrimiento combinado en %s: directo=%d, Windows=%d, dudosos=%d, "

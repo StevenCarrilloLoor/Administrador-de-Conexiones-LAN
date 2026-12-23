@@ -180,6 +180,11 @@ ROUTER_CHANGE_EVIDENCE = 3
 # numero de ciclos se deja de exigir para no silenciar sus avisos para siempre.
 CANARY_MISS_LIMIT = 10
 
+# A un equipo visto hace menos de esto que el barrido no oiga se le pregunta uno a
+# uno. Cada apagado cuesta unos 3 s de ciclo (todos a la vez): por eso no a todos
+# los que se han visto alguna vez.
+CONOCIDO_RECIENTE = timedelta(days=7)
+
 # Presencia diaria: diferencia tolerada entre el reloj de pared y el monotono en
 # el intervalo entre dos ciclos. Si se separan mas, hubo un ajuste de hora o una
 # suspension y ese intervalo no se puede atribuir a nadie.
@@ -1050,6 +1055,7 @@ class ScannerService:
         discovered: list[DiscoveredDevice] = discover(
             subnets=subnets, timeout=self.scan_timeout,
             prioridad=[row["ip"] for row in known_rows if row.get("ip")],
+            conocidos=self._conocidos_recientes(known_rows),
         )
         local_ips = self._ips_que_contestaron(subnets, discovered)
         routed_ok = True
@@ -1092,6 +1098,15 @@ class ScannerService:
             except Exception:
                 log.exception("Fallo al difundir el resultado del escaneo")
         return summary
+
+    def _conocidos_recientes(self, known_rows: list[dict]) -> list[dict]:
+        """Los equipos por los que el barrido pregunta si no los oye, con el router de
+        la red donde se les vio (el rango no basta: ver discovery._conocidos_que_faltan)."""
+        desde = datetime.now(timezone.utc) - CONOCIDO_RECIENTE
+        gateways = self._known_gateways()
+        return [{"ip": row["ip"], "gateway_mac": gateways.get(row.get("id"))}
+                for row in known_rows
+                if row.get("ip") and (parse_iso(row.get("last_seen")) or desde) > desde]
 
     def _commit_cycle(self, subnets, known_rows: list[dict],
                       discovered: list[DiscoveredDevice], local_ips: set[str],
