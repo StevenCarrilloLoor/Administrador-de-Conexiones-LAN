@@ -18,6 +18,7 @@ from agent import apple_models
 from agent import identity_explain
 from agent.en_palabras import con_tildes, varios
 from agent.household import DORMIDO, quiza_dormido
+from agent.identity_service import NOMBRES_DE_NADIE
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -310,13 +311,8 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet], *,
 
 
 def usable_hostname(value: str | None) -> str | None:
-    if not value:
-        return None
-    if value.lower().rstrip(".") in {
-        "localhost", "host.docker.internal", "gateway.docker.internal",
-    }:
-        return None
-    return value
+    """None para el que no dice nada del equipo. «tv» si dice, aunque haya dos."""
+    return value if value and value.lower().rstrip(".") not in NOMBRES_DE_NADIE else None
 
 
 def compute_online(last_seen: str | None, ttl_seconds: int) -> bool:
@@ -482,6 +478,8 @@ def display_name(row: dict, profile: dict | None = None) -> str:
     # por barra ("Red (router/AP TP-Link)", "Router / Gateway"). En un titulo que
     # se recorta, la primera palabra ya dice lo que el usuario necesita saber.
     if tipo:
+        if str(tipo).startswith("Red ("):       # «Red» suelto no dice que aparato es
+            tipo = "Router" if re.search(r"router|gateway|mesh", str(tipo)) else "Equipo de red"
         tipo = con_tildes(str(tipo).split("(")[0].split("/")[0].strip(" ·"))
 
     partes = [p for p in (marca, tipo) if p]

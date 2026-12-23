@@ -63,7 +63,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   `leer_vecinos`, nunca con el texto de `netsh`, que cambia con el idioma),
   `scanner_service.py` (ciclo de escaneo, presencia por día, avisos), `arp_cutter.py` /
   `arp_defense.py` (bloqueo y defensa), `identity_service.py` (identificación rica: mDNS, SSDP,
-  ONVIF, NetBIOS, SNMP, HTTP), `identity_rules`→`device_type.py` (tipo por fabricante/hostname),
+  ONVIF, NetBIOS, SNMP, HTTP; lo que depende de la marca, en `_sondear`), `dahua_discovery.py` (una pregunta fija de solo lectura: por ese
+  mismo puerto también se cambia la configuración, así que la sonda no se toca), `identity_rules`→`device_type.py` (tipo por fabricante/hostname),
   `identity_explain.py` (explicar en lenguaje llano), `identity_links.py` (mismo equipo),
   `passive_listener.py` (escucha pasiva de DHCP, apagada por defecto), `oui.py` (fabricante por MAC,
   prefijo 36→28→24 bits; ver «Lista de fabricantes»), `routed_presence.py`, `virtual_networks.py`, `router_integration.py`.

@@ -49,8 +49,11 @@ def _rondas(db, equipo, perfil, desde, cuantas, cada=RONDA, **senales):
 
 
 def _como_windows(db, hace):
-    """El router el día que contestó con lo que tenía detrás, tal como quedó guardado: servicios sin fecha."""
-    perfil = _perfil(db, CUDY, AHORA - hace, puertos=[53, 80, 139, 443, 445], nb="PRINCIPAL")
+    """El router el día que contestó con lo que tenía detrás, tal como quedó guardado: servicios sin fecha.
+
+    Sin el 53: con él y su página ya se reconoce como router ese mismo día (test_router_de_marca.py).
+    """
+    perfil = _perfil(db, CUDY, AHORA - hace, puertos=[139, 443, 445], nb="PRINCIPAL")
     perfil["last_identified"] = (AHORA - hace).isoformat()
     for s in perfil["services"]:
         s.pop("seen_at", None)

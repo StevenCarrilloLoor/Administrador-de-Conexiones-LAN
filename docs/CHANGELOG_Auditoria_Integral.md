@@ -1734,10 +1734,48 @@ conocida de un equipo con varias, se pasaba a otra aunque Windows la confirmara,
 (16 en 120 barridos con un 10 % de pérdidas). Ahora se le pregunta. Además, en una red recortada ya no se dice que el router «no
 contestó» (no se le preguntó) ni que «aísla a sus clientes».
 
+**A quien se anuncia sin estar en la lista se le pregunta.** Lo que contestaba a mDNS, SSDP o WS-Discovery sin estar en línea se
+tiraba. Ahora el barrido siguiente pregunta a esas direcciones, una vez cada una y 64 como mucho; solo entra quien conteste con su MAC,
+porque un anuncio puede llevar la dirección de otro.
+
 **Medido** en la PC, solo leyendo su tabla: 3,5 ms por adaptador frente a 498 ms con `netsh`, con las mismas filas. **Sin medir:**
 que SendARP pregunte por el adaptador indicado (está documentado), y cuánto alarga cada barrido preguntar a los que están apagados.
 **Límites:** con menos de tres equipos de MAC fija, un cambio de router no se distingue de otra red; con dos redes del mismo rango y
 routers distintos, cada ciclo tarda unos 3 s más.
+
+### Identificar mejor los equipos de la casa
+
+**Motivo.** La aplicación ya recogía pistas que no usaba o que leía mal: cámaras con el país de fábrica como ubicación, una tele que
+salía como equipo de Apple, un teléfono que contaba como varios y un router que comparte un disco dado por PC con Windows.
+
+- **Lo de fábrica no es un dato.** País, ciudad del fabricante, «Windows Media Player», «Smart TV» y «cmcc.wifi» dejan de enseñarse,
+  también en lo ya guardado; «cmcc.wifi» tampoco sale ya como título.
+- **Tipo.** 8008 y 8009 juntos son Google Cast y van antes que AirPlay. AirPlay de otra marca no es Apple. NetBIOS dice
+  «computadora», nunca Windows, y calla ante cualquier señal de impresora o disco de red.
+- **Router de marca.** Marca de red + 53 + su página, sin escritorio remoto, es un router aunque comparta archivos. El modelo de un
+  Cudy (series M, WR, RE, TR, AP y LT) dice qué es; los WU y WE son adaptadores. Ninguna de las dos cosas le quita el nombre a la
+  puerta de enlace. En el título pone «Router» o «Equipo de red», no «Red».
+- **El mismo equipo.** «Misma dirección de fábrica» (97), la que anuncia el propio iPhone o iPad, y «misma tarjeta de red» (90). Esa
+  dirección es un dato personal: no va en frases ni claves. La ficha ofrece poner el nombre que dijo el otro registro.
+- **Router por sus dos lados** (80): dice qué red «repartía» y hasta cuándo se vio. Nunca «reparte».
+- **Confianza.** La de la ficha es la de qué es el equipo; sin tipo, 64 como mucho. Antes decía «alta» si solo se sabía bien el nombre.
+- **Dahua** (`agent/dahua_discovery.py`): una pregunta fija de 90 bytes por ronda, directa al equipo, y solo si es de la marca o tiene
+  abierto el 37777. **LuCI y Cudy:** una lectura más como mucho, a una ruta constante, sin clave ni redirecciones. Se pregunta también
+  por `_cmagent._tcp`, que anuncia quien dirige la malla.
+
+**Medido sobre una copia de la base** (145 equipos, sin tocar la red): 5 cambian de tipo, todos a mejor; desaparece un
+modelo falso; en «el mismo equipo» aparece un grupo nuevo (la tele), otro gana un tercer registro y dos ganan pruebas. La confianza baja
+en 30 fichas: el contador «Confianza alta» de Análisis bajará al actualizar, y es lo correcto.
+
+**Sin medir** (pide permiso del dueño): que un Dahua conteste, que un Cudy enseñe «HW:» y que anuncie la malla.
+
+**Trampas para no volver a pisar**
+- Por el puerto de Dahua (UDP 37810) también se cambia la configuración: la pregunta es una constante y una prueba compara sus bytes.
+- El nombre de fábrica de un Dahua puede ser su número de serie: se descarta si coinciden.
+- `_probe_one` recibe solo la IP y tiene muchos dobles. Lo que depende de la marca va en `_sondear`, que `tests/conftest.py` dobla.
+- La evidencia secundaria no caduca sola: la frase de la malla se quita al caducar su anuncio.
+- Un comentario en `agent/` con forma de «Xxx (yyy)» lo recoge la prueba de etiquetas como si fuera un tipo.
+- **No hecho:** el ancla en `device_anchors`. `find_related` solo recibe filas y perfiles, así que nadie la leería.
 
 ---
 

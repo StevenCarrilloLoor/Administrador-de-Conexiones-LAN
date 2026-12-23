@@ -13,7 +13,7 @@ Releases, publicada con el sí del dueño.
 | Probar en un móvil de verdad: el código QR de los avisos, la portada y «Ver desde el móvil» | Dueño | Avisos en el móvil, y la dirección que da Ajustes |
 | Mirar los registros tras los primeros días de uso real | IA | `dist\logs\app.log`: cortes de internet, avisos de vigilados y repaso de puertos |
 | Wi‑Fi de casa y «¿Qué le pasa?» contra una red de verdad | IA, con permiso | Todo se midió con respuestas simuladas |
-| Preguntar el modelo a los aparatos Dahua por su propio descubrimiento | IA | UDP 37810, `DHDiscover.search`: contesta modelo, clase y versión sin contraseña. Hoy no se usa, y a un monitor de videoportero (`DeviceClass` VTH) que no da el modelo por otra vía se le llama «Cámara IP» |
+| Ver si un Dahua y un Cudy de verdad contestan a las preguntas nuevas de identidad | IA, con permiso | La de Dahua por UDP 37810, la entrada LuCI («HW:») y el anuncio de malla (`_cmagent._tcp`). Está programado y probado con dobles; ninguna respuesta real vista |
 | Lector de pantalla de verdad | IA | Hoy solo se comprueba el texto que recibe la zona de voz |
 
 **Hecho sin dibujo previo** (el lienzo no lo traía; se usaron sus piezas y falta que el dueño lo vea): ninguna copia guardada y

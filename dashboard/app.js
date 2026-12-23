@@ -2946,7 +2946,8 @@ function renderPresenceRanking() {
 
 
 function serviceLabel(s) {
-  const name = String(s.name || "").replace(/^_/, "").replace(/\._(tcp|udp)\.local\.?$/, "");
+  const crudo = String(s.name || "").replace(/^_/, "").replace(/\._(tcp|udp)\.local\.?$/, "");
+  const name = crudo === "cmagent" ? "Malla Wi‑Fi de Cudy" : crudo;
   return s.port ? `${name} · ${s.port}` : name;
 }
 /* Un mismo puerto suele llegar dos veces (anuncio mDNS "_googlecast._tcp.local" y
@@ -3496,11 +3497,11 @@ function sugerenciasNombre(d) {
     out.push({ valor: v, motivo, ico });
   };
   const c = state.related.get(d.id);
-  if (c && Number(c.confidence || 0) >= 65) {
-    (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x))
-      .filter((o) => o && o.custom_name).forEach((o) => add(o.custom_name, "parece el mismo equipo", "link"));
-  }
+  const gemelos = c && Number(c.confidence || 0) >= 65
+    ? (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x)).filter(Boolean) : [];
+  gemelos.forEach((o) => add(o.custom_name, "parece el mismo equipo", "link"));
   add(d.detected_name, "lo anuncia el equipo", "signal");
+  gemelos.forEach((o) => add(o.detected_name, "lo dijo su otro registro", "link"));
   add(d.hostname, "su nombre en el DNS de la red", "signal");
   if (d.detected_model) add(d.owner ? `${d.detected_model} de ${d.owner}` : d.detected_model, "su modelo", "tag");
   return out.slice(0, 4);

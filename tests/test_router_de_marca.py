@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from agent.identity_service import _type_from_services, reclassify_profile, type_from_model
+from api.routers.devices import display_name
 
 CUDY = "Shenzhen Cudy Technology Co., Ltd."
 RED = "Red (router/AP Cudy)"
@@ -71,3 +72,19 @@ def test_con_su_modelo_la_confianza_es_alta():
 def test_la_puerta_de_enlace_sigue_llamandose_asi(modelo, puertos, confianza):
     nuevo = reclassify_profile(_equipo("Router / Gateway"), _perfil(modelo, puertos))
     assert (nuevo["detected_type"], nuevo["confidence"]) == ("Router / Gateway", confianza)
+
+
+@pytest.mark.parametrize("host, titulo", [
+    ("cmcc.wifi", "Cudy · Router · .2"), ("CMCC.WIFI.", "Cudy · Router · .2"), ("localhost", "Cudy · Router · .2"),
+    ("tv", "tv"), ("despacho.lan", "despacho.lan")])
+def test_el_nombre_que_se_ponen_muchos_routers_no_es_el_titulo(host, titulo):
+    """«cmcc.wifi» no dice cuál de los tres es; la marca y el final de la dirección, sí."""
+    assert display_name({**_equipo(), "hostname": host}, {"detected_type": RED}) == titulo
+
+
+@pytest.mark.parametrize("vendor, tipo, titulo", [
+    (CUDY, RED, "Cudy · Router · .2"), ("eero inc.", "Red (mesh Eero)", "eero · Router · .2"),
+    # Hacen también conmutadores y cámaras: no se dice router de lo que no se sabe.
+    ("Cisco Systems, Inc", "Red (Cisco)", "Cisco · Equipo de red · .2")])
+def test_el_titulo_dice_que_aparato_es_y_no_solo_red(vendor, tipo, titulo):
+    assert display_name({**_equipo(tipo), "vendor": vendor}) == titulo

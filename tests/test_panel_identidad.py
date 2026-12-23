@@ -605,6 +605,23 @@ def test_sugerencias_de_nombre_sin_repetir_y_sin_inventar(js):
     assert r[0]["motivo"] == "parece el mismo equipo"
 
 
+@con_node
+def test_si_nadie_lo_nombro_se_sugiere_el_que_dijo_su_otro_registro(js):
+    lista, grupo = _gemelos(90)
+    lista[0].update(custom_name=None, detected_name="Tele del salón")
+    lista[1].update(detected_name=None, hostname=None, detected_model=None)
+    r = js(f"""
+        __equipos({json.dumps(lista)});
+        const con = (confianza) => {{
+          const g = Object.assign({json.dumps(grupo)}, {{ confidence: confianza }});
+          state.related = new Map([[1, g], [2, g]]);
+          return sugerenciasNombre(state.byId.get(2)).map((s) => [s.valor, s.motivo]);
+        }};
+        return [con(90), con(60), serviceLabel({{ name: "_cmagent._tcp.local", port: 8443 }}), serviceLabel({{ name: "SMB", port: 445 }})];
+    """)
+    assert r == [[["Tele del salón", "lo dijo su otro registro"]], [], "Malla Wi‑Fi de Cudy · 8443", "SMB · 445"]
+
+
 # --------------------------------------------------------------------------- #
 # Lista: «Por revisar», marca de origen del nombre y «MAC privada» explicada
 # --------------------------------------------------------------------------- #

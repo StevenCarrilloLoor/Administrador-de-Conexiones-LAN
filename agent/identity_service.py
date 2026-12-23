@@ -146,6 +146,10 @@ def _clean(value: object, limit: int = 160) -> Optional[str]:
     return text[:limit] or None
 
 
+# Nombres del DNS que no dicen ni que es el equipo. El ultimo se lo ponen a si mismos
+# muchos routers.
+NOMBRES_DE_NADIE = {"localhost", "host.docker.internal", "gateway.docker.internal", "cmcc.wifi"}
+
 # Lo que un televisor se llama a si mismo mientras nadie le pone nombre: no lo
 # distingue de otro, pero si dice que es (ver _tipo_de_nombre_de_fabrica).
 _TELE_SIN_NOMBRE = re.compile(r"^(?:(?:smart|android|google)[ -]?)?tv$", re.I)
@@ -153,14 +157,11 @@ _TELE_SIN_NOMBRE = re.compile(r"^(?:(?:smart|android|google)[ -]?)?tv$", re.I)
 
 def _generic_name(value: str | None) -> bool:
     text = (value or "").lower().rstrip(".")
-    return not text or bool(_TELE_SIN_NOMBRE.match(text)) or text in {
-        "localhost", "host.docker.internal", "gateway.docker.internal",
+    return not text or bool(_TELE_SIN_NOMBRE.match(text)) or text in NOMBRES_DE_NADIE or text in {
         "router", "unknown", "desconocido",
         # Nombres de fabrica que describen el tipo, no al equipo concreto.
         "ipc", "ipcam", "ip camera", "network camera", "camera", "webcam",
         "nvr", "dvr", "xvr", "mediarenderer", "media renderer",
-        # El nombre que muchos routers se ponen a si mismos en su propio DNS.
-        "cmcc.wifi",
     }
 
 
