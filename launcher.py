@@ -8,6 +8,9 @@ Flujo al iniciar (el .exe pide elevacion via manifiesto requireAdministrator):
   4. Abrir el navegador en http://localhost:18765 cuando el servidor este listo.
   5. Mostrar un icono en la bandeja del sistema con 'Abrir el panel', 'Olvidé la contraseña…' y 'Salir'.
 
+«Cerrar y abrir ahora» lanza AdministradorLAN.exe --relevo=<turno>: espera a que la que
+habia termine de cerrarse y sigue desde el paso 1, sin abrir otra pestaña (agent/relaunch.py).
+
 Modo de prueba no interactivo:  AdministradorLAN.exe --selftest
   (o python launcher.py --selftest): arranca el servidor, comprueba /api/auth/status y
   sale con codigo 0/1, sin dialogos, sin navegador y sin bandeja.
@@ -396,6 +399,81 @@ def install_console_close_handler(on_close) -> None:
 _CONSOLE_HANDLER = None
 
 
+class Relevo:
+    """«Cerrar y abrir ahora», del lado que se cierra. El panel llama a `abrir` y,
+    ya contestado, a `cerrar` (POST /api/restart)."""
+
+    def __init__(self, server, thread, exe: str):
+        self._server, self._thread, self._exe = server, thread, exe
+        self._candado = threading.Lock()
+        self._abierta = self._cerrando = False
+        self.icono = None                       # lo pone run_tray
+        self.bandeja_cerrada = threading.Event()
+
+    def abrir(self) -> None:
+        """Deja la nueva lista y en espera. NoSePudoAbrir: aqui no ha pasado nada."""
+        from agent import relaunch
+        with self._candado:                     # dos pulsaciones: una sola nueva
+            if not self._abierta:
+                relaunch.lanzar(self._exe)
+                self._abierta = True
+
+    def cerrar(self) -> None:
+        """Vuelve enseguida: apagar desde la propia peticion la dejaria esperandose a si misma."""
+        with self._candado:
+            if self._cerrando:
+                return
+            self._cerrando = True
+        log.info("Cerrando para volver a abrirse (pedido desde el panel).")
+        threading.Thread(target=self._apagar, name="relevo", daemon=True).start()
+
+    def _apagar(self) -> None:
+        try:
+            # Lo primero y con su plazo entero: aqui se devuelve internet a los bloqueados.
+            shutdown_server(self._server, self._thread)
+        except Exception:
+            log.exception("Fallo al apagar el servidor para volver a abrirse")
+        finally:
+            # Con el icono puesto el proceso no termina y la nueva no entra. Se insiste
+            # porque pystray ignora stop() si la bandeja todavia no esta en marcha.
+            while not self.bandeja_cerrada.wait(0.3):
+                try:
+                    if self.icono is not None:
+                        self.icono.stop()
+                except Exception:
+                    log.exception("No se pudo quitar el icono de la bandeja")
+
+
+def _relevo_de(server):
+    return getattr(server.config.app.state, "relevo", None)
+
+
+def esperar_relevo(turno: str) -> bool:
+    """Del lado que se abre: avisa de que esta lista y espera a que la otra termine.
+
+    False: no hay que seguir. O la otra ya no espera, o con este config.ini no se
+    podria abrir, y entonces es mejor que la otra no se cierre.
+    """
+    from agent import relaunch
+    from api.config import Config
+    try:
+        Config.load()
+    except Exception as exc:
+        log.error("No se toma el relevo: config.ini no se puede leer (%s)", exc)
+        return False
+    if not relaunch.esperar_turno(turno):
+        log.warning("No se toma el relevo: la aplicacion anterior ya no lo espera.")
+        return False
+    log.info("La aplicacion anterior ha terminado: se sigue con el arranque.")
+    return True
+
+
+def esperar_puerto_libre(cfg, timeout: float = 10.0) -> None:
+    limite = time.monotonic() + timeout
+    while loopback_port_in_use(cfg) and time.monotonic() < limite:
+        time.sleep(0.25)
+
+
 def restablecer_contrasena(auth, abrir) -> None:
     """La salida de quien olvido la contraseña: solo desde la bandeja de esta PC."""
     if auth.is_configured() and message_box(
@@ -446,9 +524,17 @@ def run_tray(cfg, server, thread=None) -> None:
     )
     icon = pystray.Icon("AdministradorLAN", make_tray_image(),
                         "Administrador de Conexiones LAN", menu)
-    icon.run()
+    relevo = _relevo_de(server)
+    if relevo is not None:
+        relevo.icono = icon
+    try:
+        icon.run()
+    finally:
+        if relevo is not None:
+            relevo.bandeja_cerrada.set()
     # icon.run() vuelve cuando el usuario elige "Salir": recien aqui se apaga el
-    # servidor y se espera a que termine de restaurar la red.
+    # servidor y se espera a que termine de restaurar la red. Si vuelve por «Cerrar y
+    # abrir», ya esta apagado y esto no espera nada.
     shutdown_server(server, thread)
 
 
@@ -550,15 +636,22 @@ def main() -> int:
     setup_launcher_logging()
     if "--selftest" in sys.argv:
         return selftest()
+    from agent import relaunch, startup
+    turno = relaunch.turno_de(sys.argv)
+    if turno is not None and not esperar_relevo(turno):
+        return 1
 
     try:
         from api.config import Config
         cfg = Config.load()
         log.info("Iniciando AdministradorLAN (host=%s port=%s)", cfg.host, cfg.port)
 
+        if turno is not None:
+            esperar_puerto_libre(cfg)
         if existing_instance(cfg):
             log.info("Ya existe una instancia en el puerto %s; abriendo su dashboard.", cfg.port)
-            webbrowser.open(dashboard_url(cfg))
+            if turno is None:       # en un relevo, la pestaña que hay se recarga sola
+                webbrowser.open(dashboard_url(cfg))
             return 0
         if loopback_port_in_use(cfg):
             message_box(
@@ -583,9 +676,13 @@ def main() -> int:
             server, thread = start_server(cfg)
         # Cerrar la consola o la sesion de Windows tambien debe devolver la red.
         install_console_close_handler(lambda: shutdown_server(server, thread, timeout=4.0))
+        exe = startup.ejecutable()
+        if exe is not None:         # sin .exe (desarrollo) no hay nada que volver a abrir
+            server.config.app.state.relevo = Relevo(server, thread, exe)
         if wait_until_ready(cfg):
-            log.info("Servidor listo; abriendo navegador.")
-            webbrowser.open(dashboard_url(cfg))
+            log.info("Servidor listo%s.", "; abriendo navegador" if turno is None else "")
+            if turno is None:
+                webbrowser.open(dashboard_url(cfg))
         else:
             shutdown_server(server, thread, timeout=5.0)
             message_box(

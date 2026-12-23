@@ -13,7 +13,9 @@ import math
 import os
 import posixpath
 import re
+import secrets
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -296,6 +298,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
     # Estado compartido
     st = app.state
     st.config = cfg
+    st.run_id, st.started_at = secrets.token_hex(8), datetime.now(timezone.utc).isoformat()
     st.db = db
     st.device_repo = DeviceRepository(db)
     st.profile_repo = DeviceProfileRepository(db)
@@ -593,12 +596,18 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
     app.include_router(settings_router.router)
 
     @app.get("/api/status", tags=["status"])
-    def status():
+    def status(request: Request):
         caps = st.capabilities.as_dict()
         return {
             "app": "Administrador de Conexiones LAN",
             "version": app.version,
             "phase": 3,
+            # Cambian en cada arranque: asi sabe el panel que la aplicacion ya
+            # volvio despues de «Cerrar y abrir ahora».
+            "run_id": st.run_id, "started_at": st.started_at,
+            # Si «Cerrar y abrir ahora» se puede usar desde donde se esta mirando.
+            "can_restart": getattr(st, "relevo", None) is not None and settings_router.desde_esta_pc(request),
+            "from_this_pc": settings_router.desde_esta_pc(request),
             "capabilities": caps,
             "scanner": st.scanner.status,
             "rule_enforcement": st.rule_enforcer.status,

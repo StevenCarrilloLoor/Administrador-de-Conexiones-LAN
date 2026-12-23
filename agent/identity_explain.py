@@ -9,13 +9,17 @@ por dentro, asi que "HTTP 80" se traduce a "su pagina web".
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Optional
+
+from agent import apple_models
+from agent.oui import short_vendor
 
 # Traduccion de la fuente tecnica de cada evidencia a algo que entienda el dueno.
 _FUENTE_LLANA = {
-    "OUI MAC": "el prefijo de su MAC (su fabricante)",
+    "OUI MAC": "su fabricante",
     "Nombre asignado por el usuario": "el nombre que le pusiste",
-    "Heuristica OUI": "el prefijo de su MAC (su fabricante)",
+    "Heuristica OUI": "su fabricante",
     "Heuristica OUI confirmada por el nombre del usuario": "el nombre que le pusiste",
     "DNS inverso": "el DNS de la red",
     "mDNS/Bonjour": "lo que anuncia en la red (Bonjour)",
@@ -34,7 +38,7 @@ _FUENTE_LLANA = {
     "Nombre de esta PC": "el nombre de esta computadora",
     "Tabla de clientes del router": "lo que dice el router de él",
     "DHCP (nombre que da el equipo)": "el nombre que da al conectarse",
-    "DHCP (sistema del equipo)": "el sistema que dice al conectarse",
+    "DHCP (sistema del equipo)": "lo que dice al conectarse",
     "DHCP del router (MAC exacta)": "lo que dice el router de él",
     "Alias del router (MAC exacta)": "el nombre que tiene en el router",
 }
@@ -42,9 +46,9 @@ _FUENTE_LLANA = {
 # Que hacer segun por que no se sabe que es.
 _SIGUIENTE_PASO = {
     "mac_privada_sin_senales": (
-        "Este equipo oculta su fabricante a propósito (MAC privada) y no anuncia "
-        "nada. Ponle un nombre tú; o apaga su Wi-Fi un momento y mira cuál "
-        "desaparece de la lista."
+        "Tiene dirección cambiante: no dice su marca ni qué es. ¿Será de casa? Apaga "
+        "el Wi‑Fi de los móviles de uno en uno, espera dos minutos y mira en "
+        "Dispositivos si {equipo} queda «Sin conexión»."
     ),
     "no_responde": (
         "Responde en la red pero no dice qué es. Ponle un nombre tú, o revisa el "
@@ -55,7 +59,7 @@ _SIGUIENTE_PASO = {
         "equipo encendido, o ponle un nombre tú."
     ),
     "fuera_de_linea": (
-        "Está fuera de línea: solo se le vio pasar. Cuando vuelva a conectarse se "
+        "Está sin conexión: solo se le vio pasar. Cuando vuelva a conectarse se "
         "intentará identificar de nuevo."
     ),
 }
@@ -122,48 +126,154 @@ def name_source(row: dict, profile: dict) -> str:
     return "deducido"
 
 
+# El tipo que da el motor, dicho como lo diría una persona. En orden: gana el primero.
+# Lo que no este aqui sale tal cual, entre comillas.
+_TIPO_LLANO = tuple((re.compile(patron, re.I), frase) for patron, frase in (
+    (r"^esta pc$", "esta PC"),
+    (r"^(?:movil|móvil) \((.+)\)$", r"un móvil \1"),
+    (r"^(?:movil|móvil)$|^samsung \(movil\)$", "un móvil"),
+    (r"^tel[eé]fono / tablet$", "un móvil o una tableta"),
+    (r"^apple \((mac|ipad|iphone)\)$", r"un \1"),
+    (r"^apple \(iphone/ipod\)$", "un iPhone o un iPod"),
+    (r"^apple \(iphone/.*mac", "un iPhone, un iPad o un Mac"),
+    (r"^apple \(iphone/ipad", "un iPhone o un iPad"),
+    (r"apple ?tv", "un Apple TV"),
+    (r"^(samsung|hisense) \((?:movil/tv|tv/movil)\)$", "un móvil o una tele"),
+    (r"^tv / movil", "un móvil o una tele"),
+    (r"^huawei \(movil/red\)$", "un móvil o un equipo de red"),
+    (r"^xiaomi \(movil/iot\)$", "un móvil o un aparato de casa conectado"),
+    (r"^(?:amazon \(|iot / (?:amazon )?echo)", "un altavoz Echo u otro aparato de Amazon"),
+    (r"^google \(", "un móvil o un aparato de Google para la tele o la casa"),
+    (r"^iot / tv box", "un aparato para ver la tele"),
+    (r"^tv / streaming \((.+)\)$", r"una tele o un aparato para verla (\1)"),
+    (r"^(?:tv / streaming|tv / multimedia|roku|google cast)$", "una tele o un aparato para verla"),
+    (r"^tv / electrodomestico", "una tele o un electrodoméstico"),
+    (r"^tv / iot", "una tele o un aparato de casa conectado"),
+    (r"^(?:smart )?tv(?: \(.+\))?$|^samsungtv$", "una tele"),
+    (r"^red \(mesh (.+)\)$", r"un router o un repetidor \1"),
+    (r"^red \((?:router/ap )(.+)\)$", r"un router o un punto de acceso \1"),
+    (r"^red \((?:router|gateway)\)$|^router / (?:gateway|red|modem|ont)$|^router$", "un router"),
+    (r"^red \((.+)\)$", r"un equipo de red \1"),
+    (r"^router / access point$|^tp-link ap$", "un router o un punto de acceso"),
+    (r"^(?:camara|cámara) / iot", "una cámara o un aparato de casa conectado"),
+    (r"^(?:camara|cámara) / timbre$", "una cámara o un timbre con cámara"),
+    (r"^(?:camara|cámara)/grabador|^grabador", "un grabador de cámaras"),
+    (r"^(?:camara|cámara)(?: |$)", "una cámara"),
+    (r"^videoportero", "un videoportero"),
+    (r"^seguridad", "una alarma"),
+    (r"^altavoz / audio \((.+)\)$", r"un altavoz \1"),
+    (r"^(?:altavoz|sonos$|airtunes)", "un altavoz"),
+    (r"^consola \((.+)\)$", r"una consola \1"),
+    (r"^consola / red$", "una consola o un equipo de red"),
+    (r"^consola|^game console$", "una consola"),
+    (r"^impresora / camara$", "una impresora o una cámara"),
+    (r"^impresora", "una impresora"),
+    (r"^nas(?: /|$)", "un disco de red (NAS)"),
+    (r"^sbc / raspberry pi$", "una Raspberry Pi"),
+    (r"^pc / impresora", "una PC o una impresora"),
+    (r"^pc / router", "una PC o un router"),
+    (r"^pc / shield", "una PC o un aparato para ver la tele"),
+    (r"^pc (?:\(windows\)|/ servidor windows)$", "una PC con Windows"),
+    (r"^pc / servidor \(linux\)$", "una PC con Linux"),
+    (r"^(?:pc|computadora)(?: |$)", "una PC"),
+    (r"^iot \(puente (.+)\)$", r"el puente de unas luces \1"),
+    (r"^iot(?: |$)", "un aparato de casa conectado"),
+    (r"^(apple|samsung|huawei|xiaomi|google|amazon|hisense)(?: /.*)?$", r"un equipo de \1"),
+))
+
+
+@lru_cache(maxsize=512)
+def tipo_llano(tipo: str) -> str:
+    """«Movil (Android)» → «un móvil Android»; un tipo desconocido, entre comillas."""
+    for patron, frase in _TIPO_LLANO:
+        hallado = patron.search(tipo.strip())
+        if hallado:
+            return hallado.expand(frase).replace("/", " o ")
+    return f"«{tipo}»"
+
+
+# Lo que dice cada fuente de un TIPO, como razon suelta. El fabricante va aparte.
+_LO_DICE = {
+    "DHCP (sistema del equipo)": "lo dice al conectarse",
+    "DHCP (nombre que da el equipo)": "lo dice el nombre que da al conectarse",
+    "DHCP del router (MAC exacta)": "lo dice el router",
+    "Tabla de clientes del router": "lo dice el router",
+    "Alias del router (MAC exacta)": "lo dice el nombre que tiene en el router",
+    "DNS inverso": "lo dice el nombre que tiene en la red",
+    "mDNS/Bonjour": "lo anuncia en la red",
+    "SSDP/UPnP": "lo anuncia en la red",
+    "WS-Discovery/ONVIF": "se anuncia como cámara",
+    "NetBIOS": "lo dice su nombre de Windows",
+    "SNMP sysName": "lo dice su configuración",
+    "SNMP sysDescr": "lo dice su configuración",
+    "Servicios de red": "lo indican los servicios que ofrece",
+    "Familia del modelo": "lo dice su modelo",
+    "Nombre/modelo": "lo dicen su nombre y su modelo",
+    "Puerta de enlace de la red": "por él sale a internet la red",
+    "Adaptador de esta PC": "es un adaptador de esta computadora",
+    "Nombre de esta PC": "tiene el nombre de esta computadora",
+    "Nombre asignado por el usuario": "lo dice el nombre que le pusiste",
+    "Heuristica OUI confirmada por el nombre del usuario": "lo dice el nombre que le pusiste",
+}
+_LO_DICE_PREFIJO = (("HTTP", "lo dice su página web"), ("Huella web", "lo dice su página web"),
+                    ("DNS-SD", "lo anuncia en la red"), ("Tipo declarado en el router", "lo dice el router"))
+
+
+def _lo_dice(source: object) -> Optional[str]:
+    texto = str(source or "")
+    return _LO_DICE.get(texto) or next((f for p, f in _LO_DICE_PREFIJO if texto.startswith(p)), None)
+
+
+def _marca(row: dict, profile: dict) -> Optional[str]:
+    """La marca corta, o None si no se sabe (una direccion cambiante no la dice)."""
+    marca = str(short_vendor(profile.get("manufacturer") or row.get("vendor")) or "").strip()
+    return None if not marca or marca.lower().startswith(("mac aleatoria", "unknown", "desconocido")) else marca
+
+
 def summary(row: dict, profile: dict) -> Optional[str]:
     """Frase llana de por que se cree que es lo que es, o None si no hay nada.
 
-    Usa las evidencias de mas confianza (tipo, fabricante, modelo, nombre),
-    traduciendo la fuente. No repite la misma fuente dos veces.
+    «Creemos que es un móvil Android: lo dice al conectarse, y su fabricante es
+    Samsung.» Primero va lo que sostiene el tipo, de mas a menos confianza, y luego
+    el fabricante y el modelo: son hechos que ayudan, no la prueba.
     """
     profile = profile or {}
     tipo = profile.get("detected_type")
-    evidence = [item for item in (profile.get("evidence") or [])
-                if item.get("kind") in {"type", "manufacturer", "model", "name"}
-                and item.get("value")]
+    evidence = sorted((item for item in (profile.get("evidence") or []) if item.get("value")
+                       and item.get("kind") in {"type", "manufacturer", "model", "name"}),
+                      key=lambda item: int(item.get("confidence") or 0), reverse=True)
     if not tipo and not evidence:
         return None
-    evidence.sort(key=lambda item: int(item.get("confidence") or 0), reverse=True)
-    razones, vistas = [], set()
-    for item in evidence[:4]:
-        fuente = str(item.get("source") or "")
-        llano = _FUENTE_LLANA.get(fuente)
-        if not llano or llano in vistas:
-            continue
-        vistas.add(llano)
-        razones.append(llano)
-        if len(razones) >= 3:
-            break
-    if tipo:
-        type_conf = max((int(item.get("confidence") or 0)
-                         for item in evidence if item.get("kind") == "type"), default=0)
-        # Un tipo que sale solo del fabricante (50) es una conjetura: se dice asi.
-        verbo = "Creemos que es" if type_conf >= 60 else "Podría ser"
-        cabeza = f"{verbo} «{tipo}»"
-    else:
-        marca = profile.get("manufacturer") or row.get("vendor")
-        cabeza = f"Parece de «{marca}»" if marca else "No se sabe bien qué es"
-    if not razones:
-        return cabeza + "."
-    return cabeza + " por " + _unir(razones) + "."
+
+    def valor(kind: str) -> Optional[str]:
+        return next((str(item["value"]) for item in evidence if item["kind"] == kind), None)
+    marca = _marca({}, {"manufacturer": valor("manufacturer")}) or _marca(row, profile)
+    modelo = apple_models.comercial(valor("model")) or valor("model")
+    if not tipo:
+        if marca:
+            return f"Solo se sabe que su fabricante es {marca}" + (f" y su modelo, {modelo}." if modelo else ".")
+        if modelo:
+            return f"Solo se sabe que su modelo es {modelo}."
+        nombre = valor("name")
+        return f"No se sabe qué es: solo que se llama «{nombre}»." if nombre else None
+    de_tipo = [item for item in evidence if item["kind"] == "type"]
+    que = tipo_llano(str(tipo))
+    # Un tipo que sale solo del fabricante (50) es una conjetura: se dice asi.
+    if max((int(item.get("confidence") or 0) for item in de_tipo), default=0) < 60:
+        return f"Podría ser {que}: " + (f"solo se sabe que su fabricante es {marca}." if marca
+                                        else "no hay nada que lo confirme.")
+    razones = list(dict.fromkeys(filter(None, (_lo_dice(item.get("source")) for item in de_tipo))))[:2]
+    if marca:
+        razones.append(f"su fabricante es {marca}")
+    if modelo and len(razones) < 3 and "lo dice su modelo" not in razones:
+        razones.append(f"su modelo es {modelo}")
+    return f"Creemos que es {que}" + (f": {_unir(razones)}." if razones else ".")
 
 
 def _unir(partes: list[str]) -> str:
     if len(partes) == 1:
         return partes[0]
-    return ", ".join(partes[:-1]) + " y " + partes[-1]
+    return ", ".join(partes[:-1]) + ", y " + partes[-1]
 
 
 def unknown_reason(row: dict, profile: dict, *, online: bool = True) -> Optional[str]:
@@ -202,8 +312,10 @@ def unknown_reason(row: dict, profile: dict, *, online: bool = True) -> Optional
     return "no_responde"
 
 
-def next_step(reason: Optional[str]) -> Optional[str]:
-    return _SIGUIENTE_PASO.get(reason or "")
+def next_step(reason: Optional[str], equipo: Optional[str] = None) -> Optional[str]:
+    """Que hacer; `equipo` es el nombre con el que sale en la lista, para buscarlo ahi."""
+    paso = _SIGUIENTE_PASO.get(reason or "")
+    return paso and paso.replace("{equipo}", f"«{equipo}»" if equipo else "este equipo")
 
 
 # Categoria corta de un tipo, con los MISMOS patrones y en el MISMO orden que

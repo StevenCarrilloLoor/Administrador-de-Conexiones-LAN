@@ -457,7 +457,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/devices` | ✅ lista con estado actual (incluye `is_self` para la propia PC) |
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
 | GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
-| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación; al agrupar, el grupo se recorta como en `PATCH` (solo espacios = quitarlo) |
+| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar, confianza, dueño) con una sola reconciliación; grupo, confianza y dueño se guardan como en `PATCH` (vacío = quitarlo) y `previous` devuelve lo que tenía cada equipo, para deshacer |
 | GET | `/api/devices/stale?days=N` | ✅ equipos sin verse desde hace N días (1–3650, 30 por defecto); por defecto solo los de MAC privada y sin nombre, grupo ni notas (`random_only`, `unlabeled`). Cada uno dice si se puede olvidar, por qué no, y cuánto historial tiene |
 | POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` guarda antes una copia propia de la base, `lanmanager-olvido-AAAAMMDD-HHMMSS.db` (se conservan las 5 últimas; la diaria no se toca; `backup` dice su nombre; si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. Con `backup_keep = 0` no hay copia (`backup: null`) y `message` lo dice. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
 | GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas. Las sesiones salen de todo el historial retenido, así que `connection_count` es el mismo total que da la exportación (también en lo que devuelven `PATCH` y `/watch`); `history` lleva los 200 eventos más recientes y `sessions` las 100 últimas |
@@ -506,6 +506,8 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/devices/{id}/diagnose` | ✅ «¿qué le pasa?»: mide el equipo y el router a la vez y dice de quién es la culpa |
 | GET / PUT | `/api/preferences` | ✅ preferencias de la app (vigilancia de internet, plan contratado, pruebas de velocidad programadas, resumen diario…) |
 | GET / PUT | `/api/settings` | ✅ los ajustes de `config.ini` que se pueden cambiar desde el panel, con su ayuda y sus límites. Lo que abre la app a la red solo se cambia desde la propia PC y nunca sin contraseña |
+| GET | `/api/access` | ✅ la dirección para abrir el panel desde el móvil, o por qué no la hay y qué cambiar |
+| POST | `/api/restart` | ✅ «Cerrar y abrir ahora»: deja la aplicación nueva en espera, contesta, devuelve la red a su sitio y se cierra (solo desde la propia PC; 409 si no es la versión `.exe`) |
 | GET / PUT | `/api/startup` | ✅ si la app se abre al iniciar Windows (solo en la versión `.exe` y desde la propia PC) |
 | POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
 | GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo. Un equipo que casi siempre contesta al ping (`habitual_icmp`) y deja de hacerlo cuenta como fallo (`failed_pct`), no como «presente sin responder» |
@@ -527,7 +529,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/maintenance/database/check` | ✅ comprueba la integridad (`PRAGMA quick_check`) y dice cuánto tardó |
 | GET | `/api/backup` | ✅ estado de las copias de seguridad: activadas, cuántas se conservan, carpeta, la última (archivo, hora y tamaño) y el último fallo |
 | POST | `/api/backup` | ✅ rehace ahora la copia de hoy (409 si `backup_keep = 0`) |
-| GET | `/api/backup/copies` | ✅ todas las copias, con cuántos equipos, nombres y reglas lleva cada una y si se puede usar |
+| GET | `/api/backup/copies` | ✅ todas las copias, con cuántos equipos, nombres y reglas lleva cada una, si se puede usar y por qué no; y lo que hay ahora, para comparar |
 | POST | `/api/backup/restore` | ✅ vuelve a una copia al cerrar y abrir la aplicación: guarda antes la base de hoy y conserva la contraseña actual (solo desde esta PC) |
 | DELETE | `/api/backup/restore` | ✅ cancela la vuelta pendiente (solo desde esta PC) |
 | GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
