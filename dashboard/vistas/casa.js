@@ -136,7 +136,9 @@ function casaPintarEscena() {
     m = casaMedir(gente, casa.ancho); vacia = false;
     html = casaZonas(gente, coloresDe(gente), m, (datos.watching || {}).text, portada.genteFallo ? casaViejo(portada.genteLeida, "gente") : "");
   }
-  const largo = gente.some((p) => p.name.length > 14);
+  // Un nombre en dos líneas pide más suelo; sin dueños, el del móvil por el que se pregunta.
+  const nombres = gente.length ? gente.map((p) => p.name) : [(state.byId.get(casa.turno) || {}).display_name || ""];
+  const largo = nombres.some((n) => n.length > 14);
   caja.className = ["casa-escena", m.mov ? "mov" : "", m.denso ? "denso" : "", m.justo ? "justo" : "", vacia ? "vacia" : "", largo ? "nombres-largos" : ""].filter(Boolean).join(" ");
   if (caja.style.setProperty) { caja.style.setProperty("--am", `${m.am}px`); caja.style.setProperty("--af", `${m.af}px`); }
   caja.setAttribute("aria-busy", String(datos === undefined));

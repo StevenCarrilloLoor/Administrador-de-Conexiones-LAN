@@ -166,7 +166,8 @@
 .lote-2{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px 10px 20px;border-top:1px solid var(--line);background:var(--surface-2);border-radius:0 0 var(--r-xl) var(--r-xl)}
 #bulk-bar:not([hidden])~#undo-bar{bottom:156px}
 body:has(#bulk-bar:not([hidden])) .toasts{bottom:156px}
-body:has(#bulk-bar:not([hidden])) .content{padding-bottom:180px}   /* la barra no tapa el final de la lista */
+body:has(#bulk-bar:not([hidden])) .content{padding-bottom:180px}   /* la barra no tapa el final de la lista ni la fila con el foco */
+html:has(#bulk-bar:not([hidden])){scroll-padding-bottom:160px}
 
 /* ---- Más estrecha: primero quién es y debajo la pregunta ---- */
 @media (max-width:1100px){
@@ -260,6 +261,8 @@ body:has(#bulk-bar:not([hidden])) .content{padding-bottom:180px}   /* la barra n
   #undo-bar{width:max-content;max-width:calc(100vw - 32px);flex-wrap:nowrap}   /* en una línea: el aviso de abajo no la tapa */
   #bulk-bar:not([hidden])~#undo-bar,body:has(#bulk-bar:not([hidden])) .toasts{bottom:260px}
   body:has(#bulk-bar:not([hidden])) .content{padding-bottom:280px}
+  html:has(#bulk-bar:not([hidden])){scroll-padding-bottom:264px}
   body:has(#bulk-bar.abierta:not([hidden])) .content{padding-bottom:400px}
+  html:has(#bulk-bar.abierta:not([hidden])){scroll-padding-bottom:384px}
   body:has(#bulk-bar.abierta:not([hidden])) .toasts,#bulk-bar.abierta:not([hidden])~#undo-bar{bottom:380px}
 }
