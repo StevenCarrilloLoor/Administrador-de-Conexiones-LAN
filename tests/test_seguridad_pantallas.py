@@ -225,15 +225,19 @@ async def test_preguntar_por_una_regla_responde_por_esa_y_trae_la_lista_nueva(cl
     assert r["fixed"] is None and "no contestó" in r["text"]
 
 
-async def test_tras_borrarla_sabe_si_el_puerto_sigue_abierto_en_casa(client, app, red, con_router):  # noqa: F811
-    clave, con_router["leido"] = "abierto:TCP:23:192.168.1.9:23", leido()
-    for estado, frase in ((ABIERTO, "sigue abierto."), (CERRADO, "también está cerrado."), (MUDO, None)):
+@pytest.mark.parametrize("estados,protocolo,frase", [
+    ((ABIERTO,), "TCP", "En tu red, el puerto 23 de camara-patio sigue abierto."),
+    ((ABIERTO, CERRADO), "TCP", "En tu red, el puerto 23 de camara-patio también está cerrado."),
+    ((ABIERTO, MUDO), "TCP", ""),            # tapado no es cerrado ni abierto: no se dice
+    ((ABIERTO,), "UDP", "")])                # la app solo mira TCP
+async def test_tras_borrarla_sabe_si_el_puerto_sigue_abierto_en_casa(  # noqa: F811
+        client, app, red, con_router, estados, protocolo, frase):
+    con_router["leido"] = leido()
+    for estado in estados:
         poner_sonda(app, Equipo({23: estado, 80: ABIERTO}))
         await revisar_puertos(client, app, {"device_id": red})
-        r = (await client.post("/api/security/check", json={"key": clave})).json()["rule_check"]
-        if frase:
-            assert r["text"].endswith(frase), estado
-    assert "sigue abierto" not in r["text"], "tapado no es abierto"
+    r = (await client.post("/api/security/check", json={"key": f"abierto:{protocolo}:23:192.168.1.9:23"})).json()
+    assert (r["rule_check"]["fixed"], r["rule_check"]["text"]) == (True, frase)
 
 
 @pytest.mark.parametrize("clave", ["puerto:A4:00:00:00:00:01:23", "abierto:TCP:23", "abierto:TCP:x:192.168.1.9:23", "upnp"])

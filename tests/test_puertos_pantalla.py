@@ -221,6 +221,11 @@ async def test_el_puerto_de_la_ficha_lleva_su_propio_titulo(client, app, red):  
     assert telnet["title"] == "camara-patio se puede manejar desde tu red" and telnet["technical"] == "Telnet, puerto 23"
     assert telnet["steps"][0] == "Abre su página." and f["page_url"] == "http://192.168.1.9:80/"
     assert (web["title"], web["mode"], web["steps"], web["technical"]) == (None, None, [], "Página web, puerto 80")
+    assert (telnet["accepted"], telnet["accepted_at"]) == (False, None)
+    await client.post("/api/security/accept", json={"key": telnet["security_key"]})
+    dado = (await client.get(f"/api/devices/{red}/ports")).json()["ports"][0]
+    guardado = (await client.get("/api/security")).json()["accepted"][0]
+    assert dado["accepted"] is True and dado["accepted_at"] == guardado["accepted_at"] and dado["title"] == telnet["title"]
 
 
 # -- lo que contó el router ------------------------------------------------------------------------ #

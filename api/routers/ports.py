@@ -274,7 +274,8 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
                 r.update({k: suya[k] for k in ("title", "text", "action", "steps", "mode", "buttons")})
         puertos.append({**r, "internet": True if reglas else None if sin_leer else False, "last_open": visto,
                         "first_seen": fila.get("first_seen"), "last_checked": fila.get("last_checked") or visto,
-                        "banner": fila.get("banner"), "accepted": clave in buenos, "security_key": clave, "rules": reglas,
+                        "banner": fila.get("banner"), "accepted": clave in buenos, "accepted_at": buenos.get(clave),
+                        "security_key": clave, "rules": reglas,
                         "open_url": direccion_web(d["ip"], puerto) if puerto in WEB and se_llega else None})
     puertos.sort(key=lambda p: (PESO[p["severity"]], p["port"]))
     vivos = [p["severity"] for p in puertos if p["severity"] and not p["accepted"]]
