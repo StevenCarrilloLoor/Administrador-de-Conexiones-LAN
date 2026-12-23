@@ -1602,6 +1602,27 @@ Lo que se aprende al juntarlas:
 vuelve en 9-16 s en la misma dirección, el proceso viejo termina, no queda su carpeta temporal y no se abre otra pestaña.
 Sin probar: con permisos de administrador, que es como se usa (el aviso de Windows solo lo acepta el dueño).
 
+### Los dos revisores del final (`de0d261`)
+
+Uno leyó el código del panel y otro miró las pantallas, los dos en contexto limpio. Ningún fallo impedía usar la app; estos
+sí engañaban. Cada uno se reprodujo antes de arreglarlo y tiene su prueba (`tests/test_panel_a_destiempo.py` y
+`tests/test_otra_red_en_pantalla.py`):
+
+| Qué pasaba | Qué hace ahora |
+|---|---|
+| Doble clic o Intro mantenido en «Revisar uno tras otro»: contestaba también por el siguiente | Una pulsación, un equipo (`repetida` y `unaVez` en `app.js`) |
+| Un ajuste cambiado mientras se guardaba el anterior se perdía | Se guarda detrás, y el error de uno no se carga al otro (`aju.vuelo`) |
+| «Deshacer» un lote decía «hecho» aunque fallara en alguno | Cuenta equipo a equipo y ofrece lo que falta (`deshacerLote`) |
+| «Cerrar y abrir» con otra dirección, si no llegaba a cerrarse: pantalla sin salida | Se sigue mirando la de siempre y, pasado el plazo, se dice |
+| Un puerto que se volvió a abrir seguía «ya está cerrado» | Manda lo más nuevo (`segMasNuevo`) |
+| El resumen daba por ausentes a los vigilados de otra red | «No se sabe de…: no se miró su red», con el criterio de la barra de la ficha (`absence_provable`) |
+| Seguridad mandaba comprobar equipos de otra red | Lo dice antes de los pasos (`other_network`) |
+
+- **Una respuesta que llega tarde no pisa a una más nueva.** Quien lea lo mismo dos veces lleva un turno (`aju.turnos`,
+  `genteTurno`, `hoyTurno`).
+- **Un dato nuevo de `/api/overview` no llega al panel si no está en `OverviewOut`** (`api/models.py`): FastAPI lo quita sin
+  avisar. La prueba tiene que leerlo por la API, no llamando a la función.
+
 ---
 
 ## 7. Cómo se verificó

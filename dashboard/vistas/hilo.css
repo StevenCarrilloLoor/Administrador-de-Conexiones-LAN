@@ -74,6 +74,7 @@
 .viva.sinrouter .ant-i,.fic-apagado .ant-i{transform:rotate(-58deg)}.viva.sinrouter .ant-d,.fic-apagado .ant-d{transform:rotate(58deg)}
 .led{transform-box:fill-box;transform-origin:center;transition:transform var(--t-color)}
 .viva.sinrouter .led,.fic-apagado .led{transform:scale(0)}
+.fic-apagado svg{overflow:visible}      /* las antenas caídas asoman por los lados */
 .nudo,.nucleo{transform-box:fill-box;transform-origin:center}
 .viva .n2 .nucleo{transition:transform var(--t-pieza) var(--c-encaja),fill var(--t-color)}
 .viva.corte .n2 .nucleo,.viva.espera2 .n2 .nucleo,.viva.duda .n2 .nucleo{transform:scale(0);transition:transform var(--t-color) var(--c-llega),fill var(--t-color)}
