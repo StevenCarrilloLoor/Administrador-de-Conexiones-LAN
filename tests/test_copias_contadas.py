@@ -291,3 +291,14 @@ def test_una_vuelta_que_fallo_no_ofrece_deshacer_nada(casa):
                                 "previous": "lanmanager-antes-de-volver-20261222-120000.db"})
     v = copias.status()["restore"]
     assert (v["state"], v["undo_file"], v["previous_damaged"]) == ("fallo", None, False)
+
+
+def test_lo_que_se_aparto_danado_sigue_siendolo_aunque_ahora_no_se_pueda_abrir(casa, monkeypatch):
+    """Una base rota con su diario al lado ni se abre en solo lectura: parecería «ocupada», que puede estar bien."""
+    db, copias, carpeta = casa
+    db.close()
+    Path(db.path).write_bytes(b"esto no es una base" * 400)
+    assert bk.recuperar_base(db.path, AYER) is None
+    monkeypatch.setattr(BackupService, "_mirar", lambda *a: {"state": "ocupada"})
+    v = copias.status()["restore"]
+    assert (v["undo_file"], v["previous_damaged"]) == (None, True)

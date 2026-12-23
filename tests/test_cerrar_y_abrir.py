@@ -489,3 +489,17 @@ async def test_no_se_cierra_si_con_lo_guardado_no_podria_volver(app, ini, monkey
         ini.write_text("[server]\nport = muchos\n", encoding="utf-8")
         assert (await pc.post("/api/restart")).status_code == 409
     assert app.state.relevo.pasos == []
+
+
+async def test_el_puerto_que_ya_tiene_esta_misma_no_cuenta_como_ocupado(app, ini):
+    """En marcha lo tiene ella: si se comprobara, «Cerrar y abrir ahora» no funcionaría nunca."""
+    import socket
+    app.state.relevo = _Relevo()
+    with socket.socket() as mio:
+        mio.bind(("127.0.0.1", 0))
+        mio.listen()
+        app.state.config.port = puerto = mio.getsockname()[1]
+        Config.save_values({("server", "port"): str(puerto)})
+        async with _desde(app) as pc:
+            assert (await pc.post("/api/restart")).status_code == 200
+    assert app.state.relevo.pasos == ["abrir", "cerrar"]
