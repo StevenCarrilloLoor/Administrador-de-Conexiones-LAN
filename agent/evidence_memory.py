@@ -10,7 +10,8 @@ dato pierde fuerza cuando se cumplen las dos cosas, y solo frente a otro que cho
 * lleva RONDAS rondas sin repetirse estando el equipo despierto (`missed`). Un equipo apagado o dormido no
   contesta a nada, y su silencio no dice nada;
 * ha pasado más de DIAS_DE_GRACIA desde la última vez que se vio (`observed_at`) o que otra fuente dijo lo mismo
-  (`confirmed_at`). Una tarde ocupado no basta.
+  (`confirmed_at`). Una tarde ocupado no basta. Los días en que nadie le preguntó (la PC apagada, el equipo dormido
+  o de viaje) no cuentan: se apartan en `away`, y `asked_at` es la última ronda en que calló despierto.
 
 Los servicios (puertos y anuncios) sí se olvidan, porque son lo que el equipo tiene abierto y no quién es.
 """
@@ -27,6 +28,7 @@ RONDAS = 8                # dos horas a una ronda cada 15 min
 DIAS_DE_GRACIA = 14
 VIDA_MEDIA = 30           # pasada la gracia, cada 30 días vale la mitad
 DIAS_DE_SERVICIO = 30
+_SILENCIO = ("missed", "asked_at", "away")
 
 
 def _dias(fecha: object, ahora: datetime) -> Optional[float]:
@@ -47,11 +49,17 @@ def ultima_vez(item: dict) -> object:
     return item.get("confirmed_at") or item.get("observed_at")
 
 
+def _dias_preguntando(item: dict, fecha: object, ahora: datetime) -> Optional[float]:
+    """Los días desde `fecha` en que se le pudo oír: hasta la última ronda en que calló, que dormido no gasta nada."""
+    dias = _dias(fecha, parse_iso(item.get("asked_at")) or ahora)
+    return None if dias is None else dias - float(item.get("away") or 0)
+
+
 def confirmar(item: dict, cuando: datetime) -> dict:
     """El mismo dato, repetido hoy por otra fuente: las rondas en silencio se cuentan seguidas y desde aquí.
 
     `observed_at` no se toca: es cuándo lo dijo la fuente que se enseña."""
-    return {**{k: v for k, v in item.items() if k != "missed"}, "confirmed_at": cuando.isoformat()}
+    return {**{k: v for k, v in item.items() if k not in _SILENCIO}, "confirmed_at": cuando.isoformat()}
 
 
 def callado(item: dict) -> bool:
@@ -61,7 +69,7 @@ def callado(item: dict) -> bool:
 
 def vigencia(item: dict, ahora: datetime) -> int:
     """Los puntos que le quedan a un dato frente a otro que lo contradice."""
-    dias = _dias(ultima_vez(item), ahora)
+    dias = _dias_preguntando(item, ultima_vez(item), ahora)
     if not callado(item) or dias is None or dias <= DIAS_DE_GRACIA:
         return puntos(item)
     return round(puntos(item) * 0.5 ** ((dias - DIAS_DE_GRACIA) / VIDA_MEDIA))
@@ -69,7 +77,7 @@ def vigencia(item: dict, ahora: datetime) -> int:
 
 def sigue_abierto(servicio: dict, ahora: datetime) -> bool:
     """Un servicio no se da por cerrado porque falte unas rondas: la misma regla que `vigencia`, con su fecha."""
-    dias = _dias(servicio.get("seen_at"), ahora)
+    dias = _dias_preguntando(servicio, servicio.get("seen_at"), ahora)
     return not callado(servicio) or dias is not None and dias <= DIAS_DE_GRACIA
 
 
@@ -80,12 +88,29 @@ def da_senales(fresco: dict) -> bool:
         for item in fresco.get("evidence") or ()))
 
 
-def sin_repetir(item: dict, despierto: bool) -> dict:
-    """El mismo dato, un silencio más viejo si el equipo estaba para contestar."""
+def sin_repetir(item: dict, despierto: bool, ahora: datetime, visto: object = None) -> dict:
+    """El mismo dato, un silencio más viejo si el equipo estaba para contestar.
+
+    `visto`: cuándo se supo por última vez, si se puede asegurar que desde entonces no se le ha preguntado. De un
+    dato guardado antes de que se apuntaran los silencios no se puede: ahí cuentan todos los días."""
     copia = dict(item)
     if despierto:
         copia["missed"] = int(copia.get("missed") or 0) + 1
+        hueco = _dias(copia.get("asked_at") or visto, ahora)
+        if hueco is not None and hueco > 1:         # una ronda gasta como mucho un día
+            copia["away"] = round(float(copia.get("away") or 0) + hueco - 1, 2)
+        copia["asked_at"] = ahora.isoformat()
     return copia
+
+
+def silencio(items: Iterable[dict]) -> dict:
+    """El silencio de lo que depende de varios datos a la vez: el del que más lleva callado."""
+    callados = [i for i in items if i.get("missed")]
+    if not callados:
+        return {}
+    junto = {"missed": max(int(i["missed"]) for i in callados), "away": max(float(i.get("away") or 0) for i in callados),
+             "asked_at": max(str(i.get("asked_at") or "") for i in callados)}
+    return {k: v for k, v in junto.items() if v}
 
 
 def _clave(servicio: dict) -> tuple:
@@ -102,15 +127,15 @@ def fusionar_servicios(antes: Iterable[dict], ahora: Iterable[dict], cuando: dat
     for servicio in ahora:
         if _clave(servicio) not in vistos:
             vistos.add(_clave(servicio))
-            nuevo = {k: v for k, v in servicio.items() if k != "missed"}
+            nuevo = {k: v for k, v in servicio.items() if k not in _SILENCIO}
             salida.append({**nuevo, "seen_at": cuando.isoformat()})
     caduco = False
     for servicio in antes:
         if not isinstance(servicio, dict) or _clave(servicio) in vistos:
             continue
         vistos.add(_clave(servicio))
-        viejo = sin_repetir(servicio, despierto)
-        dias = _dias(viejo.get("seen_at"), cuando)
+        viejo = sin_repetir(servicio, despierto, cuando, servicio.get("seen_at"))
+        dias = _dias_preguntando(viejo, viejo.get("seen_at"), cuando)
         if callado(viejo) and (dias is None or dias > DIAS_DE_SERVICIO):
             caduco = True
         else:

@@ -1648,6 +1648,10 @@ pantalla lo dijera.
   Cuando ese tipo ya ha perdido fuerza compite aparte el que dan los servicios que no la han perdido (`sigue_abierto`): un ordenador
   que cierra el 139 y sigue con el 445 no pasa por router. Mirar solo los de la ronda no vale: con menos señales puede salir un tipo
   con **más** puntos, y una cámara que perdía un anuncio 1 de cada 20 rondas cambiaba de tipo 66 veces por semana.
+- **Los días en que nadie preguntó no son silencio** (la PC apagada, el equipo dormido o de viaje): cada ronda gasta como mucho un
+  día y el resto se aparta en `away`; `asked_at` es la última ronda en que calló despierto. Sin eso, una impresora que ya callaba al
+  irse volvía de veinte días de vacaciones como ordenador durante una hora. De lo guardado por una versión anterior no se sabe
+  cuándo se le preguntó: ahí cuentan todos los días.
 - **Lo que no cambia:** un iPhone que cierra un puerto una tarde o un equipo que vuelve tras meses conservan lo que se sabía.
 - **Medido** sobre una copia de la base real (145 equipos): reclasificar no cambia ninguno; 12 rondas simuladas sobre los 27
   recientes corrigen el router y quitan a otros dos equipos servicios que ya no tienen. Tarda 8 rondas, unas 2 h.

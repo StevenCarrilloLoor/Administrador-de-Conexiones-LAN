@@ -38,7 +38,7 @@ from .http_fingerprint import (
 )
 from .device_type import familia_de_tipo, infer_device_type
 from .evidence_memory import (
-    callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sigue_abierto, sin_repetir,
+    callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sigue_abierto, silencio, sin_repetir,
     ultima_vez, vigencia,
 )
 from .nombres import ANDROID_DE_FABRICA, NOMBRES_DE_NADIE
@@ -1829,13 +1829,12 @@ def _fecha_por_servicios(item: dict, perfil: dict, guardados: list[dict]) -> dic
     for fecha in sorted({str(s["seen_at"]) for s in servicios if s.get("seen_at")}, reverse=True):
         juntos = [s for s in servicios if not s.get("missed") or str(s.get("seen_at") or "") >= fecha]
         if lo_dicen(juntos):
-            callados = max(int(s.get("missed") or 0) for s in juntos)
-            return {**item, "observed_at": fecha, **({"missed": callados} if callados else {})}
+            return {**item, "observed_at": fecha, **silencio(juntos)}
     if lo_dicen([s for s in servicios if not s.get("missed")]):
         return item
     for previo in guardados:
         if (previo.get("source"), previo.get("value")) == (item["source"], item["value"]):
-            return {**item, **{k: previo[k] for k in ("observed_at", "missed") if previo.get(k)}}
+            return {**item, **{k: previo[k] for k in ("observed_at", "missed", "asked_at", "away") if previo.get(k)}}
     return item
 
 
@@ -1923,6 +1922,13 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
     previous_evidence = _sin_lo_de_fabrica(previous.get("evidence") or [])
     output = dict(fresh)
     chosen: dict[str, list[dict]] = {}
+    antes = [item for item in previous.get("services") or [] if isinstance(item, dict)]
+    # Con algun servicio fechado, este perfil ya paso por una ronda que apunta los silencios: lo que no lleva ninguno se
+    # vio en la ultima en que el equipo contesto.
+    apuntados = any(item.get("seen_at") for item in antes)
+
+    def calla(item: dict) -> dict:
+        return sin_repetir(item, despierto, ahora, ultima_vez(item) if apuntados else None)
 
     for kind in ("manufacturer", "model", "name"):
         field = _PROFILE_FIELDS[kind]
@@ -1940,20 +1946,19 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
         if _gana_lo_guardado(kind, old_items, new_items, ahora):
             dicho = new_items[0] if new_items and new_items[0].get("source") != _NOMBRE_DE_LA_FILA else {}
             chosen[kind] = [confirmar(item, ahora) if dicho and _mismo_valor(
-                kind, dicho.get("value"), item.get("value")) else sin_repetir(item, despierto) for item in old_items]
+                kind, dicho.get("value"), item.get("value")) else calla(item) for item in old_items]
             output[field] = max(old_items, key=puntos).get("value")
         else:
             chosen[kind] = new_items
             output[field] = fresh.get(field)
 
-    antes = [item for item in previous.get("services") or [] if isinstance(item, dict)]
     output["services"], caduco = fusionar_servicios(antes, fresh.get("services") or [], ahora, despierto)
 
     old_types = [item for item in previous_evidence if item.get("kind") == "type"]
     new_types = [item for item in fresh_evidence if item.get("kind") == "type"]
     repetidos = {(item.get("source"), item.get("value")) for item in new_types}
     recuerdo = _recuerdo_de_servicios(old_types, antes, caduco, output.get("manufacturer"))
-    guardados = [sin_repetir(recuerdo if recuerdo and item.get("source") == _FUENTE_SERVICIOS else item, despierto)
+    guardados = [calla(recuerdo if recuerdo and item.get("source") == _FUENTE_SERVICIOS else item)
                  for item in old_types if (item.get("source"), item.get("value")) not in repetidos]
     output["evidence"] = [item for kind in ("name", "manufacturer", "model") for item in chosen[kind]]
     tipo = _tipo_final(device or {}, output, [*new_types, *guardados], ahora)
@@ -1961,7 +1966,7 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
         # Sin la fila del equipo no se puede rehacer lo que sale de ella (el
         # nombre que puso la persona, el fabricante): se compara tal cual.
         tipo = elegir_tipo([(vigencia(item, ahora), item) for item in
-                            [*([tipo] if tipo else []), *(sin_repetir(i, despierto) for i in old_types)]])
+                            [*([tipo] if tipo else []), *map(calla, old_types)]])
     chosen["type"] = [tipo] if tipo else []
     output["detected_type"] = tipo.get("value") if tipo else None
 

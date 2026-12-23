@@ -12,7 +12,7 @@ import pytest
 import agent.internet_monitor as im
 from agent import security_review as sr
 from agent.connectivity_service import ConnectivityService
-from agent.evidence_memory import DIAS_DE_GRACIA, DIAS_DE_SERVICIO, RONDAS
+from agent.evidence_memory import DIAS_DE_GRACIA, DIAS_DE_SERVICIO, RONDAS, confirmar, fusionar_servicios, sigue_abierto, vigencia
 from agent.identity_service import _type_from_services, merge_profiles, reclassify_profile
 from api.preferences import DEFINICION
 from api.routers import ports
@@ -268,6 +268,119 @@ def test_al_perder_fuerza_lo_viejo_no_va_y_viene_con_cada_ronda():
         perfil = merge_profiles(copy.deepcopy(perfil), ronda([dato("type", "Servicios de red", dicho, vale, t)], hoy), device=EQUIPO, now=t)
         cambios += [perfil["detected_type"]] if perfil["detected_type"] not in cambios[-1:] else []
     assert cambios == ["Impresora", "PC / Servidor Windows"]
+
+
+@pytest.mark.parametrize("dias", [13, 20, 29, 45, 200])
+@pytest.mark.parametrize("dormido", [False, True])
+def test_los_dias_en_que_nadie_pregunto_no_son_silencio(dias, dormido):
+    """Una impresora que no siempre dice que lo es y vuelve de vacaciones: pasaba una hora por ordenador, y volvía."""
+    siempre = [("http", 80), ("netbios-ssn", 139), ("microsoft-ds", 445)]
+    perfil, cambios, t = None, [], AHORA
+
+    def otra(puertos):
+        nonlocal perfil
+        dicho, vale = _type_from_services([{"name": x, "port": p} for x, p in puertos], [p for _, p in puertos])
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([dato("type", "Servicios de red", dicho, vale, t)] if puertos else [], puertos),
+                                device=EQUIPO, now=t)
+        cambios.extend([perfil["detected_type"]] if perfil["detected_type"] not in cambios[-1:] else [])
+    for n in range(20):         # calla las diez últimas rondas antes de irse, y las seis primeras al volver
+        t += timedelta(minutes=15)
+        otra([*siempre, ("ipp", 631)] if n < 10 else siempre)
+    for _ in range(dias if dormido else 0):
+        t += timedelta(days=1)
+        otra([])
+    t += timedelta(days=0 if dormido else dias)
+    for _ in range(6):
+        t += timedelta(minutes=15)
+        otra(siempre)
+    assert cambios == ["Impresora"]
+    # Si de verdad dejó de serlo, dos semanas largas preguntándole bastan para enterarse.
+    for _ in range(4 * DIAS_DE_SERVICIO):
+        t += timedelta(hours=8)
+        otra(siempre)
+    assert cambios == ["Impresora", "PC / Servidor Windows"]
+
+
+def test_un_nombre_tampoco_se_gasta_en_vacaciones():
+    def nombre(perfil, dicho, t):
+        fresco = ronda([dato("name", "mDNS" if dicho == "Sala-Portatil" else "NetBIOS", dicho, 90 if dicho == "Sala-Portatil" else 70, t)],
+                       [("microsoft-ds", 445)])
+        return merge_profiles(copy.deepcopy(perfil), fresco, device=EQUIPO, now=t)
+    perfil = nombre(None, "Sala-Portatil", AHORA)
+    for n in range(12):         # recién visto por última vez al apagar la PC: ni un silencio apuntado
+        perfil = nombre(perfil, "OTRO-NOMBRE", AHORA + timedelta(days=60, minutes=15 * n))
+    suyo = next(e for e in perfil["evidence"] if e["kind"] == "name")
+    assert suyo["value"] == "Sala-Portatil" and suyo["missed"] == 12 and suyo["away"] == 59
+    for n in range(DIAS_DE_GRACIA * 2):
+        perfil = nombre(perfil, "OTRO-NOMBRE", AHORA + timedelta(days=61 + n))
+    assert perfil["detected_name"] == "OTRO-NOMBRE"
+    # Y al repetirse, la cuenta empieza de cero.
+    perfil = nombre(perfil, "Sala-Portatil", AHORA + timedelta(days=100))
+    assert not {"missed", "away", "asked_at"} & set(next(e for e in perfil["evidence"] if e["kind"] == "name"))
+
+
+@pytest.mark.parametrize("dormido", [False, True])
+def test_de_vacaciones_tampoco_gana_otro_tipo_que_ya_perdia(dormido):
+    """Los puertos dicen impresora y su anuncio, con menos puntos, ordenador: a la vuelta no se cambian los papeles."""
+    perfil, t = None, AHORA
+    dicho, vale = _type_from_services([{"name": "ipp", "port": 631}], [631])
+
+    def otra(puertos, despierto=True):
+        nonlocal perfil
+        tipos = [dato("type", "Servicios de red", dicho, vale, t)] if puertos == [("ipp", 631)] else []
+        anuncio = [dato("type", "SSDP/UPnP", "PC / Servidor Windows", vale - 8, t)] if despierto else []
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([*tipos, *anuncio], puertos), device=EQUIPO, now=t)
+        return perfil["detected_type"]
+    assert otra([("ipp", 631)]) == "Impresora"
+    for _ in range(RONDAS + 2):
+        t += timedelta(minutes=15)
+        assert otra([("http", 80)]) == "Impresora"
+    for _ in range(60 if dormido else 0):
+        t += timedelta(days=1)
+        assert otra([], despierto=False) == "Impresora"
+    t += timedelta(days=0 if dormido else 60)
+    assert otra([("http", 80)]) == "Impresora"
+
+
+def test_un_tipo_que_solo_se_recuerda_no_recupera_fuerza():
+    """Preguntado a diario durante 32 días sin que el puerto volviera: el día que algo dice otra cosa, gana lo de hoy."""
+    dicho, vale = _type_from_services([{"name": "ipp", "port": 631}], [631])
+    perfil = merge_profiles(None, ronda([dato("type", "Servicios de red", dicho, vale, AHORA)], [("ipp", 631), ("http", 80)]), device=EQUIPO,
+                            now=AHORA)
+    for n in range(1, DIAS_DE_SERVICIO + 3):
+        t = AHORA + timedelta(days=n)
+        perfil = merge_profiles(copy.deepcopy(perfil), ronda([], [("http", 80)]), device=EQUIPO, now=t)
+    assert perfil["detected_type"] == "Impresora" and [s["port"] for s in perfil["services"]] == [80], "nada lo contradice aún"
+    perfil = merge_profiles(perfil, ronda([dato("type", "SSDP/UPnP", "PC / Servidor Windows", vale - 8, t)], [("http", 80)]), device=EQUIPO,
+                            now=t + timedelta(minutes=15))
+    assert perfil["detected_type"] == "PC / Servidor Windows"
+
+
+def test_un_servicio_no_se_da_por_cerrado_por_los_dias_de_vacaciones():
+    ipp, web = {"name": "ipp", "port": 631}, {"name": "http", "port": 80}
+    servicios, _ = fusionar_servicios((), [ipp, web], AHORA, True)
+    for n in range(RONDAS + 1):                 # contestaba al irse: ni un silencio apuntado
+        t = AHORA + timedelta(days=45, minutes=15 * n)
+        servicios, caduco = fusionar_servicios(servicios, [web], t, True)
+        assert not caduco
+    callado = next(s for s in servicios if s["port"] == 631)
+    assert callado["missed"] == RONDAS + 1 and callado["away"] == 44 and sigue_abierto(callado, t)
+    assert not sigue_abierto({**callado, "away": 0}, t)
+    for n in range(1, DIAS_DE_SERVICIO + 2):    # y preguntándole a diario, se va a los treinta
+        servicios, caduco = fusionar_servicios(servicios, [web], t + timedelta(days=n), True)
+    assert [s["port"] for s in servicios] == [80]
+    # El que vuelve a contestar empieza de cero, aunque llegue con lo apuntado.
+    otra_vez, _ = fusionar_servicios((), [callado], t, True)
+    assert otra_vez == [{**ipp, "seen_at": t.isoformat()}]
+
+
+def test_lo_que_otra_fuente_confirma_empieza_a_contar_desde_ahi():
+    viejo = {**dato("name", "mDNS", "Sala-Portatil", 90, AHORA), "missed": 30, "away": 200, "asked_at": (AHORA + timedelta(days=210)).isoformat()}
+    hoy = AHORA + timedelta(days=211)
+    nuevo = confirmar(viejo, hoy)
+    assert not {"missed", "away", "asked_at"} & set(nuevo) and nuevo["confirmed_at"] == hoy.isoformat()
+    callado = {**nuevo, "missed": RONDAS, "asked_at": (hoy + timedelta(days=DIAS_DE_GRACIA + 30)).isoformat()}
+    assert vigencia(callado, hoy + timedelta(days=400)) == 45, "la mitad a los treinta días, y dormido no baja más"
 
 
 def test_dormido_no_parece_visto_hoy():
