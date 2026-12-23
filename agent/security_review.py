@@ -79,6 +79,11 @@ def desde_fuera(igd: Optional[dict]) -> Optional[dict[tuple[str, int], list[dict
     return salida
 
 
+def clave_de_wifi(aviso: dict) -> str:
+    """La misma en Seguridad y en la pantalla del Wi‑Fi: decir «es mía» en una vale para las dos."""
+    return f"wifi:{aviso['key']}:{aviso.get('bssid') or ''}"
+
+
 def _tipo(fila: dict, perfiles: dict) -> Optional[str]:
     """El que puso el dueño, el que se reconoció o el de la lista, en ese orden."""
     return (fila.get("custom_type") or (perfiles.get(int(fila["id"])) or {}).get("detected_type")
@@ -206,7 +211,7 @@ def revisar(filas: list[dict], perfiles: dict, *, now: datetime, nombre: Callabl
                             bool(igd and igd.get("available") and igd.get("complete", True)))
     hallazgos += _del_router(igd, por_ip or {}, nombre, now, paginas, perfiles)
     for a in avisos_wifi or []:
-        hallazgos.append(_hallazgo(f"wifi:{a['key']}:{a.get('bssid') or ''}", a["severity"], a["title"], a["text"],
+        hallazgos.append(_hallazgo(clave_de_wifi(a), a["severity"], a["title"], a["text"],
                                    a.get("action") or "", seen_at=a.get("seen_at"),
                                    bien="Es mía" if a["key"] == "red_gemela" else BIEN))
     faltan = [f for f in filas if por_revisar(f, now, propia=int(f["id"]) in propias)]
