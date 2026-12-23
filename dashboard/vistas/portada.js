@@ -82,7 +82,7 @@ function renderCifras(online, vigilados) {
     cifra("seg:watched", "vigilados", "Vigilados", vigilados.length, !vigilados.length ? "ninguno" : caidos ? `${caidos} sin conexión`
       : sinVer === vigilados.length ? "no se sabe cómo están" : sinVer ? `${sinVer} no se ${sinVer === 1 ? "puede" : "pueden"} ver ahora` : "todos en línea", caidos ? "avisa" : ""),
     cifra("view:alertas", "alertas", "Alertas sin leer", sinLeer.total, sinLeer.critical ? plural(sinLeer.critical, "crítica", "críticas") : sinLeer.total ? "ninguna crítica" : "al día", sinLeer.critical ? "mal" : ""),
-    cifra("view:analisis", "tarda", "Tarda en responder", ms, msNota),
+    cifra("analisis:salud", "tarda", "Tarda en responder", ms, msNota),
   ].join(""));
 }
 
