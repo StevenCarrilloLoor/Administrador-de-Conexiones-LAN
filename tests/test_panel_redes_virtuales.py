@@ -322,6 +322,41 @@ def test_la_tarjeta_avisa_de_lo_mas_grave_y_cuenta_el_resto(js):
 
 
 @con_node
+def test_los_equipos_que_no_se_pueden_ver_se_dicen_en_corto_en_la_tarjeta(js):
+    """El texto entero de estos avisos ocupa cinco líneas: en la tarjeta sale una frase y «Ver por qué»."""
+    for kind, tono, frase in (("otra_red_igual", "warn", "y esa no se mira."), ("recortada", "info", "una parte de esta red."),
+                              ("varias_ip", "info", "tapados por un repetidor.")):
+        r = _tarjeta(js, [_barrido("192.168.0.0/24", "192.168.0.1", notices=[
+            {"kind": "npcap_ciego", "text": "x"}, {"kind": kind, "text": "TEXTO LARGO"}])])
+        assert frase in r["html"] and "TEXTO LARGO" not in r["html"] and tono in r["clase"].split(), kind
+
+
+@con_node
+def test_de_un_router_al_que_no_se_le_pregunta_no_se_dice_que_no_contesto(js):
+    r = js(f"""
+        const fila = (mas) => qvRedHtml({{ ...{json.dumps(_barrido("10.0.5.0/24", "10.0.0.1", gateway_seen=False))}, ...mas }});
+        return [fila({{ gateway_seen: null }}), fila({{}}), fila({{ gateway_seen: true }})];
+    """)
+    assert "no se sabe si contesta" in r[0] and "no contestó" not in r[0] and "no contestó" in r[1] and "</span> contestó" in r[2]
+
+
+@con_node
+def test_el_consejo_de_conectar_la_pc_a_dos_routers_sale_una_sola_vez(js):
+    r = js(f"""
+        state.view = "analisis";
+        const una = {json.dumps(_barrido("192.168.0.0/24", "192.168.0.1"))}, dos = {{ ...una, cidr: "10.0.0.0/24" }};
+        const vez = async (redes, hint, scope_line) => {{
+          state.overview = {{ scope_line }}; __respuestas["GET /api/network/visibility"] = {{ body: {{ networks: redes, hint }} }};
+          await loadVisibility(); return __el("#qv-body").innerHTML; }};
+        return [await vez([una], "Consejo <b>", null), await vez([una], "Consejo <b>", "Hay otros 2 routers"),
+                await vez([una, dos], "Se miran las dos", "Hay otros 2 routers"), await vez([una], null, null)];
+    """)
+    assert "Consejo &lt;b&gt;" in r[0], "sin más routers sabidos, se dice aquí"
+    assert "qv-hint" not in r[1], "«Redes y routers» ya lo cuenta"
+    assert "Se miran las dos" in r[2] and "qv-hint" not in r[3]
+
+
+@con_node
 def test_la_tarjeta_mira_la_red_de_esta_pc(js):
     otra = _barrido("10.0.0.0/24", "10.0.0.1", total=0, gateway_seen=False,
                     notices=[{"kind": "nadie", "text": "No contestó nadie..."}])

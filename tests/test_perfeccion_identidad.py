@@ -659,7 +659,8 @@ def test_fusion_descarta_nombre_marca_previo_y_afina_tipo_con_el_modelo():
              "confidence": 93, "observed_at": "2026-08-01T22:23:11+00:00"},
             {"kind": "type", "source": "WS-Discovery/ONVIF", "value": "Camara IP / ONVIF",
              "confidence": 96, "observed_at": "2026-08-01T22:23:11+00:00"},
-            {"kind": "location", "source": "WS-Discovery/ONVIF", "value": "country China",
+            # Un sitio de verdad: «country China», lo que decía antes esta prueba, es de fábrica y ya no se guarda.
+            {"kind": "location", "source": "WS-Discovery/ONVIF", "value": "floor 2",
              "confidence": 72},
         ],
         "services": [{"name": "Video RTSP", "port": 554, "protocol": "tcp"}],

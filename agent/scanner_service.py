@@ -31,12 +31,14 @@ from db.repositories import (
     parse_iso,
 )
 
-from .en_palabras import con_tildes, varios
-from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
-                        motivo_incompleto, interrumpir_barridos, reanudar_barridos)
+from .en_palabras import varios
+from .discovery import (DiscoveredDevice, cobertura_completa, discover,
+                        interrumpir_barridos, macs_con_varias_ip, macs_propias,
+                        motivo_incompleto, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .device_events import DeviceChangeRepository, IpConflicts, avisar_conflicto
-from .oui import is_locally_administered, short_vendor
+from .nombres import marca_y_tipo, nombre_de, nombre_de_red
+from .oui import is_locally_administered
 from .presence_daily import (
     absence_provable,
     aggregate_health,
@@ -180,12 +182,18 @@ ROUTER_CHANGE_EVIDENCE = 3
 # numero de ciclos se deja de exigir para no silenciar sus avisos para siempre.
 CANARY_MISS_LIMIT = 10
 
+# A un equipo visto hace menos de esto que el barrido no oiga se le pregunta uno a
+# uno. Cada apagado cuesta unos 3 s de ciclo (todos a la vez): por eso no a todos
+# los que se han visto alguna vez.
+CONOCIDO_RECIENTE = timedelta(days=7)
+
 # Presencia diaria: diferencia tolerada entre el reloj de pared y el monotono en
 # el intervalo entre dos ciclos. Si se separan mas, hubo un ajuste de hora o una
 # suspension y ese intervalo no se puede atribuir a nadie.
 CLOCK_JUMP_TOLERANCE = 5.0
 # Cada cuanto se resume la salud del dia (device_metrics -> device_daily).
 HEALTH_ROLLUP_MINUTES = 15
+YA_NO_ESTA = "esta PC ya no está en esa red"       # lo dice el ultimo escaneo: si volvio despues, ver devices.red_ciega
 # Cierre: cuanto espera stop() a que termine de GUARDARSE un ciclo que ya estaba
 # escribiendo (milisegundos en la practica). Al descubrimiento no se le espera:
 # puede tardar varios segundos y un cierre brusco de Windows no los concede.
@@ -226,19 +234,12 @@ def _etiqueta_legible(d: DiscoveredDevice) -> str:
     localmente administrada" como si fuera un nombre. Ahora: el nombre de red si
     lo hay; si no, marca corta y tipo; con direccion cambiante y sin nombre, lo dice asi.
     """
-    host = str(d.hostname or "").strip()
+    host = nombre_de_red(str(d.hostname or "").strip())
     if host:
         return host
     if d.is_random_mac:
         return "equipo con dirección cambiante (aún sin nombre)"
-    marca = short_vendor(d.vendor)
-    tipo = con_tildes(str(d.device_type or "").split("(")[0].split("/")[0].strip(" ·"))
-    partes = [p for p in (marca, tipo) if p]
-    if len(partes) == 2 and partes[0].lower() in partes[1].lower():
-        partes = [partes[1]]
-    if len(partes) == 2 and partes[1].lower() in partes[0].lower():
-        partes = [partes[0]]
-    return " · ".join(partes) or "equipo sin identificar"
+    return marca_y_tipo(d.vendor, d.device_type) or "equipo sin identificar"
 
 
 class ScannerService:
@@ -820,7 +821,7 @@ class ScannerService:
         hacer = " No entres al banco ni escribas contraseñas en esta red hasta aclararlo."
         if ahora in vecinos:
             fila = self.devices.get_by_mac(ahora) or {}
-            nombre = fila.get("custom_name") or fila.get("hostname") or ahora
+            nombre = nombre_de(self.devices.db, {**fila, "mac": ahora})
             return {**result, "verdict": "equipo", "evidence":
                     f" Quien contesta ahora como router es '{nombre}' ({vecinos[ahora]}), un equipo de tu red."
                     + hacer}
@@ -845,21 +846,23 @@ class ScannerService:
 
     def presence_gaps(self) -> Optional[dict]:
         """De que NO puede responder la app ahora: {"stale": motivo o None,
-        "blind": {cidr: motivo}}. None si el escaner no se ha puesto en marcha.
+        "blind": {cidr: motivo}, "silent": las de `blind` en que solo callo el router}.
+        None si el escaner no se ha puesto en marcha.
 
         Sin esto, un equipo que la app no podia ver salia «sin conexion» igual que
         uno apagado: «no lo se» y «no» no son lo mismo.
         """
         if self._scheduler is None:
             return None
-        ciegas = {cidr: str(item.get("reason") or "") for cidr, item in list(self._blind.items())}
+        blind = dict(self._blind)
+        ciegas = {cidr: str(item.get("reason") or "") for cidr, item in blind.items()}
         ultimo = self._last_scan_at
         motivo = None
         if ultimo is None:
             motivo = "la app aún no ha terminado el primer escaneo"
         elif (datetime.now(timezone.utc) - ultimo).total_seconds() > self.online_ttl + 2 * self.interval:
             motivo = f"la app no escanea la red desde las {ultimo.astimezone(self.local_tz):%H:%M}"
-        return {"stale": motivo, "blind": ciegas}
+        return {"stale": motivo, "blind": ciegas, "silent": [cidr for cidr, item in blind.items() if item.get("silent")]}
 
     @property
     def current_gateways(self) -> dict[str, str]:
@@ -1050,6 +1053,7 @@ class ScannerService:
         discovered: list[DiscoveredDevice] = discover(
             subnets=subnets, timeout=self.scan_timeout,
             prioridad=[row["ip"] for row in known_rows if row.get("ip")],
+            conocidos=self._conocidos_recientes(known_rows),
         )
         local_ips = self._ips_que_contestaron(subnets, discovered)
         routed_ok = True
@@ -1059,6 +1063,9 @@ class ScannerService:
             # anterior y preferimos siempre una observacion ARP local real.
             local_macs = {item.mac for item in discovered}
             try:
+                seguir = getattr(self.routed_presence, "follow_network", None)
+                if seguir is not None:
+                    seguir(subnets)
                 routed = self.routed_presence.probe_known(known_rows)
             except Exception:
                 # Fallo PARCIAL: lo observado en la LAN local sigue valiendo. Las
@@ -1089,6 +1096,22 @@ class ScannerService:
             except Exception:
                 log.exception("Fallo al difundir el resultado del escaneo")
         return summary
+
+    def _conocidos_recientes(self, known_rows: list[dict]) -> list[dict]:
+        """Los equipos por los que el barrido pregunta si no los oye, con el router de
+        la red donde se les vio (el rango no basta: ver discovery._conocidos_que_faltan)
+        y la direccion que ya tenian (quien contesta en varias la conserva)."""
+        desde = datetime.now(timezone.utc) - CONOCIDO_RECIENTE
+        gateways = self._known_gateways()
+        conocidos = [{"mac": row.get("mac"), "ip": row["ip"],
+                      "gateway_mac": gateways.get(row.get("id"))}
+                     for row in known_rows
+                     if row.get("ip") and (parse_iso(row.get("last_seen")) or desde) > desde]
+        # Y quien se anuncio en la red sin que ningun barrido lo viera.
+        oidos = getattr(self.identity_service, "oidos_sin_ver", list)()
+        if oidos:
+            log.info("Se pregunta a %d direcciones que se anunciaron sin estar en linea", len(oidos))
+        return [*conocidos, *({"mac": None, "ip": ip, "gateway_mac": None} for ip in oidos)]
 
     def _commit_cycle(self, subnets, known_rows: list[dict],
                       discovered: list[DiscoveredDevice], local_ips: set[str],
@@ -1543,7 +1566,7 @@ class ScannerService:
                 blind[cidr] = {"cidr": cidr, "reason": motivo_incompleto(cidr) or (
                     "no dio tiempo a preguntar a todas las direcciones del barrido")}
             else:
-                blind[cidr] = {"cidr": cidr,
+                blind[cidr] = {"cidr": cidr, "silent": True,
                                "reason": f"el router ({gateway}) no contestó al último escaneo"}
         if self.routed_presence is not None:
             try:
@@ -1561,15 +1584,20 @@ class ScannerService:
                 listed.add(cidr)
                 self._known_networks[cidr] = network
                 next_hop = route.get("gateway")
-                if routed_ok and (not next_hop or str(next_hop) in local_ips):
+                if route.get("answers") is False:
+                    # Nadie de detras ha contestado nunca por su cuenta: que uno
+                    # calle no prueba que se fuera.
+                    blind[cidr] = {"cidr": cidr, "reason": (
+                        f"nadie ha contestado detrás de {next_hop}, así que desde aquí no se ve quién está")}
+                elif routed_ok and (not next_hop or str(next_hop) in local_ips):
                     observed.append(network)
                 else:
-                    blind[cidr] = {"cidr": cidr, "reason": (
+                    blind[cidr] = {"cidr": cidr, **({"silent": True} if routed_ok else {}), "reason": (
                         "falló la consulta a la red que está detrás del otro router" if not routed_ok
                         else f"el router que lleva a esa red ({next_hop}) no contestó"
                     )}
         for cidr in self._known_networks.keys() - listed:
-            blind[cidr] = {"cidr": cidr, "reason": "esta PC ya no está en esa red"}
+            blind[cidr] = {"cidr": cidr, "reason": YA_NO_ESTA}
 
         for cidr, item in blind.items():
             if cidr not in self._blind:
@@ -1988,7 +2016,7 @@ class ScannerService:
         `closed_at` la fecha en la ultima observacion cuando el ciclo llega
         tras un hueco (ver `_last_observation`).
         """
-        label = dev.get("custom_name") or dev.get("hostname") or mac
+        label = nombre_de(batch.devices.db, dev)
         batch.events.add(dev["id"], "disconnected", ts=closed_at or cycle.now,
                          detail="Inferido: su red no se pudo observar")
         cycle.closed[mac] = closed_at or cycle.now
@@ -2164,7 +2192,7 @@ class ScannerService:
         se sigue contando desde ahora, que es cuando se confirmo.
         """
         now = cycle.now
-        label = dev.get("custom_name") or dev.get("hostname") or mac
+        label = nombre_de(batch.devices.db, dev)
         item = {"id": dev["id"], "mac": mac, "label": label}
         if closed_at is None:
             batch.events.add(dev["id"], "disconnected", ts=now)
@@ -2241,7 +2269,7 @@ class ScannerService:
             del cycle.pending_down[mac]
             if row is None or not row.get("is_watched"):
                 continue          # se borro o se dejo de vigilar mientras tanto
-            label = row.get("custom_name") or row.get("hostname") or mac
+            label = nombre_de(batch.devices.db, row)
             msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
             last_seen = parse_iso(row.get("last_seen") or pending.get("last_seen"))
             if self.down_grace and last_seen is not None:
@@ -2271,8 +2299,9 @@ class ScannerService:
                            previous_by_mac: dict) -> None:
         """Dos equipos que se turnan la misma IP (agent/device_events.py)."""
         propias = self._propias() | {d.mac for d in discovered if getattr(d, "is_self", False)}
+        # Un repetidor contesta por los que tiene detras: turnarse con ellos es lo normal.
         for ip, mac_a, mac_b in self._ip_conflicts.anotar(
-                cycle.seen_ips, cycle.mono, ignorar_macs=propias,
+                cycle.seen_ips, cycle.mono, ignorar_macs=propias | macs_con_varias_ip(),
                 ignorar_ips=[s.gateway for s in subnets if getattr(s, "gateway", None)]):
             a, b = (previous_by_mac.get(m) or batch.devices.get_by_mac(m) or {"mac": m}
                     for m in (mac_a, mac_b))

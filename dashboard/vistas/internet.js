@@ -256,12 +256,13 @@ function inetVelHtml() {
   }
   if (!d) return inetSinDatos("vel", "las pruebas de velocidad");
   const u = d.tests[0];
-  if (!u) return inetViejo("vel") + inetVacio("signal", "", "Todavía no se ha medido", "La prueba baja y sube datos durante menos de un minuto y te dice cuánto llega de verdad.", inetMedir());
+  const otras = d.elsewhere_text ? `<p class="nota-s">${esc(segunQuienMira(d.elsewhere_text))}</p>` : "";
+  if (!u) return inetViejo("vel") + inetVacio("signal", "", d.elsewhere ? "En esta red todavía no se ha medido" : "Todavía no se ha medido", "La prueba baja y sube datos durante menos de un minuto y te dice cuánto llega de verdad.", otras + inetMedir());
   const plan = d.plan && d.plan.down_mbps, p = u.plan, g = inetBarras(d), demora = u.bufferbloat && u.bufferbloat.level !== "bien" ? u.bufferbloat.text : "";
   return `${inetViejo("vel")}<div class="vel${g ? "" : " sola"}"><div class="vel-n"><p class="cifrota"><b data-cifra="vel-baja">${inetMbps(u.download_mbps)}</b> Mbps de bajada</p>` +
     `<p class="cifri"><b data-cifra="vel-sube">${inetMbps(u.upload_mbps)}</b> Mbps de subida${p && p.upload_pct != null ? `, el ${p.upload_pct} % de lo contratado` : ""}</p><p class="nota-s">Medido ${esc(horaDe(u.timestamp))}.</p>` +
     (p ? `<div class="plan" role="img" aria-label="${inetMbps(u.download_mbps)} de ${inetMbps(plan)} Mbps"><i data-v="${Math.min(100, p.download_pct)}"></i></div><div class="plan-t"><span>${p.download_pct} % de lo contratado</span><span>${inetMbps(plan)}</span></div><p>${esc(segunQuienMira(p.text)).replace(/(\d) %/g, "$1\u00a0%")}</p>` : plan ? "" : inetCampoPlan()) +
-    `${demora ? `<p>${esc(segunQuienMira(demora))}</p>` : ""}</div>${g}</div>${acc("Dura menos de un minuto y gasta datos: no la hagas con datos del móvil.")}`;
+    `${demora ? `<p>${esc(segunQuienMira(demora))}</p>` : ""}${otras}</div>${g}</div>${acc("Dura menos de un minuto y gasta datos: no la hagas con datos del móvil.")}`;
 }
 /** Mientras se escribe lo contratado no se repinta: se perdería lo escrito. */
 const inetEscribiendo = (campo) => { const c = !inet.guardado && document.activeElement; return !!c && !!c.dataset && !!c.dataset[campo] && (campo === "plan" || !!c.value); };

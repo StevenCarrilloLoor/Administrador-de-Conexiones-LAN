@@ -21,12 +21,19 @@
       --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
       --display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,sans-serif;
       --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace}
-    @media (prefers-color-scheme: light){:root{color-scheme:light;
+    @media (prefers-color-scheme: light){:root:not([data-theme="dark"]){color-scheme:light;
       --bg:#f3f5f8;--surface:#ffffff;--surface-2:#f7f8fa;--surface-3:#eef1f5;--line:#e0e4ea;--field-line:#838d9b;
       --text:#131820;--muted:#4a5462;--accent:#1d5ccc;--accent-fill:#1d5ccc;--accent-fill-hover:#174ba8;
       --accent-soft:rgba(29,92,204,.09);--ok:#13794a;--crit:#b3261e;--crit-soft:rgba(179,38,30,.09);
       --focus:#1d5ccc;--shadow-sm:0 2px 8px rgba(20,30,50,.10);
       --hilo:#0a7285;--hilo-bg:#e3f2f0;--hilo-fuera:#cde5e4;--hilo-fuera-2:#bcdadb;--hilo-obj:#ffffff}}
+    /* El tema elegido en el panel manda sobre el de Windows (lo pone login.js). */
+    :root[data-theme="light"]{color-scheme:light;
+      --bg:#f3f5f8;--surface:#ffffff;--surface-2:#f7f8fa;--surface-3:#eef1f5;--line:#e0e4ea;--field-line:#838d9b;
+      --text:#131820;--muted:#4a5462;--accent:#1d5ccc;--accent-fill:#1d5ccc;--accent-fill-hover:#174ba8;
+      --accent-soft:rgba(29,92,204,.09);--ok:#13794a;--crit:#b3261e;--crit-soft:rgba(179,38,30,.09);
+      --focus:#1d5ccc;--shadow-sm:0 2px 8px rgba(20,30,50,.10);
+      --hilo:#0a7285;--hilo-bg:#e3f2f0;--hilo-fuera:#cde5e4;--hilo-fuera-2:#bcdadb;--hilo-obj:#ffffff}
     *{box-sizing:border-box}
     body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:var(--fs-md);line-height:1.45;-webkit-font-smoothing:antialiased}
     h1,h2,p,ol{margin:0}

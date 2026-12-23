@@ -6,6 +6,8 @@ inventa: si no hay señal suficiente, se devuelve None (la UI muestra "Desconoci
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from functools import lru_cache
 from typing import Optional
 
@@ -140,6 +142,9 @@ _HOSTNAME_HINTS: list[tuple[str, str]] = [
     ("macstudio", "Apple (Mac)"),
     ("imac", "Apple (Mac)"),
     ("android", "Movil (Android)"),
+    ("galaxy-book", "PC (Windows)"),     # «Galaxy» tambien son portatiles, tabletas y relojes
+    ("galaxy-tab", "Tablet"),
+    ("galaxy-watch", "Reloj (Samsung)"),
     ("galaxy", "Samsung (movil)"),
     ("sm-", "Samsung (movil)"),          # modelos Samsung: SM-G991B, SM-A546E
     ("pixel", "Movil (Android)"),
@@ -227,7 +232,7 @@ def infer_device_type(
 ) -> Optional[str]:
     if is_gateway:
         return "Router / Gateway"
-    host = (hostname or "").lower()
+    host = (hostname or "").lower().replace("galaxy ", "galaxy-")
     for needle, label in _HOSTNAME_HINTS:
         if _host_hint(host, needle):
             return label
@@ -236,3 +241,33 @@ def infer_device_type(
         if needle in vend and contains_word(vend, needle):
             return label
     return None
+
+
+# Familias de tipo, para saber si dos etiquetas pueden ser el mismo aparato. Una
+# que cae en varias ("Apple (iPhone/Mac/iPad)") no dice familia.
+_FAMILIAS = (
+    ("video", ("camara", "nvr", "dvr", "xvr", "videoportero", "onvif",
+               "timbre", "grabador")),
+    ("movil", ("movil", "iphone", "ipad", "telefono", "android", "smartphone",
+               "tablet")),
+    ("computadora", ("pc", "mac", "computadora", "windows", "laptop",
+                     "portatil", "servidor", "nas")),
+    ("red", ("router", "gateway", "modem", "ont", "repetidor", "mesh")),
+    ("tv", ("tv", "streaming", "chromecast")),
+    ("impresora", ("impresora", "escaner")),
+    ("consola", ("consola", "playstation", "xbox")),
+)
+# "Red (Cisco)", "Red / Movil (ZTE)", "Consola / Red". Como palabra suelta no
+# vale: "Equipo con tarjeta de red Intel" es casi siempre un PC.
+_ES_RED = re.compile(r"(?:^|/ )red\b")
+
+
+@lru_cache(maxsize=1024)
+def familia_de_tipo(etiqueta: object) -> Optional[str]:
+    """«red», «computadora», «movil»… o None si no se sabe o puede ser varias."""
+    texto = unicodedata.normalize("NFKD", str(etiqueta or "")).encode("ascii", "ignore").decode().lower()
+    halladas = {nombre for nombre, palabras in _FAMILIAS
+                if any(contains_word(texto, palabra) for palabra in palabras)}
+    if _ES_RED.search(texto):
+        halladas.add("red")
+    return halladas.pop() if len(halladas) == 1 else None

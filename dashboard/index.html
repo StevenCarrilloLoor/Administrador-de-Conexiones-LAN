@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="vistas/ajustes.css" />
   <link rel="stylesheet" href="vistas/avisos.css" />
   <link rel="stylesheet" href="vistas/empezar.css" />
+  <link rel="stylesheet" href="vistas/redes.css" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6fdb' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='6' r='2.5'/%3E%3Ccircle cx='5' cy='18' r='2.5'/%3E%3Ccircle cx='19' cy='18' r='2.5'/%3E%3Cpath d='M12 8.5v4M12 12.5l-5.2 3.6M12 12.5l5.2 3.6'/%3E%3C/svg%3E" />
 </head>
 <body>
@@ -244,6 +245,7 @@
               <header class="panel-head"><h2 id="net-title">Redes donde se vieron equipos</h2><span class="count" id="net-count"></span></header>
               <ul class="net-list" id="networks"></ul>
               <div class="net-mas" id="net-mas" hidden></div>
+              <p class="alcance" id="net-alcance" hidden></p>
               <p class="panel-foot">Los equipos de redes anteriores se conservan con su historial.</p>
             </section>
           </div>
@@ -428,6 +430,7 @@
             <span><span class="tag sup">deducido</span>solo lo supone<span class="nl-largo"> por el fabricante</span></span>
           </p>
 
+          <p class="alcance" id="dev-alcance" hidden></p>
           <div id="device-table-wrap" class="table-card">
             <div class="table-scroll tabla-equipos">
               <table id="device-table" class="dtable">
@@ -553,7 +556,7 @@
             <div class="tabs" role="tablist" aria-label="Apartados de Análisis" id="seg-pestanas">
               <button type="button" role="tab" id="segt-seguridad" aria-controls="segp-seguridad" aria-selected="true" data-hacer="seg-pestana" data-apartado="seguridad">Seguridad</button>
               <button type="button" role="tab" id="segt-identificacion" aria-controls="segp-identificacion" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="identificacion">Identificación</button>
-              <button type="button" role="tab" id="segt-redes" aria-controls="segp-redes" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="redes">Redes virtuales</button>
+              <button type="button" role="tab" id="segt-redes" aria-controls="segp-redes" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="redes">Redes y routers</button>
               <button type="button" role="tab" id="segt-barrido" aria-controls="segp-barrido" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="barrido">Último barrido</button>
               <button type="button" role="tab" id="segt-salud" aria-controls="segp-salud" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="salud">Salud de la conexión</button>
               <button type="button" role="tab" id="segt-presencia" aria-controls="segp-presencia" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="presencia">Presencia</button>
@@ -593,6 +596,11 @@
           <!-- Redes virtuales (dónde se juega con otros PCs) y lo que vio el último
                barrido de cada red física: GET /api/network/virtual y /visibility. -->
           <div class="stack" role="tabpanel" id="segp-redes" aria-labelledby="segt-redes" hidden>
+            <!-- Lo pinta vistas/redes.js con GET /api/topology. -->
+            <section class="panel" id="red-panel" aria-labelledby="red-title">
+              <header class="panel-head"><h2 id="red-title">Los routers de tu casa</h2></header>
+              <div id="red-routers"><div class="vn-skel" aria-hidden="true"><i></i><i></i></div></div>
+            </section>
             <section class="panel grow-3" id="vn-panel" aria-labelledby="vn-title">
               <header class="panel-head vn-head">
                 <div class="vn-head-text">
@@ -734,8 +742,8 @@
                       <svg class="ico ico-sm chev" aria-hidden="true"><use href="#i-chev-down"/></svg></summary>
                     <div class="ch-body form-grid">
                       <label class="check span-all"><input type="checkbox" id="n-tg-en" /> Enviar avisos por Telegram</label>
-                      <label class="field">Token del bot <input id="n-tg-token" type="password" placeholder="123456:ABC-…" autocomplete="off" /></label>
-                      <label class="field">ID del chat <input id="n-tg-chat" type="text" placeholder="987654321" /></label>
+                      <label class="field">Código del bot (token) <input id="n-tg-token" type="password" placeholder="123456:ABC-…" autocomplete="off" /></label>
+                      <label class="field">Número del chat <input id="n-tg-chat" type="text" placeholder="987654321" /></label>
                     </div>
                   </details>
                   <details class="channel">
@@ -1154,6 +1162,7 @@
   <script src="vistas/avisos.js" defer></script>
   <script src="vistas/empezar.js" defer></script>
   <script src="vistas/mas.js" defer></script>
+  <script src="vistas/redes.js" defer></script>
   <div class="tip" id="tip" role="tooltip" hidden></div>
 </body>
 </html>

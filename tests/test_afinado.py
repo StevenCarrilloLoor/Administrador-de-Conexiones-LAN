@@ -200,11 +200,18 @@ async def test_la_presencia_se_exporta_en_csv_con_un_dia_por_fila(client, app):
 async def test_el_resumen_exportado_es_el_mismo_que_ve_el_panel(client, app):
     _, dev = _hoy_y_equipo(app)
 
+    async def panel():
+        return (await client.get(f"/api/devices/{dev}/presence?days=30")).json()
+    antes = await panel()
     exportado = (await client.get("/api/export/presence.json?days=30")).json()
-    del_panel = (await client.get(f"/api/devices/{dev}/presence?days=30")).json()
+    del_panel = await panel()
 
     assert exportado["days"] == 30 and exportado["today"] == del_panel["today"]
     suyo = next(e for e in exportado["devices"] if e["device_id"] == dev)
+    # Los totales llegan hasta «ahora»: si el segundo cambia entre dos peticiones,
+    # el exportado coincide con la de antes o con la de despues.
+    if suyo["summary"] == antes["summaries"]["30"]:
+        del_panel = antes
     assert suyo["summary"] == del_panel["summaries"]["30"]
     dias_panel = [d for d in del_panel["series"] if d["state"] != "antes_de_conocerse"]
     assert suyo["series"] == dias_panel

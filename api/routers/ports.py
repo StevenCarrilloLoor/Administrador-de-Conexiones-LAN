@@ -20,7 +20,8 @@ from agent.port_review import (
     ABIERTO, CERRAR, CONOCIDOS, PESO, WEB, CambioDeRed, RevisionEnMarcha, abiertos, botones, direccion_web, evaluar,
     ip_de_casa, pagina, resultado, tecnico,
 )
-from agent.security_review import ORDEN, RECIENTE, AceptadosRepository, agrupar, contar_regla, desde_fuera
+from agent.security_review import (
+    ORDEN, RECIENTE, AceptadosRepository, agrupar, contar_regla, desde_fuera, manda_la_regla, vigentes)
 from db.repositories import iso
 
 from ..logging_setup import audit
@@ -190,7 +191,8 @@ def objetivos(st: Any, ids: Optional[list[int]] = None) -> tuple[list[dict], lis
     """
     si, no = _clasificar(st, ids, max_age=RECIEN)
     # Con qué se compara lo que se encuentre, para decir en marcha lo mismo que dirá luego su ficha.
-    fuera, buenos = desde_fuera(st.router_service.ultima) or {}, AceptadosRepository(st.db).todos()
+    igd = st.router_service.ultima
+    fuera, buenos = desde_fuera(igd) or {}, vigentes(AceptadosRepository(st.db).todos(), igd)
     for e in si:
         suyos = f"puerto:{e['mac']}:"
         e["accepted"] = {int(k[len(suyos):]) for k in buenos if k.startswith(suyos)}
@@ -267,6 +269,7 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
             peor = min(pendientes, key=lambda x: ORDEN[x["severity"]])
             reglas = [{**contar_regla(x, nombre, device_id=i, type=d["effective_type"], page_url=web),
                        "accepted": x["key"] in buenos} for x in reglas]
+        if manda_la_regla(reglas, r["severity"]):
             r["severity"], clave = peor["severity"], peor["key"]
             if r["mode"] == CERRAR:       # cerrarlo en el equipo se comprueba; darlo por bueno se hace con la regla
                 r["buttons"] = botones(CERRAR)
@@ -274,7 +277,9 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
                 suya = next(x for x in reglas if x["key"] == clave)
                 r.update({k: suya[k] for k in ("title", "text", "action", "steps", "mode", "buttons")})
         # Una regla que el router ya no contesta (`sin_leer`): se llegaba, y no se sabe si se llega.
-        llegan = any(x["internet"] for x in reglas) or (None if sin_leer else False)
+        # Con otro router por delante, su regla sola tampoco lo dice.
+        dudosa = any(x["internet"] is None for x in reglas)
+        llegan = any(x["internet"] for x in reglas) or (None if sin_leer or dudosa else False)
         puertos.append({**r, "internet": llegan, "last_open": visto,
                         "first_seen": fila.get("first_seen"), "last_checked": fila.get("last_checked") or visto,
                         "banner": fila.get("banner"), "accepted": clave in buenos, "accepted_at": buenos.get(clave),
@@ -298,7 +303,8 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
 def _fichas(st: Any, request: Request, solo: Optional[int] = None) -> list[dict]:
     servicio = st.port_review
     registro, revisiones = servicio.repo.registro(solo), servicio.repo.revisiones()
-    igd, buenos = st.router_service.ultima, AceptadosRepository(st.db).todos()
+    igd = st.router_service.ultima
+    buenos = vigentes(AceptadosRepository(st.db).todos(), igd)
     pegas = {n["device_id"]: n for n in _clasificar(st, None if solo is None else [solo])[1]}
     limite = iso(datetime.now(timezone.utc) - RECIENTE)
     salida = []

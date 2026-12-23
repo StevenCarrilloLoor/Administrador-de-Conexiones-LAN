@@ -1629,6 +1629,214 @@ sí engañaban. Cada uno se reprodujo antes de arreglarlo y tiene su prueba (`te
 Las pantallas de «El hilo» y todo §6.sexdecies, publicados. El ejecutable de Releases es la compilación hecha aparte, con la
 aplicación abierta: autotest bien, panel idéntico al del código y Defender sin avisos.
 
+## 6.septendecies Decimoséptima entrega: ver bien una casa con varios routers (23-dic-2026)
+
+**Motivo:** el dueño tiene varios routers y preguntó si la aplicación ve e identifica todos sus equipos. No del todo:
+un router podía llamarse «PC / Servidor Windows» durante meses y una red de detrás llevar tiempo sin mirarse, sin que ninguna
+pantalla lo dijera.
+
+### Un dato viejo ya no gana para siempre (`agent/evidence_memory.py`)
+
+- **Qué pasaba:** al fundir una ronda con lo guardado ganaba lo que tuviera más puntos, sin mirar la fecha, y los servicios se
+  acumulaban para siempre. Un router que un día se vio como un Windows Server seguía siéndolo 2.000 rondas después.
+- **La regla:** el tiempo solo no borra lo que nadie contradice. Un dato pierde fuerza si lleva 8 rondas sin repetirse **con el
+  equipo despierto** (`missed`, seguidas) y más de 14 días desde que se vio o lo confirmó otra fuente (`confirmed_at`: `observed_at`
+  sigue siendo cuándo lo dijo la suya; el «DNS inverso» no confirma, porque es la columna guardada); desde ahí, la mitad cada
+  30 días, y solo frente a otro que choca con él (`familia_de_tipo`). Los servicios se van a los 30 días y 8 rondas; los guardados sin fecha, a las 8 rondas.
+- **Un tipo sacado de puertos ya callados lleva la fecha de esos puertos** (`_fecha_por_servicios`). Con la del tipo guardado no
+  bastaba: al ganarle otro dejaba de estar guardado, volvía con fecha de hoy y el equipo iba y venía de PC a router cada 25 días.
+  Cuando ese tipo ya ha perdido fuerza compite aparte el que dan los servicios que no la han perdido (`sigue_abierto`): un ordenador
+  que cierra el 139 y sigue con el 445 no pasa por router. Mirar solo los de la ronda no vale: con menos señales puede salir un tipo
+  con **más** puntos, y una cámara que perdía un anuncio 1 de cada 20 rondas cambiaba de tipo 66 veces por semana.
+- **Los días en que nadie preguntó no son silencio** (la PC apagada, el equipo dormido o de viaje): `asked` son los días
+  preguntados y cada ronda suma como mucho uno; `asked_at` es la última ronda en que calló despierto. Sin eso, una impresora que ya callaba al
+  irse volvía de veinte días de vacaciones como ordenador durante una hora. De lo guardado por una versión anterior no se sabe
+  cuándo se le preguntó: ahí cuentan todos los días. El contador solo sube: al principio se guardaban los días sin preguntar para
+  restarlos, y una sola ronda con la hora de la PC mal (la pila de la placa agotada) congelaba lo viejo o traía de vuelta lo corregido.
+- **Lo que no cambia:** un iPhone que cierra un puerto una tarde o un equipo que vuelve tras meses conservan lo que se sabía.
+- **Medido** sobre una copia de la base real (145 equipos): reclasificar no cambia ninguno; 12 rondas simuladas sobre los 27
+  recientes corrigen el router y quitan a otros dos equipos servicios que ya no tienen. Tarda 8 rondas, unas 2 h.
+- `tests/test_memoria_evidencia.py`.
+
+### Una copia ocupada se sabe al momento (`db/backup.py`)
+
+SQLite insiste 1,5 s antes de decir que otro programa tiene el archivo, y con diez intentos el cuadro de recuperación tardaba
+18 s en salir. Ahora se abre a secas primero, que contesta en el acto; en total son los 3 s que se pretendían.
+
+### La red de detrás de otro router (`agent/routed_presence.py`)
+
+- **La tarjeta se guarda por su nombre.** El número que le da Windows cambia; al cambiar, la red dejaba de mirarse y el
+  desplegable de Ajustes enseñaba «Automático». Si la elegida no está, se usa la automática y Ajustes lo dice.
+- **La ruta sigue a la PC** (`follow_network`): se rehace al pasar del cable al Wi‑Fi y se reintenta cada 5 min si no se pudo
+  poner. Antes solo se ponía al arrancar.
+- **Señuelos:** hay routers que aceptan el 443 para cualquier dirección, así que cada ronda pregunta también
+  a 3 direcciones que nadie usa. El puerto que aceptan 2 no prueba nada en esa red durante una hora (`false_ports`). Sin esto,
+  arreglar la tarjeta habría metido equipos falsos.
+- **Una red donde nadie ha contestado nunca no se da por mirada** (`answers`): sus equipos salen «No se sabe», no «ausentes».
+- `probe_ip`, que usa la medición de salud, aplica el mismo control, y detrás de otro router ya no se cree un rechazo TCP.
+- `tests/test_red_de_detras.py`; 19 mutantes, todos cazados.
+
+### Seguridad no afirma que se entra desde internet si no lo sabe (`agent/security_review.py`)
+
+Con otro router por delante, una regla del de casa no basta para entrar: hace falta que el de delante también la reenvíe. La
+aplicación lo decía en rojo igualmente. Ahora, si el router sale con una dirección privada o compartida (`_por_delante`), la
+frase es «El router deja pasar a X», `internet` es `None` («no se sabe») y la gravedad baja un escalón; con dirección pública o
+desconocida, como antes. Puertos y Seguridad siguen saliendo del mismo sitio, y un puerto que ya es más grave por estar abierto
+en casa (Telnet) conserva su gravedad (`manda_la_regla`). `tipo_de_ip` mira las tres redes de casa una a una: `is_private`
+incluye rangos que no son «otro router».
+
+### Los routers de la casa y lo que no sale en la lista (`agent/topology.py`, `GET /api/topology`)
+
+La lista de equipos parecía ser la casa entera, y con varios routers no lo es. Ahora lo dice una línea sobre la lista de
+Dispositivos y bajo las redes de la portada, y Análisis › «Redes y routers» lo explica router por router. No se busca detrás de
+ninguno: se junta lo que ya se sabía.
+
+- **Por delante:** cada seis horas como mucho se le pregunta al router su dirección de salida por UPnP, y nada más (no sus
+  reglas). Privada = hay otro router; 100.64/10 = es del proveedor; pública = no se ve otro. Se guarda con su hora por red
+  (`rango@MAC`); que calle no borra lo que dijo, y la dirección pública no se guarda.
+- **Repartía:** si la MAC de un equipo de aquí va pegada (8 o menos) a la de un router de otra red donde esta PC estuvo
+  (`arp_baseline_*`, `arp_known_*`), es ese aparato por su otra cara, se identifique como se identifique. Se dice en pasado y
+  con su fecha: haberlo visto entonces no prueba que siga. Fuera los rangos que montan los teléfonos y Windows al compartir.
+- **No se sabe:** se dice, con la forma de averiguarlo (la dirección que le da al móvil), y el dueño puede apuntarlo
+  (`PUT /api/topology/role`). Solo cambia frases: ni la lista ni los avisos. Si todos amplían, la línea se va.
+- **Esta PC en los dos routers a la vez** (lo que la propia pantalla aconseja): se reconoce la cara de uno en la red del otro, el de
+  delante sale «Se mira también» y no falta nada. Antes seguía diciendo que faltaba lo que ya se veía. El principal es el de la ruta
+  de menor métrica (`list_active_subnets` ya viene en ese orden; antes, en el de la tabla de rutas).
+- **Dos redes con el mismo rango no son la misma red.** De qué router cuelga el principal lo dice su otra cara (la MAC), y si no,
+  quien tenga hoy la dirección que contó, si es un router o de la marca del principal: por su lado de internet, un Huawei o un ASUS
+  no dice que lo es (`brand_only`: de él no se sabe más que la marca; una tele de la misma marca no es el router). El rango solo no vale: un proveedor y un segundo router repiten 192.168.0.x, y se
+  escondía el aviso del que de verdad está delante.
+- **Si no se sabe cuál es, se dice** (`maybe`): la PC está en una red con las direcciones que contó el router, pero ningún equipo de la
+  lista tiene esa (la misma MAC por sus dos lados sale una sola vez) o la tiene uno que no parece un router. «Puede no salir», no «no sale».
+- **Lo que se mira por una ruta es solo lo ya conocido** (`partial`), sea de detrás o de delante (`10.20.30.0/24@<principal>` en
+  Ajustes): al otro lado de un router no se ve la MAC de nadie, y un equipo nuevo no se puede apuntar. La pantalla decía «lo que se
+  conecte a cualquiera de estos routers sale en la lista»; ahora la línea lo aclara y se enseña cómo ver los demás.
+- **Un repetidor visto en otra casa con el mismo rango** no cuenta como de esta: se compara el router con el que se vio
+  (`anotadas`), igual que hace Dispositivos con «Red anterior».
+- **Una red que ahora no se puede mirar** no se da por vista aunque la PC esté conectada a ella: se dice por qué, en ella y en sus
+  routers. Ojo: el `blind` del escáner significa «no se pueden confirmar bajas», y se pone con que el router calle un escaneo. Aquí
+  solo cuenta si nadie de esa red está en línea; si no, la frase de la portada iba y venía con cada escaneo. El router que lleva a una
+  red con ruta está en otra, así que se mira aparte: si solo calló él (`silent`) y sigue en línea, tampoco es estar a ciegas.
+- **Tras cambiar de router** quedan dos filas con su dirección: el principal es el que se vio el último, no los dos.
+- **Un satélite no hereda lo del principal:** en una malla las MAC van casi seguidas, así que el principal también compite por la
+  suya. La misma MAC exacta no deja duda.
+- **Lo que el router contó hace más de 30 días se dice con su fecha** («El 3 feb había otro router por delante… puede no salir»).
+- **La pantalla** (`dashboard/vistas/redes.js`): primero lo que falta por ver, el hilo en ámbar donde consta que no se ve, la pregunta
+  junto a los botones («Apúntalo, no cambia nada en el router») y «Quitar». Lo recién apuntado no salta de sitio hasta volver a
+  entrar, tampoco cuando llega un barrido (`casaRed.quietos`). Lo que se contó hace meses no se pinta en verde.
+
+### Dos «Sin conexión» que no eran verdad
+
+- **Ruta caída:** con la ruta a la red de otro router sin poner, sus equipos salían en «Red anterior», como si fueran de otra casa.
+  Conservan su red y dicen «no se pudo mirar su red: no está puesta la ruta…» (`ActiveSubnet.down`). Donde se decide a quién se
+  llama, esa red sigue sin contar.
+- **Móvil dormido:** entre los 90 s y los 15 minutos de `household.MARGEN`, un móvil o una MAC privada sale «Quizá dormido»
+  (`maybe_asleep`). Medido en una noche: las 67 bajas eran de móviles o de MAC
+  privadas; que siguieran en casa se supone por la hora. Solo cambia lo que se pinta: ni `online`, ni reglas, ni
+  historial. Un vigilado sale «Sin conexión» al momento, porque para eso se vigila.
+- **Los de otras redes, contados:** la línea sobre la lista de Dispositivos dice cuántos de los registrados son de redes donde esta
+  PC ya no está (`elsewhere_line`). En una base real eran la mayoría, y en la tabla solo se leía «No se sabe» fila por fila.
+
+### Lo que estaba apuntado y sin hacer
+
+- **Wi‑Fi gemela:** un aviso por emisora. Con uno solo, decir «es mía» de la primera callaba también a la que pusiera otro.
+- **Lo dado por bueno guarda en qué condiciones** (`security_accepted`, filas `clave|condición`; `security_review.condiciones` y
+  `vigentes`). «Equipos por revisar» apunta cuáles había: vuelve a salir si llega uno nuevo o si regresa uno que faltaba desde hacía
+  meses. Una regla del router aceptada con otro router por delante vuelve a salir si pasa a salir con dirección pública: lo que se
+  aceptó era un puerto al que no se llegaba. Quien lea la tabla pasa por `vigentes`, o la ficha y Seguridad dirán cosas distintas.
+  Volver a aceptar «por revisar» suma los de hoy a los de antes. Lo aceptado antes de este cambio no tiene condición y sigue valiendo.
+- **Velocidad:** el historial, «lo habitual aquí» y el informe para el proveedor usan solo las pruebas de esta red (`rango@MAC` del
+  router), que se sabe aunque no se vigile internet (`red_de_ahora`); los cortes de esa pantalla, también. Las de otras
+  se cuentan aparte (`elsewhere`), y las que no se sabe de dónde son no se descartan.
+- **Ficha en el móvil:** con 860 px o menos tapa la página entera, así que lo de debajo queda fuera del tabulador y del lector
+  de pantalla (`taparPagina`, atributo `inert`). Los botones en línea de la ficha miden más de 24 px de alto.
+- **Página de entrar:** usa el tema elegido en la aplicación (`acl-theme`), no solo el de Windows.
+- **Palabras:** «código del bot» y «nombre del canal» donde el servidor decía «token» y «tópico».
+
+### El barrido no se deja equipos sin decirlo
+
+**Motivo.** Con Npcap oyendo al router, la red se daba por mirada entera aunque hubiera oído a cinco equipos de veinticinco y la
+tabla de Windows no dijera nada: los otros veinte recibían la baja sin que nadie les hubiera preguntado.
+
+- **Conocidos que faltan:** a los vistos en los últimos 7 días en esa misma red física (se compara la MAC del router, no el rango) se
+  les pregunta con SendARP antes de darlos por ausentes. Una tabla de Windows que falla o no confirma a nadie obliga a preguntar a
+  toda la red, y si la confirmación no termina no hay bajas.
+- **La tabla de vecinos se lee en números** (`leer_vecinos`, GetIpNetTable2). El texto de `netsh` solo se entendía en un Windows en
+  inglés; queda de respaldo.
+- **Equipos tapados:** aviso si una MAC contesta en varias direcciones de forma repetida (3 barridos y 2 minutos), «puede ser un
+  repetidor». Ese equipo sale siempre con la misma dirección y no dispara «dos equipos usan la misma dirección».
+- **Cable y Wi‑Fi en routers distintos que reparten lo mismo:** aviso, comparando la MAC del router por cada adaptador. Si no se
+  sabe, no se dice.
+- **Redes enormes:** se dice qué parte se mira, y si a SendARP no le da tiempo a todas, el barrido siguiente sigue donde se quedó.
+
+**La revisión en limpio encontró seis fallos, ya corregidos.** El único de peso: si Npcap perdía la respuesta de la dirección
+conocida de un equipo con varias, se pasaba a otra aunque Windows la confirmara, y cada salto apuntaba un cambio de dirección falso
+(16 en 120 barridos con un 10 % de pérdidas). Ahora se le pregunta. Además, en una red recortada ya no se dice que el router «no
+contestó» (no se le preguntó) ni que «aísla a sus clientes».
+
+**A quien se anuncia sin estar en la lista se le pregunta.** Lo que contestaba a mDNS, SSDP o WS-Discovery sin estar en línea se
+tiraba. Ahora el barrido siguiente pregunta a esas direcciones, una vez cada una y 64 como mucho; solo entra quien conteste con su MAC,
+porque un anuncio puede llevar la dirección de otro.
+
+**Medido** en la PC, solo leyendo su tabla: 3,5 ms por adaptador frente a 498 ms con `netsh`, con las mismas filas. **Sin medir:**
+que SendARP pregunte por el adaptador indicado (está documentado), y cuánto alarga cada barrido preguntar a los que están apagados.
+**Límites:** con menos de tres equipos de MAC fija, un cambio de router no se distingue de otra red; con dos redes del mismo rango y
+routers distintos, cada ciclo tarda unos 3 s más.
+
+### Identificar mejor los equipos de la casa
+
+**Motivo.** La aplicación ya recogía pistas que no usaba o que leía mal: cámaras con el país de fábrica como ubicación, una tele que
+salía como equipo de Apple, un teléfono que contaba como varios y un router que comparte un disco dado por PC con Windows.
+
+- **Lo de fábrica no es un dato.** País, ciudad del fabricante, «Windows Media Player», «Smart TV» y «cmcc.wifi» dejan de enseñarse,
+  también en lo ya guardado; «cmcc.wifi» tampoco sale ya como título.
+- **Tipo.** 8008 y 8009 juntos son Google Cast y van antes que AirPlay. AirPlay de otra marca no es Apple. NetBIOS dice
+  «computadora», nunca Windows, y calla si algo dice otra cosa: una impresora, un disco de red, una marca que hace PC y routers, o el
+  nombre que le puso la persona. Un Apple con AirPlay que comparte archivos, pantalla o consola es un Mac.
+- **Router de marca.** Marca de red + 53 + su página, sin escritorio remoto, es un router aunque comparta archivos. El modelo de un
+  Cudy (series M, WR, RE, TR, AP y LT) dice qué es; los WU y WE son adaptadores. Ninguna de las dos cosas le quita el nombre a la
+  puerta de enlace. En el título pone «Router» o «Equipo de red», no «Red».
+- **El mismo equipo.** «Misma dirección de fábrica» (97), la que anuncia el propio iPhone o iPad, y «misma tarjeta de red» (90). Esa
+  dirección es un dato personal: no va en frases ni claves. La ficha ofrece poner el nombre que dijo el otro registro.
+- **«android-3» no es un nombre:** es el que trae puesto Android, lo diga el aparato o el DNS del router. Dice qué es (72) y el título
+  pasa a ser la marca y el modelo. Los avisos llaman a cada equipo como la lista: el nombre sale de una sola función
+  (`agent/nombres.py`, `visible_name`; con la base a mano, `nombre_de`) y una prueba vigila que nadie use el nombre de red a secas.
+- **Releer un perfil guardado no lo cambia:** la familia que ya salió del modelo cuenta como contexto. Un «SD…» solo se da por cámara
+  si algo dice que lo es, y al quedarse con «Cámara PTZ» se perdía el anuncio que lo decía.
+- **El motivo de un vínculo se dice en palabras:** «los dos dicen llamarse «X»», sin nombrar el protocolo que lo dijo.
+- **Router por sus dos lados** (78): dice qué red «repartía» y hasta cuándo se vio. Nunca «reparte». No llega a 80 a propósito: ahí
+  empieza el aviso «un equipo bloqueado ha vuelto», que aconsejaría bloquear el propio router.
+- **Confianza.** La de la ficha es la de qué es el equipo; sin tipo, 64 como mucho. Antes decía «alta» si solo se sabía bien el nombre.
+- **Dahua** (`agent/dahua_discovery.py`): una pregunta fija de 90 bytes por ronda, directa al equipo, y solo si es de la marca o tiene
+  abierto el 37777. **LuCI y Cudy:** una lectura más como mucho, a una ruta constante, sin clave ni redirecciones. Se pregunta también
+  por `_cmagent._tcp`, que anuncia quien dirige la malla.
+
+**Medido sobre una copia de la base** (145 equipos, sin tocar la red): 5 cambian de tipo, todos a mejor; desaparece un
+modelo falso; en «el mismo equipo» aparece un grupo nuevo (la tele), otro gana un tercer registro y dos ganan pruebas. La confianza baja
+en 30 fichas: el contador «Confianza alta» de Análisis bajará al actualizar, y es lo correcto.
+
+**Sin medir** (pide permiso del dueño): que un Dahua conteste, que un Cudy enseñe «HW:» y que anuncie la malla.
+
+**Trampas para no volver a pisar**
+- Por el puerto de Dahua (UDP 37810) también se cambia la configuración: la pregunta es una constante y una prueba compara sus bytes.
+- El nombre de fábrica de un Dahua puede ser su número de serie o su clase («VTH»): se descarta aunque la serie no venga en su campo.
+- «TV» escrito por la persona (en la ficha o como alias en el router) es un nombre; dicho por el aparato, no (`de_persona`).
+- Lo que un revisor rompió en la primera versión está en `tests/test_identidad_sin_pasarse.py`: una regla nueva se prueba también con
+  lo que ya se sabía bien. Los de los revisores siguientes, en `tests/test_sigue_valiendo.py`,
+  `test_topologia.py`, `test_vista_redes.py` y `test_nombres.py`.
+- `_probe_one` recibe solo la IP y tiene muchos dobles. Lo que depende de la marca va en `_sondear`, que `tests/conftest.py` dobla.
+- La evidencia secundaria no caduca sola: la frase de la malla se quita al caducar su anuncio.
+- Un comentario en `agent/` con forma de «Xxx (yyy)» lo recoge la prueba de etiquetas como si fuera un tipo.
+- **No hecho:** el ancla en `device_anchors`. `find_related` solo recibe filas y perfiles, así que nadie la leería. Consecuencia: si un
+  iPhone deja de anunciar su dirección de fábrica, la unión de sus registros se pierde a los 30 días.
+
+### 2.3.0 (23-dic-2026)
+Todo §6.septendecies, publicado con el sí del dueño. La base sigue en la v9: actualizar es cambiar el `.exe`. Como la 2.2.0, se
+compiló aparte con la aplicación abierta.
+
+- **Antes de subir se miran también los commits intermedios.** Se compara lo que añade cada uno, y su
+  mensaje, contra una copia de la base.
+
 ---
 
 ## 7. Cómo se verificó

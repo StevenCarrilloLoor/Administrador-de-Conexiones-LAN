@@ -334,6 +334,12 @@ _shared: Optional[OUILookup] = None
 _shared_lock = threading.Lock()
 
 
+def maker_brand(vendor: Optional[str]) -> Optional[str]:
+    """La marca, para comparar dos equipos. Una MAC al azar o un prefijo sin dueño publicado no son una marca en comun."""
+    corta = short_vendor(vendor)
+    return None if corta in (None, "MAC aleatoria", "Private") or _es_autoridad(vendor) else corta
+
+
 def shared_lookup() -> OUILookup:
     global _shared
     if _shared is None:

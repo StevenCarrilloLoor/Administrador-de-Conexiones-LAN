@@ -90,6 +90,7 @@ function casaSinDueno() {
 function casaConexion(d) {
   if (d.online) return d.connected_since ? `En línea ${desdeCuando(d.connected_since)}` : "En línea";
   if (d.presence_unknown) return `No se sabe si está en línea: ${d.presence_unknown}`;
+  if (d.maybe_asleep) return `No contesta ${desdeCuando(d.last_seen)}; ${d.maybe_asleep}`;
   return d.last_seen ? `Sin conexión ${desdeCuando(d.last_seen)}` : "Sin conexión";
 }
 const casaMinuscula = (t) => t.charAt(0).toLowerCase() + t.slice(1);

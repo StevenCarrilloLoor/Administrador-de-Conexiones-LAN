@@ -136,7 +136,7 @@ def test_numeros_de_serie_distintos_vetan_aunque_coincida_el_resto():
     ]
     profiles = {
         49: _perfil(49, name=f"{modelo}-1A00BC1DEF2GH3J", name_source="SSDP/UPnP", model=modelo),
-        54: _perfil(54, name=f"{modelo}-4A05A31PAJ6ECC2", name_source="SSDP/UPnP", model=modelo),
+        54: _perfil(54, name=f"{modelo}-2C00XY9ZKL8MN7Q", name_source="SSDP/UPnP", model=modelo),
     }
     assert find_related(devices, profiles) == []
 
@@ -172,7 +172,10 @@ def test_router_con_wan_y_lan_por_mac_contigua():
     grupo = _grupo(clusters, 47, 74)
     assert grupo is not None
     assert grupo["links"][0]["kind"] == "mac-contigua"
-    assert grupo["confidence"] == MIN_LINK_CONFIDENCE
+    # Valia justo el minimo (60). Que una de las dos fuera la puerta de enlace de su
+    # red es el patron de un router visto por sus dos lados y ahora sube a 78, menos
+    # los 8 de tipos distintos: la otra fila sigue saliendo como una PC.
+    assert grupo["confidence"] == 70
     assert len(clusters) == 1  # el nodo 48 no se cuela
 
 

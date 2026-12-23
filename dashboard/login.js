@@ -11,6 +11,12 @@ function urlLocalDeEstaApp() {
   return location.protocol + "//localhost" + puerto + "/";
 }
 
+/* El tema que se eligió en el panel, si se eligió: sin esto la entrada salía siempre con el de Windows. */
+try {
+  const tema = localStorage.getItem("acl-theme");
+  if (tema === "dark" || tema === "light") document.documentElement.setAttribute("data-theme", tema);
+} catch (_) { /* sin almacenamiento: el de Windows */ }
+
 let setupMode = false;
 const $ = (id) => document.getElementById(id);
 

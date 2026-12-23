@@ -40,6 +40,7 @@ from agent.port_review import PortReviewService
 from agent.network_insights import DeviceHealthService, RouterMonitor
 from agent.router_integration import RouterIdentityService
 from agent.router_service import RouterService
+from agent.topology import TopologyService
 from agent.routed_presence import RoutedPresenceService, parse_routed_subnets
 from agent.virtual_networks import VirtualNetworks
 from db.backup import BackupService, aplicar_vuelta
@@ -78,6 +79,7 @@ from .routers import ports as ports_router
 from .routers import rules as rules_router
 from .routers import settings as settings_router
 from .routers import tools as tools_router
+from .routers import topology as topology_router
 from .routers import wifi as wifi_router
 from .ws import ConnectionManager, DeviceDeltaTracker
 
@@ -278,7 +280,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
 
     app = FastAPI(
         title="Administrador de Conexiones LAN",
-        version="2.2.0",
+        version="2.3.0",
         description=("Descubrimiento, identificacion multicapa y salud de la red local, "
                      "con autenticacion, reglas/horarios, notificaciones, utilidades "
                      "(Wake-on-LAN, test de velocidad, exportacion), control ARP y "
@@ -435,6 +437,9 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
     st.router_service = RouterService(
         db, router_ip=_active_gateway, activo=lambda: bool(st.preferences.get("router_traffic")),
         clave=_router_actual, retention_days=cfg.metrics_retention_days)
+    st.topology = TopologyService(
+        st.settings_repo, router_ip=_active_gateway, clave=_router_actual,
+        direccion=st.router_service.upnp.direccion_de_salida)
     st.people = PeopleService(
         st.settings_repo, filas=lambda: home_router.filas_con_dueno(st),
         mirando=lambda ahora: mirando_desde(db, ahora, 3 * cfg.scan_interval + 90), vista=lambda: ultima_mirada(db),
@@ -455,6 +460,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
         ("speedtest_auto", st.connectivity.prueba_programada, 300, 240),
         ("router_traffic", st.router_service.muestrear, 60, 45),
         ("router_retention", st.router_service.prune, 6 * 3600, 360),
+        ("topology", st.topology.mirar, 1800, 55),
         ("people", st.people.tick, 60, 75),
         ("digest", st.digest.tick, 60, 100),
     ]
@@ -588,6 +594,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
     app.include_router(alerts_router.router)
     app.include_router(network_router.router)
     app.include_router(overview_router.router)
+    app.include_router(topology_router.router)
     app.include_router(ports_router.router)
     app.include_router(tools_router.router)
     app.include_router(internet_router.router)

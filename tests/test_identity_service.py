@@ -132,7 +132,8 @@ def test_identification_combines_announcements_services_and_vendor(db, monkeypat
     assert profile["detected_name"] == "Camara Patio"
     assert profile["detected_type"] == "Camara IP"
     assert profile["model"] == "DS-2CD2043"
-    assert profile["confidence"] >= 95
+    # Antes, la del dato mas seguro (el modelo, 95 o mas); ahora, la de que es el equipo.
+    assert profile["confidence"] == 92
     assert {80, 554}.issubset(set(profile["open_ports"]))
     assert any(item["source"] == "SSDP/UPnP" for item in profile["evidence"])
 
@@ -179,7 +180,8 @@ def test_vendor_hint_does_not_claim_an_exact_apple_device(db, monkeypatch):
     assert profile["detected_name"] is None
     assert profile["model"] is None
     assert profile["detected_type"] == "Apple (iPhone/Mac/iPad)"
-    assert profile["confidence"] == 52
+    # 50 es lo que vale el tipo por el prefijo; el 52 de antes era el del fabricante.
+    assert profile["confidence"] == 50
     assert profile["confidence"] < 60
 
 
@@ -251,7 +253,8 @@ def test_transient_empty_probe_preserves_strong_previous_identity(db, monkeypatc
     assert profile["detected_name"] == "Camara Patio"
     assert profile["model"] == "DS-2CD2043"
     assert profile["detected_type"] == "Camara IP"
-    assert profile["confidence"] == 96
+    # La del tipo guardado, que sigue vivo; antes, la del modelo (96).
+    assert profile["confidence"] == 92
     assert all(item.get("observed_at") for item in profile["evidence"])
 
 

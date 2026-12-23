@@ -63,6 +63,7 @@ const state = {
   vnAplicado: 0,               // respuesta vieja no pisa a una nueva
   vnOpen: new Set(),           // grupos plegables abiertos (sobreviven a los repintados)
   visibility: null,            // GET /api/network/visibility: networks
+  visHint: null,               // y hint: cómo ver otra red de la casa, o cuántas se miran
   qvError: null,
   rendered: {},                // última versión pintada de cada contenedor
 };
@@ -816,6 +817,7 @@ async function loadVisibility() {
   try {
     const r = await api("/api/network/visibility");
     state.visibility = r && Array.isArray(r.networks) ? r.networks : [];
+    state.visHint = (r && r.hint) || null;
     state.qvError = null;
   } catch (e) {
     state.qvError = e.message || "No se pudo leer lo que vio el último barrido.";
@@ -1084,12 +1086,15 @@ function vnVaciasHtml(vacias) {
 }
 
 /* ---------------------------- qué vio el último barrido ---------------------------- */
-const AVISO_TONO = { nadie: "crit", incompleto: "warn", solo_router: "warn", npcap_sin_router: "info", npcap_ciego: "info" };
-const AVISO_ORDEN = ["nadie", "incompleto", "solo_router", "npcap_sin_router", "npcap_ciego"];
+const AVISO_TONO = { nadie: "crit", incompleto: "warn", solo_router: "warn", otra_red_igual: "warn", recortada: "info", varias_ip: "info", npcap_sin_router: "info", npcap_ciego: "info" };
+const AVISO_ORDEN = ["nadie", "incompleto", "solo_router", "otra_red_igual", "recortada", "varias_ip", "npcap_sin_router", "npcap_ciego"];
 function avisoCorto(kind, red) {
   if (kind === "nadie") return "No contestó nadie, ni el router.";
   if (kind === "incompleto") return "Barrido a medias: no se dan bajas.";
   if (kind === "solo_router") return "Solo contesta el router.";
+  if (kind === "otra_red_igual") return "Hay otra red con las mismas direcciones, y esa no se mira.";
+  if (kind === "recortada") return "Solo se mira una parte de esta red.";
+  if (kind === "varias_ip") return "Puede haber equipos tapados por un repetidor.";
   if (kind === "npcap_sin_router") return red.complete ? "Npcap no oyó al router; se completó preguntando uno a uno." : "Npcap no oyó al router.";
   if (kind === "npcap_ciego") return "Npcap no oye en este adaptador; los equipos se preguntaron uno a uno.";
   return null;
@@ -1131,7 +1136,9 @@ function qvRedHtml(b) {
   if (b.gateway) {
     router = b.gateway_seen
       ? `<span class="qv-gw"><span class="st on"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> contestó</span>`
-      : `<span class="qv-gw"><span class="st off"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> no contestó</span>`;
+      : b.gateway_seen === null      // queda en la parte de la red que no se mira: no se le preguntó
+        ? `<span class="qv-gw"><span class="st unk"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span>: no se sabe si contesta</span>`
+        : `<span class="qv-gw"><span class="st off"><i></i></span>Router <span class="mono">${esc(b.gateway)}</span> no contestó</span>`;
   }
   const notas = avisos.length
     ? `<ul class="qv-notes">${avisos.map((a) => {
@@ -1166,7 +1173,9 @@ function renderQueVio() {
   }
   const ultimo = redes.map((b) => b.at).filter(Boolean).sort().pop();
   meta.textContent = ultimo ? relTime(ultimo) : "";
-  paint(body, aviso + redes.map(qvRedHtml).join(""));
+  // «Redes y routers», al lado, ya cuenta cómo ver los de otro router cuando sabe que lo hay.
+  const consejo = state.visHint && (redes.length > 1 || !(state.overview && state.overview.scope_line));
+  paint(body, aviso + redes.map(qvRedHtml).join("") + (consejo ? `<p class="qv-hint">${esc(segunQuienMira(state.visHint))}</p>` : ""));
 }
 
 /* "Volver a leer" es de las redes virtuales: aquí se reintenta solo. */
@@ -1185,6 +1194,7 @@ async function loadOverview() {
     state.overviewSupported = true;
     // El desglose de alertas sin leer sale de aquí: insignia y bandeja incluidas.
     renderChrome();
+    pintarAlcance();
     if (state.view === "resumen") renderOverview();
     else if (state.view === "alertas") renderView();
     // La portada enumera una crítica que la bandeja no tiene: se recarga la
@@ -1634,6 +1644,7 @@ function ausente(d) { return !d.online && !d.presence_unknown; }
 function statusCell(d) {
   if (d.is_blocked) return `<span class="st blk"><i></i>Bloqueado</span>`;
   if (sinSaber(d)) return `<span class="st unk" title="No se sabe si está encendido: ${esc(d.presence_unknown)}"><i></i>No se sabe</span>`;
+  if (d.maybe_asleep) return `<span class="st unk" title="No contesta, pero ${esc(d.maybe_asleep)}"><i></i>Quizá dormido</span>`;
   return d.online ? `<span class="st on"><i></i>En línea</span>` : `<span class="st off"><i></i>Sin conexión</span>`;
 }
 function connCell(d) {
@@ -2118,6 +2129,7 @@ function openDrawer(id, tab) {
   const drawer = $("#drawer");
   drawer.hidden = false;
   $("#app").classList.add("has-drawer");
+  taparPagina();
   markOpenRow();
   renderDrawerHead();
   selectDrawerTab(state.drawerTab, false);
@@ -2134,6 +2146,14 @@ function openDrawer(id, tab) {
   $("#dw-title").setAttribute("tabindex", "-1");
   $("#dw-title").focus({ preventScroll: true });
 }
+/* A lo ancho de un móvil la ficha tapa la página entera: sin esto, el tabulador y el lector de pantalla
+   seguían entrando en lo de debajo. Al lado de la lista (ventana ancha) las dos se usan a la vez. */
+const FICHA_TAPA = "(max-width:860px)";
+function taparPagina() {
+  const tapa = !$("#drawer").hidden && typeof matchMedia === "function" && matchMedia(FICHA_TAPA).matches;
+  [".skip-link", ".sidebar", ".main-col", ".barra5"].forEach((sel) => { const el = $(sel); if (el) el.inert = tapa; });
+}
+if (typeof matchMedia === "function") matchMedia(FICHA_TAPA).addEventListener("change", taparPagina);
 function closeDrawer() {
   if (state.drawerId == null) return;
   const id = state.drawerId;
@@ -2141,6 +2161,7 @@ function closeDrawer() {
   state.drawerDetail = null;
   $("#drawer").hidden = true;
   $("#app").classList.remove("has-drawer");
+  taparPagina();
   closeMenu();
   if (state.detailChart) { state.detailChart.destroy(); state.detailChart = null; }
   markOpenRow();
@@ -2329,7 +2350,7 @@ function motivoRelacion(reason) {
   const txt = String(reason || "");
   const i = txt.indexOf(":");
   const cabeza = (i > 0 ? txt.slice(0, i) : txt).trim();
-  return { cabeza: cabeza ? cabeza[0].toLowerCase() + cabeza.slice(1) : "", resto: i > 0 ? txt.slice(i + 1).trim() : "" };
+  return { cabeza: cabeza ? cabeza[0].toLowerCase() + cabeza.slice(1) : "", resto: i > 0 ? txt.slice(i + 1).trim().replace(/^./, (l) => l.toUpperCase()) : "" };
 }
 function unirFrases(partes) {
   return partes.length < 2 ? partes.join("") : `${partes.slice(0, -1).join(", ")} y ${partes[partes.length - 1]}`;
@@ -2338,7 +2359,7 @@ function relatedBox(d) {
   const ad = state.adopt && state.adopt.id === d.id ? state.adopt : null;
   if (ad && ad.status === "done") {
     return `<section class="related rel-ok" aria-labelledby="rel-h-${d.id}">
-      <span class="rel-cab" id="rel-h-${d.id}">${icon("check", "ico-sm")}Etiqueta copiada</span>
+      <span class="rel-cab" id="rel-h-${d.id}">${icon("check", "ico-sm")}${ad.from ? "Etiqueta copiada" : "Nombre puesto"}</span>
       <p role="status">${ad.msg}</p>
       <div><button type="button" class="btn btn-sm" data-adopt-undo="${d.id}">${icon("undo", "ico-sm")}Deshacer</button></div></section>`;
   }
@@ -2364,9 +2385,11 @@ function relatedBox(d) {
       <p class="rel-txt">Con una coincidencia ${esc(confidenceLabel(conf))} no se ofrece copiar la etiqueta. Compáralos y, si es el mismo, ponle el nombre tú.</p></section>`;
   }
   const ocupado = ad && ad.status === "busy";
-  const boton = fuente ? `<div class="btn-row">
-        <button type="button" class="btn btn-sm${ocupado ? " is-busy" : ""}" data-adopt="${d.id}" data-adopt-from="${fuente.id}"${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}Usar su nombre y grupo</button>
-        ${ocupado ? '<span class="sub" role="status">Copiando la etiqueta…</span>' : ""}
+  // Nadie le puso nombre a ninguno, pero otro registro sí dijo el suyo.
+  const anunciado = fuente ? "" : nombreDelGrupo(d, otros);
+  const boton = fuente || anunciado ? `<div class="btn-row">
+        <button type="button" class="btn btn-sm${ocupado ? " is-busy" : ""}" ${fuente ? `data-adopt="${d.id}" data-adopt-from="${fuente.id}"` : `data-hacer="rel-nombre" data-de="${d.id}"`}${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}${fuente ? "Usar su nombre y grupo" : "Ponerle ese nombre"}</button>
+        ${ocupado ? `<span class="sub" role="status">${fuente ? "Copiando la etiqueta…" : "Guardando el nombre…"}</span>` : ""}
       </div>` : "";
   let pie = "";
   if (ad && ad.status === "nada") {
@@ -2374,7 +2397,7 @@ function relatedBox(d) {
   } else if (ad && ad.status === "error") {
     // 409 = el servidor dice que no se parecen: reintentar no cambia nada. Un fallo
     // pasajero (sin conexión, servidor ocupado) sí deja volver a intentarlo.
-    pie = `<div class="rel-err" role="alert">${icon("alert", "ico-sm")}<span><b>No se copió la etiqueta</b>${esc(ad.msg)}</span></div>
+    pie = `<div class="rel-err" role="alert">${icon("alert", "ico-sm")}<span><b>${fuente ? "No se copió la etiqueta" : "No se guardó el nombre"}</b>${esc(ad.msg)}</span></div>
       ${ad.code === 409 ? '<p class="rel-txt">Si sabes que es el mismo, ponle el nombre tú desde «Editar».</p>' : boton}`;
   } else if (fuente && !yaIgual) {
     const copia = isMobileLike(fuente) ? "Parece que este teléfono cambió de dirección." : "Parecen el mismo equipo con otra dirección.";
@@ -2382,12 +2405,21 @@ function relatedBox(d) {
     const sustituye = propio && propio !== fuente.custom_name ? ` Sustituye su nombre actual, «${esc(propio)}».` : "";
     pie = `<p class="rel-txt">${copia} Puedes darle la misma etiqueta: se copian el nombre, el grupo, el dueño, la confianza, el tipo y las notas que tenga ${esc(fuente.display_name)}, que no cambia.${sustituye}</p>
       ${boton}`;
+  } else if (anunciado) {
+    pie = `<p class="rel-txt">El otro registro dijo llamarse <b>${esc(anunciado)}</b>. Este todavía no tiene nombre: si es el mismo, puedes ponérselo.</p>
+      ${boton}`;
   }
   return `<section class="related" aria-labelledby="rel-h-${d.id}"${ad && ad.status === "busy" ? ' aria-busy="true"' : ""}>
     <span class="rel-cab" id="rel-h-${d.id}">${icon("link", "ico-sm")}Parece el mismo equipo que</span>
     ${lista}${fuerza}${pie}</section>`;
 }
 function isMobileLike(o) { return o._kind === "mobile" || !!o.is_random_mac; }
+/* El nombre que dijo otro registro del mismo equipo, si este no tiene ninguno. */
+function nombreDelGrupo(d, otros) {
+  if (d.custom_name || d.detected_name) return "";
+  const con = otros.filter((o) => String(o.detected_name || "").trim()).sort((a, b) => b._seen - a._seen)[0];
+  return con ? con.detected_name.trim() : "";
+}
 
 /* Tras un PATCH o una adopción: el equipo y su detalle abierto se ponen al día
    sin esperar al siguiente sondeo. */
@@ -2440,6 +2472,35 @@ async function adoptarEtiqueta(id, fromId) {
   }
   repintarEquipo(id);
 }
+/* Poner el nombre que dijo el otro registro. No es una adopción: aquel no tiene
+   etiqueta que copiar. Se deshace igual, y solo si nadie lo cambió después. */
+acciones["rel-nombre"] = async (el) => {
+  const id = Number(el.dataset.de), d = state.byId.get(id), c = state.related.get(id);
+  if (!d || !c || (state.adopt && state.adopt.status === "busy")) return;
+  const nombre = nombreDelGrupo(d, (c.device_ids || []).filter((x) => x !== id).map((x) => state.byId.get(x)).filter(Boolean));
+  if (!nombre) return;
+  state.adopt = { id, status: "busy" };
+  repintarEquipo(id);
+  try {
+    // Como al adoptar: otra pestaña pudo ponerle nombre, y ese no se pisa.
+    const actual = await api(`/api/devices/${id}`).catch(() => null);
+    if (actual && actual.custom_name) {
+      aplicarFila(id, actual);
+      state.adopt = { id, status: "nada", msg: "Ya tenía nombre: no se cambió." };
+      return repintarEquipo(id);
+    }
+    aplicarFila(id, await api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify({ custom_name: nombre }) }));
+    const puesto = { id, status: "done", cambios: ["custom_name"], antes: { custom_name: "" }, despues: { custom_name: nombre },
+      msg: `Ahora se llama <b>${esc(nombre)}</b>.`, textoBarra: `${nombre}: nombre puesto` };
+    puesto.revertir = () => revertirAdopcion(puesto);
+    state.adopt = puesto;
+    ofrecerDeshacer(puesto.textoBarra, puesto.revertir);
+    void loadRelated();
+  } catch (e) {
+    state.adopt = { id, status: "error", msg: e.message, code: e.status };
+  }
+  repintarEquipo(id);
+};
 /* Deshace una adopción una sola vez: devuelve a como estaban solo los campos que
    cambió y que siguen con el valor copiado. Lo que el dueño tocó después (marcar
    «Es mío», poner dueño) se queda: antes se mandaban los seis campos y se borraba. */
@@ -2885,7 +2946,8 @@ function renderPresenceRanking() {
 
 
 function serviceLabel(s) {
-  const name = String(s.name || "").replace(/^_/, "").replace(/\._(tcp|udp)\.local\.?$/, "");
+  const crudo = String(s.name || "").replace(/^_/, "").replace(/\._(tcp|udp)\.local\.?$/, "");
+  const name = crudo === "cmagent" ? "Malla Wi‑Fi de Cudy" : crudo;
   return s.port ? `${name} · ${s.port}` : name;
 }
 /* Un mismo puerto suele llegar dos veces (anuncio mDNS "_googlecast._tcp.local" y
@@ -3025,7 +3087,7 @@ function renderDrawerActividad() {
   const dias = historialRecortado(det);
   const kv = [
     ["Sesión actual", d.online ? (det.connected_since ? `Desde ${ficCuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea")
-      : sinSaber(d) ? `No se sabe: ${d.presence_unknown}` : "Sin conexión"],
+      : sinSaber(d) ? `No se sabe: ${d.presence_unknown}` : d.maybe_asleep ? `No contesta, pero ${d.maybe_asleep}` : "Sin conexión"],
     [d.online ? "Se vio por última vez antes" : "Se vio por última vez",
       det.last_disconnected ? ficCuando(det.last_disconnected) : dias ? `No consta en los últimos ${dias} días` : d.online ? "No consta" : ficCuando(det.last_seen)],
     ["Conexiones", `${det.connections_24h ?? 0} en 24 h · ${det.connections_7d ?? 0} en 7 días · ${det.connection_count ?? 0} en ${dias ? `los últimos ${dias} días` : "total"}`],
@@ -3126,7 +3188,7 @@ function identidadAcciones(motivo) {
 function identidadAveriguar(det) {
   const config = (state.status && state.status.config) || {};
   const vias = [
-    [icon("phone", "ico-sm"), "Apaga un momento el Wi-Fi de cada móvil de casa y mira cuál de estos equipos pasa a «Sin conexión»."],
+    [icon("phone", "ico-sm"), "Apaga un momento el Wi-Fi de cada móvil de casa y mira cuál de estos equipos deja de estar «En línea»."],
     [icon("router", "ico-sm"), `Busca su IP${det.ip ? ` <span class="mono">${esc(det.ip)}</span>` : ""} en la lista de clientes del router: suele mostrar el nombre con que se conectó.`],
   ];
   // Con la escucha ya en marcha no se propone: solo falta que el equipo se reconecte.
@@ -3435,11 +3497,11 @@ function sugerenciasNombre(d) {
     out.push({ valor: v, motivo, ico });
   };
   const c = state.related.get(d.id);
-  if (c && Number(c.confidence || 0) >= 65) {
-    (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x))
-      .filter((o) => o && o.custom_name).forEach((o) => add(o.custom_name, "parece el mismo equipo", "link"));
-  }
+  const gemelos = c && Number(c.confidence || 0) >= 65
+    ? (c.device_ids || []).filter((x) => x !== d.id).map((x) => state.byId.get(x)).filter(Boolean) : [];
+  gemelos.forEach((o) => add(o.custom_name, "parece el mismo equipo", "link"));
   add(d.detected_name, "lo anuncia el equipo", "signal");
+  gemelos.forEach((o) => add(o.detected_name, "lo dijo su otro registro", "link"));
   add(d.hostname, "su nombre en el DNS de la red", "signal");
   if (d.detected_model) add(d.owner ? `${d.detected_model} de ${d.owner}` : d.detected_model, "su modelo", "tag");
   return out.slice(0, 4);
@@ -3881,7 +3943,7 @@ function populateRuleTargets() {
   const html = `<option value="">Elige un equipo o un grupo…</option>` +
     (falta ? `<option value="${esc(ruleTargetValue(editada))}">${esc(ruleTargetLabel(editada))}</option>` : "") +
     (groups.length ? `<optgroup label="Grupos">${groups.map((g) => `<option value="group:${esc(g)}">Grupo ${esc(g)} · ${plural(counts.get(g), "equipo", "equipos")}</option>`).join("")}</optgroup>` : "") +
-    `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.owner ? ` · ${esc(d.owner)}` : ""}${d.online ? "" : sinSaber(d) ? " (no se sabe si está)" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
+    `<optgroup label="Equipos">${devs.map((d) => `<option value="dev:${d.id}">${esc(d.display_name)} · ${esc(d.ip || "sin IP")}${d.owner ? ` · ${esc(d.owner)}` : ""}${d.online ? "" : sinSaber(d) ? " (no se sabe si está)" : d.maybe_asleep ? " (quizá dormido)" : " (sin conexión)"}</option>`).join("")}</optgroup>`;
   paint(sel, html);
   if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
@@ -3967,7 +4029,8 @@ function renderRulePreview() {
     ? `los ${plural(targets.length, "equipo", "equipos")} del grupo <b>${esc(r.target.slice(6))}</b>`
     : `<b>${esc(targets[0] ? targets[0].display_name : "el equipo")}</b>`;
   const enLinea = targets.length > 1 ? ` Ahora mismo ${online === 1 ? "hay 1 en línea" : `hay ${online} en línea`}.` : (!targets[0] || targets[0].online ? ""
-    : sinSaber(targets[0]) ? " Ahora mismo no se sabe si está conectado." : " Ahora mismo está sin conexión.");
+    : sinSaber(targets[0]) ? " Ahora mismo no se sabe si está conectado."
+      : targets[0].maybe_asleep ? " Ahora mismo no contesta: quizá esté dormido." : " Ahora mismo está sin conexión.");
   if (r.mode === "block") {
     box.className = "preview bad";
     paint(box, `${icon("ban")}<p>${quien.charAt(0).toUpperCase() + quien.slice(1)} se ${targets.length > 1 ? "quedarán" : "quedará"} sin internet
@@ -4423,14 +4486,21 @@ async function loadRoutedInterface() {
     const r = await api("/api/network/routed-interface");
     const current = String(r.interface_preference || "auto");
     const recommended = (r.interfaces || []).find((i) => i.recommended);
-    paint(select, `<option value="auto">${esc(recommended ? `Automático (recomendado) — ${recommended.name} · ${recommended.local_ip}` : "Automático (recomendado)")}</option>` +
+    // La preferencia se guarda por el nombre de la tarjeta; las opciones van por su número de hoy. Si ya no
+    // está se enseña tal cual: poner «Automático» aquí escondía que la elegida había desaparecido.
+    const elegida = (r.interfaces || []).find((i) => [i.name, i.index, i.local_ip].some((v) => String(v).toLowerCase() === current.toLowerCase()));
+    const falta = current !== "auto" && !elegida;
+    paint(select, (falta ? `<option value="${esc(current)}">La que elegiste (${esc(current)}) ya no está</option>` : "") +
+      `<option value="auto">${esc(recommended ? `Automático (recomendado) — ${recommended.name} · ${recommended.local_ip}` : "Automático (recomendado)")}</option>` +
       (r.interfaces || []).map((i) => `<option value="${i.index}">${esc(i.name)} (IF ${i.index}) · ${esc(i.local_ip)} · ${i.is_virtual ? "VPN/virtual" : "física"}${i.recommended ? " · recomendada" : ""}</option>`).join(""));
-    select.value = [...select.options].some((o) => o.value === current) ? current : "auto";
+    select.value = falta ? current : elegida ? String(elegida.index) : "auto";
     const route = (r.routes || [])[0];
     if (!r.enabled) { box.textContent = "No hay redes enrutadas configuradas (routed_subnets en config.ini)."; box.className = "status-line"; }
     else if (route && route.installed) {
       box.textContent = `Activa: ${route.cidr} vía ${route.gateway} · ${route.interface_name || "interfaz"} (IF ${route.interface_index}) · ${route.interface_ip}`;
-      box.className = "status-line good";
+      if (falta) box.textContent += ". La tarjeta que elegiste ya no está conectada: mientras tanto se usa esta. Para que quede así, elige Automático y pulsa «Aplicar y probar».";
+      else if ((route.false_ports || []).length) box.textContent += `. Ese router contesta él mismo por el puerto ${route.false_ports.join(" y ")}, así que ese puerto no cuenta para saber quién está.`;
+      box.className = falta ? "status-line" : "status-line good";
     } else { box.textContent = `Ruta no disponible: ${(route && route.error) || "sin interfaz compatible"}`; box.className = "status-line bad"; }
   } catch (e) { box.textContent = "No se pudo leer la ruta: " + e.message; box.className = "status-line bad"; }
 }

@@ -103,13 +103,13 @@ def test_una_pregunta_de_sendarp_que_falla_no_cuenta_como_no_contesta(windows, m
     def a_veces(ip):
         if ip == "192.168.0.7":
             raise OSError("iphlpapi")
-        return "94:F3:92:50:21:0B" if ip == "192.168.0.1" else None
+        return "94:F3:92:D0:0A:12" if ip == "192.168.0.1" else None
     monkeypatch.setattr(discovery, "_sendarp", a_veces)
     resumen = {}
     filas = discovery.windows_sendarp_scan_subnet("192.168.0.0/28", "192.168.0.83",
                                                   gateway="192.168.0.1", workers=2,
                                                   resumen=resumen)
-    assert filas == [{"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}]
+    assert filas == [{"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}]
     assert resumen["fallidas"] == 1 and resumen["completa"] is False
     assert resumen["motivo"] == "fallo", "no se da de baja a quien no se pudo preguntar"
 
@@ -153,7 +153,8 @@ def test_con_la_parada_puesta_el_motivo_es_la_parada(windows):
 @pytest.mark.parametrize("motivo,esperado", [
     ("plazo", "No dio tiempo a preguntar a todas las direcciones del barrido (5 sin preguntar y "
               "2 sin respuesta a tiempo): en este barrido no se dan bajas en esta red."),
-    ("limite", "La red es demasiado grande: solo se pregunta a las 1024 primeras direcciones (5 "
+    # Ya no son «las 1024 primeras»: cada barrido sigue por donde se quedo el anterior.
+    ("limite", "La red es demasiado grande: en cada barrido se pregunta solo a 1024 direcciones (5 "
                "sin preguntar y 2 sin respuesta a tiempo): en este barrido no se dan bajas en "
                "esta red."),
     ("parada", "El barrido se cortó al cerrar la aplicación: en este barrido no se dan bajas en "

@@ -352,13 +352,13 @@ def test_se_puede_cambiar_el_horario_de_un_grupo_vacio(js):  # noqa: F811
 def test_la_prueba_de_avisos_no_calla_un_canal_incompleto(js):  # noqa: F811
     r = js("""
       __respuestas["PUT /api/notifications"] = { body: {} };
-      __respuestas["GET /api/notifications"] = { body: { missing: { telegram: "Falta el token del bot" },
+      __respuestas["GET /api/notifications"] = { body: { missing: { telegram: "Falta el código del bot" },
         config: { telegram: { enabled: true, chat_id: "1" }, ntfy: { enabled: true, topic: "t" }, email: {} } } };
       __respuestas["POST /api/notifications/test"] = { body: { results: [{ backend: "ntfy", ok: true }] } };
       await testNotif(); return __avisos;
     """)
     a = J(r, ensure_ascii=False)
-    assert "Telegram" in a and "falta el token del bot" in a and "1 de 1" not in a
+    assert "Telegram" in a and "falta el código del bot" in a and "1 de 1" not in a
 
 
 # -- la ventana de «latencia ahora» sigue al ritmo con que se mide ----------------------------------------------- #

@@ -16,7 +16,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from agent import apple_models
 from agent import identity_explain
-from agent.en_palabras import con_tildes, varios
+from agent.en_palabras import varios
+from agent.household import DORMIDO, quiza_dormido
+from agent.nombres import display_name, model_name, nombre_de_red as usable_hostname, visible_name
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -31,6 +33,7 @@ from agent.presence_daily import (
     uncovered,
 )
 from agent.presence_history import analyze_presence
+from agent.scanner_service import YA_NO_ESTA
 from agent.security_review import por_revisar
 from agent.watch_guard import CAIDA
 from agent.watch_guard import abrir as abrir_incidencia
@@ -195,7 +198,8 @@ def current_networks(request: Request | None = None, *,
             state = getattr(getattr(request, "app", None), "state", None)
         service = getattr(state, "routed_presence", None)
         if service is not None:
-            for spec in service.active_specs():
+            activas = service.active_specs()
+            for spec in [*activas, *(s for s in service.specs if s not in activas)]:
                 networks.append(ActiveSubnet(
                     iface=f"routed:{spec.gateway}",
                     local_ip="",
@@ -203,6 +207,8 @@ def current_networks(request: Request | None = None, *,
                     gateway=spec.gateway,
                     host_count=max(0, spec.network.num_addresses - 2),
                     description="Red enrutada",
+                    # Una ruta caida no es una mudanza: sin esto, los equipos de detras pasaban a «Red anterior».
+                    down="" if spec in activas else f"no está puesta la ruta que pasa por {spec.gateway}",
                 ))
         return networks
     except Exception:
@@ -280,11 +286,12 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet], *,
                 kind, prefix = "lan", "LAN"
             cidr = str(network)
             return {
+                **({"network_down": subnet.down} if subnet.down else {}),
                 "network_key": cidr,
                 "network_kind": kind,
                 "network_label": f"{prefix} · {_short_network(cidr)}",
                 "network_cidr": cidr,
-                "network_active": True,
+                "network_active": not subnet.down,
             }
 
     # Un equipo de otra subred no se borra del inventario: queda identificado
@@ -304,16 +311,6 @@ def network_context(ip: str | None, subnets: list[ActiveSubnet], *,
     }
 
 
-def usable_hostname(value: str | None) -> str | None:
-    if not value:
-        return None
-    if value.lower().rstrip(".") in {
-        "localhost", "host.docker.internal", "gateway.docker.internal",
-    }:
-        return None
-    return value
-
-
 def compute_online(last_seen: str | None, ttl_seconds: int) -> bool:
     dt = parse_iso(last_seen)
     if dt is None:
@@ -321,6 +318,13 @@ def compute_online(last_seen: str | None, ttl_seconds: int) -> bool:
     # Una marca del FUTURO (se atraso el reloj de la PC) no es una presencia: con
     # solo el tope superior, todo salia «en linea» hasta que el reloj la alcanzara.
     return abs((datetime.now(timezone.utc) - dt).total_seconds()) <= ttl_seconds
+
+
+def red_ciega(vista: dict | None, cidr: str | None) -> str | None:
+    """Por que el ultimo escaneo no pudo mirar esa red, en la que esta PC esta AHORA."""
+    motivo = ((vista or {}).get("blind") or {}).get(cidr)
+    # El escaneo es de cuando no estaba: al reconectar el Wi-Fi salia «esta PC ya no esta en esa red».
+    return "todavía no se ha escaneado desde que esta PC se conectó a ella" if motivo == YA_NO_ESTA else motivo
 
 
 def presence_unknown(online: bool, contexto: dict, vista: dict | None) -> str | None:
@@ -332,192 +336,12 @@ def presence_unknown(online: bool, contexto: dict, vista: dict | None) -> str | 
         return None
     if vista.get("stale"):
         return vista["stale"]
+    if contexto.get("network_down"):
+        return f"no se pudo mirar su red: {contexto['network_down']}"
     if not contexto.get("network_active"):
         return "es de otra red y desde aquí no se puede ver"
-    ciega = (vista.get("blind") or {}).get(contexto.get("network_cidr"))
+    ciega = red_ciega(vista, contexto.get("network_cidr"))
     return f"no se pudo mirar su red: {ciega}" if ciega is not None else None
-
-
-# --------------------------------------------------------------------------- #
-# Nombre visible
-# --------------------------------------------------------------------------- #
-# Prefijos de catalogo que solo abrevian la marca: en "Dahua DHI-NVR2108HS-I2" el
-# "DHI-" repite "Dahua". El fabricante vende ese equipo como "NVR2108HS-I2".
-_PREFIJOS_DE_MARCA: dict[str, tuple[str, ...]] = {
-    "dahua": ("DHI-", "DH-"),
-}
-# Numero de serie o MAC pegados al modelo: "DH-SD22A204TN-GNI-W-1A00BC1DEF2GH3J"
-# (mayusculas y digitos) o "80afcad00384@m1300" (MAC en hexadecimal).
-_SERIE_RE = re.compile(r"[A-Z0-9]{6,}")
-_HEX_RE = re.compile(r"[0-9A-Fa-f]{6,}")
-
-
-def _parece_serie(texto: str) -> bool:
-    if sum(ch.isdigit() for ch in texto) < 2:
-        return False
-    return bool(_SERIE_RE.fullmatch(texto) or _HEX_RE.fullmatch(texto))
-
-
-def _clave(texto: Any) -> str:
-    """Forma comparable de un nombre: minusculas y solo letras y digitos."""
-    return "".join(ch for ch in str(texto or "").casefold() if ch.isalnum())
-
-
-def _marca(row: dict, profile: dict) -> str | None:
-    marca = short_vendor(profile.get("manufacturer") or row.get("vendor"))
-    # "MAC aleatoria" describe la direccion, no a un fabricante.
-    if marca and marca.casefold() == "mac aleatoria":
-        return None
-    return marca
-
-
-def model_name(row: dict, profile: dict | None = None) -> str | None:
-    """Marca + modelo legible ("Dahua NVR2108HS-I2"); None si no hay modelo."""
-    profile = profile or {}
-    modelo = str(profile.get("model") or "").strip()
-    if not modelo:
-        return None
-    if comercial := apple_models.comercial(modelo):
-        return comercial
-    marca = _marca(row, profile)
-    if not marca:
-        return modelo
-    for prefijo in _PREFIJOS_DE_MARCA.get(marca.casefold(), ()):
-        if modelo.upper().startswith(prefijo) and len(modelo) > len(prefijo):
-            modelo = modelo[len(prefijo):]
-            break
-    # "TP-Link EC220" ya lleva la marca: no se antepone dos veces.
-    if _clave(marca) in _clave(modelo):
-        return modelo
-    return f"{marca} {modelo}"
-
-
-def _nombre_poco_informativo(nombre: str, row: dict, profile: dict) -> bool:
-    """El nombre detectado no dice mas que la marca o es el modelo en bruto.
-
-    Pasa con las camaras Dahua, que por ONVIF anuncian como nombre "Dahua" a
-    secas (o el modelo con el numero de serie pegado) mientras publican el modelo
-    exacto en otro campo. Solo se considera cuando HAY modelo con que mejorarlo.
-    """
-    modelo = str(profile.get("model") or "").strip()
-    if not modelo:
-        return False
-    clave = _clave(nombre)
-    if not clave:
-        return True
-    marcas = {
-        _clave(valor) for valor in (
-            profile.get("manufacturer"), row.get("vendor"),
-            short_vendor(profile.get("manufacturer")), short_vendor(row.get("vendor")),
-        ) if valor
-    }
-    if clave in marcas:
-        return True
-    if clave == _clave(modelo):
-        return True
-    # El modelo con un numero de serie o una MAC delante o detras.
-    texto = nombre.strip()
-    posicion = texto.upper().find(modelo.upper())
-    if posicion >= 0:
-        resto = (texto[:posicion] + " " + texto[posicion + len(modelo):]).strip(" -_#:/@.")
-        if resto and _parece_serie(resto):
-            return True
-    return False
-
-
-def _detected_visible(row: dict, profile: dict) -> str | None:
-    detected = str(profile.get("detected_name") or "").strip()
-    if not detected:
-        return None
-    if _nombre_poco_informativo(detected, row, profile):
-        return model_name(row, profile) or detected
-    return detected
-
-
-def display_name(row: dict, profile: dict | None = None) -> str:
-    """Nombre legible del dispositivo cuando el equipo no anuncia ninguno.
-
-    Antes se componia "192.168.100.30 · HUAWEI TECHNOLOGIES CO.,LTD", que en la
-    interfaz se recortaba a "192.168.100.30..." y no identificaba nada: la IP ya
-    se muestra en su propia linea, asi que el titulo repetia el unico dato que no
-    hacia falta repetir.
-
-    Ahora el titulo responde a "que es esto": marca y tipo ("Huawei · Router"), y
-    el ultimo octeto de la IP como distintivo corto para separar varios equipos
-    iguales ("Tuya · IoT · .82"). Si se conoce el modelo exacto, va en lugar de
-    marca y tipo ("Dahua IPC-HDW1239T1-LED-S5 · .51"). Si no hay ni marca ni
-    tipo, se cae a la MAC, que al menos es estable. [legibilidad]
-    """
-    preferred = row.get("custom_name") or usable_hostname(row.get("hostname"))
-    if preferred:
-        return str(preferred)
-
-    profile = profile or {}
-    ip = row.get("ip")
-    sufijo = f".{str(ip).rsplit('.', 1)[-1]}" if ip and "." in str(ip) else None
-
-    por_modelo = model_name(row, profile)
-    if por_modelo:
-        return " · ".join([por_modelo] + ([sufijo] if sufijo else []))
-
-    marca = short_vendor(profile.get("manufacturer") or row.get("vendor"))
-    tipo = profile.get("detected_type") or row.get("device_type")
-    if marca == "MAC aleatoria":
-        # Una MAC privada no es una marca: el titulo no lleva esa jerga. Se dice
-        # la categoria ("Teléfono · .35") o, si no hay nada, "Sin identificar".
-        cat = identity_explain.categoria(tipo)
-        if cat:
-            return " · ".join([cat] + ([sufijo] if sufijo else []))
-        if sufijo:
-            return f"Sin identificar · {sufijo}"
-        return str(row.get("mac") or "Desconocido")
-    # El tipo inferido viene con parentesis explicativos y alternativas separadas
-    # por barra ("Red (router/AP TP-Link)", "Router / Gateway"). En un titulo que
-    # se recorta, la primera palabra ya dice lo que el usuario necesita saber.
-    if tipo:
-        tipo = con_tildes(str(tipo).split("(")[0].split("/")[0].strip(" ·"))
-
-    partes = [p for p in (marca, tipo) if p]
-    # Marca y tipo repetidos ("TP-Link" + "Red (router/AP TP-Link)") no aportan dos veces.
-    if len(partes) == 2 and partes[0].lower() in partes[1].lower():
-        partes = [partes[1]]
-
-    if partes:
-        return " · ".join(partes + ([sufijo] if sufijo else []))
-    if sufijo:
-        return f"Sin identificar · {sufijo}"
-    return str(row.get("mac") or "Desconocido")
-
-
-def _name_score(profile: dict) -> int:
-    return max((
-        int(item.get("confidence") or 0)
-        for item in (profile.get("evidence") or [])
-        if item.get("kind") == "name"
-    ), default=0)
-
-
-def visible_name(row: dict, profile: dict | None = None) -> str:
-    """El `display_name` que publica la API, reutilizable fuera de la lista.
-
-    Prioridad: nombre manual > nombre detectado con evidencia fuerte > nombre DNS
-    > nombre detectado debil > nombre deducido (`display_name`). Un nombre
-    detectado que es solo la marca se sustituye por marca + modelo.
-    """
-    profile = profile or {}
-    if row.get("custom_name"):
-        return str(row["custom_name"])
-    detected = _detected_visible(row, profile)
-    # Un alias DHCP/mDNS/UPnP bien enlazado es mas informativo que un DNS
-    # inverso debil. El nombre manual conserva siempre la prioridad absoluta.
-    if detected and _name_score(profile) >= 75:
-        return detected
-    host = usable_hostname(row.get("hostname"))
-    if host:
-        return str(host)
-    if detected:
-        return detected
-    return display_name(row, profile)
 
 
 def is_identified(row: dict, profile: dict | None = None) -> bool:
@@ -627,6 +451,10 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
     macs = local_macs if local_macs is not None else local_mac_addresses()
     out["is_self"] = normalize_mac(row.get("mac")) in macs
+    # De un vigilado se quiere saber al momento: ese sigue saliendo «Sin conexión».
+    duerme = not (out["online"] or out["presence_unknown"] or out["is_self"] or row.get("is_watched")) and quiza_dormido(
+        row, out["effective_type"], datetime.now(timezone.utc))
+    out["maybe_asleep"] = DORMIDO if duerme else None
     out["needs_review"] = por_revisar(row, datetime.now(timezone.utc), propia=out["is_self"])
     return out
 

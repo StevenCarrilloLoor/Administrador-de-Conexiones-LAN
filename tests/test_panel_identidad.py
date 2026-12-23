@@ -209,6 +209,73 @@ def test_adoptar_copia_la_etiqueta_y_deshacer_la_devuelve_tal_cual(js):
     assert r["despues"] is None and r["adopt"] is None
 
 
+def _sin_nombre(anunciado, **mas):
+    """Dos registros del mismo teléfono y ninguno con nombre puesto: solo el 1 dijo el suyo."""
+    lista, grupo = _gemelos(97)
+    lista[0].update(custom_name=None, detected_name=anunciado, display_name=anunciado, device_group=None, owner=None,
+                    trust=None)
+    lista[1].update(mas)
+    return f"""
+        __equipos({json.dumps(lista)});
+        const g = {json.dumps(grupo)};
+        state.related = new Map([[1, g], [2, g]]);
+        __respuestas["PATCH /api/devices/2"] = (ruta, op) => ({{ body: Object.assign({{}}, state.byId.get(2), JSON.parse(op.body)) }});
+    """
+
+
+@con_node
+def test_si_nadie_le_puso_nombre_se_ofrece_el_que_dijo_el_otro_registro(js):
+    r = js(_sin_nombre("iPhone de <Ana>") + """
+        const boton = { dataset: { hacer: "rel-nombre", de: "2" } };
+        const antes = relatedBox(state.byId.get(2));
+        const elQueLoDijo = relatedBox(state.byId.get(1));
+        await acciones["rel-nombre"](boton);
+        const hecho = relatedBox(state.byId.get(2));
+        await acciones["rel-nombre"](boton);              // ya tiene nombre: no se repite
+        await deshacerAdopcion(2);
+        return { antes, elQueLoDijo, hecho, patches: __peticiones.filter((p) => p.metodo === "PATCH").map((p) => p.cuerpo),
+                 ruta: __peticiones.filter((p) => p.metodo === "PATCH")[0].ruta, final: relatedBox(state.byId.get(2)) };
+    """)
+    assert "Parece el mismo equipo que" in r["antes"]
+    assert "dijo llamarse <b>iPhone de &lt;Ana&gt;</b>" in r["antes"] and "Ponerle ese nombre" in r["antes"]
+    assert 'data-hacer="rel-nombre" data-de="2"' in r["antes"] and "data-adopt" not in r["antes"]
+    assert "btn-primary" not in r["antes"]
+    assert "Ponerle ese nombre" not in r["elQueLoDijo"], "ese ya enseña su nombre"
+    assert "Nombre puesto" in r["hecho"] and 'data-adopt-undo="2"' in r["hecho"]
+    assert r["ruta"] == "/api/devices/2"
+    assert r["patches"] == [{"custom_name": "iPhone de <Ana>"}, {"custom_name": ""}]
+    assert "Ponerle ese nombre" in r["final"]
+
+
+@con_node
+@pytest.mark.parametrize("anunciado, mas", [
+    (None, {}), ("  ", {}), ("iPhone de Ana", {"custom_name": "El de Ana"}), ("iPhone de Ana", {"detected_name": "Ana"}),
+])
+def test_no_se_ofrece_nombre_si_no_hay_ninguno_o_ya_tiene_uno(js, anunciado, mas):
+    html = js(_sin_nombre(anunciado, **mas) + "return relatedBox(state.byId.get(2));")
+    assert "Parece el mismo equipo que" in html and "data-hacer" not in html
+
+
+@con_node
+def test_no_pisa_el_nombre_que_se_le_puso_en_otra_pestana(js):
+    r = js(_sin_nombre("iPhone de Ana") + """
+        __respuestas["GET /api/devices/2"] = { body: Object.assign({}, state.byId.get(2), { custom_name: "El de Ana" }) };
+        await acciones["rel-nombre"]({ dataset: { de: "2" } });
+        return { patches: __peticiones.filter((p) => p.metodo === "PATCH").length, caja: relatedBox(state.byId.get(2)) };
+    """)
+    assert r["patches"] == 0 and "Ya tenía nombre" in r["caja"]
+
+
+@con_node
+def test_si_no_se_pudo_guardar_el_nombre_se_dice_y_se_puede_repetir(js):
+    html = js(_sin_nombre("iPhone de Ana") + """
+        __respuestas["PATCH /api/devices/2"] = { status: 503, body: { detail: "Ocupado" } };
+        await acciones["rel-nombre"]({ dataset: { de: "2" } });
+        return relatedBox(state.byId.get(2));
+    """)
+    assert "No se guardó el nombre" in html and "Ponerle ese nombre" in html
+
+
 def _adoptado(origen_extra, tras_js):
     """Adopta del 1 al 2 (respuesta del servidor = lo que el origen tiene) y luego
     corre `tras_js`; devuelve los PATCH enviados y el estado final."""
@@ -536,6 +603,23 @@ def test_sugerencias_de_nombre_sin_repetir_y_sin_inventar(js):
     """)
     assert [s["valor"] for s in r] == ["IPHONE MARINA", "ana-phone"]
     assert r[0]["motivo"] == "parece el mismo equipo"
+
+
+@con_node
+def test_si_nadie_lo_nombro_se_sugiere_el_que_dijo_su_otro_registro(js):
+    lista, grupo = _gemelos(90)
+    lista[0].update(custom_name=None, detected_name="Tele del salón")
+    lista[1].update(detected_name=None, hostname=None, detected_model=None)
+    r = js(f"""
+        __equipos({json.dumps(lista)});
+        const con = (confianza) => {{
+          const g = Object.assign({json.dumps(grupo)}, {{ confidence: confianza }});
+          state.related = new Map([[1, g], [2, g]]);
+          return sugerenciasNombre(state.byId.get(2)).map((s) => [s.valor, s.motivo]);
+        }};
+        return [con(90), con(60), serviceLabel({{ name: "_cmagent._tcp.local", port: 8443 }}), serviceLabel({{ name: "SMB", port: 445 }})];
+    """)
+    assert r == [[["Tele del salón", "lo dijo su otro registro"]], [], "Malla Wi‑Fi de Cudy · 8443", "SMB · 445"]
 
 
 # --------------------------------------------------------------------------- #

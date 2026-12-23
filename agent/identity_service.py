@@ -31,10 +31,17 @@ from db.repositories import (
     SettingsRepository,
     parse_iso,
 )
-from . import apple_models
+from . import apple_models, dahua_discovery
 from .device_events import cambios_de_perfil, guardar_cambios, puertos_desde
-from .http_fingerprint import HardDeadline, contexto_de_aparato, fingerprint_web_services, read_bounded
-from .device_type import infer_device_type
+from .http_fingerprint import (
+    HardDeadline, contexto_de_aparato, eligible_private_ip, fingerprint_web_services, read_bounded, router_luci,
+)
+from .device_type import familia_de_tipo, infer_device_type
+from .evidence_memory import (
+    SILENCIO, callado, chocan, confirmar, da_senales, elegir_tipo, fusionar_servicios, puntos, sigue_abierto, silencio, sin_repetir,
+    ultima_vez, vigencia,
+)
+from .nombres import ANDROID_DE_FABRICA, NOMBRES_DE_NADIE
 from .passive_listener import nombre_generico, sistema_por_vendor_class
 from .oui import brand_of, contains_word, normalize_mac, short_vendor
 
@@ -87,6 +94,8 @@ MDNS_SERVICE_TYPES = (
     "_matter._tcp.local",
     "_ipps._tcp.local",
     "_scanner._tcp.local",
+    # El Cudy que dirige su malla.
+    "_cmagent._tcp.local",
 )
 
 # Solo conservamos claves DNS-SD que describen al equipo. Se excluyen IDs,
@@ -139,14 +148,26 @@ def _clean(value: object, limit: int = 160) -> Optional[str]:
     return text[:limit] or None
 
 
-def _generic_name(value: str | None) -> bool:
+# Lo que un televisor se llama a si mismo mientras nadie le pone nombre: no lo
+# distingue de otro, pero si dice que es (ver _tipo_de_nombre_de_fabrica).
+_TELE_SIN_NOMBRE = re.compile(r"^(?:(?:smart|android|google)[ -]?)?tv$", re.I)
+
+
+# Ese nombre lo escribio alguien en el router: «TV» es como llama a su tele.
+_ALIAS_DEL_ROUTER = "Alias del router (MAC exacta)"
+# El de la fila del equipo. Lo dijo el DNS algun dia y la columna no se vacia: que siga ahi no es que hoy lo repita nadie.
+_NOMBRE_DE_LA_FILA = "DNS inverso"
+
+
+def _generic_name(value: str | None, de_persona: bool = False) -> bool:
     text = (value or "").lower().rstrip(".")
-    return not text or text in {
-        "localhost", "host.docker.internal", "gateway.docker.internal",
+    if not de_persona and (_TELE_SIN_NOMBRE.match(text) or ANDROID_DE_FABRICA.match(text)):
+        return True
+    return not text or text in NOMBRES_DE_NADIE or text in {
         "router", "unknown", "desconocido",
         # Nombres de fabrica que describen el tipo, no al equipo concreto.
         "ipc", "ipcam", "ip camera", "network camera", "camera", "webcam",
-        "nvr", "dvr", "xvr",
+        "nvr", "dvr", "xvr", "mediarenderer", "media renderer",
     }
 
 
@@ -587,10 +608,28 @@ def parse_dns_sd_txt(values: Iterable[str]) -> dict[str, str]:
     return result
 
 
+_MALLA_CUDY = "_cmagent._tcp.local"
+_FUENTE_MALLA = "DNS-SD (malla de Cudy)"
+
+
+def _propiedades(instancia: str, valores: Iterable[str]) -> dict[str, str]:
+    """El TXT de un anuncio. Del de la malla de Cudy, solo la version: lo demas es una direccion.
+
+    Puede venir en una cadena por dato o todo en una, separado por «;».
+    """
+    if not instancia.lower().endswith("." + _MALLA_CUDY):
+        return parse_dns_sd_txt(valores)
+    for trozo in ";".join(map(str, valores)).split(";"):
+        clave, _, valor = trozo.partition("=")
+        if clave.strip().lower() == "version" and re.fullmatch(r"[\w.\-]{1,30}", valor.strip()):
+            return {"version": valor.strip()}
+    return {}
+
+
 def _mdns_service(entry: dict, service: str, instance: str | None = None,
                   port: int = 0, properties: dict | None = None) -> None:
     item = entry["services"].setdefault(service, {"name": service})
-    if instance:
+    if instance and service != _MALLA_CUDY:         # de ese anuncio solo se guarda la version
         item["instance"] = instance
     if port:
         item["port"] = int(port)
@@ -634,13 +673,20 @@ def _process_mdns_packet(payload: bytes, source_ip: str, by_ip: dict[str, dict],
         if record["type"] == 33 and isinstance(record["value"], dict)
     }
     txt_for_instance = {
-        str(record["name"]).lower(): parse_dns_sd_txt(record["value"])
+        str(record["name"]).lower(): _propiedades(str(record["name"]), record["value"])
         for record in records
         if record["type"] == 16 and isinstance(record["value"], list)
     }
     by_ip.setdefault(source_ip, {"names": set(), "services": {}})
+
+    def ajeno(anuncio: str, target_ip: str) -> bool:
+        # Quien dirige la malla solo cuenta si lo dice el mismo, no otro que lo repite.
+        return target_ip != source_ip and anuncio.lower().endswith(_MALLA_CUDY)
+
     for record in records:
         name, value, rtype = str(record["name"]), record["value"], record["type"]
+        if name.lower().rstrip(".").endswith((".in-addr.arpa", ".ip6.arpa")):
+            continue                        # de quien es una direccion: no es un servicio
         if rtype == 12 and isinstance(value, str):
             service = name.lower()
             instance_key = value.lower()
@@ -655,6 +701,8 @@ def _process_mdns_packet(payload: bytes, source_ip: str, by_ip: dict[str, dict],
                        instance_targets.get(instance_key, ("", 0))[1] or 0)
             if target:
                 instance_targets[instance_key] = (target_ip, port)
+            if ajeno(name, target_ip):
+                continue
             target_entry = by_ip.setdefault(
                 target_ip, {"names": set(), "services": {}}
             )
@@ -670,6 +718,8 @@ def _process_mdns_packet(payload: bytes, source_ip: str, by_ip: dict[str, dict],
             target_ip = ip_for_host.get(target, source_ip)
             port = int(value.get("port") or 0)
             instance_targets[instance_key] = (target_ip, port)
+            if ajeno(name, target_ip):
+                continue
             target_entry = by_ip.setdefault(target_ip, {"names": set(), "services": {}})
             host_name = target.removesuffix(".local")
             if host_name:
@@ -683,8 +733,10 @@ def _process_mdns_packet(payload: bytes, source_ip: str, by_ip: dict[str, dict],
                 )
         elif rtype == 16 and isinstance(value, list):
             instance_key = name.lower()
-            properties = parse_dns_sd_txt(value)
+            properties = _propiedades(name, value)
             target_ip, port = instance_targets.get(instance_key, (source_ip, 0))
+            if ajeno(name, target_ip):
+                continue
             target_entry = by_ip.setdefault(
                 target_ip, {"names": set(), "services": {}}
             )
@@ -743,6 +795,24 @@ def _xml_texts(node: ET.Element, local_name: str) -> list[str]:
     return values
 
 
+# ONVIF guarda el sitio con su clase delante ("location/floor/2"). El pais no es
+# un sitio de la casa: las camaras lo traen de fabrica ("location/country/china"),
+# y leido como «Ubicacion» parecia que estuvieran conectadas a China.
+_CLASE_DE_SITIO = re.compile(r"^(country|city|building|floor|room)(?: +(.*))?$")
+_SITIO_LLANO = {"building": "edificio ", "floor": "piso "}
+_SITIOS_DE_FABRICA = {"china", "hangzhou", "shenzhen"}
+
+
+def _ubicacion(value: object) -> Optional[str]:
+    """Donde dice que esta, sin la clase de sitio; None si es lo que trae de fabrica."""
+    text = _clean(value)
+    clase = _CLASE_DE_SITIO.match(text or "")
+    if clase:
+        text = None if clase[1] == "country" else _clean(clase[2])
+        text = text and _SITIO_LLANO.get(clase[1], "") + text
+    return None if not text or text.lower() in _SITIOS_DE_FABRICA else text
+
+
 def _wsd_scope_value(scopes: Iterable[str], category: str) -> Optional[str]:
     marker = f"/{category.lower()}/"
     for scope in scopes:
@@ -751,7 +821,7 @@ def _wsd_scope_value(scopes: Iterable[str], category: str) -> Optional[str]:
         if position < 0:
             continue
         value = unquote(scope[position + len(marker):]).replace("/", " ")
-        cleaned = _clean(value, 160)
+        cleaned = _ubicacion(value) if category == "location" else _clean(value, 160)
         if cleaned and cleaned.lower() not in {"unknown", "device"}:
             return cleaned
     return None
@@ -896,6 +966,15 @@ def _udp_exchange(ip: str, port: int, payload: bytes, timeout: float,
         return None
     finally:
         sock.close()
+
+
+def dahua_info(ip: str, timeout: float = 0.8) -> list[dict]:
+    """Lo que un equipo Dahua contesta de si mismo. Una pregunta, sin clave y solo dentro de casa."""
+    if not eligible_private_ip(ip):
+        return []
+    datos = _udp_exchange(ip, dahua_discovery.PUERTO, dahua_discovery.SONDA, timeout,
+                          lambda data: bool(dahua_discovery.leer(data)))
+    return dahua_discovery.observaciones(dahua_discovery.leer(datos)) if datos else []
 
 
 def netbios_name(ip: str, timeout: float = 0.45) -> Optional[str]:
@@ -1111,13 +1190,27 @@ def probe_open_ports(ip: str, ports: Iterable[int] = COMMON_PORTS,
     return sorted(abiertos)
 
 
-def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optional[str], int]:
+def _txt(services: list[dict], anuncios: tuple[str, ...], clave: str) -> str:
+    """Lo que dice de si mismo, en esa clave del TXT, quien anuncia uno de esos servicios."""
+    return next((str(valor).lower() for item in services
+                 if any(anuncio in str(item.get("name", "")).lower() for anuncio in anuncios)
+                 and (valor := (item.get("properties") or {}).get(clave))), "")
+
+
+# Los de Google sin pantalla. El «Google Home Hub» (hoy Nest Hub) si la tiene.
+_ALTAVOZ_DE_GOOGLE = re.compile(r"^(?:google home(?! hub)|(?:google )?nest (?:mini|audio))\b")
+
+
+def _type_from_services(services: list[dict], ports: list[int],
+                        fabricante: object = None) -> tuple[Optional[str], int]:
     names = " ".join(str(item.get("name", "")).lower() for item in services)
     port_set = set(ports)
     if (any(token in names for token in ("_ipp.", "_printer.", "_ipps.", "_scanner."))
             or port_set & {515, 631}):
         return "Impresora", 88
     if "_googlecast." in names:
+        if _ALTAVOZ_DE_GOOGLE.match(_txt(services, ("_googlecast.",), "md")):
+            return "Altavoz / Audio (Google)", 90
         return "TV / Streaming (Google Cast)", 90
     if "_androidtvremote2." in names:
         return "TV / Streaming (Android/Google TV)", 90
@@ -1132,8 +1225,25 @@ def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optiona
         return "IoT (Shelly)", 92
     if "_sonos." in names:
         return "Altavoz / Audio (Sonos)", 92
+    # Google Cast abre los dos y ningun equipo de Apple los abre: una tele que habla
+    # ademas AirPlay no es de Apple. El 8009 solo es tambien de servidores web.
+    if {8008, 8009} <= port_set:
+        return "TV / Streaming (Google Cast)", 84
+    # Quien abre el 7000 siendo de Apple recibe AirPlay: un Apple TV, un HomePod o un
+    # Mac. Con el 62078 podria ser un iPhone.
+    receptor_de_apple = brand_of(str(fabricante or "")) == "Apple" and 62078 not in port_set
+    # De los tres, solo el Mac comparte archivos, pantalla o consola.
+    if receptor_de_apple and (7000 in port_set or "_airplay." in names or "_raop." in names) and (
+            port_set & {22, 445, 3283, 5900} or any(n in names for n in ("_smb.", "_rfb.", "_ssh.", "_sftp-ssh."))):
+        return "Apple (Mac)", 82
     if "_airplay." in names or "_raop." in names:
-        return "Apple / AirPlay", 82
+        marca = _txt(services, ("_airplay.", "_raop."), "manufacturer")
+        if marca and "apple" not in marca:
+            # 82 las dos: una tele que crea su propia red es puerta de enlace en
+            # ella, y con menos de 80 saldria como router.
+            return ("TV / Streaming (AirPlay)" if port_set & {8008, 8009} or "_hap." in names
+                    else "Altavoz o TV (AirPlay)"), 82
+        return ("Apple (receptor AirPlay)" if receptor_de_apple else "Apple / AirPlay"), 82
     if "_apple-mobdev2." in names:
         return "Apple (iPhone/iPad)", 94
     # Mac, Apple TV, HomePod y a veces iPhone/iPad: Apple seguro, el modelo
@@ -1142,12 +1252,21 @@ def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optiona
         return "Apple (iPhone/iPad/Mac)", 84
     if 62078 in port_set:
         return "Apple (iPhone/iPad probable)", 76
+    if receptor_de_apple and (7000 in port_set or any(
+            str((item.get("details") or {}).get("server") or "").startswith("AirTunes") for item in services)):
+        return "Apple (receptor AirPlay)", 78
     if "_hap." in names:
         return "IoT / Hogar inteligente", 84
     if "_matter." in names:
         return "IoT (Matter)", 84
     if 554 in port_set and port_set & {80, 443, 8000, 8080}:
         return "Camara IP", 86
+    # Un router con un disco USB comparte archivos igual que una PC. Lo delatan la marca
+    # y que reparta nombres (53) ademas de su pagina; una PC con un adaptador de esa
+    # marca no hace las dos cosas.
+    de_marca = infer_device_type(_clean(fabricante))
+    if 53 in port_set and port_set & {80, 443} and 3389 not in port_set and familia_de_tipo(de_marca) == "red":
+        return de_marca, 82
     # RDP, o NetBIOS + SMB juntos, son de Windows. SMB solo (445) lo abren
     # tambien NAS, macOS y Samba: queda como "Computadora / Servidor".
     if 3389 in port_set or {139, 445} <= port_set:
@@ -1165,6 +1284,39 @@ def _type_from_services(services: list[dict], ports: list[int]) -> tuple[Optiona
     if "_spotify-connect." in names:
         return "Altavoz / Audio", 70
     return None, 0
+
+
+_PC_POR_NETBIOS = "Computadora / Servidor"
+
+
+def _no_es_pc(tipo: Optional[str]) -> bool:
+    """Que un texto nombra otra cosa. Un disco de red es de la familia de las PC, pero no lo es."""
+    return bool(tipo) and (tipo == "NAS / Servidor" or familia_de_tipo(tipo) != "computadora")
+
+
+def _tipo_por_netbios(nombre: object, fabricante: object, services: list[dict], ports: Iterable[int],
+                      otros_nombres: Iterable[object] = ()) -> tuple[Optional[str], int]:
+    """Contestar por NetBIOS es de computadoras; de cual, no se sabe (Linux tambien lo hace).
+
+    Hablan igual una impresora, un disco de red y un router que comparte uno: con
+    cualquier senal de que sea otra cosa no se dice nada. ``otros_nombres``: el que
+    le puso la persona, el del DNS y el modelo; si dicen que es una tele, lo es.
+    """
+    if set(ports) & {515, 631, 9100, 5000, 5001}:
+        return None, 0
+    de_marca = (infer_device_type(_clean(fabricante)) or "").lower()
+    # «PC / impresora HP» o «PC / router ASUS» se quedan en la duda, que es lo cierto.
+    if de_marca and not de_marca.startswith("equipo con") and (
+            not re.search(r"\b(?:pc|mac)\b", de_marca) or re.search(r"impresora|router", de_marca)):
+        return None, 0
+    for texto in map(_clean, (nombre, *otros_nombres)):
+        if _no_es_pc(_type_from_text(texto)[0]) or _no_es_pc(infer_device_type(None, texto)):
+            return None, 0
+    for item in services:
+        for texto in (item.get("instance"), *(item.get("details") or {}).values()):
+            if isinstance(texto, str) and _no_es_pc(_type_from_text(texto)[0]):
+                return None, 0
+    return _PC_POR_NETBIOS, 72
 
 
 def _word(token: str) -> str:
@@ -1211,6 +1363,18 @@ _TEXT_TYPE_HINTS = tuple((re.compile(pattern, re.I), label, confidence) for patt
 ))
 
 
+# Un televisor que recibe video por la red suele poner de modelo el programa con
+# el que lo hace. No es su modelo, y «Windows» en ese texto lo volvia una PC.
+_MODELO_DE_FABRICA = re.compile(r"^(?:windows media (?:player|connect)\b.*|(?:dlna|upnp)\b.*|"
+                                r"(?:digital )?media ?(?:renderer|server|player))$", re.I)
+
+
+def _modelo(value: object) -> Optional[str]:
+    """El modelo anunciado; None si es el nombre de un reproductor de fabrica."""
+    text = _clean(value)
+    return None if text and _MODELO_DE_FABRICA.match(text) else text
+
+
 def _type_from_text(text: str | None) -> tuple[Optional[str], int]:
     lower = (text or "").lower()
     if not lower:
@@ -1230,14 +1394,14 @@ def _mdns_identity_candidates(mdns: dict) -> tuple[list[tuple[int, str, str]],
         source = f"DNS-SD TXT ({service.get('name', 'mDNS')})"
         for key in ("fn", "name", "hostname", "friendly_name", "dn"):
             value = _clean(properties.get(key))
-            if value and not _generic_name(value):
+            if value:       # el de fabrica no se quita aqui: aun dice que es
                 names.append((90, value, source))
         for key in ("manufacturer", "mfg", "usb_mfg"):
             value = _clean(properties.get(key))
             if value:
                 manufacturers.append((88, value, source))
         for key in ("model", "md", "am", "ty", "product", "usb_mdl", "rpmd", "mdl"):
-            value = _clean(properties.get(key))
+            value = _modelo(properties.get(key))
             if value:
                 models.append((91, value, source))
     return names, manufacturers, models
@@ -1302,6 +1466,8 @@ def _manufacturer_from_text(text: str | None) -> Optional[str]:
 _LOCAL_SUFFIXES = (".home.arpa", ".localdomain", ".local", ".lan", ".home",
                    ".domain")
 _HEX_RUN = re.compile(r"[0-9a-f]{12}", re.I)
+# La IP entre parentesis tras el nombre es la de hoy: la pone el programa que anuncia.
+_IP_AL_FINAL = re.compile(r"\s*\(\d{1,3}(?:\.\d{1,3}){3}\)$")
 _SERIAL_TOKEN = re.compile(r"^[A-Z0-9]{8,}$")
 
 
@@ -1314,13 +1480,23 @@ def _strip_local_suffix(name: str) -> str:
     return name
 
 
-def _name_value(value: object) -> Optional[str]:
+def _name_value(value: object, de_persona: bool = False) -> Optional[str]:
     cleaned = _clean(value)
     # Lo generico se descarta ANTES de quitar el dominio: "host.docker.internal"
     # no debe convertirse en un nombre "host.docker".
-    if not cleaned or _generic_name(cleaned):
+    cleaned = _IP_AL_FINAL.sub("", cleaned or "")
+    if not cleaned or _generic_name(cleaned, de_persona):
         return None
     return _clean(_strip_local_suffix(cleaned))
+
+
+def _tipo_de_nombre_de_fabrica(name: object) -> tuple[Optional[str], int]:
+    """El tipo que dice un nombre que no vale como nombre: «Smart TV» es una tele."""
+    text = _IP_AL_FINAL.sub("", _clean(name) or "")
+    if ANDROID_DE_FABRICA.match(text):
+        # Una caja de tele da el mismo que un movil: vale poco, como su «android-dhcp».
+        return infer_device_type(None, "android"), 72
+    return _type_from_text(text) if _TELE_SIN_NOMBRE.match(text) else (None, 0)
 
 
 def _norm_key(text: object) -> str:
@@ -1337,10 +1513,13 @@ def _serial_like(text: str) -> bool:
 
 
 def informative_name(name: object, *, manufacturers: Iterable[object] = (),
-                     model: object = None) -> bool:
-    """True si ``name`` identifica al equipo y no es marca, modelo ni serie."""
-    value = _name_value(name)
-    if not value or _generic_name(value):
+                     model: object = None, de_persona: bool = False) -> bool:
+    """True si ``name`` identifica al equipo y no es marca, modelo ni serie.
+
+    ``de_persona``: lo escribio alguien, asi que «TV» no es el nombre de fabrica.
+    """
+    value = _name_value(name, de_persona)
+    if not value or _generic_name(value, de_persona):
         return False
     key = _norm_key(value)
     if len(key) < 2:
@@ -1393,6 +1572,11 @@ _MODEL_FAMILIES = tuple((re.compile(pattern), label, needs_context) for pattern,
 ))
 
 
+# Malla, router, repetidor, viaje, punto de acceso y 4G. Los WU y WE de la marca son
+# adaptadores: el equipo es la PC que los lleva.
+_RED_DE_CUDY = re.compile(r"(?:M|WR|RE|TR|AP|LT)\d{3,5}[A-Z]?(?![A-Z0-9])")
+
+
 def type_from_model(model: object, context: object = "") -> tuple[Optional[str], int]:
     """Tipo exacto que revela el codigo de modelo, o (None, 0).
 
@@ -1407,6 +1591,8 @@ def type_from_model(model: object, context: object = "") -> tuple[Optional[str],
     if apple:
         return apple, MODEL_FAMILY_CONFIDENCE
     lower_context = str(context or "").lower()
+    if contains_word(lower_context, "cudy") and _RED_DE_CUDY.match(text):
+        return infer_device_type("Cudy"), 90
     surveillance = (text.startswith(("DH-", "DHI-", "DS-", "IDS-"))
                     or any(token in lower_context for token in _SURVEILLANCE_CONTEXT))
     for pattern, label, needs_context in _MODEL_FAMILIES:
@@ -1474,7 +1660,7 @@ def _derived_type_candidates(device: dict, detected_name: Optional[str],
             candidates.append((custom_score + 1, oui_type, _CONFIRMED_OUI_SOURCE))
         else:
             candidates.append((custom_score, custom_type, "Nombre asignado por el usuario"))
-    value, score = _type_from_services(services, list(ports))
+    value, score = _type_from_services(services, list(ports), manufacturer)
     if value:
         candidates.append((score, value, "Servicios de red"))
     # Solo nombres/modelos concretos pueden elevar la confianza. El fabricante
@@ -1500,8 +1686,11 @@ def _derived_type_candidates(device: dict, detected_name: Optional[str],
         # La fila sabe que es el gateway (lo marco el barrido): es evidencia
         # fuerte, no una heuristica. Debe ganar al fabricante de su web (60),
         # pero un servicio/modelo/nombre concreto de TV u otro (>= 86) o "Esta
-        # PC" (99) siguen por encima. [M3]
-        candidates.append((80, "Router / Gateway", "Puerta de enlace de la red"))
+        # PC" (99) siguen por encima. [M3] Que su modelo o sus servicios digan que es
+        # un router lo confirma: no le quita el nombre.
+        de_red = [score for score, value, _ in candidates if familia_de_tipo(value) == "red"]
+        candidates.append((max([80, *(score + 1 for score in de_red)]), "Router / Gateway",
+                           "Puerta de enlace de la red"))
     elif oui_type:
         candidates.append((50, oui_type, "Heuristica OUI"))
     return candidates
@@ -1515,74 +1704,292 @@ _PROFILE_FIELDS = {
 }
 
 
-def _max_confidence(items: Iterable[dict]) -> int:
-    return max((int(item.get("confidence") or 0) for item in items), default=0)
+_CONFIANZA_SIN_TIPO = 64
 
 
-def merge_profiles(previous: dict | None, fresh: dict) -> dict:
-    """Conserva por campo la evidencia mas fuerte en vez de borrarla.
+def confianza_global(evidencias: Iterable[dict]) -> int:
+    """La confianza de la ficha: la de que es el equipo.
 
-    Una ausencia transitoria de anuncios no debe hacer desaparecer un nombre o
-    modelo ya observado. Las marcas de tiempo viven en cada evidencia para que
-    la interfaz pueda mostrar cuando fue vista realmente.
+    La del dato mas seguro decia «Confianza alta» de un equipo del que solo se
+    sabia bien el nombre. Sin tipo no pasa de 64: se sabe algo, no que es.
+    """
+    evidencias = list(evidencias)
+    tipo = next((item for item in evidencias if item.get("kind") == "type"), None)
+    return puntos(tipo) if tipo else min(_CONFIANZA_SIN_TIPO, max(map(puntos, evidencias), default=0))
+
+
+# Tipos que salen de algo que ya no se guarda (los servicios caducan): el dato
+# se conserva como recuerdo, y pierde si algo de hoy lo contradice.
+_FUENTE_SERVICIOS = "Servicios de red"
+_DIA = timedelta(days=1)
+
+
+def _mismo_valor(kind: str, a: object, b: object) -> bool:
+    """Si dos valores dicen lo mismo con otras letras: no se contradicen."""
+    x, y = _norm_key(a), _norm_key(b)
+    if not x or not y:
+        return not x and not y
+    if kind == "manufacturer":
+        marca_a, marca_b = brand_of(str(a)), brand_of(str(b))
+        if marca_a and marca_b:
+            return marca_a == marca_b
+    return x in y or y in x if kind in ("manufacturer", "model") else x == y
+
+
+def _gana_lo_guardado(kind: str, viejos: list[dict], nuevos: list[dict], ahora: datetime) -> bool:
+    if not viejos:
+        return False
+    if not nuevos:
+        return True
+    viejo, nuevo = max(viejos, key=puntos), max(nuevos, key=puntos)
+    if puntos(viejo) <= puntos(nuevo):
+        return False
+    if _mismo_valor(kind, viejo.get("value"), nuevo.get("value")):
+        return True
+    # El prefijo de la MAC ya estaba ahi cuando el aparato dijo su marca (un
+    # televisor lleva la tarjeta de otro fabricante): no es una noticia.
+    if kind == "manufacturer" and nuevo.get("source") == "OUI MAC":
+        return True
+    return vigencia(viejo, ahora) > puntos(nuevo)
+
+
+def _sin_lo_de_fabrica(evidencia: Iterable[dict]) -> list[dict]:
+    """La evidencia guardada sin lo que una version anterior tomo por un dato.
+
+    Hay que quitarlo tambien de aqui: lo guardado solo pierde frente a algo nuevo
+    del mismo tipo, y una camara que hoy calla conservaria «country china» siempre.
+    """
+    salida, era_reproductor, es_microsoft = [], False, False
+    for item in evidencia:
+        if not isinstance(item, dict):
+            continue
+        item = dict(item)
+        kind, value = item.get("kind"), item.get("value")
+        if kind == "manufacturer":
+            es_microsoft = es_microsoft or "microsoft" in str(value).lower()
+        elif kind in ("location", "model"):
+            item["value"] = _ubicacion(value) if kind == "location" else _modelo(value)
+            if not item["value"]:
+                era_reproductor = era_reproductor or kind == "model"
+                continue
+        elif (kind == "name" and item.get("source") != _ALIAS_DEL_ROUTER
+              and (tipo := _tipo_de_nombre_de_fabrica(value))[0]):
+            item.update(kind="type", value=tipo[0], confidence=tipo[1])
+        salida.append(item)
+    if era_reproductor and not es_microsoft:
+        # La PC que salio de leer «Windows Media Player» se va con ese modelo.
+        salida = [item for item in salida if (item.get("kind"), item.get("source"), item.get("value"))
+                  != ("type", "SSDP/UPnP", "PC (Windows)")]
+    return salida
+
+
+def _puntos_de_tipo(dato: dict, nombre: Optional[dict], modelo: Optional[dict],
+                    hostname: object, ahora: datetime) -> int:
+    """Lo que vale hoy un tipo: el que sale de un nombre o de un modelo viejos
+    es tan viejo como ellos."""
+    fuente = dato.get("source")
+    if fuente == "Familia del modelo" and modelo:
+        return puntos(dato) * vigencia(modelo, ahora) // max(1, puntos(modelo))
+    if fuente == "Nombre/modelo":
+        if _type_from_text(_clean(hostname))[0] == dato.get("value"):
+            return puntos(dato)
+        origen = [item for item in (nombre, modelo) if item]
+        if origen:
+            return max(puntos(dato) * vigencia(item, ahora) // max(1, puntos(item)) for item in origen)
+    return vigencia(dato, ahora)
+
+
+def _recuerdo_de_servicios(previos: Iterable[dict], servicios_de_antes: Iterable[dict],
+                           caduco: bool, fabricante: object = None) -> Optional[dict]:
+    """El tipo que dieron unos puertos que ya no contestan, si las reglas de hoy
+    lo seguirian dando con ellos. Un tipo de una regla ya corregida no se recuerda."""
+    for item in previos:
+        if item.get("kind") != "type" or item.get("source") != _FUENTE_SERVICIOS:
+            continue
+        if item.get("recalled"):
+            return item
+        antes = list(servicios_de_antes)
+        if caduco and _type_from_services(antes, sorted(_tcp_ports_from_services(antes)),
+                                          fabricante)[0] == item.get("value"):
+            return dict(item, recalled=True)
+    return None
+
+
+def _fecha_por_servicios(item: dict, perfil: dict, guardados: list[dict]) -> dict:
+    """Un tipo que sale de servicios callados es tan viejo como la ultima vez que contestaron los que hacen falta
+    para darlo: rehacerlo en cada ronda no lo renueva. Con la fecha de lo guardado no bastaba: en cuanto otro tipo
+    le ganaba dejaba de estar guardado, volvia con fecha de hoy y el equipo cambiaba de tipo cada pocas semanas."""
+    servicios = [s for s in perfil.get("services") or [] if isinstance(s, dict)]
+    abiertos = {int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()}
+
+    def lo_dicen(cuales: list[dict]) -> bool:
+        return _type_from_services(cuales, sorted(abiertos | _tcp_ports_from_services(cuales)),
+                                   perfil.get("manufacturer"))[0] == item["value"]
+    # Tambien si esta dormido: sus puertos siguen guardados sin contar silencios, pero hoy no los ha visto nadie.
+    for fecha in sorted({str(s["seen_at"]) for s in servicios if s.get("seen_at")}, reverse=True):
+        juntos = [s for s in servicios if not s.get("missed") or str(s.get("seen_at") or "") >= fecha]
+        if lo_dicen(juntos):
+            return {**item, "observed_at": fecha, **silencio(juntos)}
+    if lo_dicen([s for s in servicios if not s.get("missed")]):
+        return item
+    for previo in guardados:
+        if (previo.get("source"), previo.get("value")) == (item["source"], item["value"]):
+            return {**item, **{k: previo[k] for k in ("observed_at", *SILENCIO) if previo.get(k)}}
+    return item
+
+
+def _tipo_final(device: dict, perfil: dict, guardados: list[dict], ahora: datetime) -> Optional[dict]:
+    """El tipo que mejor explica TODO lo que se sabe hoy, venga de esta ronda o no.
+
+    `guardados`: los tipos que ya habia. Los que se deducen (nombre, modelo,
+    servicios, fabricante) se vuelven a deducir; los demas entran con lo que les quede.
+    """
+    evidencia = perfil.get("evidence") or []
+    uno = {kind: next((item for item in evidencia if item.get("kind") == kind), None)
+           for kind in ("name", "manufacturer", "model")}
+    propios = [item for item in guardados
+               if not _is_derived_type_source(item.get("source")) or item.get("recalled")]
+    puertos = {int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()}
+    puertos |= _tcp_ports_from_services(perfil.get("services") or []) & set(COMMON_PORTS)
+    # Que se sepa su nombre por NetBIOS es que contesto. Vale lo que valga ese nombre,
+    # y solo mientras nada diga que es una impresora o un disco de red.
+    nombre = uno["name"] if (uno["name"] or {}).get("source") == "NetBIOS" else None
+    pc, puntos_pc = _tipo_por_netbios((nombre or {}).get("value"), perfil.get("manufacturer") or device.get("vendor"),
+                                      perfil.get("services") or [], puertos,
+                                      (device.get("custom_name"), device.get("hostname"), perfil.get("model")))
+    if not pc:
+        propios = [i for i in propios if (i.get("source"), i.get("value")) != ("NetBIOS", _PC_POR_NETBIOS)]
+    # La familia que ya salio del modelo tambien es contexto: «SD…» solo se da por camara si algo dice que lo es, y al
+    # quedarse con «Camara PTZ» se perdia el anuncio que lo decia.
+    contexto = " ".join(str(item.get("value") or "") for item in (
+        *propios, *(i for i in guardados if i.get("source") == "Familia del modelo")))
+    candidatos = [(vigencia(item, ahora), item) for item in propios if item.get("value")]
+    for score, label, source in _derived_type_candidates(
+            device, perfil.get("detected_name"), perfil.get("model"), perfil.get("manufacturer"),
+            (uno["manufacturer"] or {}).get("source"), perfil.get("services") or [], sorted(puertos), contexto):
+        visto = ahora.isoformat()
+        if source == "Familia del modelo" and uno["model"]:
+            visto = uno["model"].get("observed_at") or visto
+        item = {"kind": "type", "source": source, "value": label, "confidence": score, "observed_at": visto}
+        if source == _FUENTE_SERVICIOS:
+            viejo = _fecha_por_servicios(item, perfil, guardados)
+            if vigencia(viejo, ahora) < score:
+                # Ya ha perdido fuerza: compite tambien lo que dicen los servicios que no la han perdido. Con el 139 callado
+                # y el 445 abierto sigue siendo un ordenador, y sin esto pasaba unos dias por router hasta que el 139
+                # caducaba. No vale mirar solo los de esta ronda: un anuncio que falta una vez cambiaba el tipo, y volvia.
+                vivos = [s for s in perfil.get("services") or [] if isinstance(s, dict) and sigue_abierto(s, ahora)]
+                abiertos = {int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()} | _tcp_ports_from_services(vivos)
+                hoy, puntos_hoy = _type_from_services(vivos, sorted(abiertos), perfil.get("manufacturer"))
+                if hoy and hoy != label:
+                    vivo = _fecha_por_servicios({**item, "value": hoy, "confidence": puntos_hoy}, perfil, guardados)
+                    candidatos.append((vigencia(vivo, ahora), vivo))
+            item = viejo
+        candidatos.append((_puntos_de_tipo(item, uno["name"], uno["model"], device.get("hostname"), ahora), item))
+    if nombre and pc:
+        candidatos.append((puntos_pc * vigencia(nombre, ahora) // max(1, puntos(nombre)),
+                           {**nombre, "kind": "type", "value": pc, "confidence": puntos_pc}))
+    return elegir_tipo(candidatos)
+
+
+def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = None,
+                   now: Optional[datetime] = None) -> dict:
+    """Junta lo de esta ronda con lo guardado, dato a dato.
+
+    Una ausencia transitoria de anuncios no hace desaparecer un nombre o modelo
+    ya observado; un dato viejo que hoy se contradice, si (evidence_memory). Las
+    marcas de tiempo viven en cada evidencia para que la interfaz pueda mostrar
+    cuando fue vista realmente.
 
     Coherencia de la fusion:
     - un nombre previo que las reglas actuales no consideran informativo
       (marca, modelo, serie, MAC) no sobrevive solo por tener mas puntuacion;
-    - si el modelo resultante revela una familia (NVR, videoportero, PTZ),
-      afina el tipo aunque el anuncio que lo trajo no se repitiera;
+    - el tipo se decide al final, con el nombre, el modelo y los servicios que
+      quedaron: si el modelo revela una familia (NVR, videoportero, PTZ), lo
+      afina aunque el anuncio que lo trajo no se repitiera;
+    - si el tipo pasa a ser otro aparato (de PC a router), el nombre y el modelo
+      que vinieron con el anterior se van con el;
     - la evidencia secundaria (sistema, ubicacion, conexion) se fusiona por
       tipo: lo nuevo sustituye a lo viejo del mismo tipo, sin borrar el resto.
     """
     if not previous:
-        return fresh
-    previous_evidence = list(previous.get("evidence") or [])
+        cuando = now or datetime.now(timezone.utc)
+        servicios, _ = fusionar_servicios((), fresh.get("services") or [], cuando, True)
+        return dict(fresh, services=servicios)
     fresh_evidence = list(fresh.get("evidence") or [])
+    ahora = now or max((visto for item in fresh_evidence if (visto := parse_iso(item.get("observed_at")))),
+                       default=datetime.now(timezone.utc))
+    despierto = da_senales(fresh)
+    previous_evidence = _sin_lo_de_fabrica(previous.get("evidence") or [])
     output = dict(fresh)
     chosen: dict[str, list[dict]] = {}
+    antes = [item for item in previous.get("services") or [] if isinstance(item, dict)]
+    # Con algun servicio fechado, este perfil ya paso por una ronda que apunta los silencios: lo que no lleva ninguno se
+    # vio en la ultima en que el equipo contesto.
+    apuntados = any(item.get("seen_at") for item in antes)
 
-    for kind in ("manufacturer", "model", "type", "name"):
+    def calla(item: dict) -> dict:
+        return sin_repetir(item, despierto, ahora, recien=apuntados)
+
+    for kind in ("manufacturer", "model", "name"):
         field = _PROFILE_FIELDS[kind]
         old_items = [item for item in previous_evidence if item.get("kind") == kind]
         new_items = [item for item in fresh_evidence if item.get("kind") == kind]
         if kind == "name":
             valid = []
             for item in old_items:
-                value = _name_value(item.get("value"))
+                de_persona = item.get("source") == _ALIAS_DEL_ROUTER
+                value = _name_value(item.get("value"), de_persona)
                 if informative_name(value, manufacturers=(output.get("manufacturer"),),
-                                    model=output.get("model")):
+                                    model=output.get("model"), de_persona=de_persona):
                     valid.append(dict(item, value=value))
             old_items = valid
-        old_score = _max_confidence(old_items)
-        new_score = _max_confidence(new_items)
-        if old_score > new_score:
-            chosen[kind] = old_items
-            output[field] = (
-                max(old_items, key=lambda item: int(item.get("confidence") or 0)).get("value")
-                if kind == "name" else previous.get(field)
-            )
+        if _gana_lo_guardado(kind, old_items, new_items, ahora):
+            dicho = new_items[0] if new_items and new_items[0].get("source") != _NOMBRE_DE_LA_FILA else {}
+            chosen[kind] = [confirmar(item, ahora) if dicho and _mismo_valor(
+                kind, dicho.get("value"), item.get("value")) else calla(item) for item in old_items]
+            output[field] = max(old_items, key=puntos).get("value")
         else:
             chosen[kind] = new_items
             output[field] = fresh.get(field)
 
-    refined, refined_score = type_from_model(output.get("model"), " ".join(filter(None, (
-        output.get("manufacturer"), output.get("detected_type"),
-    ))))
-    if refined and refined_score > _max_confidence(chosen["type"]):
-        model_seen = next((item.get("observed_at") for item in chosen["model"]
-                           if item.get("observed_at")), None)
-        item = {"kind": "type", "source": "Familia del modelo", "value": refined,
-                "confidence": refined_score}
-        if model_seen:
-            item["observed_at"] = model_seen
-        chosen["type"] = [item]
-        output["detected_type"] = refined
+    output["services"], caduco = fusionar_servicios(antes, fresh.get("services") or [], ahora, despierto)
+
+    old_types = [item for item in previous_evidence if item.get("kind") == "type"]
+    new_types = [item for item in fresh_evidence if item.get("kind") == "type"]
+    repetidos = {(item.get("source"), item.get("value")) for item in new_types}
+    recuerdo = _recuerdo_de_servicios(old_types, antes, caduco, output.get("manufacturer"))
+    guardados = [calla(recuerdo if recuerdo and item.get("source") == _FUENTE_SERVICIOS else item)
+                 for item in old_types if (item.get("source"), item.get("value")) not in repetidos]
+    output["evidence"] = [item for kind in ("name", "manufacturer", "model") for item in chosen[kind]]
+    tipo = _tipo_final(device or {}, output, [*new_types, *guardados], ahora)
+    if device is None and old_types:
+        # Sin la fila del equipo no se puede rehacer lo que sale de ella (el
+        # nombre que puso la persona, el fabricante): se compara tal cual.
+        tipo = elegir_tipo([(vigencia(item, ahora), item) for item in
+                            [*([tipo] if tipo else []), *map(calla, old_types)]])
+    chosen["type"] = [tipo] if tipo else []
+    output["detected_type"] = tipo.get("value") if tipo else None
+
+    # Otro aparato contesto un dia por este (un router que dejaba pasar a lo que
+    # tenia detras, una IP que cambio de mano): lo que vino con el se va con el.
+    anterior = max(old_types, key=puntos) if old_types else None
+    if anterior and tipo and chocan(anterior.get("value"), tipo.get("value")):
+        limite = parse_iso(anterior.get("observed_at"))
+        for kind in ("name", "model"):
+            de_entonces = [item for item in chosen[kind] if callado(item) and limite is not None
+                           and (visto := parse_iso(ultima_vez(item))) and visto <= limite + _DIA]
+            if de_entonces and len(de_entonces) == len(chosen[kind]):
+                chosen[kind] = [item for item in fresh_evidence if item.get("kind") == kind]
+                output[_PROFILE_FIELDS[kind]] = fresh.get(_PROFILE_FIELDS[kind])
 
     selected: list[dict] = []
     for kind in _PROFILE_FIELDS:
         selected.extend(chosen[kind])
     main_kinds = set(_PROFILE_FIELDS)
     extra_kinds: list[str] = []
+    if not any(item.get("name") == _MALLA_CUDY for item in output["services"]):
+        # Lo dirigia cuando lo anunciaba; al caducar el anuncio, ya no se sabe.
+        previous_evidence = [item for item in previous_evidence if item.get("source") != _FUENTE_MALLA]
     for item in [*fresh_evidence, *previous_evidence]:
         kind = str(item.get("kind"))
         if kind not in main_kinds and kind not in extra_kinds:
@@ -1592,21 +1999,8 @@ def merge_profiles(previous: dict | None, fresh: dict) -> dict:
         selected.extend(fresh_items or [
             item for item in previous_evidence if item.get("kind") == kind
         ])
-
-    services = []
-    markers = set()
-    for item in [*(fresh.get("services") or []), *(previous.get("services") or [])]:
-        marker = (
-            str(item.get("name", "")),
-            int(item.get("port") or 0),
-            str(item.get("instance", "")),
-        )
-        if marker not in markers:
-            markers.add(marker)
-            services.append(item)
-    output["services"] = services
     output["evidence"] = selected
-    output["confidence"] = _max_confidence(selected)
+    output["confidence"] = confianza_global(selected)
     return output
 
 
@@ -1704,10 +2098,10 @@ def reclassify_profile(device: dict, profile: dict,
     """
     if own_macs and _es_propia(device.get("mac"), own_macs):
         return self_profile(device)
-    evidence = [dict(item) for item in profile.get("evidence") or [] if isinstance(item, dict)]
+    evidence = _sin_lo_de_fabrica(profile.get("evidence") or [])
     seen_at = profile.get("last_identified")
     manufacturer = profile.get("manufacturer")
-    model = profile.get("model")
+    model = _modelo(profile.get("model"))
     manufacturer_items = [item for item in evidence if item.get("kind") == "manufacturer"]
     model_items = [item for item in evidence if item.get("kind") == "model"]
     manufacturer_source = (manufacturer_items[0].get("source")
@@ -1717,9 +2111,10 @@ def reclassify_profile(device: dict, profile: dict,
     for item in evidence:
         if item.get("kind") != "name":
             continue
-        value = _name_value(item.get("value"))
+        de_persona = item.get("source") == _ALIAS_DEL_ROUTER
+        value = _name_value(item.get("value"), de_persona)
         if informative_name(value, manufacturers=(manufacturer, device.get("vendor")),
-                            model=model):
+                            model=model, de_persona=de_persona):
             names.append(dict(item, value=value))
     hostname = _name_value(device.get("hostname"))
     if hostname and informative_name(hostname, manufacturers=(manufacturer, device.get("vendor")),
@@ -1731,35 +2126,13 @@ def reclassify_profile(device: dict, profile: dict,
     detected_name = name_items[0]["value"] if name_items else None
 
     services = list(profile.get("services") or [])
-    ports = set()
-    for value in profile.get("open_ports") or []:
-        try:
-            ports.add(int(value))
-        except (TypeError, ValueError):
-            continue
-    ports |= {port for port in _tcp_ports_from_services(services) if port in COMMON_PORTS}
-    kept_types = [item for item in evidence
-                  if item.get("kind") == "type" and not _is_derived_type_source(item.get("source"))]
-    context = " ".join(str(item.get("value") or "") for item in kept_types)
-    candidates = [
-        (int(item.get("confidence") or 0), str(item.get("value")), item)
-        for item in kept_types if item.get("value")
-    ]
-    for score, label, source in _derived_type_candidates(
-            device, detected_name, model, manufacturer, manufacturer_source,
-            services, sorted(ports), context):
-        observed = seen_at
-        if source == "Familia del modelo":
-            observed = next((item.get("observed_at") for item in model_items
-                             if item.get("observed_at")), seen_at)
-        item = {"kind": "type", "source": source, "value": label, "confidence": score}
-        if observed:
-            item["observed_at"] = observed
-        candidates.append((score, label, item))
-    # Mismo desempate que el sondeo: (confianza, etiqueta, fuente) descendente.
-    candidates.sort(key=lambda entry: (entry[0], entry[1], str(entry[2].get("source"))),
-                    reverse=True)
-    type_items = [candidates[0][2]] if candidates else []
+    cuando = parse_iso(seen_at) or datetime.now(timezone.utc)
+    base = {**profile, "detected_name": detected_name, "model": model, "services": services,
+            "evidence": [*name_items, *manufacturer_items, *model_items]}
+    tipo = _tipo_final(device, base, [item for item in evidence if item.get("kind") == "type"], cuando)
+    if tipo and not seen_at:
+        tipo = {k: v for k, v in tipo.items() if k != "observed_at" or tipo in evidence}
+    type_items = [tipo] if tipo else []
 
     extras = [item for item in evidence if item.get("kind") not in _PROFILE_FIELDS]
     new_evidence = [*name_items, *manufacturer_items, *model_items, *type_items, *extras]
@@ -1768,7 +2141,7 @@ def reclassify_profile(device: dict, profile: dict,
         "manufacturer": manufacturer,
         "model": model,
         "detected_type": type_items[0]["value"] if type_items else None,
-        "confidence": _max_confidence(new_evidence),
+        "confidence": confianza_global(new_evidence),
         "evidence": new_evidence,
         "services": services,
         "open_ports": list(profile.get("open_ports") or []),
@@ -1840,6 +2213,10 @@ def store_profiles(db: Database, items: Iterable[tuple],
     return len(rows)
 
 
+# Las que se pasan al barrido de una vez: un anuncio puede traer cuantas quiera.
+MAX_SIN_VER = 64
+
+
 class IdentityService:
     def __init__(self, db: Database, online_ttl: int = 90,
                  router_clients_provider=None, local_macs_provider=None,
@@ -1863,6 +2240,16 @@ class IdentityService:
         # Parada cooperativa (ver stop): una ronda en curso al cerrar la app no
         # guarda perfiles despues del cierre.
         self._stop = threading.Event()
+        self._sin_ver: set[str] = set()
+
+    def oidos_sin_ver(self) -> list[str]:
+        """Direcciones que contestaron a mDNS, SSDP o WS-Discovery sin estar en linea.
+
+        Una vez cada una: el barrido siguiente les pregunta, y solo entra quien le conteste
+        con su MAC. Un anuncio no basta, porque puede llevar la direccion de otro.
+        """
+        oidos, self._sin_ver = self._sin_ver, set()
+        return sorted(oidos)[:MAX_SIN_VER]
 
     def _own_macs(self) -> frozenset[str]:
         if not self.local_macs_provider:
@@ -1951,7 +2338,7 @@ class IdentityService:
         model_candidates: list[tuple[int, str, str]] = []
         model_candidates.extend(mdns_models)
         for item in ssdp:
-            value = _clean(item.get("model"))
+            value = _modelo(item.get("model"))
             if value:
                 model_candidates.append((96, value, "SSDP/UPnP"))
         for item in wsd:
@@ -1979,31 +2366,40 @@ class IdentityService:
             names.append((92, item.get("name"), "WS-Discovery/ONVIF"))
         names.append((82, snmp.get("name"), "SNMP sysName"))
         names.append((88, nb_name, "NetBIOS"))
-        names.append((95, router_client.get("user_alias"), "Alias del router (MAC exacta)"))
+        names.append((95, router_client.get("user_alias"), _ALIAS_DEL_ROUTER))
         names.append((88, router_client.get("hostname"), "DHCP del router (MAC exacta)"))
         # Escucha pasiva (frente P): el nombre que el propio equipo da al pedir IP.
-        # Un generico ("iPhone", "android-...") no es un nombre: no entra.
+        # Un generico ("iPhone", "android-...") no es un nombre, pero dice que es.
+        type_candidates: list[tuple[int, str, str]] = []
         for anchor in passive or ():
-            if anchor.get("kind") == "dhcp_hostname" and not nombre_generico(anchor.get("value")):
-                names.append((88, anchor.get("value"), "DHCP (nombre que da el equipo)"))
-            elif anchor.get("kind") == "dhcp_fqdn":
-                corto = str(anchor.get("value") or "").split(".")[0]
-                if corto and not nombre_generico(corto):
-                    names.append((86, corto, "DHCP (nombre que da el equipo)"))
+            score = {"dhcp_hostname": 88, "dhcp_fqdn": 86}.get(anchor.get("kind"))
+            dicho = str(anchor.get("value") or "")
+            if anchor.get("kind") == "dhcp_fqdn":
+                dicho = dicho.split(".")[0]
+            if score and not nombre_generico(dicho):
+                names.append((score, dicho, "DHCP (nombre que da el equipo)"))
+            elif score and (value := infer_device_type(None, dicho)):
+                # Una caja de tele con Android da el mismo que un movil: lo que su «android-dhcp».
+                type_candidates.append((72 if "Android" in value else 84, value, "DHCP (nombre que da el equipo)"))
         for item in web.get("observations") or []:
             if item.get("kind") == "name":
                 names.append((
                     int(item.get("confidence") or 0), item.get("value"),
                     str(item.get("source") or "Huella web"),
                 ))
-        names.append((58, device.get("hostname"), "DNS inverso"))
+        names.append((58, device.get("hostname"), _NOMBRE_DE_LA_FILA))
+        for _, raw, source in names:
+            value, score = _tipo_de_nombre_de_fabrica(raw)
+            if value and source != _NOMBRE_DE_LA_FILA:       # el hostname ya se mira con el resto del texto
+                type_candidates.append((score, value, source))
         brand_context = (manufacturer, device.get("vendor"))
         names = [
             (score, value, source)
             for score, value, source in (
-                (score, _name_value(raw), source) for score, raw, source in names
+                (score, _name_value(raw, source == _ALIAS_DEL_ROUTER), source) for score, raw, source in names
             )
-            if value and informative_name(value, manufacturers=brand_context, model=model)
+            if value and informative_name(value, manufacturers=brand_context, model=model,
+                                          de_persona=source == _ALIAS_DEL_ROUTER)
         ]
         names.sort(reverse=True)
         detected_name = names[0][1] if names else None
@@ -2021,10 +2417,12 @@ class IdentityService:
                 "value": model, "confidence": model_candidates[0][0],
             })
 
-        type_candidates: list[tuple[int, str, str]] = []
         for item in ssdp:
-            joined = " ".join(str(item.get(key, "")) for key in
-                              ("friendly_name", "model", "device_type", "server"))
+            # «Windows Media Player» solo habla del aparato si es de Microsoft.
+            es_microsoft = "microsoft" in str(item.get("manufacturer") or "").lower()
+            joined = " ".join(str(value or "") for value in (
+                item.get("friendly_name"), item.get("model") if es_microsoft else _modelo(item.get("model")),
+                item.get("device_type"), item.get("server")))
             value, score = _type_from_text(joined)
             if value:
                 type_candidates.append((score, value, "SSDP/UPnP"))
@@ -2034,6 +2432,11 @@ class IdentityService:
         value, score = _type_from_text(snmp.get("description"))
         if value:
             type_candidates.append((min(score, 88), value, "SNMP sysDescr"))
+        if nb_name:
+            value, score = _tipo_por_netbios(nb_name, manufacturer, services, ports,
+                                             (device.get("custom_name"), device.get("hostname"), model))
+            if value:
+                type_candidates.append((score, value, "NetBIOS"))
         router_type = _clean(
             router_client.get("user_device_type") or router_client.get("device_type")
         )
@@ -2080,8 +2483,16 @@ class IdentityService:
                 "kind": "system", "source": "DHCP (sistema del equipo)",
                 "value": sistema_dhcp, "confidence": 72,
             })
+        evidence.extend(dict(item) for item in web.get("observations") or [] if item.get("kind") == "system")
+        malla = next((item for item in mdns.get("services", []) if item.get("name") == _MALLA_CUDY), None)
+        if malla and brand_of(vendor or "") == "Cudy":
+            version = (malla.get("properties") or {}).get("version")
+            evidence.append({
+                "kind": "system", "source": _FUENTE_MALLA, "confidence": 72,
+                "value": "parece el que dirige su malla" + (f" (versión {version})" if version else ""),
+            })
         location = next(
-            (_clean(item.get("location")) for item in wsd if _clean(item.get("location"))),
+            (sitio for item in wsd if (sitio := _ubicacion(item.get("location")))),
             None,
         )
         if location:
@@ -2100,7 +2511,6 @@ class IdentityService:
                     "value": connection, "confidence": 78,
                 })
 
-        confidence = max([item["confidence"] for item in evidence] or [0])
         # Deduplicar servicios que aparezcan por mDNS y por puerto.
         unique_services = []
         seen = set()
@@ -2117,7 +2527,7 @@ class IdentityService:
             "manufacturer": manufacturer,
             "model": model,
             "detected_type": detected_type,
-            "confidence": confidence,
+            "confidence": confianza_global(evidence),
             "evidence": evidence,
             "services": unique_services,
             "open_ports": ports,
@@ -2178,6 +2588,7 @@ class IdentityService:
                         log.warning("Descubrimiento %s fallido", protocol, exc_info=True)
                         maps[protocol] = {}
                 mdns_map, ssdp_map, wsd_map = maps["mDNS"], maps["SSDP"], maps["WS-Discovery"]
+                self._sin_ver |= {ip for mapa in maps.values() for ip in mapa} - by_ip.keys()
             if self._stop.is_set():
                 return self._stopped()
 
@@ -2201,7 +2612,7 @@ class IdentityService:
             probes: dict[int, tuple[Optional[str], list[int], dict, dict]] = {}
             with ThreadPoolExecutor(max_workers=min(16, max(1, len(to_probe) or 1))) as pool:
                 futures = {
-                    pool.submit(self._probe_one, str(row["ip"])): int(row["id"])
+                    pool.submit(self._sondear, row): int(row["id"])
                     for row in to_probe
                 }
                 for future in as_completed(futures):
@@ -2211,15 +2622,7 @@ class IdentityService:
                         break
                     device_id = futures[future]
                     try:
-                        result = future.result()
-                        # Compatibilidad con integraciones/tests anteriores que
-                        # devolvian solo (NetBIOS, puertos).
-                        probes[device_id] = (
-                            result[0],
-                            result[1],
-                            result[2] if len(result) >= 3 else {},
-                            result[3] if len(result) >= 4 else {},
-                        )
+                        probes[device_id] = future.result()
                     except Exception:
                         log.warning("Sondeo de identidad fallido para el equipo %s",
                                     device_id, exc_info=True)
@@ -2250,7 +2653,7 @@ class IdentityService:
                     previous_at = previous.get("last_identified")
                     for item in previous.get("evidence", []):
                         item.setdefault("observed_at", previous_at)
-                profile = merge_profiles(previous, fresh)
+                profile = merge_profiles(previous, fresh, device=device, now=started)
                 to_store.append((device_id, profile))
                 if profile["detected_name"] or profile["detected_type"] or profile["model"]:
                     identified += 1
@@ -2324,6 +2727,23 @@ class IdentityService:
             return {"status": "ok", "reclassified": count}
         finally:
             self._run_lock.release()
+
+    def _sondear(self, row: dict) -> tuple[Optional[str], list[int], dict, dict]:
+        """_probe_one y, ademas, lo que solo entienden los equipos de una marca."""
+        ip = str(row["ip"])
+        # Hay integraciones y tests cuyo _probe_one devuelve solo (NetBIOS, puertos).
+        nb_name, ports, snmp, web = (*self._probe_one(ip), {}, {})[:4]
+        marca = brand_of(str(row.get("vendor") or ""))
+        propias = dahua_info(ip) if 37777 in ports or marca == "Dahua" else []
+        # Una peticion mas como mucho: donde la portada nombro LuCI o, en un Cudy, en su primera web.
+        puerto = web.get("luci_port")
+        if not puerto and marca == "Cudy" and web.get("services"):
+            puerto = web["services"][0].get("port")
+        if puerto:
+            propias = [*propias, *router_luci(ip, puerto, marca == "Cudy")]
+        if propias:
+            web = {**web, "observations": [*(web.get("observations") or []), *propias]}
+        return nb_name, ports, snmp, web
 
     @staticmethod
     def _probe_one(ip: str) -> tuple[Optional[str], list[int], dict, dict]:

@@ -1,30 +1,25 @@
 # Pendientes: Administrador de Conexiones LAN
 
 **Qué es:** dónde está el trabajo y qué sigue. **Cuándo leerlo:** al retomar el proyecto, antes de tocar código.
-**Estado:** VIVO, 23-dic-2026. Las pantallas del lienzo aprobado («El hilo») están en `main` y en la versión **2.2.0** de
-Releases, publicada con el sí del dueño.
+**Estado:** VIVO, 23-dic-2026. La última versión en Releases es la **2.3.0** (varios routers, barrido e identificación:
+§6.septendecies de la bitácora), publicada con el sí del dueño. `main` y `auditoria-integral` llevan lo mismo.
 
 ## Lo siguiente
 
 | Qué | Quién | Con qué |
 |---|---|---|
-| Cambiar el `.exe` de `dist\` por el de la 2.2.0 | IA, con la app cerrada | `build.bat`. Solo cambia el número de versión: el que hay lleva ya las pantallas |
+| Cambiar el `.exe` de `dist\` por el de la 2.3.0 | IA, con la app cerrada | Copiar el de Releases o `build.bat`. El que hay no lleva nada de §6.septendecies |
 | «Cerrar y abrir ahora» con permisos de administrador | Dueño | Ajustes, General: el aviso de Windows solo lo acepta la persona. Sin permisos ya está medido (§6.sexdecies) |
 | Probar en un móvil de verdad: el código QR de los avisos, la portada y «Ver desde el móvil» | Dueño | Avisos en el móvil, y la dirección que da Ajustes |
 | Mirar los registros tras los primeros días de uso real | IA | `dist\logs\app.log`: cortes de internet, avisos de vigilados y repaso de puertos |
 | Wi‑Fi de casa y «¿Qué le pasa?» contra una red de verdad | IA, con permiso | Todo se midió con respuestas simuladas |
+| Ver si un Dahua y un Cudy de verdad contestan a las preguntas nuevas de identidad | IA, con permiso | La de Dahua por UDP 37810, la entrada LuCI («HW:») y el anuncio de malla (`_cmagent._tcp`). Está programado y probado con dobles; ninguna respuesta real vista |
 | Lector de pantalla de verdad | IA | Hoy solo se comprueba el texto que recibe la zona de voz |
 
 **Hecho sin dibujo previo** (el lienzo no lo traía; se usaron sus piezas y falta que el dueño lo vea): ninguna copia guardada y
 copias apagadas, copia de una versión más nueva, vuelta con la base dañada, error junto a un campo de Ajustes, formularios de
 Telegram y correo, borrar un sitio del Wi‑Fi, «Esta PC no llega al router» en la ficha, los demás puertos con riesgo, Telnet
 sin página web y «el router todavía tiene la regla».
-
-**Apuntado y sin hacer:** el aviso de una Wi‑Fi gemela solo habla de la primera (`_gemelas`); dar por bueno el aviso de «equipos
-sin revisar» lo oculta también para los que lleguen después; el historial de velocidad mezcla pruebas hechas en otras redes;
-en el móvil, los botones en línea de la ficha miden menos de 24 px de alto y, con la ficha abierta a 768 px o menos, el
-tabulador entra en la página tapada; la página de entrar no usa el tema elegido en la app; quedan palabras de dentro
-(«tópico», «token») en mensajes del servidor sobre avisos.
 
 **Visto una vez, sin explicar (22-dic-2026, 21:43):** `tools/servir_muestra.py` se cerró al arrancar con `0xC0000005`. El volcado
 sitúa la lectura inválida en el hilo principal, dentro de `python313.dll`, mientras se importaban módulos (aún sin SQLite ni
@@ -35,7 +30,26 @@ aplicación se cierra sola al abrir, mirar el evento 1000 de Windows y `%LOCALAP
 `project\` y `node fuente\ver.mjs <salida>` lo mide (tiene que terminar en «sin fallos»); nombres y textos, en
 `revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
+## Casa con varios routers (arreglado el 23-dic-2026; falta lo que pide permiso)
+
+El barrido ve entera la red a la que está conectada esta PC. No busca en cascada: lo que está detrás o delante de otro router no
+sale, y ahora se dice (Dispositivos, portada y Análisis › «Redes y routers»).
+
+1. Hecho: un dato viejo ya no gana para siempre (§6.septendecies de la bitácora).
+2. Hecho: la tarjeta se guarda por su nombre y la ruta sigue a la PC.
+3. Hecho: la sonda enrutada lleva señuelos y ya no da por presente lo que no existe. Por una ruta solo se sigue a los ya conocidos, y
+   la pantalla lo dice: para dar de alta a los demás hay que conectar esta PC a ese router una vez.
+4. Hecho: se dice cuál va delante, cuál repartía su propia red y de cuáles no se sabe, y el dueño puede apuntarlo
+   (`agent/topology.py`). Desde fuera de un router con NAT no se puede listar lo de dentro: o el router pasa a modo punto de acceso, o
+   se lee su lista de clientes, o la PC se conecta a él. No prometer una cascada que inventa equipos.
+5. **Falta, y solo con permiso del dueño:** mirar la red de delante y leer la lista de
+   clientes de los routers secundarios desde su página.
+
 ## Decide el dueño
+
+- **Avisar cuando un modelo sale en un aviso oficial de seguridad:** hoy la aplicación dice qué puertos tiene un equipo, no si
+  su versión tiene un fallo publicado. Con modelo y versión se puede cotejar (NVD y los avisos del fabricante). La versión sola
+  engaña: Dahua corta por fecha de compilación, así que tendría que decir «puede que sí: mira esta fecha».
 
 - **Encender lo que nace apagado:** resumen diario, velocidad programada, consumo del router, escucha DHCP y revisión
   semanal de puertos. Cada una se enciende en su pantalla: En casa, Internet y Análisis.

@@ -1,6 +1,8 @@
 """Endpoints de red: escaneo inmediato y test de velocidad."""
 from __future__ import annotations
 
+import ipaddress
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -73,7 +75,7 @@ def configure_routed_interface(body: RoutedInterfaceIn, request: Request):
     try:
         # Primero se comprueba que config.ini se podra guardar: si no, se
         # responde 400 SIN haber cambiado la interfaz en uso.
-        Config.check_routed_interface(body.interface)
+        Config.check_routed_interface(service.lasting_preference(body.interface))
         status = service.set_interface_preference(body.interface)
         Config.save_routed_interface(status["interface_preference"])
         request.app.state.config.routed_interface = status["interface_preference"]
@@ -167,6 +169,62 @@ async def router_status(request: Request, refresh: bool = False):
     return result
 
 
+def _por(red: dict) -> str:
+    from agent.internet_monitor import medio_de
+    return "Wi‑Fi" if medio_de(red.get("description"), red.get("iface")) == "wifi" else "cable"
+
+
+def _aviso_otra_red_igual(b: dict) -> str:
+    aqui, alli, mirada = _por(b), _por(b["other_network"]), ""
+    if aqui == alli:
+        aqui, alli = f"«{b['description']}»", f"«{b['other_network']['description']}»"
+        mirada = "la primera"
+    return ("Esta PC parece estar conectada a dos redes distintas que usan las mismas direcciones "
+            f"({b['cidr']}): una por {aqui} y otra por {alli}. Solo se mira "
+            f"{mirada or 'la del ' + aqui}, así que los equipos de la otra no salen en la lista. Si en "
+            "uno de los dos routers cambias las direcciones que reparte, saldrán los de las dos.")
+
+
+def _aviso_varias_ip(ips: list[str]) -> str:
+    # La lista va por direccion fisica: de los que tape un repetidor solo se ve uno.
+    from agent.household import _lista
+    return (f"{_lista(ips)} contestan como si fueran un solo equipo, y en la lista solo sale uno. "
+            "Puede ser un repetidor o un aparato que contesta por los que tiene detrás, y a esos no "
+            "se les ve desde esta PC; o un solo equipo con varias direcciones.")
+
+
+def _fuera(b: dict) -> bool:
+    """El router queda en la parte de la red que no se mira: no se le pregunto."""
+    return bool(b.get("full_cidr") and b["gateway"]
+                and ipaddress.ip_address(b["gateway"]) not in ipaddress.ip_network(b["cidr"]))
+
+
+def _aviso_recortada(b: dict) -> str:
+    entera, parte = ipaddress.ip_network(b["full_cidr"]), ipaddress.ip_network(b["cidr"])
+    miles = f"{entera.num_addresses - 2:,}".replace(",", ".")
+    texto = (f"Esta red tiene {miles} direcciones y solo se miran {parte.num_addresses - 2}, las que rodean a "
+             f"esta PC (de {parte[1]} a {parte[-2]}). Los equipos con otra dirección no salen en la lista.")
+    if _fuera(b):
+        texto += (f" El router ({b['gateway']}) tampoco está en esa parte, así que no se sabe si contesta."
+                  + (" En esa parte no contestó nadie." if b["total"] == 0 and b["complete"] else ""))
+    return texto
+
+
+def _consejo_redes(redes: list[dict]) -> str | None:
+    """Con la PC conectada a dos routers ya se ven las dos redes, y nada lo contaba."""
+    from agent.household import _lista
+    if not redes:
+        return None
+    if any(r.get("other_network") for r in redes):
+        return None                 # ya lo está, y el aviso de esa red cuenta qué hacer
+    distintas = list(dict.fromkeys(r.get("full_cidr") or r["cidr"] for r in redes))
+    if len(distintas) > 1:
+        todas = "" if any(r.get("full_cidr") for r in redes) else " y se miran todas"
+        return f"Esta PC está conectada a {len(distintas)} redes con direcciones distintas ({_lista(distintas)}){todas}."
+    return ("¿Hay otro router en casa con su propia red? Conecta esta PC a los dos a la vez, a uno por cable "
+            "y al otro por Wi‑Fi. Si cada uno reparte direcciones distintas, aquí salen los equipos de los dos.")
+
+
 @router.get("/visibility")
 def network_visibility():
     """Que vio el ultimo barrido de cada red fisica y como interpretarlo.
@@ -180,11 +238,11 @@ def network_visibility():
     redes = []
     for b in ultimos_barridos():
         avisos = []
-        if b["total"] == 0 and b["complete"]:
+        if b["total"] == 0 and b["complete"] and not _fuera(b):
             avisos.append({"kind": "nadie", "text": (
                 "No contestó nadie, ni el router: el adaptador puede estar desconectado "
                 "o la red no responde.")})
-        elif b["gateway"] and b["gateway_seen"] and b["others"] == 0 and b["complete"]:
+        elif b["gateway"] and b["gateway_seen"] and b["others"] == 0 and b["complete"] and not b.get("full_cidr"):
             avisos.append({"kind": "solo_router", "text": (
                 "Solo contesta el router. Si sabes que hay más equipos conectados, esta red "
                 "aísla a los clientes entre sí (habitual en el Wi-Fi de invitados o de "
@@ -213,8 +271,15 @@ def network_visibility():
             avisos.append({"kind": "incompleto", "text": (
                 f"{motivo[:1].upper()}{motivo[1:]}{cifras}: en este barrido no se dan bajas "
                 "en esta red.")})
-        redes.append({**b, "notices": avisos})
-    return {"networks": redes}
+        if b.get("full_cidr"):
+            avisos.append({"kind": "recortada", "text": _aviso_recortada(b)})
+        if b.get("other_network"):
+            avisos.append({"kind": "otra_red_igual", "text": _aviso_otra_red_igual(b)})
+        avisos += [{"kind": "varias_ip", "text": _aviso_varias_ip(fila["ips"])}
+                   for fila in b.get("multi_ip") or () if fila["repeated"]]
+        # Al router que queda en la parte que no se mira no se le preguntó: null, «no se sabe».
+        redes.append({**b, "gateway_seen": None if _fuera(b) else b["gateway_seen"], "notices": avisos})
+    return {"networks": redes, "hint": _consejo_redes(redes)}
 
 
 @router.get("/virtual")

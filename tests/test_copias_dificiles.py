@@ -783,3 +783,19 @@ def test_el_lanzador_explica_una_vuelta_a_medias(lanzador, monkeypatch):
         raise bk.VueltaAMedias("La copia está lista, pero no se pudo poner.")
     monkeypatch.setattr(launcher, "start_server", a_medias)
     assert launcher.main() == 1 and avisos == ["La copia está lista, pero no se pudo poner."]
+
+
+def test_una_copia_ocupada_se_sabe_al_momento(casa, monkeypatch):
+    """SQLite tarda segundo y medio en rendirse y con diez intentos el aviso tardaba 18 s: no se llega a preguntarle."""
+    preguntas = []
+    monkeypatch.setattr(bk, "_solo_lectura", lambda *a, **k: preguntas.append(a))
+    db, copias, carpeta = casa
+    copias.backup_now(AHORA)
+    soltar = en_exclusiva(carpeta / "backups" / HOY)
+    try:
+        preguntas.clear()
+        with pytest.raises(bk.CopiaOcupada):
+            bk._revisar_copia(carpeta / "backups" / HOY, version_maxima=99)
+        assert not preguntas
+    finally:
+        soltar()

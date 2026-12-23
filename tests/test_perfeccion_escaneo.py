@@ -1152,7 +1152,9 @@ def test_un_borrado_fallido_de_una_ruta_que_ya_no_existe_se_olvida(monkeypatch):
 
 
 def test_una_ip_compartida_solo_refresca_la_fila_mas_reciente():
-    servicio = _servicio_enrutado(_RutaFalsa(), probe=lambda ip: {"reachable": True})
+    # Solo contestan los que existen: un doble que dice si a todo es un router que
+    # acepta por cualquiera, y desde el control de senuelos eso no cuenta.
+    servicio = _servicio_enrutado(_RutaFalsa(), probe=lambda ip: {"reachable": ip in ("10.1.1.146", "10.1.1.150")})
     servicio.start()
     try:
         vistos = servicio.probe_known([
@@ -1216,7 +1218,7 @@ def test_cambiar_la_interfaz_valida_contra_una_enumeracion_fresca():
     activos[0] = [_ETH, _VPN]                          # el usuario activa la VPN
     estado = servicio.set_interface_preference("19")
     try:
-        assert estado["interface_preference"] == "19"
+        assert estado["interface_preference"] == "Fortinet", "el numero lo reparte Windows y cambia"
         assert ruta.tabla == {("10.1.1.0", "19")}
         assert llamadas["n"] == 2, "una lectura fresca, reutilizada por start()"
     finally:

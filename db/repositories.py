@@ -182,6 +182,8 @@ class DeviceRepository:
             conocido = existing["vendor"] if (existing["vendor"] or "").casefold() != "private" else None
             new_vendor = conocido or vendor
             new_type = device_type or existing["device_type"]
+            if ip_changed and not device_type and new_type == "Router / Gateway":
+                new_type = None         # lo era en la red donde tenia la otra direccion
             c.execute(
                 """
                 UPDATE devices
@@ -1370,3 +1372,9 @@ class SettingsRepository:
     def all(self) -> dict:
         with self.db.connect() as c:
             return {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM settings").fetchall()}
+
+    def with_prefix(self, prefix: str) -> dict[str, str]:
+        """{lo que sigue al prefijo: valor}, sin leer los demas ajustes (hay secretos entre ellos)."""
+        with self.db.connect() as c:
+            return {r["key"][len(prefix):]: r["value"] for r in c.execute(
+                "SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)).fetchall()}

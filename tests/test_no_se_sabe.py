@@ -12,6 +12,7 @@ from agent.network_insights import DeviceHealthService
 from agent.scanner_service import ScannerService
 from api.routers.devices import compute_online, network_context, presence_unknown, to_device_out
 from db.repositories import DeviceMetricRepository, iso
+from test_revision_panel import con_node, js  # noqa: F401
 
 AHORA = datetime.now(timezone.utc)
 RED = ActiveSubnet(iface="Ethernet", cidr="192.168.1.0/24", local_ip="192.168.1.9",
@@ -47,6 +48,61 @@ def test_otra_red_con_el_mismo_rango_tampoco_se_sabe():
         current_gateways={"192.168.1.0/24": gw}, vista={"stale": None, "blind": {}})
     assert salida("AA:01")["presence_unknown"] is None
     assert "otra red" in salida("AA:02")["presence_unknown"]
+
+
+@pytest.mark.parametrize("cambio, minutos, duerme", [
+    ({"device_type": "Telefono / tablet"}, 6, True),
+    ({"device_type": "Computadora", "is_random_mac": 1}, 6, True),      # una MAC privada es de algo que se lleva encima
+    ({"device_type": "Telefono / tablet"}, 16, False),                  # ya pasó el margen: no está
+    ({"device_type": "Computadora"}, 6, False),
+    ({"device_type": "Computadora", "custom_type": "Reloj"}, 6, True),  # manda lo que dijo el dueño
+    ({"device_type": "Telefono / tablet"}, 0, None),                    # en línea
+    ({"device_type": "Telefono / tablet", "is_watched": 1}, 6, False),  # de un vigilado se quiere saber ya
+])
+def test_un_movil_que_se_vio_hace_nada_quiza_duerme(cambio, minutos, duerme):
+    fila = {"id": 1, "mac": "A4:00:00:00:00:01", "ip": "192.168.1.5", "is_random_mac": 0, "first_seen": iso(AHORA - timedelta(days=3)),
+            "last_seen": iso(datetime.now(timezone.utc) - timedelta(minutes=minutos)), **cambio}
+    d = to_device_out(fila, 90, networks=[RED], local_macs=frozenset(), vista={"stale": None, "blind": {}})
+    assert d["online"] is (duerme is None) and d["presence_unknown"] is None, "solo cambia lo que se pinta"
+    assert (d["maybe_asleep"] or "").startswith("puede estar dormido") is bool(duerme)
+    ciego = to_device_out(fila, 90, networks=[RED], local_macs=frozenset(), vista={"stale": "la app no escanea", "blind": {}})
+    assert ciego["maybe_asleep"] is None, "si no se miró, no se sabe ni eso"
+
+
+@con_node
+def test_el_panel_dice_quiza_dormido_y_no_sin_conexion(js):  # noqa: F811
+    lista, en_casa, normal = js("""const d = { online: false, last_seen: new Date(Date.now() - 6 * 60e3).toISOString(), maybe_asleep: "puede estar dormido" };
+        return [statusCell(d), casaConexion(d), statusCell({ ...d, maybe_asleep: null })];""")
+    assert "Quizá dormido" in lista and "st unk" in lista and "Sin conexión" not in lista
+    assert en_casa.startswith("No contesta ") and en_casa.endswith("puede estar dormido")
+    assert "Sin conexión" in normal
+
+
+async def test_una_ruta_caida_no_convierte_la_red_de_detras_en_una_red_anterior(client, app, seed, monkeypatch):
+    """Quien cuelga del otro router sigue en casa: si la ruta no está puesta, no se sabe de él, pero no es de «otra red»."""
+    from agent.routed_presence import RoutedSubnet
+    from api.routers import devices
+
+    monkeypatch.setattr(devices, "_physical_subnets", lambda max_age=None: [RED])
+    monkeypatch.setattr(app.state.scanner, "presence_gaps", lambda: {"stale": None, "blind": {}})
+    ruta = RoutedSubnet("10.9.9.0/24", "192.168.1.50")
+    did = seed(app, mac="AA:BB:CC:00:00:01", ip="10.9.9.7").device_id
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET last_seen = ? WHERE id = ?", (iso(AHORA - timedelta(hours=2)), did))
+    servicio = app.state.routed_presence
+    monkeypatch.setattr(servicio, "specs", [ruta])
+
+    async def ver(puestas):
+        monkeypatch.setattr(servicio, "active_specs", lambda: puestas)
+        return next(d for d in (await client.get("/api/devices")).json() if d["id"] == did), (await client.get("/api/overview")).json()
+
+    caida, portada = await ver([])
+    assert "Red anterior" not in caida["network_label"] and caida["network_kind"] == "routed" and not caida["network_active"]
+    assert caida["presence_unknown"] == "no se pudo mirar su red: no está puesta la ruta que pasa por 192.168.1.50"
+    assert "10.9.9.0/24" not in [r["cidr"] for r in portada["networks"]], "no se está en esa red"
+    bien, portada = await ver([ruta])
+    assert bien["network_label"] == caida["network_label"] and bien["network_active"] and bien["presence_unknown"] is None
+    assert "10.9.9.0/24" in [r["cidr"] for r in portada["networks"]]
 
 
 def test_el_escaner_dice_cuando_dejo_de_mirar(db):

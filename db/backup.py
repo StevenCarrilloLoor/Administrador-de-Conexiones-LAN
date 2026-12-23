@@ -157,6 +157,10 @@ def _revisar_copia(ruta: Path, *, version_maxima: int) -> dict:
     """{devices, named, rules, schema_version}: que hay dentro. CopiaNoValida si no se
     puede usar; el texto no nombra el archivo porque lo lee la persona, junto a su fila."""
     try:
+        # Si otro programa la tiene, SQLite insiste segundo y medio antes de decirlo
+        # y aqui se pregunta diez veces: 18 s con la ventana sin salir. Abrirla a
+        # secas contesta al momento.
+        open(ruta, "rb").close()
         con = _solo_lectura(ruta)
         try:
             version = con.execute("PRAGMA user_version").fetchone()[0]

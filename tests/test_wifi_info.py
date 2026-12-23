@@ -141,6 +141,15 @@ def test_avisa_de_otra_red_con_tu_nombre_y_sin_clave():
     assert w.analizar(YO, [MIA, red(1, ssid="Casa", bssid="DE:AD:00:00:00:02")])["warnings"] == []
 
 
+def test_cada_red_gemela_es_un_aviso_aparte():
+    """Con un solo aviso, decir «es mía» de la primera callaba también a la que pusiera otro."""
+    dos = [red(1, ssid="Casa", bssid=f"DE:AD:00:00:00:0{i}", security=s) for i, s in ((1, "abierta"), (2, "wep"))]
+    a, b = w.analizar(YO, [MIA, *dos])["warnings"]
+    assert (a["bssid"], b["bssid"]) == ("DE:AD:00:00:00:01", "DE:AD:00:00:00:02")
+    assert a["bssid"] in a["text"] and b["bssid"] in b["text"], "con dos iguales, hay que poder distinguirlas"
+    assert "se anuncia como" not in w.analizar(YO, [MIA, dos[0]])["warnings"][0]["text"]
+
+
 @pytest.mark.parametrize("tipo, avisa", [("abierta", True), ("wep", True), ("wpa", True),
                                          ("wpa/wpa2", False), ("wpa2", False), ("wpa3", False)])
 def test_avisa_si_tu_propia_red_es_debil(tipo, avisa):

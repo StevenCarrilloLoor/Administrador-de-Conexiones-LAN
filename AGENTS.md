@@ -14,7 +14,8 @@ por entregas (no hay `CAMBIOS.md`).
 | Para | Comando |
 |---|---|
 | Python del proyecto | `.venv\Scripts\python.exe` (crear el entorno: doble clic en `setup.bat`) |
-| Pruebas (todo) | `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` |
+| Pruebas (todo, 70 s) | `.venv\Scripts\python.exe tools\pruebas.py`: reparte la suite en 8 procesos sobre una foto del árbol, así que se puede seguir editando. `--solo palabra…` corre los archivos de pruebas que la nombran (sin barra inicial: Git Bash la convierte en ruta); `--zona UTC0`, con otra hora. En un solo proceso: `-m pytest -q -p no:cacheprovider` |
+| Romper a propósito | `.venv\Scripts\python.exe tools\mutar.py lista.py`: cada rotura en su copia; la que sobrevive pide una prueba. Antes corre las mismas pruebas sin romper nada. Con más de seis roturas, en segundo plano |
 | Contar pruebas | `.venv\Scripts\python.exe -m pytest --co -q -p no:cacheprovider` |
 | Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log`. Desde PowerShell, con ruta completa: `& "<raíz>\build.bat"` (`cmd /c build.bat` arranca en otra carpeta y no lo encuentra) |
 | Comprobar qué lleva el `.exe` | `.venv\Scripts\python.exe tools\verify_bundle.py dist\AdministradorLAN.exe agent.identity_explain …`: el panel byte a byte igual al repo y los módulos pedidos en el PYZ; sale con 0 si cuadra |
@@ -58,18 +59,22 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 
 ## Mapa del código
 
-- `agent/` — motor. `discovery.py` (barrido ARP + Npcap + tabla de Windows + SendARP),
+- `agent/` — motor. `discovery.py` (barrido ARP + Npcap + tabla de Windows + SendARP; la tabla de vecinos se lee siempre con
+  `leer_vecinos`, nunca con el texto de `netsh`, que cambia con el idioma),
   `scanner_service.py` (ciclo de escaneo, presencia por día, avisos), `arp_cutter.py` /
   `arp_defense.py` (bloqueo y defensa), `identity_service.py` (identificación rica: mDNS, SSDP,
-  ONVIF, NetBIOS, SNMP, HTTP), `identity_rules`→`device_type.py` (tipo por fabricante/hostname),
+  ONVIF, NetBIOS, SNMP, HTTP; lo que depende de la marca, en `_sondear`), `dahua_discovery.py` (una pregunta fija de solo lectura: por ese
+  mismo puerto también se cambia la configuración, así que la sonda no se toca), `identity_rules`→`device_type.py` (tipo por fabricante/hostname),
   `identity_explain.py` (explicar en lenguaje llano), `identity_links.py` (mismo equipo),
   `passive_listener.py` (escucha pasiva de DHCP, apagada por defecto), `oui.py` (fabricante por MAC,
   prefijo 36→28→24 bits; ver «Lista de fabricantes»), `routed_presence.py`, `virtual_networks.py`, `router_integration.py`.
   Desde el 22-dic-2026: `internet_monitor.py` + `connectivity_service.py` (vigilancia por capas, cortes,
   velocidad en `speedtest.py`), `wifi_info.py` (wlanapi), `watch_guard.py` (vigilados por estado),
   `household.py` (quién está en casa y resumen del día), `security_review.py`, `port_review.py`,
-  `router_upnp.py` + `router_service.py` (solo lectura), `device_diagnosis.py`, `device_events.py`, `startup.py`,
-  `relaunch.py` («Cerrar y abrir ahora») y `en_palabras.py` (la hora dicha con palabras, para todos).
+  `router_upnp.py` + `router_service.py` (solo lectura), `topology.py` (qué routers hay y qué parte de la casa no sale en la
+  lista; no pregunta nada nuevo salvo la dirección de salida), `evidence_memory.py` (cuánto vale un dato con el tiempo), `device_diagnosis.py`, `device_events.py`, `startup.py`,
+  `relaunch.py` («Cerrar y abrir ahora»), `en_palabras.py` (la hora dicha con palabras, para todos) y `nombres.py` (cómo se llama a un
+  equipo, en la lista y en los avisos: `visible_name`, o `nombre_de(db, fila)` si no se tiene el perfil).
 - `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
   tools, alerts, auth, home, internet, wifi, ports, settings), `models.py`, `config.py`, `auth.py`,
   `preferences.py` (lo que se cambia al momento) y `settings_spec.py` (lo de `config.ini`).
@@ -145,6 +150,21 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **Desde esta PC por su dirección de red** (`http://192.168…`) cuenta como «de fuera»: no se puede cambiar el acceso, y
   `local_url` dice por dónde entrar.
 
+## Varios routers (qué se puede decir y qué no)
+
+- **Se dice en pasado lo que se vio en pasado:** «repartía», con su fecha. Solo el dueño (`topology_roles`) o una red que se mira
+  ahora permiten «reparte». Una prueba vigila que una deducción no pase a presente.
+- **Dos MAC a 8 o menos son el mismo aparato por sus dos caras** (`topology.distancia`), aunque la identificación lo llame otra cosa.
+- **La dirección pública no se guarda:** basta con saber si es pública, privada o del proveedor.
+- **La primera de `list_active_subnets` es la red por la que se sale a internet.** «El principal» sale de ahí.
+- **El mismo rango no prueba que sean la misma red:** dos routers repiten 192.168.0.x de fábrica. Lo prueba la MAC de su otra cara;
+  la dirección que contó el router, solo si la tiene un router o uno de su marca. Si queda en duda, `maybe`: «puede no salir».
+- **Una red puesta como ruta no está vista entera:** solo se sigue a los equipos ya conocidos (`partial`). No decir de ella «sale en la
+  lista» a secas.
+- **`blind` del escáner no es «no se ve nada»:** es «no se pueden confirmar bajas», y basta un silencio del router para ponerlo.
+- **Lo que se da por bueno en Seguridad caduca si cambian sus condiciones:** la tabla se lee con `security_review.vigentes`.
+- **`presence_unknown` y `maybe_asleep` son para pintar.** Reglas, vigilados, historial y a quién se llama siguen con `online`.
+
 ## Lista de fabricantes (`data/oui.csv`)
 
 Sale de las tres listas oficiales de la IEEE (22-dic-2026). Para renovarla (`_local\` no se sube):
@@ -204,7 +224,8 @@ sube: se clona de nuevo. Las referencias `refs/respaldo/` de esta PC son locales
 
 - **El repositorio es público y `revisar_secretos.py` no ve los datos de la casa.** El 22-dic-2026 había 25 MAC, nombres
   de equipos y un número de serie reales en pruebas y bitácora. Los ejemplos se inventan (mismo fabricante, resto
-  cualquiera); lo copiado de la base real no se pega en una prueba, un comentario ni un commit.
+  cualquiera); lo copiado de la base real no se pega en una prueba, un comentario ni un commit. Antes de un `push` se mira lo que
+  añade **cada** commit sin publicar, y su mensaje, no solo la versión final.
 
 - **Mutación: el control se corre con las MISMAS pruebas que se van a mutar.** Una prueba que ya fallaba «mató» dos
   mutantes que en realidad seguían vivos.

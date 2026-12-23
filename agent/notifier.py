@@ -29,14 +29,14 @@ def _as_bool(v) -> bool:
 _DEFINITIVOS = ("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "Authentication", "535")
 
 _MOTIVOS = {
-    "telegram": (("HTTP 401", "El token del bot no es válido. Cópialo otra vez de @BotFather."),
-                 ("HTTP 404", "El token del bot no es válido. Cópialo otra vez de @BotFather."),
+    "telegram": (("HTTP 401", "El código del bot no es válido. Cópialo otra vez de @BotFather."),
+                 ("HTTP 404", "El código del bot no es válido. Cópialo otra vez de @BotFather."),
                  ("HTTP 400", "Telegram no encuentra ese chat. Escríbele algo al bot desde tu cuenta y revisa "
                               "el número del chat."),
                  ("HTTP 403", "Bloqueaste al bot o lo sacaste del grupo. Vuelve a escribirle.")),
-    "ntfy": (("HTTP 403", "Ese tópico está protegido: elige otro nombre."),
+    "ntfy": (("HTTP 403", "Ese canal está protegido: elige otro nombre."),
              ("HTTP 404", "La dirección del servidor de ntfy no es correcta."),
-             ("HTTP 400", "El nombre del tópico no es válido: usa letras, números y guiones.")),
+             ("HTTP 400", "El nombre del canal no es válido: usa letras, números y guiones.")),
     "email": (("535", "El correo rechazó el usuario o la contraseña. Gmail y Outlook piden una contraseña de "
                       "aplicación."),
               ("Authentication", "El correo rechazó el usuario o la contraseña. Gmail y Outlook piden una "
@@ -343,9 +343,9 @@ class NotificationManager:
         falta = {}
         listos = {b.name for b in self.backends()}
         for canal, clave, datos in (
-                ("telegram", "telegram_enabled", (("telegram_token", "el token del bot"),
+                ("telegram", "telegram_enabled", (("telegram_token", "el código del bot"),
                                                   ("telegram_chat_id", "el número del chat"))),
-                ("ntfy", "ntfy_enabled", (("ntfy_topic", "el tópico"),)),
+                ("ntfy", "ntfy_enabled", (("ntfy_topic", "el nombre del canal"),)),
                 ("email", "smtp_enabled", (("smtp_host", "el servidor"), ("smtp_to", "el destinatario")))):
             if _as_bool(self._cfg(clave)) and canal not in listos:
                 falta[canal] = "Falta " + " y ".join(n for k, n in datos if not self._cfg(k))

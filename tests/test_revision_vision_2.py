@@ -2,6 +2,7 @@
 ampliado y de las redes virtuales, ya corregidos. Nada sale a la red."""
 import threading
 import time
+import types
 
 import pytest
 
@@ -78,7 +79,7 @@ async def test_el_diagnostico_no_sale_vacio_mientras_se_barre(client):
 def test_discover_publica_lo_que_vio_al_terminar(windows, monkeypatch):
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: [
-        {"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}])
+        {"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}])
     discovery.discover(subnets=[CASA], resolve_hostnames=False)
     assert [b["cidr"] for b in discovery.ultimos_barridos()] == ["192.168.0.0/24"]
 
@@ -107,7 +108,7 @@ def test_con_npcap_ciego_un_fallo_deja_la_cobertura_incompleta(windows, monkeypa
 def test_control_con_npcap_funcionando_la_cobertura_es_completa(windows, monkeypatch):
     monkeypatch.setattr(discovery, "_local_macs", lambda: set())
     monkeypatch.setattr(discovery, "arp_scan_subnet", lambda cidr, iface=None, timeout=3.0: [
-        {"ip": "192.168.0.1", "mac": "94:F3:92:50:21:0B"}])
+        {"ip": "192.168.0.1", "mac": "94:F3:92:D0:0A:12"}])
     discovery.discover(subnets=[CASA], resolve_hostnames=False)
     assert discovery.cobertura_completa(CASA.cidr) is True
 
@@ -220,11 +221,19 @@ def test_si_la_espera_se_agota_lo_dice(monkeypatch):
 # 5. La comprobacion cuenta solo a quien de verdad se pregunto
 # --------------------------------------------------------------------------- #
 def test_los_que_no_dio_tiempo_a_preguntar_no_cuentan(monkeypatch):
-    monkeypatch.setattr(vn, "CHECK_BUDGET", 0.3)
-    anotado = []
-    svc = _servicio_virtual(lambda ip: time.sleep(0.6), redes=1, pares=40,
-                            on_check=anotado.append)
-    red = svc.status(check=True)["networks"][0]
+    # El plazo vence cuando los 32 ya estan preguntando, no a los 0,3 s: con el PC cargado no llegaban a arrancar todos.
+    preguntando, soltar, anotado = [], threading.Event(), []
+    reloj = lambda: 0.0 if len(preguntando) < 32 else vn.CHECK_BUDGET + 1  # noqa: E731
+    monkeypatch.setattr(vn, "time", types.SimpleNamespace(**{**vars(time), "monotonic": reloj}))
+
+    def nadie_contesta(ip):
+        preguntando.append(ip)
+        soltar.wait(30)
+    svc = _servicio_virtual(nadie_contesta, redes=1, pares=40, on_check=anotado.append)
+    try:
+        red = svc.status(check=True)["networks"][0]
+    finally:
+        soltar.set()
     estados = [p["state"] for p in red["peers"]]
     assert red["checked_count"] == 32, "el grupo tiene 32 hilos: a los otros 8 no se les llego"
     assert estados.count("sin respuesta a tiempo") == 32

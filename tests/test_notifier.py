@@ -258,7 +258,7 @@ def test_un_canal_activado_a_medias_dice_que_le_falta(db):
     assert nm.missing() == {}
     s.set("notif_telegram_enabled", "true")
     s.set("notif_telegram_chat_id", "9")
-    assert nm.missing() == {"telegram": "Falta el token del bot"}
+    assert nm.missing() == {"telegram": "Falta el código del bot"}
 
 
 @pytest.mark.parametrize("canal, detalle, parte", [

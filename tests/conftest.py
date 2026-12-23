@@ -33,11 +33,17 @@ def _sin_red_de_windows(monkeypatch):
     propio doble encima de este."""
     import agent.discovery as discovery
     monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", lambda *a, **k: [])
-    monkeypatch.setattr(discovery, "_sendarp", lambda ip: None)
+    monkeypatch.setattr(discovery, "_sendarp", lambda ip, origen=None: None)
+    # La tabla de vecinos de esta PC cambia de un minuto a otro y en GitHub es otra.
+    monkeypatch.setattr(discovery, "_tabla_nativa", lambda indice: None)
+    monkeypatch.setattr(discovery, "_tabla_de_netsh", lambda indice: None)
+    monkeypatch.setattr(discovery, "_tablas_por_adaptador", lambda: {})
     # Lo que vio cada barrido vive en el modulo: una prueba no puede dejarle a
     # otra una red "barrida a medias" (el escaner no daria bajas en ella).
     monkeypatch.setattr(discovery, "_ULTIMOS", {})
     monkeypatch.setattr(discovery, "_EN_CURSO", {})
+    monkeypatch.setattr(discovery, "_VARIAS_IP", discovery._VariasIp())
+    monkeypatch.setattr(discovery, "_SIGUIENTE", {})
     discovery.reanudar_barridos()
 
 
@@ -49,6 +55,15 @@ def _sin_llamar_a_puertos(monkeypatch):
     monkeypatch.setattr(pr, "leer_saludo", lambda *a, **k: None)
     from api.routers import ports
     monkeypatch.setattr(ports, "leer_arp", lambda *a: {})      # la tabla de esta PC cambia de un dia a otro
+
+
+@pytest.fixture(autouse=True)
+def _sin_preguntar_segun_la_marca(monkeypatch):
+    """La identificacion pregunta algo mas a los equipos Dahua y a los routers con LuCI: una ronda de prueba con
+    uno de ellos mandaria un paquete de verdad. Quien prueba la respuesta pone su propio doble."""
+    import agent.identity_service as identity
+    monkeypatch.setattr(identity, "dahua_info", lambda ip: [])
+    monkeypatch.setattr(identity, "router_luci", lambda ip, port, es_cudy: [])
 
 
 @pytest.fixture(autouse=True)

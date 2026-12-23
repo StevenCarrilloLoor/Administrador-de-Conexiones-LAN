@@ -29,7 +29,8 @@ def internet(request: Request,
     24 horas viene `week`: los últimos siete días del calendario, uno por fila.
     """
     servicio = request.app.state.connectivity
-    informe = servicio.monitor.report(hours=hours, days=days, buckets=buckets)
+    # La misma red que el historial de velocidad y el informe: con la vigilancia apagada, la última medida puede ser de otra casa.
+    informe = servicio.monitor.report(hours=hours, days=days, buckets=buckets, network=servicio.red_de_ahora() or None)
     return {"current": servicio.monitor.current(), **informe}
 
 
@@ -77,7 +78,7 @@ async def speedtest(request: Request):
 def report_text(request: Request, days: int = Query(default=30, ge=1, le=400)):
     """Informe para el proveedor: se copia y se envía tal cual por mensaje o correo."""
     servicio = request.app.state.connectivity
-    informe = servicio.monitor.report(hours=24, days=days, buckets=12)
+    informe = servicio.monitor.report(hours=24, days=days, buckets=12, network=servicio.red_de_ahora() or None)
     texto = informe_texto(informe, servicio.historial_velocidad(200), dias=days,
                           tz=servicio.local_tz)
     return PlainTextResponse(texto, media_type="text/plain; charset=utf-8")

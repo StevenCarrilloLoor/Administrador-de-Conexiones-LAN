@@ -325,11 +325,13 @@ def _gemelas(ssid: str, mia: Optional[Red], redes: list[Red]) -> list[dict]:
     if mia is not None and ssid:
         falsas = [r for r in redes if r.ssid == ssid and r.bssid != mia.bssid
                   and r.security in ("abierta", "wep")]
-        if falsas and _CLAVE_FUERTE.search(mia.security):
+        # Una por emisora: decir «es mía» de la primera callaba también a la que pusiera otro después.
+        for falsa in falsas if _CLAVE_FUERTE.search(mia.security) else ():
             avisos.append({
-                "key": "red_gemela", "severity": "alta", "bssid": falsas[0].bssid, "seen_at": None,
+                "key": "red_gemela", "severity": "alta", "bssid": falsa.bssid, "seen_at": None,
                 "title": f"Hay otra red llamada «{ssid}» y sin contraseña",
-                "text": "Tu red pide contraseña y esta no: puede que la hayan puesto para que te conectes por error.",
+                "text": "Tu red pide contraseña y esta no: puede que la hayan puesto para que te conectes por error."
+                        + (f" Su antena se anuncia como {falsa.bssid}." if len(falsas) > 1 else ""),
                 "action": f"Si no es tuya, no entres. En los equipos que la hayan usado, borra «{ssid}» de las redes "
                           "guardadas. También se borrará la tuya: ten a mano la contraseña de tu Wi‑Fi."})
     if mia is not None and mia.security in ("abierta", "wep", "wpa"):

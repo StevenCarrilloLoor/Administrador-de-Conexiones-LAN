@@ -26,6 +26,7 @@ from .devices import (
     presence_unknown,
     visible_name,
 )
+from .topology import topologia
 
 router = APIRouter(prefix="/api", tags=["overview"])
 
@@ -102,6 +103,8 @@ def overview(request: Request,
             timestamp, display_name, name, ip}]
           (timestamp = at; display_name = name = device_name: alias del panel)
           event_type: 'connected' | 'disconnected' | 'ip_changed'
+      scope_line: qué parte de la casa no sale en la lista (otros routers), en una frase; null si no hay nada que advertir.
+      elsewhere_line: cuántos de los registrados son de redes donde esta PC no está; null si ninguno.
       activity: la MISMA lista que recent_activity (nombre que usa el panel).
       latency: {median_ms, samples, window_minutes}: mediana de la ultima
           latencia de cada equipo alcanzable medida en la ventana (3 rondas de
@@ -122,6 +125,7 @@ def overview(request: Request,
     counts = {"total": len(rows), "online": 0, "new_24h": 0, "watched": 0,
               "watched_offline": 0, "blocked": 0, "unidentified": 0, "random_mac": 0}
     sin_ver = {"total": 0, "watched": 0}
+    en_otras = 0
     subredes = current_networks(request)
     anotadas, actuales = network_identity(st)
     vista = presence_gaps(st)
@@ -141,9 +145,10 @@ def overview(request: Request,
             online_ids.add(device_id)
         if es_nuevo:
             counts["new_24h"] += 1
-        no_se_sabe = presence_unknown(en_linea, network_context(
-            row.get("ip"), subredes, gateway_mac=anotadas.get(device_id),
-            current_gateways=actuales), vista)
+        contexto = network_context(row.get("ip"), subredes, gateway_mac=anotadas.get(device_id),
+                                   current_gateways=actuales)
+        no_se_sabe = presence_unknown(en_linea, contexto, vista)
+        en_otras += not (en_linea or contexto["network_active"] or contexto.get("network_down"))
         if no_se_sabe:
             sin_ver["total"] += 1
         if row.get("is_watched"):
@@ -269,7 +274,7 @@ def overview(request: Request,
                 "samples": len(latencias), "window_minutes": ventana_min}
 
     # --- red y escaner --------------------------------------------------------
-    redes = [describe_network(subnet) for subnet in subredes]
+    redes = [describe_network(subnet) for subnet in subredes if not subnet.down]
     fisicas = [red for red in redes if red["kind"] != "routed"]
     principal = next((red for red in fisicas if red["gateway"]), None) \
         or (fisicas[0] if fisicas else (redes[0] if redes else None))
@@ -286,6 +291,9 @@ def overview(request: Request,
         "looked_24h_pct": mirado,
         "network": principal,
         "networks": redes,
+        "scope_line": topologia(st, rows, profiles)["line"],
+        "elsewhere_line": f"{en_otras} de los {len(rows)} registrados {'es' if en_otras == 1 else 'son'} de otras redes donde "
+                          f"estuvo esta PC: desde aquí no se ve si {'está encendido' if en_otras == 1 else 'están encendidos'}." if en_otras and subredes else None,
         "scanner": {
             "auto_scan": bool(cfg.auto_scan and st.capabilities.can_scan),
             "interval_seconds": int(escaner.get("interval_seconds") or cfg.scan_interval),

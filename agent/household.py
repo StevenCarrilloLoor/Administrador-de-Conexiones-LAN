@@ -81,6 +81,21 @@ def es_personal(tipo: object) -> bool:
     return bool(_PERSONAL.search(texto)) and not _FIJO.search(texto)
 
 
+DORMIDO = "puede estar dormido: los móviles sueltan el Wi‑Fi a ratos"
+
+
+def quiza_dormido(fila: dict, tipo: object, ahora: datetime) -> bool:
+    """¿Es de los que duermen (un móvil, o una MAC privada) y hace menos de MARGEN que se vio?
+
+    Solo para pintar: `online`, las reglas, los vigilados y el historial siguen con su plazo. Medido en una noche de
+    la casa: las 67 bajas eran de móviles o de MAC privadas (que siguieran en casa se supone por la hora).
+    """
+    visto = parse_iso(fila.get("last_seen"))
+    if visto is None or not (es_personal(tipo) or fila.get("is_random_mac")):
+        return False
+    return ahora - visto <= MARGEN
+
+
 def de_mas_a_menos(filas: list[dict]) -> list[dict]:
     """Primero los que estan en linea; despues, los vistos hace menos."""
     return sorted(filas, key=lambda f: (bool(f.get("online")), str(f.get("last_seen") or "")), reverse=True)
