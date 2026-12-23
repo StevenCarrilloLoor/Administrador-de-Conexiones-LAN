@@ -294,7 +294,9 @@ def test_con_el_router_caido_los_pasos_dicen_lo_mismo_que_el_final(casa):  # noq
     assert [(c, x["state"], x["detail"], x["ok"]) for c, x in final.items()] == pasos[:4]
 
 
-def test_un_router_callado_que_deja_pasar_internet_no_falla_en_ningun_paso(casa):  # noqa: F811
+@pytest.mark.parametrize("conocido", [0, 2])
+def test_un_router_callado_que_deja_pasar_internet_no_falla_en_ningun_paso(casa, conocido):  # noqa: F811
+    casa.medir(conocido)
     casa.router, pasos = (False, None), []
     final = capas(casa.m.diagnosticar(lambda capa, d: pasos.append((capa, d["state"], d["ok"]))))
     assert [(c, x["state"], x["ok"]) for c, x in final.items()] == pasos and pasos[1][1] != "mal"
@@ -392,6 +394,16 @@ def test_un_dia_del_que_solo_queda_el_resumen_no_es_no_se_midio(casa):  # noqa: 
     for clave in ("observed_seconds", "down_seconds", "availability_pct", "outages"):
         assert semana["summary"][clave] == antes["summary"][clave], clave
     assert semana["days"][6]["note"] is None and semana["days"][6]["segments"] == antes["days"][6]["segments"]
+
+
+def test_un_corte_guardado_sale_aunque_de_ese_dia_no_quede_nada_medido(casa):  # noqa: F811
+    casa.medir(2)
+    ayer = T0 - timedelta(days=1)
+    n = casa.repo.open_outage(network="192.168.1.0/24", cause=im.PROVEEDOR, started_at=ayer, last_bad_at=ayer,
+                              last_ok_at=None)
+    casa.repo.close_outage(n, ended_at=ayer + timedelta(minutes=3))
+    dia = casa.m.report(hours=168)["week"]["days"][-2]
+    assert (dia["text"], dia["level"], dia["outages"]) == ("1 corte", "bad", 1)
 
 
 def test_un_dia_en_otra_red_lo_dice(casa):  # noqa: F811

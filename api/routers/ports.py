@@ -273,8 +273,8 @@ def _ficha(d: dict, filas: dict[int, dict], revision: Optional[dict], igd: Optio
             else:                         # aquí no hay nada que cerrar: el riesgo es que se llegue desde internet
                 suya = next(x for x in reglas if x["key"] == clave)
                 r.update({k: suya[k] for k in ("title", "text", "action", "steps", "mode", "buttons")})
-        # Una regla que el router ya no contesta: se llegaba, y no se sabe si se llega.
-        llegan = any(x["internet"] for x in reglas) or (None if reglas or sin_leer else False)
+        # Una regla que el router ya no contesta (`sin_leer`): se llegaba, y no se sabe si se llega.
+        llegan = any(x["internet"] for x in reglas) or (None if sin_leer else False)
         puertos.append({**r, "internet": llegan, "last_open": visto,
                         "first_seen": fila.get("first_seen"), "last_checked": fila.get("last_checked") or visto,
                         "banner": fila.get("banner"), "accepted": clave in buenos, "accepted_at": buenos.get(clave),

@@ -247,6 +247,8 @@ async def test_la_regla_del_router_llega_con_sus_puertos_y_su_hora(client, app, 
     assert p["buttons"] == {"check": "Ya lo cerré, compruébalo", "accept": None}
     assert f["router"]["read_at"] == igd["read_at"] and f["router"]["admin_url"] == "http://192.168.1.1/"
     assert next(p for p in f["ports"] if p["port"] == 80)["rules"] == []
+    g = next(g for g in (await client.get("/api/ports")).json()["groups"] if g["port"] == 23)
+    assert (g["mode"], g["title"], g["buttons"], g["rule"]) == ("router", regla["title"], regla["buttons"], regla["rule"])
 
 
 async def test_lo_que_solo_se_protege_no_se_da_por_hecho_si_se_llega_desde_internet(  # noqa: F811

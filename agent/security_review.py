@@ -193,8 +193,8 @@ def agrupar(hallazgos: list[dict]) -> list[dict]:
     """
     juntos: dict[str, list[dict]] = {}
     for h in hallazgos:
-        # Lo que deja entrar el router va siempre solo: cada uno tiene su regla que borrar.
-        igual = (h["key"] if h["rule"] else f"{h['severity']}:{h['port']}" if h["mode"] in (CERRAR, PROTEGER) else
+        # Lo que deja entrar el router (modo ROUTER) va siempre solo: cada uno tiene su regla que borrar.
+        igual = (f"{h['severity']}:{h['port']}" if h["mode"] in (CERRAR, PROTEGER) else
                  "desconocido" if h["key"].startswith("desconocido:") else h["key"])
         juntos.setdefault(igual, []).append(h)
     grupos = [_grupo(i, hs) for i, hs in juntos.items()]

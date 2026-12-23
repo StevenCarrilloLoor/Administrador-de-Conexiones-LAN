@@ -142,6 +142,24 @@ def test_pasar_por_otra_casa_si_es_dejar_de_mirar_esta(db):
     assert mirando_desde(db, fin + timedelta(minutes=30)) is None
 
 
+def test_media_hora_sin_ver_la_mac_del_router_sigue_siendo_esta_casa(db):
+    fin = escanear(db, (0, CASA), (60, CASA), (61, "192.168.1.0/24"), (90, "192.168.1.0/24"), (91, CASA))
+    assert mirando_desde(db, fin) == T0
+
+
+@pytest.mark.parametrize("una, otra", [(CASA, "192.168.1.0/24"), ("192.168.1.0/24", CASA)])
+def test_sin_ver_la_mac_del_router_no_se_junta_con_otra_casa(db, una, otra):
+    """Las dos usan el mismo rango: en cuanto un tramo dice que router era, manda ese."""
+    fin = escanear(db, (0, OTRA), (60, OTRA), (61, una), (90, una), (91, otra), (95, otra))
+    assert mirando_desde(db, fin) == T0 + timedelta(minutes=60)
+
+
+def test_con_la_app_cerrada_un_rato_se_empieza_a_contar_de_nuevo(db):
+    escanear(db, (-300, CASA), (-40, CASA))
+    fin = escanear(db, (-30, CASA), (0, CASA))
+    assert mirando_desde(db, fin) == T0 - timedelta(minutes=30)
+
+
 def test_el_rato_cerrada_se_dice_aunque_luego_se_abriera_otro_tramo(db):
     """Solo se comparaban los dos ultimos tramos: al encender una VPN desaparecia de «Resumen de hoy»."""
     tramo(db, T0 - timedelta(hours=12), T0 - timedelta(minutes=123))
