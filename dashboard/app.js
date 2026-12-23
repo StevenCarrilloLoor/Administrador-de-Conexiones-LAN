@@ -2086,6 +2086,7 @@ function openDrawer(id, tab) {
     state.adopt = null;
     state.trustEditing = null;
     state.drawerPorts = null;
+    ficAbrir(id);
     renderDrawerPanels();
     void fetchDrawerDetail(id);
     void cargarPuertos(id);
@@ -2152,8 +2153,9 @@ async function fetchDrawerDetail(id) {
     state.presenceDay = null;
     renderDrawerPanels();
   } catch (e) {
-    if (state.drawerId === id) {
-      paint($("#dwp-resumen"), `<p class="loading">No se pudo cargar el detalle: ${esc(e.message)}</p>`);
+    if (state.drawerId === id) {   // lo que ya se sabía del equipo se queda; el hueco dice qué falta y deja repetir
+      ficFallo = { id, texto: e.message };
+      renderDrawerPanels();
     }
   }
 }
@@ -2170,9 +2172,9 @@ function renderDrawerHead() {
   const model = d.detected_model && !String(d.display_name).includes(d.detected_model) ? d.detected_model : "";
   $("#dw-sub").textContent = [makerOf(d), model || visualOf(d).label].filter(Boolean).join(" · ");
   const parts = [statusCell(d)];
-  parts.push(`<span class="small muted">${esc(d.online
-    ? (d.connected_since ? `desde hace ${elapsedFrom(d.connected_since)}` : "")
-    : `visto ${relTime(d.last_seen)}`)}</span>`);
+  parts.push(d.online
+    ? (d.connected_since ? `<span class="small muted" title="Lleva ${esc(elapsedFrom(d.connected_since))}">${esc(ficDesde(d.connected_since))}</span>` : "")
+    : `<span class="small muted">visto ${esc(relTime(d.last_seen))}</span>`);
   if (isSelf(d)) parts.push('<span class="tag accent">Este equipo</span>');
   if (d.is_watched) parts.push(`<span class="tag">${icon("eye")}Vigilado</span>`);
   // Una regla guardada que no se está aplicando: que se vea sin abrir Reglas.
@@ -2237,7 +2239,7 @@ async function setTrust(id, value, opciones) {
     const nombre = d.display_name;
     if (opciones && opciones.abrir) { navigate("dispositivos"); openDrawer(id); }
     if (!(opciones && opciones.silencioso)) {
-      ofrecerDeshacer(value ? `${nombre}: marcado como ${TRUST_FRASE[value] || value}` : `${nombre}: sin revisar`,
+      ofrecerDeshacer(value ? `${nombre}: marcado como ${TRUST_FRASE[value] || value}` : `${nombre}: por revisar`,
         () => api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify({ trust: antes }) }));
     }
     renderDevices(); renderChrome();
@@ -2257,6 +2259,7 @@ function selectDrawerTab(tab, focus) {
   $$("#dw-body [role=tabpanel]").forEach((p) => { p.hidden = p.id !== `dwp-${state.drawerTab}`; });
   if (state.drawerTab === "reglas") renderDrawerRules();
   if (state.drawerTab === "resumen" && state.drawerDetail) drawLatencyChart(state.drawerDetail.metrics);
+  if (state.drawerTab === "actividad" && focus) void ficLeerCambios(state.drawerId);   // al volver a la pestaña, lo último
 }
 
 function renderDrawerPanels() {
@@ -2322,7 +2325,7 @@ function relatedBox(d) {
   }
   const ocupado = ad && ad.status === "busy";
   const boton = fuente ? `<div class="btn-row">
-        <button type="button" class="btn btn-sm btn-primary${ocupado ? " is-busy" : ""}" data-adopt="${d.id}" data-adopt-from="${fuente.id}"${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}Usar su nombre y grupo</button>
+        <button type="button" class="btn btn-sm${ocupado ? " is-busy" : ""}" data-adopt="${d.id}" data-adopt-from="${fuente.id}"${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}Usar su nombre y grupo</button>
         ${ocupado ? '<span class="sub" role="status">Copiando la etiqueta…</span>' : ""}
       </div>` : "";
   let pie = "";
@@ -2334,7 +2337,7 @@ function relatedBox(d) {
     pie = `<div class="rel-err" role="alert">${icon("alert", "ico-sm")}<span><b>No se copió la etiqueta</b>${esc(ad.msg)}</span></div>
       ${ad.code === 409 ? '<p class="rel-txt">Si sabes que es el mismo, ponle el nombre tú desde «Editar».</p>' : boton}`;
   } else if (fuente && !yaIgual) {
-    const copia = isMobileLike(fuente) ? "Parece que este teléfono cambió su MAC privada." : "Parecen el mismo equipo con otra dirección.";
+    const copia = isMobileLike(fuente) ? "Parece que este teléfono cambió de dirección." : "Parecen el mismo equipo con otra dirección.";
     const propio = String(d.custom_name || "").trim();
     const sustituye = propio && propio !== fuente.custom_name ? ` Sustituye su nombre actual, «${esc(propio)}».` : "";
     pie = `<p class="rel-txt">${copia} Puedes darle la misma etiqueta: se copian el nombre, el grupo, el dueño, la confianza, el tipo y las notas que tenga ${esc(fuente.display_name)}, que no cambia.${sustituye}</p>
@@ -2476,17 +2479,17 @@ function renderDrawerResumen() {
   const rows = [
     ["IP", d.ip ? `<button type="button" class="copy-btn" data-copy="${esc(d.ip)}">${esc(d.ip)}</button>` : "Sin IP actual"],
     ["MAC", `<button type="button" class="copy-btn" data-copy="${esc(d.mac)}">${esc(d.mac)}</button>` +
-      `<span class="sub">${d.is_random_mac ? "Dirección privada: el sistema operativo la genera y puede cambiar" : vendorFull ? `Prefijo de ${esc(vendorFull)}` : "Fabricante del prefijo desconocido"}</span>`],
+      `<span class="sub">${d.is_random_mac ? "Dirección cambiante: se la pone el propio equipo y puede cambiar" : vendorFull ? `Prefijo de ${esc(vendorFull)}` : "Fabricante del prefijo desconocido"}</span>`],
     ["Red", esc(d.network_label || "—") + (d.network_cidr ? `<span class="sub">${esc(d.network_cidr)}</span>` : "")],
     ["Grupo", d.device_group ? esc(d.device_group) : `<button type="button" class="inline-link" data-act="edit">Asignar grupo</button>`],
   ];
   if (d.hostname && d.hostname !== d.display_name) rows.push(["Hostname", esc(d.hostname)]);
   rows.push(["Visto desde", `${esc(diaCorto(d.first_seen))}${det.connections_7d != null ? ` · ${plural(det.connections_7d, "conexión", "conexiones")} en 7 días` : ""}`]);
 
-  let presence = '<p class="loading">Cargando la presencia…</p>';
-  let latency = '<p class="loading">Cargando la latencia…</p>';
+  let presence = ficSinLeer() ? ficNoLeido("su presencia") : '<p class="loading">Cargando la presencia…</p>';
+  let latency = ficSinLeer() ? '<p class="dw-note">No se sabe: falta la misma lectura.</p>' : '<p class="loading">Cargando la latencia…</p>';
   if (data) {
-    presence = data.timeline ? timelineBar(data.timeline) : '<p class="dw-note">Sin datos de presencia para este equipo.</p>';
+    presence = data.timeline ? timelineBar(data.timeline) : '<p class="dw-note">No se sabe: no se pudo leer la presencia de este equipo.</p>';
     const s = (data.metrics && data.metrics.summary) || {};
     const conDatos = ((data.metrics && data.metrics.points) || []).filter((p) => p.latency_ms != null).length;
     // Con menos de 20 mediciones un percentil 95 es la máxima con otro nombre.
@@ -2504,7 +2507,9 @@ function renderDrawerResumen() {
   const services = uniqueServices(d.services).slice(0, 8);
   // La presencia por día va en su propio contenedor: cambiar de 30 a 90 días o
   // mover el día elegido no repinta el resto del resumen (ni la gráfica).
+  const foco = ficFoco("dw-que-pasa");
   const repintado = paint($("#dwp-resumen"), `
+    <section id="dw-que-pasa" aria-label="¿Qué le pasa?"></section>
     <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
     ${d.notes ? `<section class="dw-sec"><div class="dw-sec-head"><h3>Notas</h3>
         <button type="button" class="inline-link aside" data-act="edit">Editar</button></div>
@@ -2512,15 +2517,18 @@ function renderDrawerResumen() {
       : '<p class="dw-note"><button type="button" class="inline-link" data-act="edit">Añadir una nota</button> (ubicación, de quién es, número de serie…)</p>'}
     ${relatedBox(d)}
     <section class="dw-sec" id="dw-puertos"></section>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia · últimas 24 h</h3></div>${presence}</section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia, últimas 24 h</h3></div>${presence}</section>
     <section class="dw-sec" id="dw-presencia"></section>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia · últimas 24 h</h3></div>${latency}</section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia, últimas 24 h</h3></div>${latency}</section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Identidad</h3>
       <span class="aside">${d.identity_confidence ? `Confianza ${esc(confidenceLabel(d.identity_confidence))} · ${esc(d.identity_confidence)}` : "Sin evidencias"}</span></div>
       ${services.length ? `<div class="chips">${services.map((s) => `<span class="chip">${esc(serviceLabel(s))}</span>`).join("")}</div>` : '<p class="dw-note">No anunció servicios conocidos.</p>'}
       <button type="button" class="inline-link" data-tab="identidad" style="align-self:flex-start">Ver evidencias</button>
     </section>`);
-  if (repintado) state.rendered["dw-presencia"] = state.rendered["dw-puertos"] = null;   // contenedores nuevos
+  if (repintado) {   // contenedores nuevos
+    state.rendered["dw-presencia"] = state.rendered["dw-puertos"] = null;
+    ficRellenar("dw-que-pasa", ficPintarPrueba, foco);
+  } else ficPintarPrueba();
   renderDrawerPorts();
   renderPresenceDaily();
   if (data) drawLatencyChart(data.metrics);
@@ -2642,7 +2650,7 @@ function renderDrawerPorts() {
 
 /* ===================== presencia por día (30 / 90 días) =====================
    Cada columna es UN día de 24 h (hoy: lo transcurrido), apilada desde abajo:
-   en la red, ausente y, sin tinta, lo que no se pudo observar. Así una hora de
+   en línea, sin conexión y, sin tinta, lo que no se sabe. Así una hora de
    registro se ve como una hora y no como "todo el día". La palabra es presencia,
    no disponibilidad: un equipo bloqueado por la app sigue estando en la red. */
 const FMT_DIA_SEM = new Intl.DateTimeFormat("es", { weekday: "short", day: "numeric", month: "short" });
@@ -2674,18 +2682,18 @@ function presenceSerie() {
 }
 function presenceDayText(it) {
   const dia = it.is_today ? `Hoy, ${diaTxt(it.day, false)}` : diaTxt(it.day, true);
-  if (it.state === "antes_de_conocerse") return `${dia} · antes de la primera detección`;
+  if (it.state === "antes_de_conocerse") return `${dia} · antes de verlo por primera vez`;
   if (it.state === "sin_datos") {
     // Menos de 10 minutos registrados: se dice lo poco que hay, sin porcentaje.
     return it.observed_seconds >= 60
-      ? `${dia} · solo ${horasTxt(it.observed_seconds)} con registro (en la red ${horasTxt(it.online_seconds)}): muy poco para valorar el día`
-      : `${dia} · sin datos: la app no registró este día`;
+      ? `${dia} · solo se miró ${horasTxt(it.observed_seconds)} (en línea ${horasTxt(it.online_seconds)}): muy poco para valorar el día`
+      : `${dia} · no se sabe: la app no miró la red ese día`;
   }
   if (it.state === "estimado") {
-    return `${dia} · en la red aprox. ${horasTxt(it.online_seconds)} (estimado del historial; el resto no se conoce)`;
+    return `${dia} · en línea aprox. ${horasTxt(it.online_seconds)} (estimado del historial; el resto no se sabe)`;
   }
-  const partes = [`en la red ${horasTxt(it.online_seconds)} de ${horasTxt(it.observed_seconds)} con registro`];
-  if (it.absent_seconds >= 60) partes.push(`ausente ${horasTxt(it.absent_seconds)}`);
+  const partes = [`en línea ${horasTxt(it.online_seconds)} de ${horasTxt(it.observed_seconds)} que se miró`];
+  if (it.absent_seconds >= 60) partes.push(`sin conexión ${horasTxt(it.absent_seconds)}`);
   if (it.blocked_seconds >= 60) partes.push(`bloqueado ${horasTxt(it.blocked_seconds)}`);
   if (it.connections) partes.push(plural(it.connections, "conexión", "conexiones"));
   return `${dia} · ${partes.join(" · ")}`;
@@ -2694,7 +2702,7 @@ function presenceDayText(it) {
 function renderPresenceDaily() {
   const box = $("#dw-presencia");
   if (!box) return;
-  if (!state.drawerDetail) { box.hidden = false; paint(box, '<p class="loading">Cargando la presencia por día…</p>'); return; }
+  if (!state.drawerDetail) { box.hidden = ficSinLeer(); paint(box, '<p class="loading">Cargando la presencia por día…</p>'); return; }
   const ctx = presenceSerie();
   // Servidor sin este endpoint: la sección no existe, no se inventa nada.
   if (!ctx) { box.hidden = true; return; }
@@ -2717,23 +2725,24 @@ function renderPresenceDaily() {
 
   const frases = [];
   if (sum.observed_seconds >= 3600) {
-    frases.push(`En la red <b>${esc(horasTxt(sum.online_seconds))}</b> de ${esc(horasTxt(sum.observed_seconds))} con registro` +
-      (sum.presence_pct != null ? ` (<b>${esc(FMT_NUM1.format(sum.presence_pct))} %</b>)` : "") + ".");
-  } else if (sum.estimated_online_seconds > 0) {
-    frases.push("Todavía no hay registro diario suficiente en este periodo.");
+    frases.push(sum.presence_pct != null
+      ? `En línea el <b>${esc(FMT_NUM1.format(sum.presence_pct))} %</b> del tiempo que se miró: ${esc(horasTxt(sum.online_seconds))} de ${esc(horasTxt(sum.observed_seconds))}.`
+      : `En línea <b>${esc(horasTxt(sum.online_seconds))}</b> de ${esc(horasTxt(sum.observed_seconds))} que se miró.`);
+  } else if (sum.observed_seconds >= 60 || sum.estimated_online_seconds > 0) {
+    frases.push(`Todavía se ha mirado muy poco en este periodo${sum.observed_seconds >= 60 ? `: ${esc(horasTxt(sum.observed_seconds))}` : ""}.`);
   } else {
-    frases.push("Sin registro en este periodo: la barra se irá llenando con cada día que la app esté abierta.");
+    frases.push("No se sabe: la app no miró la red en este periodo. La barra se irá llenando con cada día que esté abierta.");
   }
   // El total es el tiempo desde que se conoce el equipo: los días anteriores a
-  // su primera detección no son "sin datos", simplemente no existía para la app.
+  // su primera detección no son «no se sabe», simplemente no existía para la app.
   const conocido = sum.known_seconds != null ? sum.known_seconds : sum.window_seconds;
   if (sum.nodata_seconds > 0 && conocido > 0) {
-    frases.push(`Sin datos ${esc(horasTxt(sum.nodata_seconds))} de ${esc(horasTxt(conocido))}${
+    frases.push(`No se sabe cómo estuvo ${esc(horasTxt(sum.nodata_seconds))} de las ${esc(horasTxt(conocido))}${
       sum.known_seconds != null && sum.known_seconds < sum.window_seconds ? " desde que se conoce el equipo" : ""}.`);
   }
   if (sum.blocked_seconds >= 60) frases.push(`Bloqueado por la app ${esc(horasTxt(sum.blocked_seconds))}.`);
-  if (sum.estimated_online_seconds >= 60) frases.push(`Del historial anterior se estiman aprox. ${esc(horasTxt(sum.estimated_online_seconds))} en la red.`);
-  if (p.basis === "tcp") frases.push("Red enrutada: solo cuenta cuando el equipo responde, así que no se registra como ausente.");
+  if (sum.estimated_online_seconds >= 60) frases.push(`Del historial anterior se estiman aprox. ${esc(horasTxt(sum.estimated_online_seconds))} en línea.`);
+  if (p.basis === "tcp") frases.push("Es de una red que se mira a través de otro router: solo cuenta cuando responde, así que nunca sale «Sin conexión».");
 
   const desde = p.tracking_since && serie.some((it, i) => i > 0 && it.day === p.tracking_since)
     ? `<span class="pd-since-note">Registro diario desde el ${esc(diaTxt(p.tracking_since, false))}</span>` : "";
@@ -2746,7 +2755,7 @@ function renderPresenceDaily() {
 
   const tablaAbierta = !!box.querySelector("details.pd-table[open]");
   paint(box, `
-    <div class="dw-sec-head"><h3>Presencia · ${win} días</h3>
+    <div class="dw-sec-head"><h3>Presencia, ${win} días</h3>
       <div class="seg seg-mini" role="group" aria-label="Periodo de la presencia por día">
         <button type="button" data-pd-win="30" aria-pressed="${win === 30}">30 d</button>
         <button type="button" data-pd-win="90" aria-pressed="${win === 90}">90 d</button>
@@ -2755,12 +2764,12 @@ function renderPresenceDaily() {
       aria-valuemin="0" aria-valuemax="${n - 1}" aria-valuenow="${sel}" aria-valuetext="${esc(presenceDayText(serie[sel]))}">${cols}</div>
     <div class="tl-axis"><span>${esc(diaTxt(serie[0].day, false))}</span>${desde}<span>hoy</span></div>
     <p class="pd-read" id="pd-read">${esc(presenceDayText(serie[sel]))}</p>
-    <div class="tl-legend"><span><i class="sw-pon"></i>En la red</span><span><i class="sw-abs"></i>Ausente</span>${
-      serie.some((d) => d.state === "estimado") ? '<span><i class="sw-pest"></i>Estimado</span>' : ""}<span><i class="sw-none"></i>Sin datos</span></div>
+    <div class="tl-legend"><span><i class="sw-pon"></i>En línea</span><span><i class="sw-abs"></i>Sin conexión</span>${
+      serie.some((d) => d.state === "estimado") ? '<span><i class="sw-pest"></i>Estimado</span>' : ""}<span><i class="sw-none"></i>No se sabe</span></div>
     <p class="dw-note">${frases.join(" ")}</p>
     <details class="pd-table"${tablaAbierta ? " open" : ""}><summary>Ver como tabla</summary>
-      <table class="htable"><thead><tr><th scope="col">Día</th><th scope="col" class="num">En la red</th>
-        <th scope="col" class="num">Ausente</th><th scope="col" class="num">Sin datos</th></tr></thead><tbody>${filas}</tbody></table>
+      <table class="htable"><thead><tr><th scope="col">Día</th><th scope="col" class="num">En línea</th>
+        <th scope="col" class="num">Sin conexión</th><th scope="col" class="num">No se sabe</th></tr></thead><tbody>${filas}</tbody></table>
     </details>`);
 }
 
@@ -2898,7 +2907,7 @@ function timelineBar(data) {
   const segs = (data.segments || []).map((s) => {
     const desde = ((toDate(s.from).getTime() - inicio) / total) * 100;
     const ancho = ((toDate(s.to).getTime() - toDate(s.from).getTime()) / total) * 100;
-    const titulo = `${cuando(s.from)} → ${s.active ? "ahora" : cuando(s.to)} · ${durationText(s.seconds)}${s.inferred ? " (estimado)" : ""}`;
+    const titulo = `${cuando(s.from)} a ${s.active ? "ahora" : cuando(s.to)} · ${durationText(s.seconds)}${s.inferred ? " (estimado)" : ""}`;
     return `<span class="tl-seg${s.inferred ? " inferred" : ""}" style="left:${desde.toFixed(3)}%;width:${Math.max(ancho, 0.35).toFixed(3)}%" title="${esc(titulo)}"></span>`;
   }).join("");
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => `<span>${esc(FMT_HORA.format(new Date(inicio + f * total)))}</span>`).join("");
@@ -2907,7 +2916,7 @@ function timelineBar(data) {
   const huecos = (data.unobserved || []).map((u) => {
     const desde = ((toDate(u.from).getTime() - inicio) / total) * 100;
     const ancho = ((toDate(u.to).getTime() - toDate(u.from).getTime()) / total) * 100;
-    return ancho > 0.2 ? `<span class="tl-unknown" style="left:${Math.max(0, desde).toFixed(3)}%;width:${ancho.toFixed(3)}%" title="Sin datos: la aplicación no estaba observando la red de este equipo (${esc(cuando(u.from))} → ${esc(cuando(u.to))})"></span>` : "";
+    return ancho > 0.2 ? `<span class="tl-unknown" style="left:${Math.max(0, desde).toFixed(3)}%;width:${ancho.toFixed(3)}%" title="No se sabe: la aplicación no estaba mirando la red de este equipo (${esc(cuando(u.from))} a ${esc(cuando(u.to))})"></span>` : "";
   }).join("");
   // El tiempo en línea se cuenta solo dentro de lo registrado: una sesión que
   // cruza una suspensión de la PC sigue abierta, pero de esas horas no se sabe nada.
@@ -2916,19 +2925,23 @@ function timelineBar(data) {
   // Con registro por tramos (online_observed_seconds no nulo) el porcentaje solo
   // sale de lo que de verdad se pudo observar de este equipo.
   const conRegistro = data.online_observed_seconds != null;
-  const resumen = data.presence_pct != null
-    ? `${FMT_NUM1.format(data.presence_pct)} % del tiempo con registro en la red · ${durationText(enRegistrado)} de ${durationText(data.observed_seconds)}`
+  const mirado = durationText(data.observed_seconds), pct = data.presence_pct;
+  const resumen = pct != null
+    ? durationText(enRegistrado) === mirado || pct >= 100 ? `En línea todo el tiempo que se miró: ${mirado}.`
+      : !(enRegistrado > 0) ? `Sin conexión todo el tiempo que se miró: ${mirado}.`
+        : `En línea el ${FMT_NUM1.format(pct)} % del tiempo que se miró: ${durationText(enRegistrado)} de ${mirado}.`
     : conRegistro && !(data.observed_seconds > 0)
-      ? "Sin datos en este periodo: la app no estuvo observando la red de este equipo"
+      ? "No se sabe: la aplicación no estuvo mirando la red de este equipo."
       : conRegistro
-        ? `Solo ${durationText(data.observed_seconds)} con registro: muy poco para un porcentaje`
-        : `${FMT_NUM1.format(data.uptime_pct || 0)} % del tiempo conocido en línea · ${durationText(data.online_seconds)}`;
+        ? `Solo se miró ${mirado}: muy poco para un porcentaje.`
+        : `En línea el ${FMT_NUM1.format(data.uptime_pct || 0)} % del tiempo que se conoce: ${durationText(data.online_seconds)}.`;
   return `<div class="tl" role="img" aria-label="Presencia de las últimas ${esc(data.hours)} horas: ${esc(resumen)}">
-      ${segs}${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
+      ${segs}${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="No se sabe: la aplicación no estaba mirando"></span>` : ""}
       ${huecos}</div>
     <div class="tl-axis">${ticks}</div>
-    <div class="tl-legend"><span><i class="sw-on"></i>En la red</span><span><i class="sw-off"></i>Ausente</span><span><i class="sw-inf"></i>Estimado</span><span><i class="sw-unk"></i>Sin datos</span>
-      <span class="small muted">${esc(resumen)}</span></div>`;
+    <div class="tl-legend"><span><i class="sw-on"></i>En línea</span><span><i class="sw-off"></i>Sin conexión</span>${
+      (data.segments || []).some((s) => s.inferred) ? '<span><i class="sw-inf"></i>Estimado</span>' : ""}<span><i class="sw-unk"></i>No se sabe</span></div>
+    <p class="dw-note">${esc(resumen)}</p>`;
 }
 
 function drawLatencyChart(serie) {
@@ -2980,7 +2993,7 @@ function ausenciaHtml(s, ausencias, previa) {
     : `Sin conexión ${s === previa ? "al menos " : ""}${durationText(a.seconds)}`;
   const nota = !nada && a.unknown_seconds >= 60 ? ` · ${durationText(a.unknown_seconds)} sin comprobar, con la aplicación cerrada o en otra red` : "";
   return `<li class="sess falta${nada ? " nose" : ""}"><i aria-hidden="true"></i><div>
-          <b>${esc(txt)}</b><span>${esc(cuando(s.disconnected_at))} → ${a.ongoing ? "ahora" : esc(`${esHoy(a.to) && !esHoy(s.disconnected_at) ? "hoy, " : ""}${cuando(a.to)}`)}${esc(nota)}</span></div></li>`;
+          <b>${esc(txt)}</b><span>${a.ongoing ? `Desde ${esc(ficCuando(s.disconnected_at))}` : esc(ficRango(s.disconnected_at, a.to))}${esc(nota)}</span></div></li>`;
 }
 
 /* Días de historial que se guardan, si este equipo se conoce desde antes: entonces lo
@@ -2993,32 +3006,38 @@ function renderDrawerActividad() {
   const d = state.byId.get(state.drawerId);
   const data = state.drawerDetail;
   if (!d) return;
-  if (!data) { paint($("#dwp-actividad"), '<p class="loading">Cargando el historial…</p>'); return; }
+  const pinta = (html) => {
+    const foco = ficFoco("dw-cambios");
+    if (paint($("#dwp-actividad"), `<section id="dw-cambios" aria-label="Qué cambió"></section>${html}`)) ficRellenar("dw-cambios", ficPintarCambios, foco);
+    else ficPintarCambios();
+  };
+  if (!data) { pinta(ficSinLeer() ? ficNoLeido("sus sesiones") : '<p class="loading">Cargando las sesiones…</p>'); return; }
   const det = data.detail || {};
   const sessions = det.sessions || [];
   const dias = historialRecortado(det);
   const kv = [
-    ["Sesión actual", d.online ? (det.connected_since ? `Desde ${cuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea")
+    ["Sesión actual", d.online ? (det.connected_since ? `Desde ${ficCuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea")
       : sinSaber(d) ? `No se sabe: ${d.presence_unknown}` : "Sin conexión"],
-    ["Primera detección", absTime(det.first_seen)],
-    ["Última desconexión", !det.last_disconnected && dias ? `No consta en los últimos ${dias} días` : absTime(det.last_disconnected)],
+    [d.online ? "Se vio por última vez antes" : "Se vio por última vez",
+      det.last_disconnected ? ficCuando(det.last_disconnected) : dias ? `No consta en los últimos ${dias} días` : d.online ? "No consta" : ficCuando(det.last_seen)],
     ["Conexiones", `${det.connections_24h ?? 0} en 24 h · ${det.connections_7d ?? 0} en 7 días · ${det.connection_count ?? 0} en ${dias ? `los últimos ${dias} días` : "total"}`],
   ];
   const recorte = (data.absences || []).find((x) => x.clipped);
   const previa = recorte && sessions.find((s) => !s.active && s.disconnected_at && toDate(s.disconnected_at) < toDate(recorte.from));
   const estimada = det.session_source && String(det.session_source).startsWith("estimated");
-  paint($("#dwp-actividad"), `
+  const vistas60 = sessions.slice(0, 60), todas = Math.max(sessions.length, det.connection_count || 0);
+  const cuantas = !vistas60.length ? "" : vistas60.length < todas ? `Las ${vistas60.length} últimas de ${todas}` : plural(todas, "sesión", "sesiones");
+  pinta(`
     <dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-    <p class="dw-note">Precisión aproximada: las altas se detectan en ±${esc(det.presence_accuracy_seconds ?? 30)} s y las bajas
-      tardan hasta ${esc(det.disconnection_delay_seconds ?? 120)} s en confirmarse para no dar falsos cortes.
-      ${estimada ? "El inicio de la sesión actual se estimó porque el historial anterior estaba incompleto." : ""}</p>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Sesiones</h3><span class="aside">${sessions.length ? plural(sessions.length, "sesión", "sesiones") : ""}</span></div>
-      ${sessions.length ? `<ol class="sessions">${sessions.slice(0, 60).map((s) => `${ausenciaHtml(s, data.absences, previa)}
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Sesiones</h3><span class="aside">${cuantas}</span></div>
+      ${sessions.length ? `<ol class="sessions">${vistas60.map((s) => `${ausenciaHtml(s, data.absences, previa)}
         <li class="sess${s.active ? " active" : ""}"><i aria-hidden="true"></i><div>
-          <b>${s.active ? `En línea desde ${esc(cuando(s.connected_at))}` : `${esc(cuando(s.connected_at))} → ${esc(cuando(s.disconnected_at))}`}</b>
-          <span>${s.active ? `Lleva ${esc(elapsedFrom(s.connected_at))}` : `Duró ${esc(durationText(s.duration_seconds))}`}${s.inferred ? " · estimada" : ""}</span>
+          <b>${s.active ? `En línea desde ${esc(ficCuando(s.connected_at))}` : esc(ficRango(s.connected_at, s.disconnected_at))}</b>
+          <span>${s.active ? `Lleva ${esc(elapsedFrom(s.connected_at))}` : esc(durationText(s.duration_seconds))}${s.inferred ? ", estimada" : ""}</span>
         </div></li>`).join("")}</ol>` : `<p class="dw-note">${dias ? `No hay conexiones anotadas en los últimos ${dias} días, y lo anterior ya se borró. En «Presencia» se ven los días en que estuvo.`
     : "Aún no hay sesiones registradas para este equipo."}</p>`}
+      <p class="dw-note">Las horas son aproximadas: una conexión tarda unos ${esc(durationText(det.presence_accuracy_seconds ?? 30))} en verse, y una salida hasta
+        ${esc(durationText(det.disconnection_delay_seconds ?? 120))}, para no dar falsos cortes.${estimada ? " El inicio de la sesión actual es una estimación: faltaba historial." : ""}</p>
     </section>`);
 }
 
@@ -3105,7 +3124,7 @@ function identidadAveriguar(det) {
   // Con la escucha ya en marcha no se propone: solo falta que el equipo se reconecte.
   if (!config.passive_dhcp_running) {
     vias.push([icon("signal", "ico-sm"), "Activa la escucha de DHCP: la app oirá el nombre que da el equipo al conectarse, sin enviar nada. " +
-      'Se activa con <span class="mono">passive_dhcp = true</span> en la sección <span class="mono">[scan]</span> de config.ini, reiniciando la aplicación.']);
+      'Se activa con <span class="mono">passive_dhcp = true</span> en la sección <span class="mono">[scan]</span> de config.ini. Después, cierra y abre la aplicación.']);
   }
   return `<section class="dw-sec" aria-labelledby="id-averiguar"><div class="dw-sec-head"><h3 id="id-averiguar">Cómo averiguarlo</h3></div>
     <ul class="vias">${vias.map(([ico, txt]) => `<li>${ico}<span>${txt}</span></li>`).join("")}</ul></section>`;
@@ -3136,7 +3155,7 @@ function renderDrawerIdentidad() {
   const marca = det.detected_manufacturer || (d.vendor && !/aleatoria/i.test(d.vendor) ? d.vendor : "");
   const fabricante = ev.manufacturer ? campoIdentidad(ev.manufacturer.value, deFuente(ev.manufacturer))
     : marca ? campoIdentidad(marca, "del prefijo de su MAC")
-      : campoDesconocido(det.is_random_mac ? "Oculto (MAC privada)" : "No lo dice");
+      : campoDesconocido(det.is_random_mac ? "No lo dice: tiene dirección cambiante" : "No lo dice");
   const modelo = ev.model ? campoIdentidad(ev.model.value, deFuente(ev.model))
     : det.detected_model ? campoIdentidad(det.detected_model, "") : campoDesconocido("No lo dice");
   const sistema = ev.system ? campoIdentidad(ev.system.value, deFuente(ev.system)) : campoDesconocido("No lo dice");

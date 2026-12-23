@@ -65,7 +65,7 @@ def test_identidad_sin_nada_explica_por_que_y_como_averiguarlo(js):
     assert "Cómo averiguarlo" in sin_escucha
     assert "192.168.0.42" in sin_escucha                       # su IP real, para buscarla en el router
     assert "passive_dhcp = true" in sin_escucha                # cómo activar la escucha
-    assert "Oculto (MAC privada)" in sin_escucha
+    assert "No lo dice: tiene dirección cambiante" in sin_escucha
     assert "Solo contesta cuando se pregunta quién está en la red" in sin_escucha
     con_escucha = _identidad(js, dev, {"config": {"passive_dhcp": True, "passive_dhcp_running": True}})
     # Con la escucha ya en marcha no se propone activarla.
