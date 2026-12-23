@@ -26,7 +26,7 @@ from agent.arp_defense import ArpDefense
 from agent.arp_cutter import ArpCutController
 from agent.connectivity_service import ConnectivityService
 from agent.device_events import BlockedReturns
-from agent.household import DigestService, PeopleService, mirando_desde
+from agent.household import DigestService, PeopleService, mirando_desde, ultima_mirada
 from agent.notifier import NotificationManager
 from agent.oui import shared_lookup
 from agent.platform_checks import check_capabilities
@@ -434,7 +434,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
         clave=_router_actual, retention_days=cfg.metrics_retention_days)
     st.people = PeopleService(
         st.settings_repo, filas=lambda: home_router.filas_con_dueno(st),
-        mirando=lambda ahora: mirando_desde(db, ahora, 3 * cfg.scan_interval + 90),
+        mirando=lambda ahora: mirando_desde(db, ahora, 3 * cfg.scan_interval + 90), vista=lambda: ultima_mirada(db),
         vigilar=lambda: st.preferences.get("notify_people"), notify=st.scanner.queue_notification)
     st.digest = DigestService(
         st.settings_repo, preferencias=st.preferences.get, notify=st.scanner.queue_notification,
