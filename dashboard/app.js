@@ -70,6 +70,7 @@ const state = {
 /* ================================ vistas aparte ================================ */
 /* registrarVista("casa", {sub, pintar, entrar, refrescar}): `sub()` da la línea bajo el título, `pintar()` se
    llama en cada repintado, `entrar()` al abrirla y `refrescar()` cuando el servidor avisa de cambios.
+   `direccion()`, si la vista tiene apartados, da lo que va detrás de #vista: "?ver=puertos".
    acciones["escanear"] = (elemento) => …   responde a cualquier botón con data-hacer="escanear".
    alLlegar("speedtest", (datos) => …)      escucha un tipo de mensaje del WebSocket (pueden ser varios). */
 const vistas = {};
@@ -1310,8 +1311,6 @@ function renderSubtitle() {
     else text = `${c.total} sin leer${grupos ? `, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : ""}`;
   } else if (state.view === "reglas") {
     text = "Quita internet a un equipo o a un grupo, al momento o según un horario";
-  } else if (state.view === "analisis") {
-    text = "Qué hay en la red, quién es quién y cómo responde · las cifras sin datos no se estiman";
   } else if (state.view === "ajustes") {
     text = "Red, router, avisos, defensa y datos · todo se guarda en esta PC";
   }
@@ -2034,7 +2033,8 @@ function syncUrl() {
   if ($("#presence-filter").value) p.set("presencia", $("#presence-filter").value);
   if (state.sortColumn !== "seen" || state.sortDir !== "desc") p.set("orden", `${state.sortColumn}:${state.sortDir}`);
   const qs = p.toString();
-  history.replaceState(null, "", `${location.pathname}${qs ? "?" + qs : ""}#${state.view}`);
+  const v = vistas[state.view];
+  history.replaceState(null, "", `${location.pathname}${qs ? "?" + qs : ""}#${state.view}${v && v.direccion ? v.direccion() : ""}`);
 }
 function restoreFromUrl() {
   const p = new URLSearchParams(location.search);
@@ -5317,9 +5317,10 @@ function handleGo(go) {
   else if (kind === "dev") { navigate("dispositivos"); openDrawer(Number(val)); }
   else if (kind === "alert") { state.alertSel = go.slice(6); state.alertState = "unread"; navigate("alertas"); }
   else if (kind === "settings") goToSetting(val);
+  else if (kind === "analisis") segIr(val);      // un apartado de Análisis: analisis:salud, analisis:puertos…
   else if (kind === "que-vio") {
     // Desde el aviso de la tarjeta: a la explicación larga, con el foco en ella.
-    navigate("analisis");
+    segIr("barrido");
     setTimeout(() => {
       const panel = $("#que-vio");
       if (!panel) return;
