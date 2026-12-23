@@ -41,6 +41,11 @@ def minuscula(texto: str) -> str:
     return texto if propia else texto[:1].lower() + texto[1:]
 
 
+def varios(n: int, uno: str, muchos: str) -> str:
+    """«1 equipo» o «3 equipos»: con el número delante y sin «(s)»."""
+    return f"{n} {uno if n == 1 else muchos}"
+
+
 def mayuscula(texto: str) -> str:
     """Solo la primera letra, sin tocar el resto (str.capitalize estropea «PC» y los nombres)."""
     return texto[:1].upper() + texto[1:]

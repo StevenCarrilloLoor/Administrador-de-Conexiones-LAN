@@ -404,7 +404,7 @@ def test_el_primer_escaneo_de_una_red_genera_una_sola_alerta_resumen(db, monkeyp
     alertas = _alertas(svc)
     assert len(alertas) == 1, "antes: 5 alertas y 3 notificaciones push"
     assert alertas[0]["severity"] == "info" and alertas[0]["device_id"] is None
-    assert "Inventario inicial de 192.168.50.0/24: 5 equipo(s), 2 con MAC privada" in (
+    assert "Inventario inicial de 192.168.50.0/24: 5 equipos, 2 con dirección cambiante" in (
         alertas[0]["message"])
     assert notificador.enviadas == []
     assert all(item["baseline"] for item in resumen["new"])
@@ -424,7 +424,7 @@ def test_un_barrido_inicial_incompleto_amplia_la_misma_alerta(db, monkeypatch):
 
     alertas = _alertas(svc)
     assert len(alertas) == 1
-    assert "192.168.50.0/24: 3 equipo(s)" in alertas[0]["message"]
+    assert "192.168.50.0/24: 3 equipos" in alertas[0]["message"]
 
 
 def test_pasada_la_ventana_de_inventario_cada_equipo_nuevo_avisa(db, monkeypatch):

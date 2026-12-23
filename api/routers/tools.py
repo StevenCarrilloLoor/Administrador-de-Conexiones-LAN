@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from agent.en_palabras import varios
 from db.repositories import iso, parse_iso, utcnow
 
 from ..logging_setup import audit
@@ -729,7 +730,7 @@ def import_labels(body: LabelsImportIn, request: Request):
               columns=",".join(informe["columns"]))
     n = len(informe["changes"])
     if body.apply:
-        mensaje = (f"{aplicados} equipo(s) actualizado(s)." if n
+        mensaje = (f"{varios(aplicados, 'equipo actualizado', 'equipos actualizados')}." if n
                    else "No había nada que cambiar.")
     else:
         mensaje = _mensaje_previa(informe)
@@ -748,15 +749,14 @@ def _mensaje_previa(informe: dict) -> str:
     n, iguales = len(informe["changes"]), informe["unchanged"]
     aparte = []
     if informe["not_found"]:
-        aparte.append(f"{len(informe['not_found'])} fila(s) sin equipo en el inventario")
+        aparte.append(f"{varios(len(informe['not_found']), 'fila', 'filas')} sin equipo en el inventario")
     if informe["errors"]:
-        aparte.append(f"{len(informe['errors'])} fila(s) que no se pueden usar")
+        aparte.append(f"{varios(len(informe['errors']), 'fila que no se puede', 'filas que no se pueden')} usar")
     if informe["excel_altered"]:
-        aparte.append(f"{len(informe['excel_altered'])} valor(es) que Excel alteró "
-                      "y no se importan")
+        aparte.append(f"{varios(len(informe['excel_altered']), 'valor que Excel alteró y no se importa', 'valores que Excel alteró y no se importan')}")
     cola = f" Aparte: {', '.join(aparte)}." if aparte else ""
     if n:
-        return f"{n} equipo(s) cambiarían.{cola}"
+        return f"{varios(n, 'equipo cambiaría', 'equipos cambiarían')}.{cola}"
     if not informe["rows"]:
         return "El archivo no tiene filas de datos: no hay nada que importar."
     if not iguales:
@@ -765,7 +765,7 @@ def _mensaje_previa(informe: dict) -> str:
                   else "Ninguna fila se pudo usar")
         return f"{motivo}: no hay cambios.{cola}"
     if aparte:
-        return f"No hay cambios: {iguales} fila(s) coinciden con el inventario.{cola}"
+        return f"No hay cambios: {varios(iguales, 'fila coincide', 'filas coinciden')} con el inventario.{cola}"
     return "El archivo coincide con el inventario: no hay cambios."
 
 

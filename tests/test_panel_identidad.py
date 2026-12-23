@@ -581,7 +581,7 @@ def test_no_anuncia_nada_solo_cuando_el_servidor_lo_dice(js):
         return [subLine(state.byId.get(1)), subLine(state.byId.get(2))];
     """)
     assert "no anuncia nada" not in r[0] and "sin identificar" in r[0]
-    assert r[1] == "MAC privada · no anuncia nada"
+    assert r[1] == "Dirección cambiante · no anuncia nada"
 
 
 @con_node

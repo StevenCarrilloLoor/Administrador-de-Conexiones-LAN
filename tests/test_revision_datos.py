@@ -395,13 +395,13 @@ async def test_el_lote_da_el_motivo_de_cada_equipo_y_cuenta_las_reglas_guardadas
     assert cuerpo["enforcement"]["message"] not in motivos.values()
     # Dos reglas guardadas sin aplicar (router y movil); sin IP y el inexistente
     # no llegaron a tener regla.
-    assert "1 de 5 dispositivo(s) procesado(s)." in cuerpo["message"]
-    assert "2 regla(s) de bloqueo quedaron guardadas" in cuerpo["message"]
+    assert "Hecho en 1 de 5 equipos." in cuerpo["message"]
+    assert "2 reglas de bloqueo quedaron guardadas" in cuerpo["message"]
     assert {r["device_id"] for r in app.state.rule_repo.all()} == {router, tv, movil}
 
 
 async def test_el_lote_sin_privilegios_avisa_de_las_reglas_que_quedan(client, app, seed):
-    """Caso limite: no se aplica ninguna y antes solo se leia '0 de 2 procesado(s)'."""
+    """Caso limite: no se aplica ninguna y antes solo se leia '0 de 2'."""
     a = seed(app, mac="AA:BB:CC:00:00:10", ip="192.168.1.30").device_id
     b = seed(app, mac="AA:BB:CC:00:00:11", ip="192.168.1.31").device_id
     _con_control(app)
@@ -412,8 +412,8 @@ async def test_el_lote_sin_privilegios_avisa_de_las_reglas_que_quedan(client, ap
 
     assert cuerpo["succeeded"] == []
     assert all(MOTIVO_ADMIN in item["reason"] for item in cuerpo["failed"])
-    assert cuerpo["message"].startswith("0 de 2 dispositivo(s) procesado(s).")
-    assert "2 regla(s) de bloqueo quedaron guardadas" in cuerpo["message"]
+    assert cuerpo["message"].startswith("Hecho en 0 de 2 equipos.")
+    assert "2 reglas de bloqueo quedaron guardadas" in cuerpo["message"]
 
 
 async def test_el_lote_que_se_aplica_entero_no_habla_de_reglas_pendientes(client, app, seed):
@@ -423,11 +423,11 @@ async def test_el_lote_que_se_aplica_entero_no_habla_de_reglas_pendientes(client
 
     bloqueo = (await client.post("/api/devices/bulk",
                                  json={"action": "block", "device_ids": [a, b]})).json()
-    assert bloqueo["message"] == "2 dispositivo(s) procesado(s)." and bloqueo["failed"] == []
+    assert bloqueo["message"] == "Hecho en 2 equipos." and bloqueo["failed"] == []
     # Las demas acciones conservan su mensaje de siempre.
     vigilar = (await client.post("/api/devices/bulk",
                                  json={"action": "watch", "device_ids": [a, 999999]})).json()
-    assert vigilar["message"] == "1 de 2 dispositivo(s) procesado(s)."
+    assert vigilar["message"] == "Hecho en 1 de 2 equipos."
 
 
 # --------------------------------------------------------------------------- #
@@ -1224,7 +1224,7 @@ def test_en_otra_red_con_el_mismo_rango_no_se_avisa_de_caidas_falsas(db, monkeyp
     nuevos = _alertas(db, "new_device")
     assert len(nuevos) == 1, "los equipos ajenos entran como inventario, no uno por uno"
     assert nuevos[0]["severity"] == "info" and nuevos[0]["device_id"] is None
-    assert "Inventario inicial de 192.168.100.0/24: 2 equipo(s)" in nuevos[0]["message"]
+    assert "Inventario inicial de 192.168.100.0/24: 2 equipos" in nuevos[0]["message"]
     assert avisos.enviadas == []
 
     # De vuelta en casa la TV ya no esta: ahora si es su red, y se avisa.
@@ -1323,8 +1323,8 @@ def test_dos_redes_con_el_mismo_rango_tienen_cada_una_su_inventario(db, monkeypa
 
     mensajes = [a["message"] for a in _alertas(db, "new_device")]
     assert len(mensajes) == 2 and avisos.enviadas == []
-    assert "192.168.100.0/24: 2 equipo(s)" in mensajes[0]
-    assert "192.168.100.0/24: 3 equipo(s)" in mensajes[1]
+    assert "192.168.100.0/24: 2 equipos" in mensajes[0]
+    assert "192.168.100.0/24: 3 equipos" in mensajes[1]
 
 
 # --------------------------------------------------------------------------- #
@@ -1363,7 +1363,7 @@ def test_la_ventana_de_inventario_aguanta_que_la_pc_entre_en_la_red(db, monkeypa
     alertas = _alertas(db, "new_device")
     assert len(alertas) == 1, "antes: el resumen y una alerta warning por cada tardio"
     assert alertas[0]["severity"] == "info"
-    assert "Inventario inicial de 10.10.10.0/24: 3 equipo(s)" in alertas[0]["message"]
+    assert "Inventario inicial de 10.10.10.0/24: 3 equipos" in alertas[0]["message"]
     assert avisos.enviadas == []
 
     # Pasados los 5 minutos desde el primer barrido, un equipo nuevo ya avisa.
@@ -1389,7 +1389,7 @@ def test_el_inventario_sigue_aunque_el_gateway_conteste_tarde(db, monkeypatch):
     _ciclos(svc, tiempo)
 
     alertas = _alertas(db, "new_device")
-    assert len(alertas) == 1 and "10.10.10.0/24: 3 equipo(s)" in alertas[0]["message"]
+    assert len(alertas) == 1 and "10.10.10.0/24: 3 equipos" in alertas[0]["message"]
     assert svc._inventory_started["10.10.10.0/24"][1] == ROUTER_N.mac
     assert avisos.enviadas == []
 

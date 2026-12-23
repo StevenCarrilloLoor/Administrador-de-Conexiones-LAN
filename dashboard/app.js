@@ -183,7 +183,7 @@ function toDate(iso) {
 }
 function hhmm(iso) { const d = toDate(iso); return d ? FMT_HORA.format(d) : "—"; }
 function diaCorto(iso) { const d = toDate(iso); return d ? FMT_DIA.format(d).replace(".", "") : "—"; }
-function esHoy(d) { const n = new Date(); return d.toDateString() === n.toDateString(); }
+function esHoy(v) { const d = toDate(v); return !!d && d.toDateString() === new Date().toDateString(); }
 function esAyer(d) { const n = new Date(); n.setDate(n.getDate() - 1); return d.toDateString() === n.toDateString(); }
 /* "17:30", "ayer, 21:13" o "22 jul, 21:13": la hora sola basta para hoy. */
 function cuando(iso) {
@@ -460,8 +460,9 @@ function classify(d) {
 function visualOf(d) { return VISUAL[d._kind] || VISUAL.unknown; }
 function typeBucket(d) { return (VISUAL[d._kind] && VISUAL[d._kind].bucket) || d._kind || "unknown"; }
 
+const DIR_CAMBIANTE = "Dirección cambiante";   // lo que se dice donde iría la marca
 function makerOf(d) {
-  if (d.is_random_mac && (!d.vendor_short || /aleatoria/i.test(d.vendor_short))) return "MAC privada";
+  if (d.is_random_mac && (!d.vendor_short || /aleatoria/i.test(d.vendor_short))) return DIR_CAMBIANTE;
   return d.vendor_short || d.detected_manufacturer || "";
 }
 function subLine(d) {
@@ -469,7 +470,7 @@ function subLine(d) {
   const maker = makerOf(d);
   // «No anuncia nada» solo si el servidor lo dice; uno anterior que no manda el
   // motivo cae en la deducción del panel.
-  const callado = "unknown_reason" in d ? d.unknown_reason === "mac_privada_sin_senales" : maker === "MAC privada";
+  const callado = "unknown_reason" in d ? d.unknown_reason === "mac_privada_sin_senales" : maker === DIR_CAMBIANTE;
   const kind = d._kind === "unknown"
     ? (callado ? "no anuncia nada" : maker ? "sin identificar" : "Sin identificar")
     : visualOf(d).label;
@@ -477,12 +478,12 @@ function subLine(d) {
 }
 const MAC_PRIVADA_TIP = "Este equipo oculta su fabricante a propósito y puede cambiar de dirección cada cierto " +
   "tiempo. Por eso no sabemos su marca, y al cambiar puede aparecer como un equipo nuevo.";
-/* Subtítulo de la tabla: igual que subLine, con «MAC privada» explicado al pasar
+/* Subtítulo de la tabla: igual que subLine, con «Dirección cambiante» explicado al pasar
    el ratón o al enfocar (un botón, para que el teclado también llegue). */
 function subLineHtml(d) {
   const txt = esc(subLine(d));
-  if (isSelf(d) || makerOf(d) !== "MAC privada") return txt;
-  return txt.replace("MAC privada", `<button type="button" class="tip-btn" data-tip="${esc(MAC_PRIVADA_TIP)}">MAC privada</button>`);
+  if (isSelf(d) || makerOf(d) !== DIR_CAMBIANTE) return txt;
+  return txt.replace(DIR_CAMBIANTE, `<button type="button" class="tip-btn" data-tip="${esc(MAC_PRIVADA_TIP)}">${DIR_CAMBIANTE}</button>`);
 }
 
 /* ===================== identidad: de dónde sale el nombre ===================== */
@@ -2462,7 +2463,7 @@ async function deshacerAdopcion(id) {
   repintarEquipo(id);
 }
 
-/* --------------------- explicación breve (MAC privada, etc.) --------------------- */
+/* --------------------- explicación breve (dirección cambiante, etc.) --------------------- */
 /* Al pasar el ratón, al enfocar con el teclado o al tocar: el mismo texto. */
 let tipAncla = null;
 function mostrarTip(btn) {
@@ -2618,6 +2619,8 @@ async function comprobarPuerto(id, puerto) {
   state.portChecking.delete(clave);
   if (state.drawerId === id) await cargarPuertos(id);
 }
+/* Los motivos del servidor vienen unas veces con punto y otras sin él. */
+const conPunto = (t) => { const s = String(t || "").trim(); return !s || /[.!?…]$/.test(s) ? s : `${s}.`; };
 function puertoFila(x) {
   const riesgo = x.severity && !x.accepted ? RIESGO_PUERTO[x.severity] : null;
   const comprobando = state.portChecking.has(`${state.drawerId}:${x.port}`);
@@ -2645,7 +2648,7 @@ function renderDrawerPorts() {
   if (curso && p.review.cancelled) nota = "Parando…";
   else if (curso) nota = curso.total ? `Revisando… ${curso.checked} de ${curso.total} puertos.` : "Revisando…";
   else if (marcha) nota = p.review.total > 1 ? `Hay una revisión de la red en marcha: ${p.review.done} de ${p.review.total} equipos.` : "Hay otra revisión en marcha.";
-  else if (fallo) nota = `No se pudo revisar: ${fallo.reason}.`;
+  else if (fallo) nota = `No se pudo revisar: ${conPunto(fallo.reason)}`;
   else if (!p.reviewed_at) nota = p.ports.length ? "Esto es lo que se vio al identificarlo. La revisión mira muchos más." : "Todavía no se ha revisado este equipo.";
   else if (!p.answered) nota = `La última vez no contestó a nada, así que no se sabe qué tiene abierto.${p.ports.length ? " Esto es lo último que se vio." : ""}`;
   else if (!p.complete) nota = p.ports.length ? "Dejó de contestar a la mitad: puede haber más puertos abiertos que estos."
@@ -2663,7 +2666,7 @@ function renderDrawerPorts() {
       ${curso && !p.review.cancelled ? '<button type="button" class="btn btn-sm" data-act="ports-stop">Parar</button>' : ""}
       ${apagado ? "" : '<button type="button" class="inline-link" data-act="ports-full">Revisar los 65 535 (unos minutos)</button>'}
     </div>
-    ${p.can_review ? "" : `<p class="dw-note">Ahora no se puede revisar: ${esc(p.why_not || "")}.</p>`}`);
+    ${p.can_review ? "" : `<p class="dw-note">Ahora no se puede revisar: ${esc(conPunto(p.why_not))}</p>`}`);
 }
 
 /* ===================== presencia por día (30 / 90 días) =====================
@@ -2875,16 +2878,16 @@ function renderPresenceRanking() {
     .sort((a, b) => b.r.absent_seconds - a.r.absent_seconds || b.r.observed_seconds - a.r.observed_seconds);
   if (!rows.length) {
     paint($("#presence-ranking"), `<div class="panel-body"><p class="muted">${todos
-      ? "Todavía no hay registro diario. Se irá llenando con cada día que la app esté abierta."
-      : "Ningún equipo vigilado tiene registro diario todavía. Marca como vigilados los que deberían estar siempre."}</p></div>`);
+      ? "Todavía no se sabe. Se irá llenando con cada día que la app esté abierta."
+      : "De los equipos vigilados todavía no se sabe. Marca como vigilados los que deberían estar siempre."}</p></div>`);
     return;
   }
   paint($("#presence-ranking"), `<div class="table-scroll"><table class="htable"><thead><tr><th scope="col">Equipo</th>
-      <th scope="col">En la red</th><th scope="col" class="num">Ausente</th><th scope="col" class="num">Registrado</th>
+      <th scope="col">En línea</th><th scope="col" class="num">Sin conexión</th><th scope="col" class="num">Se miró</th>
       <th scope="col" class="num">Último día</th></tr></thead><tbody>${rows.slice(0, 15).map(({ r, d }) => {
     const pct = r.presence_pct;
     return `<tr><td><button type="button" class="name-btn" data-dev="${d.id}"><b>${esc(d.display_name)}</b><span class="mono">${esc(d.ip || "")}</span></button></td>
-      <td>${pct == null ? '<span class="dim">pocas horas registradas</span>'
+      <td>${pct == null ? '<span class="dim">se miró muy poco</span>'
         : `<div class="hbar good"><span><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></span><b>${esc(FMT_NUM1.format(pct))} %</b></div>`}</td>
       <td class="num${r.absent_seconds ? "" : " dim"}">${esc(horasTxt(r.absent_seconds))}</td>
       <td class="num">${esc(horasTxt(r.observed_seconds))}</td>
@@ -2994,7 +2997,6 @@ function drawLatencyChart(serie) {
   });
 }
 
-function esHoy(v) { const t = toDate(v); return !!t && t.toDateString() === new Date().toDateString(); }
 /* El hueco que siguió a una sesión, que es lo que se busca («¿se cayó la cámara y
    cuánto tiempo?»). Lo calcula el servidor, que sabe qué horas miraba de verdad: con
    la app cerrada, un equipo encendido no se puede dar por ausente. */
@@ -3485,7 +3487,8 @@ async function saveEdit(ev) {
 /* Cientos de avisos casi idénticos (un móvil que entra y sale, MAC privadas que
    rotan) enterraban los importantes. Se agrupan por asunto: equipo + tipo, todas
    las MAC privadas nuevas juntas, y cada gateway por separado. */
-const INVENTARIO_RE = /^Inventario inicial de (\S+): (\d+) equipo\(s\)(?:, (\d+) con MAC privada)?/;
+// Vale también para los avisos guardados por versiones anteriores («5 equipo(s), 2 con MAC privada»).
+const INVENTARIO_RE = /^Inventario inicial de (\S+): (\d+) equipos?(?:\(s\))?(?:, (\d+) con (?:dirección cambiante|MAC privada))?/;
 
 /* El resumen "Inventario inicial de <red>" es un new_device sin equipo: avisa de
    que esta PC entró en una red nueva, no de una MAC privada. */
@@ -3607,7 +3610,7 @@ function describeAlertGroup(g) {
       title: m ? `Inventario inicial de ${m[1]}` : "Inventario inicial de una red nueva",
       // Sin el patrón conocido se enseña el texto del servidor entero, sin recortar.
       lead: m ? `${plural(Number(m[2]), "equipo encontrado", "equipos encontrados")} al entrar en esta red` +
-        `${privadas ? `, ${privadas} con MAC privada` : ""}.` : g.message,
+        `${privadas ? `, ${privadas} con dirección cambiante` : ""}.` : g.message,
       explain: "Al entrar en una red nueva no se avisa equipo por equipo: todo lo que había se resume en este aviso. " +
         "Los equipos que aparezcan a partir de ahora sí generan su propia alerta.",
       device: null,
@@ -3617,12 +3620,12 @@ function describeAlertGroup(g) {
   if (g.tipo === "new_device") {
     const privada = g.key === "new_device|privada";
     return {
-      title: privada ? "Equipos nuevos con MAC privada" : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
+      title: privada ? (n > 1 ? "Equipos nuevos con dirección cambiante" : "Equipo nuevo con dirección cambiante") : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
       lead: privada
-        ? `${plural(n, "dirección privada", "direcciones privadas")}: ${n === 1 ? "oculta" : "ocultan"} su marca. ${n === 1 ? "Puede ser un teléfono" : "Pueden ser teléfonos"} de casa que ${n === 1 ? "cambió" : "cambiaron"} de dirección o alguien que no conoces.`
+        ? `${plural(n, "equipo", "equipos")} sin marca a la vista. ${n === 1 ? "Puede ser un teléfono" : "Pueden ser teléfonos"} de casa que ${n === 1 ? "cambió" : "cambiaron"} de dirección o alguien que no conoces.`
         : (n > 1 ? `${plural(n, "equipo distinto", "equipos distintos")} detectados por primera vez.` : g.message),
       explain: privada
-        ? "iOS y Android usan una MAC distinta por red (y la cambian con el tiempo). Por eso un mismo teléfono puede aparecer varias veces."
+        ? "Los teléfonos usan una dirección distinta en cada red y la cambian con el tiempo. Por eso uno mismo puede aparecer varias veces."
         : "Equipos que el escáner no había visto antes. Revisa que los reconozcas; si no, puedes vigilarlos o bloquearlos.",
       device: n === 1 ? dev : null,
     };
@@ -4355,7 +4358,7 @@ function renderInsights() {
   const maxV = Math.max(1, ...top.map((t) => t[1]));
   paint($("#vendor-bars"), top.map(([k, n]) => {
     const clickable = !/^Otros \d/.test(k) && k !== "Sin dato";
-    const inner = `<span>${esc(k)}</span><div><i class="${k === "MAC privada" || k === "Sin dato" ? "dim" : ""}" style="width:${(n / maxV) * 100}%"></i></div><b>${n}</b>`;
+    const inner = `<span>${esc(k)}</span><div><i class="${k === DIR_CAMBIANTE || k === "Sin dato" ? "dim" : ""}" style="width:${(n / maxV) * 100}%"></i></div><b>${n}</b>`;
     return clickable ? `<li><button type="button" class="bar" data-vendor="${esc(k)}" title="Ver los equipos de ${esc(k)}">${inner}</button></li>` : `<li class="bar">${inner}</li>`;
   }).join("") || `<li class="muted">Sin equipos todavía.</li>`);
 
@@ -4615,13 +4618,13 @@ function huellaTexto(t) {
   return partes.length ? partes.join(", ") : "nada de historial";
 }
 /* Lo que el diálogo de olvidar dice de la copia previa. Se pregunta al servidor
-   antes de abrirlo: con backup_keep = 0 no se hace copia y no se puede prometer. */
+   antes de abrirlo: con las copias apagadas no se hace y no se puede prometer. */
 async function avisoCopiaPrevia() {
   try {
     const b = await api("/api/backup");
     return b.enabled
       ? "Antes se guarda una copia de seguridad de la base."
-      : "Las copias de seguridad están desactivadas (backup_keep = 0): no se hará copia previa y no se podrá recuperar.";
+      : "Las copias de seguridad están apagadas: no se hará copia previa y no se podrá recuperar.";
   } catch (e) {
     return "No se pudo comprobar si las copias de seguridad están activadas: puede que no haya copia previa.";
   }
@@ -5586,7 +5589,7 @@ function bindUI() {
     avisoNombre();
     $("#edit-name").focus();
   });
-  // Explicaciones breves («MAC privada»): ratón, teclado y toque.
+  // Explicaciones breves («Dirección cambiante»): ratón, teclado y toque.
   const tipDe = (el) => (el && el.closest ? el.closest(".tip-btn") : null);
   document.addEventListener("mouseover", (e) => { const b = tipDe(e.target); if (b && b !== tipAncla) mostrarTip(b); });
   document.addEventListener("mouseout", (e) => {

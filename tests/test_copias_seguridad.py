@@ -250,7 +250,7 @@ async def test_la_api_dice_si_las_copias_estan_desactivadas(tmp_path, monkeypatc
                                  base_url="http://test") as c:
         assert (await c.get("/api/backup")).json()["enabled"] is False
         r = await c.post("/api/backup")
-        assert r.status_code == 409 and "backup_keep = 0" in r.json()["detail"]
+        assert r.status_code == 409 and "están apagadas" in r.json()["detail"] and "backup_keep" not in r.json()["detail"]
 
 
 def test_el_panel_muestra_las_copias_al_abrir_ajustes():

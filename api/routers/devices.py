@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from agent import apple_models
 from agent import identity_explain
+from agent.en_palabras import varios
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -977,7 +978,7 @@ def forget_devices(body: ForgetIn, request: Request):
     if not body.apply:
         n = len(se_pueden)
         respuesta.update(applied=False, forgotten=[], message=(
-            f"Se olvidarían {n} equipo(s)." if n else "Ninguno se puede olvidar."))
+            f"Se {'olvidaría' if n == 1 else 'olvidarían'} {varios(n, 'equipo', 'equipos')}." if n else "Ninguno se puede olvidar."))
         return respuesta
     copia = None
     if se_pueden and st.backup.enabled:
@@ -1006,9 +1007,9 @@ def forget_devices(body: ForgetIn, request: Request):
             it.update(forgettable=False,
                       reason="Se volvió a conectar: no se ha olvidado.")
     n = len(olvidados)
-    mensaje = f"{n} equipo(s) olvidado(s)." if n else "No se olvidó ningún equipo."
+    mensaje = f"{varios(n, 'equipo olvidado', 'equipos olvidados')}." if n else "No se olvidó ningún equipo."
     if n and copia is None:
-        mensaje += (" Las copias de seguridad están desactivadas (backup_keep = 0): "
+        mensaje += (" Las copias de seguridad están apagadas: "
                     "no se hizo copia previa y no se puede recuperar.")
     respuesta.update(
         applied=True, forgotten=olvidados, backup=copia,
@@ -1524,15 +1525,17 @@ def bulk_action(body: BulkActionIn, request: Request):
     audit("bulk_action", kind=body.action, requested=len(solicitados),
           succeeded=len(ok), failed=len(fallidos), **({campo: valor} if campo else {}))
     mensaje = (
-        f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
-        if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
+        f"Hecho en {len(ok)} de {varios(len(solicitados), 'equipo', 'equipos')}."
+        if fallidos else f"Hecho en {varios(len(ok), 'equipo', 'equipos')}."
     )
     if guardadas:
-        # Sin esto el aviso era "0 de N procesado(s)" y nadie sabia que quedaban
+        # Sin esto el aviso era "0 de N" y nadie sabia que quedaban
         # N reglas guardadas que se aplicaran solas (al abrir como administrador,
         # cuando el equipo vuelva...).
         mensaje += (
-            f" {guardadas} regla(s) de bloqueo quedaron guardadas sin aplicar: "
+            " 1 regla de bloqueo quedó guardada sin aplicar: se aplicará sola cuando sea posible, "
+            "o puedes borrarla en Reglas." if guardadas == 1 else
+            f" {guardadas} reglas de bloqueo quedaron guardadas sin aplicar: "
             "se aplicarán solas cuando sea posible, o puedes borrarlas en Reglas."
         )
     return {

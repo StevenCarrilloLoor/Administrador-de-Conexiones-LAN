@@ -100,7 +100,7 @@ async def test_olvidar_borra_el_historial_conserva_las_alertas_y_copia_antes(cli
 
     r = (await client.post("/api/devices/forget", json={"device_ids": [dev, 999999], "apply": True})).json()
     assert r["forgotten"] == [dev] and r["missing"] == [999999]
-    assert r["message"] == "1 equipo(s) olvidado(s)."
+    assert r["message"] == "1 equipo olvidado."
     assert app.state.device_repo.get(dev) is None
     for tabla in ("connection_events", "device_daily", "device_metrics"):
         assert _filas(app, tabla, dev) == 0, tabla
