@@ -92,14 +92,15 @@ def sin_repetir(item: dict, despierto: bool, ahora: datetime, visto: object = No
     """El mismo dato, un silencio más viejo si el equipo estaba para contestar.
 
     `visto`: cuándo se supo por última vez, si se puede asegurar que desde entonces no se le ha preguntado. De un
-    dato guardado antes de que se apuntaran los silencios no se puede: ahí cuentan todos los días."""
+    dato guardado antes de que se apuntaran los silencios, o que ya lleva alguno sin su fecha, no se puede: ahí
+    cuentan todos los días."""
     copia = dict(item)
     if despierto:
-        copia["missed"] = int(copia.get("missed") or 0) + 1
-        hueco = _dias(copia.get("asked_at") or visto, ahora)
-        if hueco is not None and hueco > 1:         # una ronda gasta como mucho un día
-            copia["away"] = round(float(copia.get("away") or 0) + hueco - 1, 2)
-        copia["asked_at"] = ahora.isoformat()
+        hueco = _dias(copia.get("asked_at") or (None if copia.get("missed") else visto), ahora) or 0
+        fuera = float(copia.pop("away", 0) or 0) + max(hueco - 1, 0)        # una ronda gasta como mucho un día
+        # Nunca más días que los que han pasado: con la hora mal en una sola ronda, el salto se quedaba para siempre.
+        fuera = min(fuera, max(_dias(copia.get("seen_at") or ultima_vez(copia), ahora) or 0, 0))
+        copia.update(missed=int(copia.get("missed") or 0) + 1, asked_at=ahora.isoformat(), **({"away": round(fuera, 2)} if fuera else {}))
     return copia
 
 

@@ -1651,7 +1651,8 @@ pantalla lo dijera.
 - **Los días en que nadie preguntó no son silencio** (la PC apagada, el equipo dormido o de viaje): cada ronda gasta como mucho un
   día y el resto se aparta en `away`; `asked_at` es la última ronda en que calló despierto. Sin eso, una impresora que ya callaba al
   irse volvía de veinte días de vacaciones como ordenador durante una hora. De lo guardado por una versión anterior no se sabe
-  cuándo se le preguntó: ahí cuentan todos los días.
+  cuándo se le preguntó: ahí cuentan todos los días. `away` nunca pasa de los días transcurridos: con la hora de la PC mal en una sola
+  ronda (la pila de la placa agotada), el salto congelaba lo viejo durante años.
 - **Lo que no cambia:** un iPhone que cierra un puerto una tarde o un equipo que vuelve tras meses conservan lo que se sabía.
 - **Medido** sobre una copia de la base real (145 equipos): reclasificar no cambia ninguno; 12 rondas simuladas sobre los 27
   recientes corrigen el router y quitan a otros dos equipos servicios que ya no tienen. Tarda 8 rondas, unas 2 h.
