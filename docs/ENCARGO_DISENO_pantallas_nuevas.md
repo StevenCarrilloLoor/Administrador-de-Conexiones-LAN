@@ -2,10 +2,8 @@
 
 **Qué es:** el material para `/design` de todo lo que el servidor ya sabe hacer y todavía no tiene pantalla.
 **Cuándo leerlo:** antes de tocar la portada, de añadir una vista o de diseñar cualquiera de las piezas de abajo.
-**Estado:** LIENZO HECHO, SIN APROBAR (22-dic-2026): https://claude.ai/artifact/A924WMu8m6ofvvYWxmWVqR. No se implementa nada en
-`dashboard/` hasta que el dueño lo apruebe. La parte del servidor está hecha y probada. De interfaz solo
-hay la primera cifra de la portada («Internet · Funciona»), el aviso de corte y, en la ficha, «Puertos abiertos» con su
-botón, hecho con piezas que ya existían (`renderDrawerPorts` en `dashboard/app.js`): funciona, falta su diseño.
+**Estado:** LIENZO APROBADO por el dueño el 22-dic-2026: https://claude.ai/artifact/A924WMu8m6ofvvYWxmWVqR, dirección A («El
+hilo») y con el movimiento de la muestra. Cómo va la programación: `docs/PENDIENTES.md`.
 **Guía que se sigue:** `C:\Users\steve\.claude\prompts\diseno-de-interfaces.md` entera. No es un escaparate: es una
 herramienta de uso diario, pero con color e identidad.
 
