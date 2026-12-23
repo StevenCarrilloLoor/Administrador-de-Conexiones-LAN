@@ -48,9 +48,9 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   confianza del vínculo, y marca **la propia PC** en el inventario por todas sus MAC.
 - **Etiquetado manual**: nombre personalizado y grupo por dispositivo (p. ej.
   "Notebook de Juan", grupo "familia").
-- **Panel web en tiempo real** (WebSocket, sin refrescar) organizado en seis secciones con
+- **Panel web en tiempo real** (WebSocket, sin refrescar) organizado en siete secciones con
   navegación lateral, que en el celular pasa a una barra inferior (ver §5.6): **Resumen**,
-  **Dispositivos**, **Alertas**, **Reglas y horarios**, **Análisis** y **Ajustes**.
+  **Internet**, **Dispositivos**, **Alertas**, **Reglas y horarios**, **Análisis** y **Ajustes**.
 - **Resumen** de un vistazo: indicadores, lo que **requiere atención** (alertas críticas,
   vigilados caídos, bloqueos activos, equipos sin identificar o nuevos), quién está en línea,
   la actividad reciente con cambios de IP y las redes donde se vieron equipos.
@@ -233,8 +233,8 @@ Ejercita la API, el dashboard y un escaneo real, y escribe `logs\verify.log`.
 
 ### 5.4 Acceder desde el celular / otra PC de la LAN
 1. Ejecuta **`run_server_lan.bat`** (escucha en `0.0.0.0`).
-2. Averigua la IP de esta PC con `ipconfig` (p. ej. `192.168.0.15`).
-3. En el otro dispositivo abre `http://192.168.0.15:18765/`.
+2. Mira en Ajustes, General, «Ver desde el móvil»: da la dirección completa (p. ej. `http://192.168.0.15:18765/`).
+3. Ábrela en el otro dispositivo, conectado a la misma red.
 4. Si no carga, permite el puerto 18765 en el Firewall de Windows para redes privadas.
 
 > **Seguridad**: el dashboard **exige inicio de sesión** (`server.auth_required = true`
@@ -285,16 +285,18 @@ sistema en ningún momento**.
 
 | Sección | Para qué sirve |
 |---|---|
-| **Resumen** | Estado de la red de un vistazo y lista de lo que requiere atención, con el botón que lo resuelve al lado. |
-| **Dispositivos** | Inventario completo. Vistas rápidas (Todos, En línea, Nuevos, Vigilados, Sin identificar, Bloqueados), buscador por palabras, filtros por red, tipo, grupo y conexión, tabla ordenable o tarjetas. Clic en una fila abre el detalle, con la presencia de las últimas 24 h y la de **30 o 90 días, día a día**. |
+| **Resumen** | Si internet va, dibujado: esta PC, el router y la calle unidos por un hilo que se corta donde falla, con qué hacer al lado. Debajo, lo que requiere atención con el botón que lo resuelve, quién está en línea, la actividad y el resumen de hoy. El primer día guía con tres pasos («Para empezar»). |
+| **En casa** (desde el Resumen) | Qué personas están en casa y desde cuándo, según sus móviles; quién salió y de quién no se sabe. Avisos por persona y resumen de cada noche. |
+| **Internet** | Para qué da ahora la conexión; cortes de 24 horas y 7 días, con lo que no se midió a puntos; velocidad frente a lo contratado; consumo de la casa si el router lo da; informe para el proveedor. Desde aquí, **Wi‑Fi de casa**: la señal en vivo y en qué sitio llega mal. |
+| **Dispositivos** | Inventario completo. Vistas rápidas (Todos, En línea, Nuevos, Vigilados, Sin identificar, Bloqueados), buscador por palabras, filtros por red, tipo, grupo y conexión, tabla ordenable o tarjetas. **Revisar uno tras otro** pregunta por los equipos nuevos, uno por pantalla, y marcar varios los contesta de una vez. Clic en una fila abre el detalle: **¿Qué le pasa?** mide el equipo junto con el router y dice de qué lado está el problema; **Qué cambió** guarda sus cambios; sus puertos abiertos salen como puertas, con cómo cerrar cada una; y la presencia de las últimas 24 h y la de **30 o 90 días, día a día**. |
 | **Alertas** | Bandeja agrupada por asunto, con filtros por estado y gravedad, detalle con explicación y "marcar como leídas" por asunto o todo. |
 | **Reglas y horarios** | Constructor de reglas en frase, vista previa en la semana y lista de reglas con su estado en vivo. |
-| **Análisis** | Identificación; **redes virtuales de esta PC** (quién está en línea ahora en Tailscale, ZeroTier, Radmin VPN y Hamachi, por su nombre, con «Comprobar ahora» para preguntar a los ya conocidos); **qué vio el último barrido** de cada red física (cuántos equipos encontró cada método y los avisos en palabras); salud de 24 h desglosada por fuente, presencia de 30 días por equipo (vigilados o todos, ordenados por horas de ausencia), tipos y fabricantes (clic para filtrar), ancho de banda y router. La tarjeta «Red actual» de la barra lateral avisa en una línea cuando el último barrido lo justifica (no contestó nadie, barrido a medias, solo contesta el router, Npcap no oye) y lleva a la explicación. |
-| **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación (Excel, CSV y JSON) e importación de nombres, grupos y notas con vista previa, copias de seguridad, limpieza de equipos que ya no se ven, estado e integridad de la base, prueba de velocidad, atajos y límites. |
+| **Análisis** | Primero **Seguridad**: qué hay que arreglar, de lo más grave a lo menos, cómo se hace y un botón para comprobar que quedó cerrado; y los puertos de cada equipo. En las demás pestañas: identificación; **redes virtuales de esta PC** (quién está en línea ahora en Tailscale, ZeroTier, Radmin VPN y Hamachi, por su nombre, con «Comprobar ahora» para preguntar a los ya conocidos); **qué vio el último barrido** de cada red física (cuántos equipos encontró cada método y los avisos en palabras); salud de 24 h desglosada por fuente, presencia de 30 días por equipo (vigilados o todos, ordenados por horas de ausencia), tipos y fabricantes (clic para filtrar), ancho de banda y router. La tarjeta «Red actual» de la barra lateral avisa en una línea cuando el último barrido lo justifica (no contestó nadie, barrido a medias, solo contesta el router, Npcap no oye) y lleva a la explicación. |
+| **Ajustes** | General: lo que antes se cambiaba en `config.ini`, con sus límites y cuándo se aplica, **Cerrar y abrir ahora**, «Ver desde el móvil» y abrir con Windows. Copias de seguridad: hacer una y **volver a una**, comparando antes lo que se gana y se pierde. Avisos en el móvil paso a paso. Además, ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación (Excel, CSV y JSON) e importación de nombres, grupos y notas con vista previa, limpieza de equipos que ya no se ven, estado e integridad de la base, prueba de velocidad, atajos y límites. |
 
 Atajos de teclado (se pueden desactivar en Ajustes, salvo `Ctrl`+`K`): `Ctrl`+`K` paleta de
 comandos (equipos, filtros y acciones; empieza con `>` para ver solo acciones), `/` filtrar la
-lista, `R` escanear, `V` tabla o tarjetas, `T` tema, `1`…`6` secciones, `J`/`K` siguiente o
+lista, `R` escanear, `V` tabla o tarjetas, `T` tema, `1`…`7` secciones, `J`/`K` siguiente o
 anterior equipo con el detalle abierto, `?` ayuda y `Esc` cerrar.
 
 El tema sigue al sistema por defecto y puede fijarse en claro u oscuro desde la barra lateral.
@@ -415,9 +417,10 @@ Administrador de Conexiones LAN/
 │   └── routers/           # devices, overview, alerts, rules, network, tools, auth, home,
 │                          # internet, wifi, ports, settings
 ├── dashboard/             # Panel (HTML + CSS + JS vanilla, sin compilación)
-│   ├── index.html         # estructura: navegación, seis secciones, detalle, diálogos
+│   ├── index.html         # estructura: navegación, secciones, detalle, diálogos
 │   ├── styles.css         # sistema visual: tokens, temas claro/oscuro, responsive
-│   ├── app.js             # lógica del panel
+│   ├── app.js             # lógica común, dispositivos, alertas y reglas
+│   ├── vistas/            # una pareja .js y .css por pantalla (Internet, En casa, Seguridad…)
 │   ├── login.html, login.js
 │   └── vendor/chart.umd.min.js
 ├── db/                    # SQLite: esquema + repositorios
@@ -590,8 +593,8 @@ hora local; se conservan las 5 últimas de ese nombre, así que olvidar otro equ
 no pisa la copia que tenía al anterior). Cada copia se
 hace con la API de copia de SQLite (es consistente aunque el escáner esté escribiendo), queda
 en un solo archivo, se comprueba con `quick_check` y solo entonces sustituye a la anterior.
-Ajustes › Datos y exportación muestra la última y permite hacer una al momento. Para
-**restaurar**: `POST /api/backup/restore` desde esta PC y cerrar y abrir la aplicación; guarda
+Ajustes, Copias de seguridad, las enseña todas y permite hacer una al momento. Para
+**restaurar**: «Volver a esta» desde esta PC y «Cerrar y abrir ahora»; guarda
 antes la base de hoy y conserva la contraseña actual. Si la base se estropea y no se puede leer,
 al abrir la aplicación se ofrece volver a la última copia buena, y la dañada se guarda aparte. A
 mano: cierra la aplicación, pon la copia en lugar de `lanmanager.db` (borrando

@@ -750,3 +750,27 @@ def test_empezar_a_escuchar_se_hace_con_un_boton_y_dice_si_no_se_pudo(js, aviso)
     """)
     assert r["sale"] == [["/api/preferences", '{"changes":{"passive_dhcp":true}}'], ["estado"], ["pinta"]]
     assert r["dichos"][0] == [aviso, "bad"] if aviso else r["dichos"][0][1] == "good"
+
+
+@con_node
+def test_en_el_telefono_un_titulo_deducido_no_repite_la_marca_debajo(js):
+    """El título «Marca · Tipo · .20» ya lo dice: repetirlo debajo solo alargaba la lista. Con dueño, sí se enseña."""
+    filas = [equipo(20, display_name="Tuya · IoT · .20", name_source="deducido"), equipo(21, display_name="Sin identificar · .21"),
+             equipo(22, display_name="Tuya · IoT · .22", name_source="deducido", owner="Ana"),
+             equipo(23, display_name="Tele del salón", name_source="tuyo")]
+    r = js(f"""
+        let html = ""; paint = (el, h) => {{ if (h.includes("<tr ")) html = h; }};
+        const filas = prepareDevices({json.dumps(filas)});
+        renderTable(filas, filas);
+        return html.split("<tr ").slice(1).map((f) => f.includes('cell-sub repite"'));
+    """)
+    assert r == [True, True, False, False]
+
+
+@con_node
+def test_el_router_no_se_nombra_dos_veces(js):
+    r = js("""
+        const con = (n) => { state.devices = [{ id: 1, ip: "10.0.0.1", online: true, display_name: n }]; return netCardGatewayHtml("10.0.0.1", null); };
+        return [con("Router · .1"), con("ROUTER del pasillo"), con("Huawei · .1"), con("Routerboard")].map((h) => h.match(/>([^<]*)</)[1]);
+    """)
+    assert r == ["Router", "ROUTER del pasillo", "Router Huawei", "Router Routerboard"]
