@@ -39,7 +39,7 @@ def abrir(js, respuesta, extra="", equipos=None):
 def test_sin_revisar_ofrece_el_boton_y_no_pide_nada_solo(js):
     r = abrir(js, ficha())
     assert 'data-act="ports-review" >' in r["html"].replace("  ", " ") or 'data-act="ports-review">' in r["html"]
-    assert "Revisar puertos" in r["html"] and "Todavía no se ha revisado" in r["html"]
+    assert "Revisar puertos" in r["html"] and "Todavía no se han revisado sus puertos" in r["html"]
     assert all(p["metodo"] == "GET" for p in r["peticiones"]) and r["esperas"] == []
 
 
@@ -59,7 +59,7 @@ def test_lo_abierto_dice_el_riesgo_que_hacer_y_como_comprobarlo(js):
     assert "Riesgo alto" in h and "Desactívalo en la configuración." in h and 'data-port-check="23"' in h
     assert "&lt;b&gt;BusyBox" in h and "<b>BusyBox" not in h        # lo que dice el aparato no es HTML
     assert 'href="http://192.168.0.7:80/"' in h and "Se llega desde internet" in h
-    assert "Revisar otra vez" in h
+    assert "Revisar puertos otra vez" in h
 
 
 @con_node
@@ -93,7 +93,8 @@ def test_pulsar_revisa_solo_ese_equipo_y_sigue_el_avance(js):
     assert r["peticiones"][0] == {"metodo": "POST", "ruta": "/api/ports/review",
                                   "cuerpo": {"device_id": 7, "level": "rapida"}}
     assert "40 de 78" in r["html"] and 'data-act="ports-stop"' in r["html"]
-    assert 'data-act="ports-review" disabled' in r["html"] and r["esperas"] == [1500]
+    # Mientras dura solo se puede parar: el botón de revisar no está, así que no se empieza dos veces.
+    assert 'data-act="ports-review"' not in r["html"] and r["esperas"] == [1500]
 
 
 @con_node
@@ -214,7 +215,7 @@ def test_si_dejo_de_contestar_a_mitad_no_se_dice_que_no_hay_nada(js):
     h = abrir(js, revisada(level="completa", checked=71, complete=False))["html"]
     assert "Dejó de contestar a la mitad" in h and "Ninguno de los" not in h and "71" in h
     h = abrir(js, revisada(level="completa", checked=71, complete=False, ports=[TELNET]))["html"]
-    assert "Dejó de contestar a la mitad" in h and "puede haber más" in h
+    assert "Dejó de contestar a la mitad" in h and "Puede haber más puertos abiertos" in h
     marcha = {**PARADA, "running": True, "total": 1, "current": [{"device_id": 7, "checked": 40, "total": 78}]}
     r = abrir(js, ficha(review=marcha), f"""
         __respuestas["GET /api/devices/7/ports"] = {{ body: {json.dumps(revisada(complete=False, review=PARADA))} }};
@@ -239,8 +240,8 @@ def test_si_se_abre_otro_equipo_la_respuesta_vieja_no_pinta(js):
 
 
 def test_la_explicacion_va_en_su_linea_y_el_numero_no_se_come_el_ancho():
-    """Salia pegada al titulo («cifrarQuien esté…»), tambien en «Cómo lo sabemos»."""
+    """Salia pegada al titulo («cifrarQuien esté…»), tambien en «Cómo lo sabemos». El número va encima de su puerta."""
     from tests.test_revision_panel import APP_JS, _regla_css
     assert "display:block" in _regla_css(".evidence .ev-v .sub")
-    assert "grid-template-columns:48px minmax(0,1fr) auto" in _regla_css(".evidence.puertos li")
-    assert '<ul class="evidence puertos">' in APP_JS
+    assert "grid-template-columns:76px minmax(0,1fr)" in _regla_css(".sg-pisos>li")
+    assert '<ul class="sg-pisos">' in APP_JS

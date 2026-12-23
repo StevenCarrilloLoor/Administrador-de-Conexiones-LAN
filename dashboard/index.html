@@ -541,15 +541,50 @@
 
         <!-- ============================= ANÁLISIS ============================= -->
         <section class="view" id="view-analisis" data-title="Análisis" aria-labelledby="page-title" hidden>
+          <div class="sg-barra">
+            <div class="tabs" role="tablist" aria-label="Apartados de Análisis" id="seg-pestanas">
+              <button type="button" role="tab" id="segt-seguridad" aria-controls="segp-seguridad" aria-selected="true" data-hacer="seg-pestana" data-apartado="seguridad">Seguridad</button>
+              <button type="button" role="tab" id="segt-identificacion" aria-controls="segp-identificacion" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="identificacion">Identificación</button>
+              <button type="button" role="tab" id="segt-redes" aria-controls="segp-redes" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="redes">Redes virtuales</button>
+              <button type="button" role="tab" id="segt-barrido" aria-controls="segp-barrido" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="barrido">Último barrido</button>
+              <button type="button" role="tab" id="segt-salud" aria-controls="segp-salud" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="salud">Salud de la conexión</button>
+              <button type="button" role="tab" id="segt-presencia" aria-controls="segp-presencia" aria-selected="false" tabindex="-1" data-hacer="seg-pestana" data-apartado="presencia">Presencia</button>
+            </div>
+            <div class="seg sg-seg" role="group" aria-label="Qué ver de Seguridad" id="seg-modo">
+              <button type="button" data-hacer="seg-modo" data-modo="arreglar" aria-pressed="true">Qué arreglar</button>
+              <button type="button" data-hacer="seg-modo" data-modo="puertos" aria-pressed="false">Puertos</button>
+            </div>
+          </div>
+          <!-- Lo pinta vistas/seguridad.js con GET /api/security y GET /api/ports. -->
+          <div class="stack" role="tabpanel" id="segp-seguridad" aria-labelledby="segt-seguridad">
+            <div id="seg-arreglar"></div>
+            <div class="stack" id="seg-puertos" hidden>
+              <div id="seg-marcha"></div>
+              <div id="seg-cerrar"></div>
+              <div id="seg-equipos"></div>
+              <div class="fila f11 sg-arriba" id="seg-abajo"><div id="seg-auto"></div><div id="seg-saltados"></div></div>
+            </div>
+          </div>
+          <div class="stack" role="tabpanel" id="segp-identificacion" aria-labelledby="segt-identificacion" hidden>
           <div class="kpis" id="ins-kpis" aria-label="Indicadores de identificación">
             <div class="kpi"><span class="kpi-k">Con identidad útil</span><span class="kpi-v"><b id="ins-identified">–</b><small id="ins-identified-of"></small></span></div>
             <div class="kpi"><span class="kpi-k">Confianza alta</span><span class="kpi-v"><b id="ins-high">–</b><small>85 o más</small></span></div>
-            <div class="kpi"><span class="kpi-k">Latencia mediana en la LAN</span><span class="kpi-v"><b id="ins-latency">–</b><small id="ins-latency-note"></small></span></div>
             <div class="kpi"><span class="kpi-k">Por identificar</span><span class="kpi-v"><b id="ins-unknown">–</b></span></div>
+          </div>
+            <div class="fila f11 sg-arriba">
+              <section class="panel" aria-labelledby="tb-title">
+                <header class="panel-head"><h2 id="tb-title">Tipos de equipo</h2></header>
+                <ul class="bars" id="type-bars"></ul>
+              </section>
+              <section class="panel" aria-labelledby="vb-title">
+                <header class="panel-head"><h2 id="vb-title">Fabricantes</h2><span class="panel-note">por el prefijo de la MAC</span></header>
+                <ul class="bars" id="vendor-bars"></ul>
+              </section>
+            </div>
           </div>
           <!-- Redes virtuales (dónde se juega con otros PCs) y lo que vio el último
                barrido de cada red física: GET /api/network/virtual y /visibility. -->
-          <div class="row">
+          <div class="stack" role="tabpanel" id="segp-redes" aria-labelledby="segt-redes" hidden>
             <section class="panel grow-3" id="vn-panel" aria-labelledby="vn-title">
               <header class="panel-head vn-head">
                 <div class="vn-head-text">
@@ -567,40 +602,22 @@
                 cuando hay equipos de ZeroTier, Radmin VPN o Hamachi a los que preguntar: les pregunta con Windows, solo a
                 ellos, y tarda hasta 6 s.</p>
             </section>
+          </div>
+          <div class="stack" role="tabpanel" id="segp-barrido" aria-labelledby="segt-barrido" hidden>
             <section class="panel grow-2" id="que-vio" tabindex="-1" aria-labelledby="qv-title">
               <header class="panel-head"><h2 id="qv-title">Qué vio el último barrido</h2><span class="panel-note" id="qv-meta"></span></header>
               <div id="qv-body"><div class="vn-skel" aria-hidden="true"><i></i><i></i></div></div>
               <p class="panel-foot">Cada método cuenta direcciones IP, y un equipo puede tener varias. Dispositivos los junta por equipo.</p>
             </section>
           </div>
-          <div class="row">
+          <div class="stack" role="tabpanel" id="segp-salud" aria-labelledby="segt-salud" hidden>
             <section class="panel grow-3" aria-labelledby="hl-title">
               <header class="panel-head"><h2 id="hl-title">Salud de la conexión · 24 h</h2><span class="panel-note" id="health-meta"></span></header>
+              <p class="sg-lat"><span>Latencia mediana en la LAN</span><b id="ins-latency">–</b><small id="ins-latency-note"></small></p>
               <div id="health-ranking"></div>
               <p class="panel-foot">No responder a ping no significa estar desconectado: cámaras y móviles en reposo
                 suelen ignorarlo aunque sigan en la red. La presencia la decide el escaneo ARP.</p>
             </section>
-            <div class="stack grow-2">
-              <section class="panel" aria-labelledby="tb-title">
-                <header class="panel-head"><h2 id="tb-title">Tipos de equipo</h2></header>
-                <ul class="bars" id="type-bars"></ul>
-              </section>
-              <section class="panel" aria-labelledby="vb-title">
-                <header class="panel-head"><h2 id="vb-title">Fabricantes</h2><span class="panel-note">por el prefijo de la MAC</span></header>
-                <ul class="bars" id="vendor-bars"></ul>
-              </section>
-            </div>
-          </div>
-          <section class="panel" id="presence-panel" aria-labelledby="pr-title" hidden>
-            <header class="panel-head"><h2 id="pr-title">Presencia · 30 días</h2>
-              <span class="panel-note">quién ha faltado más, sobre el tiempo que la app estuvo registrando</span>
-              <div class="seg seg-mini" role="group" aria-label="Qué equipos mostrar">
-                <button type="button" data-pr-scope="watched" aria-pressed="true">Vigilados</button>
-                <button type="button" data-pr-scope="all" aria-pressed="false">Todos</button>
-              </div>
-            </header>
-            <div id="presence-ranking"></div>
-          </section>
           <div class="row">
             <section class="panel grow-3" aria-labelledby="bw-title">
               <header class="panel-head"><h2 id="bw-title">Consumo de ancho de banda</h2></header>
@@ -617,6 +634,20 @@
                 </div>
               </div>
             </section>
+          </div>
+          </div>
+          <div class="stack" role="tabpanel" id="segp-presencia" aria-labelledby="segt-presencia" hidden>
+          <section class="panel" id="presence-panel" aria-labelledby="pr-title" hidden>
+            <header class="panel-head"><h2 id="pr-title">Presencia · 30 días</h2>
+              <span class="panel-note">quién ha faltado más, sobre el tiempo que la app estuvo registrando</span>
+              <div class="seg seg-mini" role="group" aria-label="Qué equipos mostrar">
+                <button type="button" data-pr-scope="watched" aria-pressed="true">Vigilados</button>
+                <button type="button" data-pr-scope="all" aria-pressed="false">Todos</button>
+              </div>
+            </header>
+            <div id="presence-ranking"></div>
+          </section>
+            <p class="panel vacio sg-sinpresencia">Todavía no ha llegado la presencia de los últimos 30 días.</p>
           </div>
         </section>
 
