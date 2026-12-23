@@ -56,6 +56,12 @@ AVISO_MINIMO = 60.0
 REINICIO_MAX = 900.0      # sin red menos que esto en pleno corte: reinicio del router
 RELOJ_ATRAS = 30.0        # un retroceso mayor es una correccion de hora, no ruido
 PORTAL_CADA = 600.0       # comprobacion de portal cautivo (hoteles, cafeterias)
+# «Va lento o a ratos» se decide con las ultimas mediciones (unos cinco minutos): un
+# ping perdido de los cuatro de una sola son 25 puntos y no dice nada de la linea.
+RECIENTES = 10
+LENTO_MS = 150.0          # desde aqui se nota en una videollamada (ver CRITERIOS_CALIDAD)
+INESTABLE_PCT = 3.0       # de perdida: el video ya no la tapa con su reserva
+CASILLA = timedelta(minutes=15)      # tramo en el que se mira si hubo perdidas
 
 # Tres operadores distintos: que falle uno no es "no hay internet".
 OBJETIVOS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("9.9.9.9", 443))
@@ -124,10 +130,10 @@ def veredicto(*, gateway: Optional[str], router_ok: Optional[bool],
 # Explicaciones: que pasa y que hacer, en palabras de quien no sabe de redes
 # --------------------------------------------------------------------------- #
 _TEXTOS = {
-    OK: ("Internet funciona", "Esta PC llega al router, a internet y a los nombres de las páginas.", ""),
+    OK: ("Internet funciona", "Esta PC llega al router y a internet, y encuentra las páginas.", ""),
     SIN_RED: (
         "Esta PC no está conectada a ninguna red",
-        "No hay cable ni Wi‑Fi con un router detrás, así que no se puede saber si internet funciona en casa.",
+        "Ni por cable ni por Wi‑Fi, así que no se puede saber si internet funciona en casa.",
         "Conecta el Wi‑Fi o el cable de esta PC."),
     ROUTER: (
         "Esta PC no llega al router",
@@ -145,16 +151,19 @@ _TEXTOS = {
         "No hay internet",
         "Nadie de fuera contesta. Tu router tampoco responde a la comprobación, pero nunca lo hace, así "
         "que no se puede saber si el fallo es suyo o del proveedor.",
-        "Prueba a abrir la página del router: si abre, el fallo es del proveedor."),
+        "Abre la página del router en el navegador. Si se abre, el fallo es del módem, de la línea o del "
+        "proveedor; si no se abre, reinicia el router."),
     DNS: (
         "Hay conexión, pero no se encuentran las páginas",
-        "Internet responde, pero falla el servicio que traduce los nombres de las páginas (DNS). Se nota "
-        "como «no se puede acceder a este sitio» en todo.",
-        "Reinicia el router. Si se repite, cambia el DNS de esta PC a 1.1.1.1 u 8.8.8.8."),
+        "Internet responde, pero falla el servicio que traduce los nombres de las páginas (DNS). El "
+        "navegador dirá «No se puede acceder a este sitio» con cualquier página.",
+        "Reinicia el router. Si se repite, llama a tu proveedor y dile que hay conexión, pero no se "
+        "encuentran las páginas."),
     VPN: (
         "No hay internet a través de la VPN",
         "Esta PC sale a internet por una VPN y por ahí no contesta nadie. El router sí responde.",
-        "Desconecta la VPN y mira si vuelve: si vuelve, el fallo es de la VPN; si no, de tu proveedor."),
+        "Desconecta la VPN y mira si vuelve: si vuelve, el fallo es de la VPN; si no, del módem, de la línea "
+        "o del proveedor."),
     PORTAL: (
         "La red pide iniciar sesión",
         "Es una red con página de entrada (hotel, universidad, cafetería): hasta que entres no deja "
@@ -164,16 +173,27 @@ _TEXTOS = {
 
 
 def explicar(estado: str, *, medium: Optional[str] = None,
-             signal_pct: Optional[int] = None, dns_ok: Optional[bool] = True) -> dict:
-    """{title, explanation, action} del estado, afinado con lo que se sabe del Wi-Fi."""
+             signal_pct: Optional[int] = None, dns_ok: Optional[bool] = True,
+             gateway: Optional[str] = None, lento: Optional[dict] = None) -> dict:
+    """{title, explanation, action} del estado, afinado con lo que se sabe: la senal del
+    Wi-Fi, la direccion del router (`gateway`) y si va lento (`lento`, ver reciente())."""
     titulo, porque, hacer = _TEXTOS.get(estado, _TEXTOS[SIN_DISTINGUIR])
     if estado == ROUTER and medium == "wifi" and signal_pct is not None and signal_pct < 40:
         porque = (f"La señal Wi‑Fi de esta PC está en {int(signal_pct)} %, muy baja: lo más probable es que "
                   "estés demasiado lejos del router.")
         hacer = "Acércate al router o conecta la PC por cable y mira si vuelve."
     if estado == OK and dns_ok is None:
-        porque = ("Esta PC llega al router y a internet. Si los nombres de las páginas funcionan no se "
-                  "pudo comprobar.")
+        porque = "Esta PC llega al router y a internet. Falta comprobar si se encuentran las páginas."
+    if estado == SIN_DISTINGUIR and gateway:
+        hacer = (f"Escribe {gateway} en el navegador. Si se abre la página del router, el fallo es del módem, de "
+                 "la línea o del proveedor; si no se abre, reinicia el router.")
+    if estado == OK and lento and lento["slow"]:
+        titulo = "Va lento o a ratos"
+        porque = (f"Responde, pero se pierde el {lento['loss_pct']:.0f} % de lo que se envía. " if lento["loss_pct"]
+                  else f"Responde, pero tarda mucho ({ms_en_palabras(lento['latency_ms'])}). ") \
+            + "Las videollamadas pueden cortarse."
+        hacer = ("Mira si alguien está descargando algo grande y mide la velocidad. Si sigue así, llama a tu "
+                 "proveedor.")
     return {"title": titulo, "explanation": porque, "action": hacer}
 
 
@@ -193,9 +213,9 @@ def calidad(latencia_ms: Optional[float], perdida_pct: Optional[float]) -> Optio
         return None
     perdida = perdida_pct or 0.0
     usos = {
-        "videollamadas": latencia_ms < 150 and perdida < 1.0,
+        "videollamadas": latencia_ms < LENTO_MS and perdida < 1.0,
         "juegos": latencia_ms < 60 and perdida < 1.0,
-        "video": perdida < 3.0,
+        "video": perdida < INESTABLE_PCT,
     }
     if all(usos.values()):
         nivel = "buena"
@@ -206,6 +226,26 @@ def calidad(latencia_ms: Optional[float], perdida_pct: Optional[float]) -> Optio
     else:
         nivel = "mala"
     return {"level": nivel, "uses": usos, "loss_known": perdida_pct is not None}
+
+
+def reciente(muestras: Iterable[Muestra]) -> dict:
+    """{slow, latency_ms, loss_pct} de las ultimas mediciones buenas.
+
+    Una perdida cuenta cuando aparece en CONFIRMAR mediciones, igual que un corte.
+    slow None: con tan pocas mediciones no se sabe.
+    """
+    buenas = [m for m in muestras if m.internet_ok]
+    perdidas = [m.loss_pct for m in buenas if m.loss_pct is not None]
+    con_perdida = sum(p > 0 for p in perdidas)
+    perdida: Optional[float] = None
+    if con_perdida >= CONFIRMAR:
+        perdida = round(sum(perdidas) / len(perdidas), 1)
+    elif perdidas and (not con_perdida or len(perdidas) >= CONFIRMAR):
+        perdida = 0.0
+    latencia = percentil((m.internet_ms for m in buenas), 0.5)
+    lento = None if len(buenas) < CONFIRMAR else \
+        (latencia or 0.0) >= LENTO_MS or (perdida or 0.0) > INESTABLE_PCT
+    return {"slow": lento, "latency_ms": latencia, "loss_pct": perdida}
 
 
 # --------------------------------------------------------------------------- #
@@ -463,7 +503,7 @@ def cubetas(muestras: list[dict], cortes: list[dict], desde: datetime, hasta: da
             estado = "sin_datos"
         elif caido > 0:
             estado = "corte"
-        elif perdida is not None and perdida > 3.0:
+        elif perdida is not None and perdida > INESTABLE_PCT:
             estado = "inestable"
         else:
             estado = "ok"
@@ -472,6 +512,90 @@ def cubetas(muestras: list[dict], cortes: list[dict], desde: datetime, hasta: da
                        "latency_ms": percentil((m["internet_ms"] for m in dentro), 0.5),
                        "loss_pct": perdida})
     return salida
+
+
+def segmentos(muestras: list[dict], cortes: list[dict], desde: datetime, hasta: datetime,
+              *, ahora: datetime) -> list[dict]:
+    """La linea de tiempo con sus horas exactas: [{state, from, to, seconds}], sin huecos.
+
+    Los mismos estados que cubetas(). «inestable» se decide por casillas de 15 minutos
+    contadas desde `desde`, que es lo que dura lo que alguien nota como «a ratos».
+    """
+    rangos = _rangos(cortes, ahora)
+    perdidas: dict[int, list[float]] = {}
+    for m in muestras:
+        t = parse_iso(m["timestamp"])
+        if t is not None and desde <= t < hasta and m["internet_ok"] and m["loss_pct"] is not None:
+            perdidas.setdefault((t - desde) // CASILLA, []).append(m["loss_pct"])
+    inestables = {i for i, p in perdidas.items()
+                  if sum(x > 0 for x in p) >= CONFIRMAR and sum(p) / len(p) > INESTABLE_PCT}
+    salida: list[list] = []
+
+    def poner(estado: str, a: datetime, b: datetime) -> None:
+        if b <= a:
+            return
+        if salida and salida[-1][0] == estado:
+            salida[-1][2] = b
+        else:
+            salida.append([estado, a, b])
+
+    hecho = desde
+    for t0, t1, _ in tramos_medidos(muestras, ahora=ahora):
+        t0, t1 = max(t0, hecho), min(t1, hasta)
+        if t1 <= t0:
+            continue
+        poner("sin_datos", hecho, t0)
+        cortan = [r for r in rangos if r[0] < t1 and r[1] > t0]
+        casilla = desde + CASILLA * ((t0 - desde) // CASILLA + 1)
+        marcas = sorted({t0, t1, *(x for r in cortan for x in r if t0 < x < t1),
+                         *([casilla] if casilla < t1 else [])})
+        for a, b in zip(marcas, marcas[1:]):
+            poner("corte" if any(r0 <= a < r1 for r0, r1 in cortan) else
+                  "inestable" if (a - desde) // CASILLA in inestables else "ok", a, b)
+        hecho = t1
+    poner("sin_datos", hecho, hasta)
+    return [{"state": e, "from": a.isoformat(), "to": b.isoformat(), "seconds": round((b - a).total_seconds())}
+            for e, a, b in salida]
+
+
+def _segundos(tramos: list[dict], *estados: str) -> int:
+    return sum(t["seconds"] for t in tramos if t["state"] in estados)
+
+
+def dia_en_palabras(tramos: list[dict], cortes: int) -> tuple[str, str]:
+    """(texto, nivel) de un dia: «14 min de corte», «A ratos, 2 h», «Sin cortes»..."""
+    caido, inestable = _segundos(tramos, "corte"), _segundos(tramos, "inestable")
+    if caido:
+        return f"{duracion(caido)} de corte", "bad"
+    if cortes:                          # quedo tan al borde que no hay tiempo que contar
+        return f"{cortes} {'corte' if cortes == 1 else 'cortes'}", "bad"
+    if inestable:
+        return f"A ratos, {duracion(inestable)}", "warn"
+    return ("Sin cortes", "ok") if _segundos(tramos, "ok") else ("No se midió", "none")
+
+
+def con_coma(valor: float) -> str:
+    """12.5 -> «12,5»; 12.0 -> «12»."""
+    return f"{valor:g}".replace(".", ",")
+
+
+def ms_en_palabras(ms: float) -> str:
+    """«21 ms»; por debajo de 10, con un decimal: ahi si se nota."""
+    return f"{con_coma(round(ms) if ms >= 10 else round(ms, 1))} ms"
+
+
+_MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def dia_y_hora(cuando: datetime, ahora: datetime, tz=None, *, hoy: str = "hoy a las ") -> str:
+    """«hoy a las 14:20», «ayer a las 23:10» o «el 16 dic a las 08:00»."""
+    local, dia = cuando.astimezone(tz), ahora.astimezone(tz).date()
+    if local.date() == dia:
+        return f"{hoy}{local:%H:%M}"
+    if local.date() == dia - timedelta(days=1):
+        return f"ayer a las {local:%H:%M}"
+    anio = f" de {local.year}" if local.year != dia.year else ""
+    return f"el {local.day} {_MESES[local.month - 1]}{anio} a las {local:%H:%M}"
 
 
 def duracion(segundos: float) -> str:
@@ -485,33 +609,42 @@ def duracion(segundos: float) -> str:
     return f"{horas} h" + (f" {minutos} min" if minutos else "")
 
 
+# {causa: (corte acabado, corte en marcha)}. La pantalla, el aviso y el informe la toman de
+# causa_corta(): dicen lo mismo.
 CAUSA_CORTA = {
-    ROUTER: "esta PC no llegaba al router",
-    PROVEEDOR: "el router funcionaba: falló el módem, la línea o el proveedor",
-    SIN_DISTINGUIR: "no se pudo distinguir si fue el router o el proveedor",
-    VPN: "esta PC salía por una VPN que dejó de responder (el router funcionaba)",
-    DNS: "había conexión, pero no se traducían los nombres de las páginas (DNS)",
+    ROUTER: ("Esta PC no llegaba al router.", "Esta PC no llega al router."),
+    PROVEEDOR: ("El router funcionaba; falló el módem, la línea o el proveedor.",
+                "El router funciona; el fallo está en el módem, la línea o el proveedor."),
+    SIN_DISTINGUIR: ("No se pudo distinguir si fue el router o el proveedor.",
+                     "No se puede distinguir si es el router o el proveedor."),
+    VPN: ("El router funcionaba; dejó de responder la VPN por la que sale esta PC.",
+          "El router funciona; no responde la VPN por la que sale esta PC."),
+    DNS: ("Había conexión, pero no se encontraban las páginas.", "Hay conexión, pero no se encuentran las páginas."),
 }
 
 
+def causa_corta(causa: str, *, sigue: bool = False) -> str:
+    return CAUSA_CORTA.get(causa, CAUSA_CORTA[SIN_DISTINGUIR])[bool(sigue)]
+
+
 def frase_corte(corte: dict, tz=None) -> str:
-    """«De 21:03 a 21:17 (14 min): …», con lo que se sabe y lo que no."""
+    """«De 21:03 a 21:17 (14 min). …», con lo que se sabe y lo que no."""
     desde, hasta = parse_iso(corte["started_at"]), parse_iso(corte.get("ended_at"))
     local = lambda d: d.astimezone(tz).strftime("%H:%M")  # noqa: E731
-    causa = CAUSA_CORTA.get(corte["cause"], CAUSA_CORTA[SIN_DISTINGUIR])
+    causa = causa_corta(corte["cause"], sigue=hasta is None)
     if hasta is None:
-        return f"Desde las {local(desde)}, y sigue: {causa}."
+        return f"Desde las {local(desde)}, y sigue. {causa}"
     dura = duracion((hasta - desde).total_seconds())
     if corte.get("unknown_end"):
         motivo = _SIN_FINAL.get(corte.get("end_reason") or "", "la PC o la aplicación se detuvo antes")
-        frase = (f"Desde las {local(desde)}, al menos {dura}: {causa}. No se sabe cuándo volvió, porque "
+        frase = (f"Desde las {local(desde)}, al menos {dura}. {causa} No se sabe cuándo volvió, porque "
                  f"{motivo}.")
         vuelta = parse_iso(corte.get("back_by"))
         # Al dia siguiente, la hora suelta ya no acota nada.
         if vuelta and timedelta(0) <= vuelta - hasta < timedelta(hours=12):
             frase += f" A las {local(vuelta)} ya había internet."
         return frase
-    return f"De {local(desde)} a {local(hasta)} ({dura}): {causa}."
+    return f"De {local(desde)} a {local(hasta)} ({dura}). {causa}"
 
 
 # Por que no se sabe cuando volvio. Sin motivo guardado, la app o la PC se detuvo.
@@ -521,6 +654,69 @@ _SIN_FINAL = {
     "reloj": "se corrigió la hora de esta PC",
     "apagada": "se apagó la vigilancia",
 }
+
+
+# --------------------------------------------------------------------------- #
+# Las cuatro capas en palabras: esta PC -> router -> internet -> las paginas
+# --------------------------------------------------------------------------- #
+NO_SE_SABE = "No se sabe"
+_CAPAS = (("pc", "Esta PC"), ("router", "Router"), ("internet", "Internet"), ("dns", "Las páginas"))
+_ESTADO_CAPA = {True: "ok", False: "mal", None: "nd"}
+
+
+def capa(clave: str, ok: Optional[bool], detalle: str = NO_SE_SABE, corto: Optional[str] = None,
+         estado: Optional[str] = None) -> dict:
+    """ok: true, false o null (no se sabe). state: como se dibuja (ok, aviso, mal o nd).
+    `detail` es la frase; `short`, la misma idea para donde no cabe."""
+    return {"layer": clave, "label": dict(_CAPAS)[clave], "ok": ok, "state": estado or _ESTADO_CAPA[ok],
+            "detail": detalle, "short": corto or detalle}
+
+
+def capa_pc(en_red: bool, medio: Optional[str], senal: Optional[int]) -> dict:
+    if not en_red:
+        return capa("pc", False, "Sin red")
+    por = {"wifi": "por Wi‑Fi", "cable": "por cable", "vpn": "por VPN"}.get(medio or "")
+    fuerza = "" if senal is None else f"{senal} %"
+    return capa("pc", True, "Conectada" + (f" {por}" if por else "") + (f", señal {fuerza}" if fuerza else ""),
+                ((por[0].upper() + por[1:]) if por else "Conectada") + (f", {fuerza}" if fuerza else ""))
+
+
+def capa_router(contesta: Optional[bool], ms: Optional[float], *, pasa_internet: bool = False,
+                culpable: bool = False) -> dict:
+    if contesta:
+        cuanto = None if ms is None else ms_en_palabras(ms)
+        return capa("router", True, f"Responde en {cuanto}" if cuanto else "Responde", cuanto)
+    if pasa_internet:                    # filtra la prueba, pero funciona
+        return capa("router", True, "No contesta a la prueba, pero deja pasar internet", "Funciona")
+    if culpable:
+        return capa("router", False, "No contesta")
+    return capa("router", None, "No contesta", NO_SE_SABE)
+
+
+def capa_internet(contesta: Optional[bool], ms: Optional[float], perdida: Optional[float], *,
+                  portal: bool = False, lento: Optional[dict] = None) -> dict:
+    if portal:
+        return capa("internet", True, "Pide iniciar sesión en su página", "Falta entrar", "nd")
+    if not contesta:
+        return capa("internet", False, "Nadie de fuera contesta", "No contesta")
+    va_lento = bool(lento and lento["slow"])
+    if va_lento:
+        ms, perdida = lento["latency_ms"], lento["loss_pct"]
+    cuanto = None if ms is None else ms_en_palabras(ms)
+    return capa("internet", True,
+                (f"Responde en {cuanto}" if cuanto else "Responde")
+                + (f", se pierde el {con_coma(round(perdida))} %" if perdida else ""),
+                (cuanto or "Responde") + (", a ratos" if va_lento and perdida else ""),
+                "aviso" if va_lento else None)
+
+
+def capa_dns(contesta: Optional[bool], ms: Optional[float]) -> dict:
+    if contesta is None:
+        return capa("dns", None, "Sin comprobar")
+    if not contesta:
+        return capa("dns", False, "No se encuentran")
+    cuanto = None if ms is None else ms_en_palabras(ms)
+    return capa("dns", True, f"Se encuentran en {cuanto}" if cuanto else "Se encuentran", cuanto)
 
 
 # --------------------------------------------------------------------------- #
@@ -716,6 +912,9 @@ class InternetMonitor:
         self.local_tz = local_tz
         self.cortes = SeguimientoCortes()
         self._ultima: Optional[Muestra] = None
+        # Las ultimas buenas seguidas de esta red: de ellas sale si va lento. Una tupla
+        # nueva cada vez: current() la lee desde otros hilos.
+        self._recientes: tuple[Muestra, ...] = ()
         self._portal: tuple[float, str, bool] = (float("-inf"), "", False)
         self._router_conocido: dict[str, bool] = {}
         self._tick_lock = threading.Lock()
@@ -817,14 +1016,16 @@ class InternetMonitor:
         return bool(resultado)
 
     def medir(self, paso: Optional[Callable[[str, dict], None]] = None) -> Muestra:
-        """Una medicion completa. `paso(capa, datos)` va contando el avance."""
-        avisar = paso or (lambda capa, datos: None)
+        """Una medicion completa. `paso(capa, datos)` va contando el avance: lo medido y
+        como se dice (label, state, detail, short). El veredicto final manda sobre el paso."""
+        avisar = (lambda en_palabras, datos: paso(en_palabras["layer"], {**en_palabras, **datos})) if paso \
+            else (lambda en_palabras, datos: None)
         entorno = self.sondas.entorno()
         gateway = entorno.get("gateway")
         ts, mono = self._now(), self._mono()
         medio = entorno.get("medium")
         senal = self.sondas.senal() if medio == "wifi" else None
-        avisar("pc", {"ok": bool(gateway), "medium": medio, "signal_pct": senal})
+        avisar(capa_pc(bool(gateway), medio, senal), {"medium": medio, "signal_pct": senal})
         if not gateway:
             return Muestra(ts=ts, mono=mono, status=SIN_RED)
         network = self._red(entorno.get("cidr") or "")
@@ -834,18 +1035,19 @@ class InternetMonitor:
             f_perdida = pool.submit(self.sondas.perdida)
             f_dns = pool.submit(self.sondas.dns, entorno.get("dns") or [])
             router_ok, router_ms = f_router.result()
-            avisar("router", {"ok": router_ok, "ms": router_ms, "ip": gateway})
+            avisar(capa_router(router_ok, router_ms), {"ok": router_ok, "ms": router_ms, "ip": gateway})
             internet_ok, internet_ms = f_internet.result()
             perdida = f_perdida.result()
             # Un ping contestado tambien es internet (hay redes que cierran el
             # puerto 443 hacia esos servidores y dejan pasar el ping).
             internet_ok = bool(internet_ok or perdida is not None)
-            avisar("internet", {"ok": internet_ok, "ms": internet_ms, "loss_pct": perdida})
+            avisar(capa_internet(internet_ok, internet_ms, perdida),
+                   {"ms": internet_ms, "loss_pct": perdida})
             dns_ok, dns_ms = f_dns.result()
         # Sin internet, que el DNS no conteste es consecuencia, no causa.
         if not internet_ok and dns_ok is False:
             dns_ok = None
-        avisar("dns", {"ok": dns_ok, "ms": dns_ms})
+        avisar(capa_dns(dns_ok, dns_ms), {"ms": dns_ms})
         portal = self._hay_portal(network, internet_ok)
         if router_ok:
             self._router_conocido[network] = True
@@ -865,8 +1067,9 @@ class InternetMonitor:
             if self._stop.is_set():
                 return None
             # Lo que se ve no depende de que la base deje escribir.
-            self._ultima = m
+            previa, self._ultima = self._ultima, m
             eventos = self.cortes.procesar(m)
+            self._anotar_reciente(previa, m)
             try:
                 self.repo.add_sample(m.ts, m.como_fila())
             finally:
@@ -877,6 +1080,14 @@ class InternetMonitor:
             except Exception:
                 log.exception("Fallo al difundir el estado de internet")
         return m
+
+    def _anotar_reciente(self, previa: Optional[Muestra], m: Muestra) -> None:
+        """Lo de otra red, lo de antes de un hueco o de un corte no dice como va ahora."""
+        otra_red = previa is not None and m.network != previa.network \
+            and not (previa.network and m.network.startswith(previa.network + "@"))
+        hueco = previa is not None and abs((m.ts - previa.ts).total_seconds()) > HUECO_MAX
+        antes = () if otra_red or hueco or self.cortes.corte is not None else self._recientes
+        self._recientes = (*antes, m)[-RECIENTES:] if m.status in (OK, PORTAL) else antes
 
     def diagnosticar(self, paso: Optional[Callable[[str, dict], None]] = None) -> dict:
         """«¿Que falla?» a peticion: mide ya y, si sale mal, repite para confirmar.
@@ -889,40 +1100,36 @@ class InternetMonitor:
             repetida = hacer(paso) or m
             confirmado = repetida.status in MALOS
             m = repetida
-        texto = explicar(m.status, medium=m.medium, signal_pct=m.signal_pct, dns_ok=m.dns_ok)
+        # Apagada, las ultimas guardadas en memoria no son de ahora: solo vale esta.
+        ultimas = reciente(self._recientes if self._enabled() else [m])
+        texto = explicar(m.status, medium=m.medium, signal_pct=m.signal_pct, dns_ok=m.dns_ok,
+                         gateway=m.gateway, lento=ultimas)
         if not confirmado and m.status == OK:
             texto["explanation"] += (" La primera comprobación falló y la segunda no: fue un parpadeo. Si "
                                      "se repite, mira el historial de cortes.")
         return {"status": m.status, **texto, "measured_at": m.ts.isoformat(),
-                "blip": not confirmado, "layers": self.capas(m),
-                "quality": calidad(m.internet_ms, m.loss_pct) if m.status == OK else None}
+                "blip": not confirmado, "layers": self.capas(m, ultimas), **self._calidad(m.status, ultimas)}
 
     @staticmethod
-    def capas(m: Muestra) -> list[dict]:
-        """PC → router → internet → nombres. ok: true, false o null (no se sabe)."""
-        medio = {"wifi": "por Wi‑Fi", "cable": "por cable", "vpn": "por VPN"}.get(m.medium or "", "")
-        en_red = m.status != SIN_RED
-        # Un router que filtra el ping pero deja pasar internet funciona.
-        router = True if (m.router_ok or m.internet_ok) else (
-            False if m.status == ROUTER else None)
+    def _calidad(estado: str, ultimas: dict) -> dict:
+        """`slow` y `quality` salen de las mismas mediciones: no se contradicen."""
+        if estado != OK:
+            return {"slow": None, "quality": None}
+        return {"slow": ultimas["slow"], "quality": calidad(ultimas["latency_ms"], ultimas["loss_pct"])}
+
+    @staticmethod
+    def capas(m: Muestra, ultimas: Optional[dict] = None) -> list[dict]:
+        """PC → router → internet → las páginas. Tras la que falla, lo demás no se sabe."""
+        if m.status == SIN_RED:
+            return [capa_pc(False, None, None), capa("router", None), capa("internet", None), capa("dns", None)]
+        portal = m.status == PORTAL
         return [
-            {"layer": "pc", "label": "Esta PC", "ok": en_red,
-             "detail": (f"Conectada {medio}".strip() + (f", señal {m.signal_pct} %"
-                        if m.signal_pct is not None else "")) if en_red else "Sin red"},
-            {"layer": "router", "label": "Router", "ok": router if en_red else None,
-             "detail": (f"Responde en {m.router_ms:g} ms" if m.router_ok and m.router_ms is not None else
-                        "Responde" if m.router_ok else
-                        "No contesta al ping, pero deja pasar internet" if m.internet_ok else
-                        "No contesta" if en_red else "")},
-            {"layer": "internet", "label": "Internet", "ok": m.internet_ok if en_red else None,
-             "detail": ("Pide iniciar sesión en su página" if m.status == PORTAL else
-                        f"Responde en {m.internet_ms:g} ms" if m.internet_ok and m.internet_ms is not None
-                        else "Responde" if m.internet_ok else "Nadie de fuera contesta" if en_red else "")
-                       + (f", se pierde el {m.loss_pct:g} %" if m.loss_pct else "")},
-            {"layer": "dns", "label": "Nombres de páginas", "ok": m.dns_ok if en_red else None,
-             "detail": (f"Se traducen en {m.dns_ms:g} ms" if m.dns_ok and m.dns_ms is not None else
-                        "Funciona" if m.dns_ok else "Falla" if m.dns_ok is False else
-                        "Sin comprobar" if en_red else "")},
+            capa_pc(True, m.medium, m.signal_pct),
+            capa_router(m.router_ok, m.router_ms, pasa_internet=bool(m.internet_ok), culpable=m.status == ROUTER),
+            # Con el router caido, que nadie de fuera conteste no dice nada de internet.
+            capa("internet", None) if m.status == ROUTER else
+            capa_internet(m.internet_ok, m.internet_ms, m.loss_pct, portal=portal, lento=ultimas),
+            capa_dns(None if portal else m.dns_ok, m.dns_ms),
         ]
 
     def _guardar(self, eventos: list[tuple[str, Corte]], ahora: datetime) -> None:
@@ -980,21 +1187,29 @@ class InternetMonitor:
         m = self._ultima
         base = {"enabled": bool(self._enabled()), "running": self.running, "error": self._error}
         vacio = {**base, "status": None, "explanation": "", "action": "", "checking": False,
-                 "measured_at": m.ts.isoformat() if m else None, "outage": None, "quality": None}
-        if m is None:
-            return {**vacio, "title": "Aún no se ha medido la conexión"}
-        if (self._now() - m.ts).total_seconds() > HUECO_MAX:
-            return {**vacio, "title": "Sin una medición reciente"}
+                 "measured_at": m.ts.isoformat() if m else None, "outage": None, "quality": None,
+                 "slow": None, "last": None, "layers": [capa(clave, None) for clave, _ in _CAPAS]}
+        if m is None or (self._now() - m.ts).total_seconds() > HUECO_MAX:
+            ultima = self._la_ultima()
+            if ultima is None:
+                return {**vacio, "title": "Aún no se ha medido la conexión"}
+            return {**vacio, **ultima, "title": "Sin una medición reciente"}
         if self.cortes.dudando and self.cortes.ultimo_ok is None:
             # La app arranco en pleno corte: con una sola medicion mala no se
             # puede decir ni que funciona ni que no.
-            return {**vacio, "title": "Comprobando la conexión…", "checking": True}
+            return {**vacio, "title": "Comprobando la conexión…", "checking": True,
+                    "explanation": "Se mide otra vez: lo de antes ya no vale.",
+                    "layers": [capa_pc(True, m.medium, m.signal_pct), capa("router", None, "Midiendo…"),
+                               capa("internet", None, "En espera"), capa("dns", None, "En espera")]}
         corte = self.cortes.corte
         # Una mala medicion suelta no cambia el estado: se esta confirmando.
         confirmando = self.cortes.dudando
         estado = OK if confirmando else m.status
+        ultimas = reciente(self._recientes)
         texto = explicar(estado, medium=m.medium, signal_pct=m.signal_pct,
-                         dns_ok=True if confirmando else m.dns_ok)
+                         dns_ok=True if confirmando else m.dns_ok, gateway=m.gateway, lento=ultimas)
+        # Mientras se confirma manda la ultima buena: el dibujo no contradice al titulo.
+        vista = self._recientes[-1] if confirmando and self._recientes else m
         return {
             **base, "status": estado, "checking": confirmando, **texto,
             "measured_at": m.ts.isoformat(), "network": m.network, "gateway": m.gateway,
@@ -1002,9 +1217,30 @@ class InternetMonitor:
             "router": {"ok": m.router_ok, "ms": m.router_ms},
             "internet": {"ok": m.internet_ok, "ms": m.internet_ms, "loss_pct": m.loss_pct},
             "dns": {"ok": m.dns_ok, "ms": m.dns_ms},
-            "outage": self.outage_dict(corte) if corte else None,
-            "quality": calidad(m.internet_ms, m.loss_pct) if estado == OK else None,
+            "outage": self._corte_en_palabras(self.outage_dict(corte)) if corte else None,
+            "layers": self.capas(vista, ultimas), "last": None, **self._calidad(estado, ultimas),
         }
+
+    def _corte_en_palabras(self, corte: dict) -> dict:
+        return {**corte, "text": frase_corte(corte, self.local_tz)}
+
+    def _la_ultima(self) -> Optional[dict]:
+        """La ultima medicion y si entonces funcionaba; al reabrir la app, la guardada."""
+        m = self._ultima
+        if m is not None:
+            ts, estado = m.ts, m.status
+        else:
+            fila = self.repo.last_sample()
+            ts, estado = (parse_iso(fila["timestamp"]), fila["status"]) if fila else (None, None)
+            if ts is None:
+                return None
+        funcionaba = True if estado == OK else False if estado in MALOS else None
+        como = {SIN_RED: "esta PC no tenía red", PORTAL: "la red pedía iniciar sesión"}.get(
+            estado, "funcionaba" if funcionaba else "no funcionaba")
+        cuando = f"de {dia_y_hora(ts, self._now(), self.local_tz)}".replace("de el ", "del ")
+        return {"measured_at": ts.isoformat(),
+                "explanation": f"La última es {cuando}, y entonces {como}. Lo de ahora no se sabe.",
+                "last": {"measured_at": ts.isoformat(), "status": estado, "worked": funcionaba}}
 
     def report(self, *, hours: int = 24, days: int = 30, buckets: int = 96,
                network: Optional[str] = None) -> dict:
@@ -1012,19 +1248,26 @@ class InternetMonitor:
         if network is None:
             network = self.repo.last_network()
         desde = ahora - timedelta(hours=max(1, int(hours)))
-        muestras = self.repo.samples(desde, ahora, network)
+        # Desde un poco antes: la medicion anterior cubre los primeros segundos.
+        cubren = self.repo.samples(desde - timedelta(seconds=HUECO_MAX), ahora, network)
+        muestras = [m for m in cubren if parse_iso(m["timestamp"]) >= desde]
         cortes = self.repo.outages(desde, ahora, network=network)
+        tramos = segmentos(cubren, cortes, desde, ahora, ahora=ahora)
         hoy = local_day(ahora, self.local_tz)
         primero = shift_day(hoy, -(max(1, int(days)) - 1))
         self.rollup()
         inicio_mes = day_bounds(primero, self.local_tz)[0]
         historial = self.repo.outages(inicio_mes, ahora, network=network)
+        cuantos = self.repo.count_outages(inicio_mes, ahora, network=network)
         return {
             "network": network, "generated_at": ahora.isoformat(), "hours": int(hours),
-            "summary": resumir(muestras, cortes, desde, ahora, ahora=ahora),
+            "summary": self._resumen(muestras, cortes, tramos, desde, ahora),
             "timeline": cubetas(muestras, cortes, desde, ahora, cuantas=buckets, ahora=ahora),
-            "outages": [{**c, "text": frase_corte(c, self.local_tz)} for c in historial],
-            "outage_counts": self.repo.count_outages(inicio_mes, ahora, network=network),
+            "segments": tramos,
+            "period_outages": [self._corte_en_palabras(c) for c in cortes],
+            "week": self._semana(ahora, hoy, network) if int(hours) > 24 else None,
+            "outages": [self._corte_en_palabras(c) for c in historial],
+            "outage_counts": cuantos, "outages_total": sum(cuantos.values()),
             "daily": self.repo.daily(primero, hoy, network) if network is not None else [],
             "criteria": {
                 "availability_pct": "Tiempo con internet dividido entre el tiempo que se pudo medir. "
@@ -1032,6 +1275,38 @@ class InternetMonitor:
                 "outage": f"Se cuenta un corte cuando fallan {CONFIRMAR} mediciones seguidas.",
                 **CRITERIOS_CALIDAD},
         }
+
+    @staticmethod
+    def _resumen(muestras: list[dict], cortes: list[dict], tramos: list[dict], desde: datetime,
+                 ahora: datetime) -> dict:
+        return {**resumir(muestras, cortes, desde, ahora, ahora=ahora),
+                "unstable_seconds": _segundos(tramos, "inestable"),
+                "ongoing": any(c["ended_at"] is None for c in cortes)}
+
+    def _semana(self, ahora: datetime, hoy: str, network: Optional[str]) -> dict:
+        """Los ultimos siete dias del calendario, uno por fila. El de hoy acaba ahora."""
+        dias = [shift_day(hoy, -atras) for atras in range(6, -1, -1)]
+        inicio = day_bounds(dias[0], self.local_tz)[0]
+        muestras = self.repo.samples(inicio - timedelta(seconds=HUECO_MAX), ahora, network)
+        cortes = self.repo.outages(inicio, ahora, network=network)
+        tramos = segmentos(muestras, cortes, inicio, ahora, ahora=ahora)
+        fechados = [(t["state"], parse_iso(t["from"]), parse_iso(t["to"])) for t in tramos]
+        rangos, filas = _rangos(cortes, ahora), []
+        for dia in dias:
+            t0, t1 = day_bounds(dia, self.local_tz)
+            t1 = min(t1, ahora)
+            suyos = [{"state": e, "from": max(a, t0).isoformat(), "to": min(b, t1).isoformat(),
+                      "seconds": round(_solape(a, b, t0, t1))} for e, a, b in fechados if _solape(a, b, t0, t1) > 0]
+            cuantos = sum(1 for r0, r1 in rangos if _solape(r0, r1, t0, t1) > 0)
+            texto, nivel = dia_en_palabras(suyos, cuantos)
+            filas.append({"day": dia, "from": t0.isoformat(), "to": t1.isoformat(), "text": texto, "level": nivel,
+                          "observed_seconds": _segundos(suyos, "ok", "inestable", "corte"),
+                          "down_seconds": _segundos(suyos, "corte"),
+                          "unstable_seconds": _segundos(suyos, "inestable"), "outages": cuantos, "segments": suyos})
+        propias = [m for m in muestras if parse_iso(m["timestamp"]) >= inicio]
+        return {"from": inicio.isoformat(), "to": ahora.isoformat(),
+                "summary": self._resumen(propias, cortes, tramos, inicio, ahora),
+                "outages": [self._corte_en_palabras(c) for c in cortes], "days": filas}
 
     def rollup(self) -> int:
         """Resume por dia y red lo que aun tiene muestras. Idempotente."""

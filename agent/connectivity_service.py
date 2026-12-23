@@ -27,6 +27,11 @@ ALERTA_INTERNET = "internet_down"
 PERIODO_AUTO = {"daily": timedelta(hours=24), "6h": timedelta(hours=6)}
 
 
+# Las fases de una prueba de velocidad, en orden, y el dato que da cada una.
+FASES = (("latencia", "Respuesta", "latency_ms", "ms"), ("bajada", "Bajada", "download_mbps", "Mbps"),
+         ("subida", "Subida", "upload_mbps", "Mbps"))
+
+
 class Ocupado(Exception):
     """Ya hay una prueba de velocidad en marcha."""
 
@@ -51,6 +56,8 @@ class ConnectivityService:
         self._redes: dict[str, str] = {}         # {rango: "rango@MAC" mas reciente}
         self._probando = threading.Lock()
         self.fase: Optional[dict] = None
+        self._medido: dict[str, float] = {}      # {fase: valor} de la prueba en curso
+        self._en_curso: Optional[str] = None     # la fase que se esta midiendo ahora
         self._auto_intentado: Optional[datetime] = None
         self.monitor = im.InternetMonitor(
             InternetRepository(db), sondas=sondas, red_provider=self.red,
@@ -130,7 +137,7 @@ class ConnectivityService:
         try:
             self._fase("empezando", {})
             contexto = self._contexto()
-            medir = medir or (lambda avisar: speedtest.run_speedtest(on_phase=avisar))
+            medir = medir or (lambda avisar: speedtest.run_speedtest(on_phase=avisar, on_progress=self._avance))
             resultado = {**medir(self._fase), **contexto, "origin": origen}
             if resultado.get("ok"):
                 resultado["id"] = self.speeds.add(resultado, self._now())
@@ -138,12 +145,36 @@ class ConnectivityService:
                 resultado["plan"] = self.frente_al_plan(resultado)
             return resultado
         finally:
-            self.fase = None
+            self.fase = self._en_curso = None
             self._probando.release()
             self._broadcast({"type": "speedtest", "data": {"phase": "fin"}})
 
     def _fase(self, fase: str, datos: dict) -> None:
-        self.fase = {"phase": fase, **datos}
+        """Acabo una fase (`phase`) y empieza la siguiente."""
+        claves = [f[0] for f in FASES]
+        hechas = claves.index(fase) + 1 if fase in claves else 0
+        if not hechas:
+            self._medido = {}
+        for clave, _, campo, _ in FASES:
+            if clave == fase:
+                self._medido[clave] = datos.get(campo)
+        self._en_curso = claves[hechas] if hechas < len(claves) else None
+        self._difundir_fase({"phase": fase, **datos})
+
+    def _avance(self, fase: str, valor: float) -> None:
+        """Lo que va saliendo en la fase en curso; un hilo rezagado no pisa lo que ya acabo."""
+        if fase == self._en_curso and self.fase is not None:
+            self._medido[fase] = valor
+            self._difundir_fase(self.fase)
+
+    def _difundir_fase(self, datos: dict) -> None:
+        """`steps`: las tres fases con su estado (hecho, va o falta) y lo medido hasta ahora."""
+        claves = [f[0] for f in FASES]
+        va = claves.index(self._en_curso) if self._en_curso else len(claves)
+        pasos = [{"key": clave, "name": nombre, "state": "hecho" if i < va else "va" if i == va else "falta",
+                  "value": self._medido.get(clave), "unit": unidad}
+                 for i, (clave, nombre, _, unidad) in enumerate(FASES)]
+        self.fase = {**datos, "steps": pasos}
         self._broadcast({"type": "speedtest", "data": self.fase})
 
     def frente_al_plan(self, resultado: dict) -> Optional[dict]:
