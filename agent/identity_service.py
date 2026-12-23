@@ -35,6 +35,9 @@ from . import apple_models
 from .device_events import cambios_de_perfil, guardar_cambios, puertos_desde
 from .http_fingerprint import HardDeadline, contexto_de_aparato, fingerprint_web_services, read_bounded
 from .device_type import infer_device_type
+from .evidence_memory import (
+    callado, chocan, da_senales, elegir_tipo, fusionar_servicios, puntos, sin_repetir, vigencia,
+)
 from .passive_listener import nombre_generico, sistema_por_vendor_class
 from .oui import brand_of, contains_word, normalize_mac, short_vendor
 
@@ -1519,29 +1522,146 @@ def _max_confidence(items: Iterable[dict]) -> int:
     return max((int(item.get("confidence") or 0) for item in items), default=0)
 
 
-def merge_profiles(previous: dict | None, fresh: dict) -> dict:
-    """Conserva por campo la evidencia mas fuerte en vez de borrarla.
+# Tipos que salen de algo que ya no se guarda (los servicios caducan): el dato
+# se conserva como recuerdo, y pierde si algo de hoy lo contradice.
+_FUENTE_SERVICIOS = "Servicios de red"
+_DIA = timedelta(days=1)
 
-    Una ausencia transitoria de anuncios no debe hacer desaparecer un nombre o
-    modelo ya observado. Las marcas de tiempo viven en cada evidencia para que
-    la interfaz pueda mostrar cuando fue vista realmente.
+
+def _mismo_valor(kind: str, a: object, b: object) -> bool:
+    """Si dos valores dicen lo mismo con otras letras: no se contradicen."""
+    x, y = _norm_key(a), _norm_key(b)
+    if not x or not y:
+        return not x and not y
+    if kind == "manufacturer":
+        marca_a, marca_b = brand_of(str(a)), brand_of(str(b))
+        if marca_a and marca_b:
+            return marca_a == marca_b
+    return x in y or y in x if kind in ("manufacturer", "model") else x == y
+
+
+def _gana_lo_guardado(kind: str, viejos: list[dict], nuevos: list[dict], ahora: datetime) -> bool:
+    if not viejos:
+        return False
+    if not nuevos:
+        return True
+    viejo, nuevo = max(viejos, key=puntos), max(nuevos, key=puntos)
+    if puntos(viejo) <= puntos(nuevo):
+        return False
+    if _mismo_valor(kind, viejo.get("value"), nuevo.get("value")):
+        return True
+    # El prefijo de la MAC ya estaba ahi cuando el aparato dijo su marca (un
+    # televisor lleva la tarjeta de otro fabricante): no es una noticia.
+    if kind == "manufacturer" and nuevo.get("source") == "OUI MAC":
+        return True
+    return vigencia(viejo, ahora) > puntos(nuevo)
+
+
+def _puntos_de_tipo(dato: dict, nombre: Optional[dict], modelo: Optional[dict],
+                    hostname: object, ahora: datetime) -> int:
+    """Lo que vale hoy un tipo: el que sale de un nombre o de un modelo viejos
+    es tan viejo como ellos."""
+    fuente = dato.get("source")
+    if fuente == "Familia del modelo" and modelo:
+        return puntos(dato) * vigencia(modelo, ahora) // max(1, puntos(modelo))
+    if fuente == "Nombre/modelo":
+        if _type_from_text(_clean(hostname))[0] == dato.get("value"):
+            return puntos(dato)
+        origen = [item for item in (nombre, modelo) if item]
+        if origen:
+            return max(puntos(dato) * vigencia(item, ahora) // max(1, puntos(item)) for item in origen)
+    return vigencia(dato, ahora)
+
+
+def _recuerdo_de_servicios(previos: Iterable[dict], servicios_de_antes: Iterable[dict],
+                           caduco: bool) -> Optional[dict]:
+    """El tipo que dieron unos puertos que ya no contestan, si las reglas de hoy
+    lo seguirian dando con ellos. Un tipo de una regla ya corregida no se recuerda."""
+    for item in previos:
+        if item.get("kind") != "type" or item.get("source") != _FUENTE_SERVICIOS:
+            continue
+        if item.get("recalled"):
+            return item
+        antes = list(servicios_de_antes)
+        if caduco and _type_from_services(antes, sorted(_tcp_ports_from_services(antes)))[0] == item.get("value"):
+            return dict(item, recalled=True)
+    return None
+
+
+def _fecha_por_servicios(item: dict, perfil: dict, guardados: list[dict]) -> dict:
+    """Un tipo que sale de servicios callados es tan viejo como la ultima vez que
+    lo dijeron: rehacerlo en cada ronda no lo renueva."""
+    de_hoy = [s for s in perfil.get("services") or [] if not s.get("missed")]
+    abiertos = {int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()}
+    if _type_from_services(de_hoy, sorted(abiertos | _tcp_ports_from_services(de_hoy)))[0] == item["value"]:
+        return item
+    for previo in guardados:
+        if (previo.get("source"), previo.get("value")) == (item["source"], item["value"]):
+            return {**item, **{k: previo[k] for k in ("observed_at", "missed") if previo.get(k)}}
+    return item
+
+
+def _tipo_final(device: dict, perfil: dict, guardados: list[dict], ahora: datetime) -> Optional[dict]:
+    """El tipo que mejor explica TODO lo que se sabe hoy, venga de esta ronda o no.
+
+    `guardados`: los tipos que ya habia. Los que se deducen (nombre, modelo,
+    servicios, fabricante) se vuelven a deducir; los demas entran con lo que les quede.
+    """
+    evidencia = perfil.get("evidence") or []
+    uno = {kind: next((item for item in evidencia if item.get("kind") == kind), None)
+           for kind in ("name", "manufacturer", "model")}
+    propios = [item for item in guardados
+               if not _is_derived_type_source(item.get("source")) or item.get("recalled")]
+    puertos = {int(p) for p in perfil.get("open_ports") or [] if str(p).isdigit()}
+    puertos |= _tcp_ports_from_services(perfil.get("services") or []) & set(COMMON_PORTS)
+    contexto = " ".join(str(item.get("value") or "") for item in propios)
+    candidatos = [(vigencia(item, ahora), item) for item in propios if item.get("value")]
+    for score, label, source in _derived_type_candidates(
+            device, perfil.get("detected_name"), perfil.get("model"), perfil.get("manufacturer"),
+            (uno["manufacturer"] or {}).get("source"), perfil.get("services") or [], sorted(puertos), contexto):
+        visto = ahora.isoformat()
+        if source == "Familia del modelo" and uno["model"]:
+            visto = uno["model"].get("observed_at") or visto
+        item = {"kind": "type", "source": source, "value": label, "confidence": score, "observed_at": visto}
+        if source == _FUENTE_SERVICIOS:
+            item = _fecha_por_servicios(item, perfil, guardados)
+        candidatos.append((_puntos_de_tipo(item, uno["name"], uno["model"], device.get("hostname"), ahora), item))
+    return elegir_tipo(candidatos)
+
+
+def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = None,
+                   now: Optional[datetime] = None) -> dict:
+    """Junta lo de esta ronda con lo guardado, dato a dato.
+
+    Una ausencia transitoria de anuncios no hace desaparecer un nombre o modelo
+    ya observado; un dato viejo que hoy se contradice, si (evidence_memory). Las
+    marcas de tiempo viven en cada evidencia para que la interfaz pueda mostrar
+    cuando fue vista realmente.
 
     Coherencia de la fusion:
     - un nombre previo que las reglas actuales no consideran informativo
       (marca, modelo, serie, MAC) no sobrevive solo por tener mas puntuacion;
-    - si el modelo resultante revela una familia (NVR, videoportero, PTZ),
-      afina el tipo aunque el anuncio que lo trajo no se repitiera;
+    - el tipo se decide al final, con el nombre, el modelo y los servicios que
+      quedaron: si el modelo revela una familia (NVR, videoportero, PTZ), lo
+      afina aunque el anuncio que lo trajo no se repitiera;
+    - si el tipo pasa a ser otro aparato (de PC a router), el nombre y el modelo
+      que vinieron con el anterior se van con el;
     - la evidencia secundaria (sistema, ubicacion, conexion) se fusiona por
       tipo: lo nuevo sustituye a lo viejo del mismo tipo, sin borrar el resto.
     """
     if not previous:
-        return fresh
-    previous_evidence = list(previous.get("evidence") or [])
+        cuando = now or datetime.now(timezone.utc)
+        servicios, _ = fusionar_servicios((), fresh.get("services") or [], cuando, True)
+        return dict(fresh, services=servicios)
     fresh_evidence = list(fresh.get("evidence") or [])
+    ahora = now or max((visto for item in fresh_evidence if (visto := parse_iso(item.get("observed_at")))),
+                       default=datetime.now(timezone.utc))
+    despierto = da_senales(fresh)
+    previous_evidence = [item for item in previous.get("evidence") or [] if isinstance(item, dict)]
     output = dict(fresh)
     chosen: dict[str, list[dict]] = {}
 
-    for kind in ("manufacturer", "model", "type", "name"):
+    for kind in ("manufacturer", "model", "name"):
         field = _PROFILE_FIELDS[kind]
         old_items = [item for item in previous_evidence if item.get("kind") == kind]
         new_items = [item for item in fresh_evidence if item.get("kind") == kind]
@@ -1553,30 +1673,45 @@ def merge_profiles(previous: dict | None, fresh: dict) -> dict:
                                     model=output.get("model")):
                     valid.append(dict(item, value=value))
             old_items = valid
-        old_score = _max_confidence(old_items)
-        new_score = _max_confidence(new_items)
-        if old_score > new_score:
-            chosen[kind] = old_items
-            output[field] = (
-                max(old_items, key=lambda item: int(item.get("confidence") or 0)).get("value")
-                if kind == "name" else previous.get(field)
-            )
+        if _gana_lo_guardado(kind, old_items, new_items, ahora):
+            confirmado = any(_mismo_valor(kind, new_items[0].get("value"), item.get("value"))
+                             for item in old_items) if new_items else False
+            chosen[kind] = [sin_repetir(item, despierto and not confirmado) for item in old_items]
+            output[field] = max(old_items, key=puntos).get("value")
         else:
             chosen[kind] = new_items
             output[field] = fresh.get(field)
 
-    refined, refined_score = type_from_model(output.get("model"), " ".join(filter(None, (
-        output.get("manufacturer"), output.get("detected_type"),
-    ))))
-    if refined and refined_score > _max_confidence(chosen["type"]):
-        model_seen = next((item.get("observed_at") for item in chosen["model"]
-                           if item.get("observed_at")), None)
-        item = {"kind": "type", "source": "Familia del modelo", "value": refined,
-                "confidence": refined_score}
-        if model_seen:
-            item["observed_at"] = model_seen
-        chosen["type"] = [item]
-        output["detected_type"] = refined
+    antes = [item for item in previous.get("services") or [] if isinstance(item, dict)]
+    output["services"], caduco = fusionar_servicios(antes, fresh.get("services") or [], ahora, despierto)
+
+    old_types = [item for item in previous_evidence if item.get("kind") == "type"]
+    new_types = [item for item in fresh_evidence if item.get("kind") == "type"]
+    repetidos = {(item.get("source"), item.get("value")) for item in new_types}
+    recuerdo = _recuerdo_de_servicios(old_types, antes, caduco)
+    guardados = [sin_repetir(recuerdo if recuerdo and item.get("source") == _FUENTE_SERVICIOS else item, despierto)
+                 for item in old_types if (item.get("source"), item.get("value")) not in repetidos]
+    output["evidence"] = [item for kind in ("name", "manufacturer", "model") for item in chosen[kind]]
+    tipo = _tipo_final(device or {}, output, [*new_types, *guardados], ahora)
+    if device is None and old_types:
+        # Sin la fila del equipo no se puede rehacer lo que sale de ella (el
+        # nombre que puso la persona, el fabricante): se compara tal cual.
+        tipo = elegir_tipo([(vigencia(item, ahora), item) for item in
+                            [*([tipo] if tipo else []), *(sin_repetir(i, despierto) for i in old_types)]])
+    chosen["type"] = [tipo] if tipo else []
+    output["detected_type"] = tipo.get("value") if tipo else None
+
+    # Otro aparato contesto un dia por este (un router que dejaba pasar a lo que
+    # tenia detras, una IP que cambio de mano): lo que vino con el se va con el.
+    anterior = max(old_types, key=puntos) if old_types else None
+    if anterior and tipo and chocan(anterior.get("value"), tipo.get("value")):
+        limite = parse_iso(anterior.get("observed_at"))
+        for kind in ("name", "model"):
+            de_entonces = [item for item in chosen[kind] if callado(item) and limite is not None
+                           and (visto := parse_iso(item.get("observed_at"))) and visto <= limite + _DIA]
+            if de_entonces and len(de_entonces) == len(chosen[kind]):
+                chosen[kind] = [item for item in fresh_evidence if item.get("kind") == kind]
+                output[_PROFILE_FIELDS[kind]] = fresh.get(_PROFILE_FIELDS[kind])
 
     selected: list[dict] = []
     for kind in _PROFILE_FIELDS:
@@ -1592,19 +1727,6 @@ def merge_profiles(previous: dict | None, fresh: dict) -> dict:
         selected.extend(fresh_items or [
             item for item in previous_evidence if item.get("kind") == kind
         ])
-
-    services = []
-    markers = set()
-    for item in [*(fresh.get("services") or []), *(previous.get("services") or [])]:
-        marker = (
-            str(item.get("name", "")),
-            int(item.get("port") or 0),
-            str(item.get("instance", "")),
-        )
-        if marker not in markers:
-            markers.add(marker)
-            services.append(item)
-    output["services"] = services
     output["evidence"] = selected
     output["confidence"] = _max_confidence(selected)
     return output
@@ -1731,35 +1853,13 @@ def reclassify_profile(device: dict, profile: dict,
     detected_name = name_items[0]["value"] if name_items else None
 
     services = list(profile.get("services") or [])
-    ports = set()
-    for value in profile.get("open_ports") or []:
-        try:
-            ports.add(int(value))
-        except (TypeError, ValueError):
-            continue
-    ports |= {port for port in _tcp_ports_from_services(services) if port in COMMON_PORTS}
-    kept_types = [item for item in evidence
-                  if item.get("kind") == "type" and not _is_derived_type_source(item.get("source"))]
-    context = " ".join(str(item.get("value") or "") for item in kept_types)
-    candidates = [
-        (int(item.get("confidence") or 0), str(item.get("value")), item)
-        for item in kept_types if item.get("value")
-    ]
-    for score, label, source in _derived_type_candidates(
-            device, detected_name, model, manufacturer, manufacturer_source,
-            services, sorted(ports), context):
-        observed = seen_at
-        if source == "Familia del modelo":
-            observed = next((item.get("observed_at") for item in model_items
-                             if item.get("observed_at")), seen_at)
-        item = {"kind": "type", "source": source, "value": label, "confidence": score}
-        if observed:
-            item["observed_at"] = observed
-        candidates.append((score, label, item))
-    # Mismo desempate que el sondeo: (confianza, etiqueta, fuente) descendente.
-    candidates.sort(key=lambda entry: (entry[0], entry[1], str(entry[2].get("source"))),
-                    reverse=True)
-    type_items = [candidates[0][2]] if candidates else []
+    cuando = parse_iso(seen_at) or datetime.now(timezone.utc)
+    base = {**profile, "detected_name": detected_name, "services": services,
+            "evidence": [*name_items, *manufacturer_items, *model_items]}
+    tipo = _tipo_final(device, base, [item for item in evidence if item.get("kind") == "type"], cuando)
+    if tipo and not seen_at:
+        tipo = {k: v for k, v in tipo.items() if k != "observed_at" or tipo in evidence}
+    type_items = [tipo] if tipo else []
 
     extras = [item for item in evidence if item.get("kind") not in _PROFILE_FIELDS]
     new_evidence = [*name_items, *manufacturer_items, *model_items, *type_items, *extras]
@@ -2250,7 +2350,7 @@ class IdentityService:
                     previous_at = previous.get("last_identified")
                     for item in previous.get("evidence", []):
                         item.setdefault("observed_at", previous_at)
-                profile = merge_profiles(previous, fresh)
+                profile = merge_profiles(previous, fresh, device=device, now=started)
                 to_store.append((device_id, profile))
                 if profile["detected_name"] or profile["detected_type"] or profile["model"]:
                     identified += 1

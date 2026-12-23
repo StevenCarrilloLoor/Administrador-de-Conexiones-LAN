@@ -24,6 +24,8 @@ from typing import Iterable, Mapping, Optional, Union
 
 from db.repositories import parse_iso
 
+from .device_type import familia_de_tipo
+
 # Ayudantes del motor de identidad (mismo bloque): asi un nombre que la
 # identificacion no considera informativo tampoco sirve para vincular.
 from .identity_service import (
@@ -33,7 +35,7 @@ from .identity_service import (
     informative_name,
     reclassify_profile,
 )
-from .oui import brand_of, contains_word, is_locally_administered, short_vendor
+from .oui import brand_of, is_locally_administered, short_vendor
 
 MIN_LINK_CONFIDENCE = 60
 # Dos registros solo "coexisten" si sus intervalos de presencia se solapan mas
@@ -58,21 +60,6 @@ _KIND_LABEL = {
     "mac-contigua": "MAC contiguas del mismo fabricante en redes distintas",
 }
 
-# Familias de tipo para detectar incompatibilidades ("camara" frente a "PC").
-# Una etiqueta que cae en varias familias ("Apple (iPhone/Mac/iPad)") no
-# cuenta como evidencia de familia.
-_FAMILIES = (
-    ("video", ("camara", "nvr", "dvr", "xvr", "videoportero", "onvif",
-               "timbre", "grabador")),
-    ("movil", ("movil", "iphone", "ipad", "telefono", "android", "smartphone",
-               "tablet")),
-    ("computadora", ("pc", "mac", "computadora", "windows", "laptop",
-                     "portatil", "servidor", "nas")),
-    ("red", ("router", "gateway", "red", "modem", "ont", "repetidor", "mesh")),
-    ("tv", ("tv", "streaming", "chromecast")),
-    ("impresora", ("impresora", "escaner")),
-    ("consola", ("consola", "playstation", "xbox")),
-)
 _USER_TYPE_SOURCES = {
     "Nombre asignado por el usuario",
     "Heuristica OUI confirmada por el nombre del usuario",
@@ -118,15 +105,6 @@ def _link_key(value: object) -> Optional[str]:
     ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     key = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
     return key or None
-
-
-def _family(label: object) -> Optional[str]:
-    text = unicodedata.normalize("NFKD", str(label or "")).encode("ascii", "ignore").decode().lower()
-    if not text:
-        return None
-    found = {name for name, words in _FAMILIES
-             if any(contains_word(text, word) for word in words)}
-    return found.pop() if len(found) == 1 else None
 
 
 def _subnet(ip: object) -> Optional[str]:
@@ -238,7 +216,7 @@ def _build_node(device: dict, raw_profile: Optional[dict]) -> _Node:
     type_item = next((item for item in profile.get("evidence") or []
                       if item.get("kind") == "type"), None)
     if type_item:
-        node.family = _family(type_item.get("value"))
+        node.family = familia_de_tipo(type_item.get("value"))
         node.family_conf = int(type_item.get("confidence") or 0)
         node.family_independent = type_item.get("source") not in _USER_TYPE_SOURCES
     node.ports = _tcp_ports(raw)

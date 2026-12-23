@@ -1629,6 +1629,29 @@ sí engañaban. Cada uno se reprodujo antes de arreglarlo y tiene su prueba (`te
 Las pantallas de «El hilo» y todo §6.sexdecies, publicados. El ejecutable de Releases es la compilación hecha aparte, con la
 aplicación abierta: autotest bien, panel idéntico al del código y Defender sin avisos.
 
+## 6.septendecies Decimoséptima entrega: ver bien una casa con varios routers (23-dic-2026)
+
+**Motivo:** el dueño tiene varios routers y preguntó si la aplicación ve e identifica todos sus equipos. No del todo:
+un router podía llamarse «PC / Servidor Windows» durante meses y una red de detrás llevar tiempo sin mirarse, sin que ninguna
+pantalla lo dijera.
+
+### Un dato viejo ya no gana para siempre (`agent/evidence_memory.py`)
+
+- **Qué pasaba:** al fundir una ronda con lo guardado ganaba lo que tuviera más puntos, sin mirar la fecha, y los servicios se
+  acumulaban para siempre. Un router que un día se vio como un Windows Server seguía siéndolo 2.000 rondas después.
+- **La regla:** el tiempo solo no borra lo que nadie contradice. Un dato pierde fuerza si lleva 8 rondas sin repetirse **con el
+  equipo despierto** (`missed`) y más de 14 días desde que se vio; desde ahí, la mitad cada 30 días, y solo frente a otro que
+  choca con él (`familia_de_tipo`). Los servicios se van a los 30 días y 8 rondas; los guardados sin fecha, a las 8 rondas.
+- **Lo que no cambia:** un iPhone que cierra un puerto una tarde o un equipo que vuelve tras meses conservan lo que se sabía.
+- **Medido** sobre una copia de la base real (145 equipos): reclasificar no cambia ninguno; 12 rondas simuladas sobre los 27
+  recientes corrigen el router y quitan a otros dos equipos servicios que ya no tienen. Tarda 8 rondas, unas 2 h.
+- `tests/test_memoria_evidencia.py`.
+
+### Una copia ocupada se sabe al momento (`db/backup.py`)
+
+SQLite insiste 1,5 s antes de decir que otro programa tiene el archivo, y con diez intentos el cuadro de recuperación tardaba
+18 s en salir. Ahora se abre a secas primero, que contesta en el acto; en total son los 3 s que se pretendían.
+
 ---
 
 ## 7. Cómo se verificó
