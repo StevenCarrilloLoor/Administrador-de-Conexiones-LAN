@@ -52,7 +52,7 @@ async def test_mac_privada_sin_senales_dice_por_que_y_que_hacer(client, app, see
                random_mac=True).device_id
     fila = (await client.get(f"/api/devices/{dev}")).json()
     assert fila["unknown_reason"] == "mac_privada_sin_senales"
-    assert fila["next_step"] and "nombre" in fila["next_step"].lower()
+    assert fila["next_step"].startswith("Tiene dirección cambiante: no dice su marca ni qué es.")
     # Elegir el tipo en el editor (sin nombre) ya lo identifica: sale de
     # «Sin identificar» y deja de pedir que se le ponga nombre.
     r = await client.patch(f"/api/devices/{dev}", json={"custom_type": "Cámara"})

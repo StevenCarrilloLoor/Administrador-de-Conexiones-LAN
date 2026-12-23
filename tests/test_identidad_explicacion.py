@@ -26,7 +26,7 @@ def test_summary_traduce_las_fuentes():
                      evidence=[_ev("type", "Servicios de red", "Apple (iPhone/iPad probable)", 76),
                                _ev("manufacturer", "OUI MAC", "Apple", 52)])
     frase = summary({}, perfil)
-    assert "iPhone" in frase and ("servicios" in frase or "prefijo" in frase)
+    assert "iPhone" in frase and "servicios" in frase and "su fabricante es Apple" in frase
     assert "Servicios de red" not in frase  # fuente tecnica traducida
 
 
@@ -37,7 +37,7 @@ def test_summary_none_sin_evidencia():
 def test_unknown_reason_mac_privada_sin_senales():
     r = unknown_reason({"is_random_mac": 1}, _perfil(), online=True)
     assert r == "mac_privada_sin_senales"
-    assert "nombre" in next_step(r).lower()
+    assert next_step(r).startswith("Tiene dirección cambiante: no dice su marca ni qué es.")
 
 
 def test_unknown_reason_solo_fabricante():
@@ -82,13 +82,13 @@ def test_tipo_solo_por_fabricante_se_dice_como_conjetura():
     frase = summary({}, perfil)
     assert frase.startswith("Podría ser"), frase
     # Prefijo y heuristica OUI son la misma senal: no se cuenta dos veces.
-    assert frase.count("prefijo") == 1, frase
+    assert frase.count("fabricante") == 1, frase
 
 
 def test_esta_pc_se_explica_bien_construido():
     perfil = _perfil(detected_type="Esta PC",
                      evidence=[_ev("type", "Adaptador de esta PC", "Esta PC", 99)])
-    assert summary({}, perfil) == "Creemos que es «Esta PC» por ser un adaptador de esta computadora."
+    assert summary({}, perfil) == "Creemos que es esta PC: es un adaptador de esta computadora."
 
 
 def test_fuente_llana_y_grupo_de_cada_evidencia():

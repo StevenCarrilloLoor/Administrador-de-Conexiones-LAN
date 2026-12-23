@@ -577,7 +577,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["identity_summary"] = identity_explain.summary(row, profile)
     reason = identity_explain.unknown_reason(row, profile, online=out["online"])
     out["unknown_reason"] = reason
-    out["next_step"] = identity_explain.next_step(reason)
+    out["next_step"] = identity_explain.next_step(reason, out["display_name"])
     out["identity_confidence"] = int(profile.get("confidence") or 0)
     evidence = profile.get("evidence") or []
     # Cada evidencia lleva su fuente en palabras del dueño y su grupo (lo vio en
