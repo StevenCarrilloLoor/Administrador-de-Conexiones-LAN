@@ -535,8 +535,8 @@ async def test_abierto_a_internet_sube_la_gravedad(client, app, red, monkeypatch
     assert puertos[53]["internet"] is False                                            # la regla es UDP y esto TCP
 
 
-@pytest.mark.parametrize("caso,motivo", [("pc", "es esta PC"), ("fuera", "es de otra red"), ("apagado", "apagado"),
-                                         ("sin_ip", "no tiene una dirección"), ("ip_ajena", "otro equipo usa ahora")])
+@pytest.mark.parametrize("caso,motivo", [("pc", "Es esta PC"), ("fuera", "Es de otra red."), ("apagado", "apagado"),
+                                         ("sin_ip", "No tiene una dirección"), ("ip_ajena", "Otro equipo usa ahora")])
 async def test_a_quien_no_se_mira_y_por_que(client, app, red, seed, caso, motivo):
     datos = {"pc": ("A4:00:00:00:00:02", "192.168.1.2"), "fuera": ("A4:00:00:00:00:03", "192.168.7.3"),
              "apagado": ("A4:00:00:00:00:04", "192.168.1.4"), "sin_ip": ("A4:00:00:00:00:05", None),
@@ -591,7 +591,7 @@ async def test_el_aviso_dice_que_hacer_y_no_se_repite(client, app, red, monkeypa
     await hacer(client, app, {})
     (alerta,) = app.state.alert_repo.query(alert_types=["risky_port"])
     assert alerta["severity"] == "warning" and alerta["device_id"] == red
-    assert "camara-patio" in alerta["message"] and "puerto 23" in alerta["message"] and "Desactívalo" in alerta["message"]
+    assert "camara-patio" in alerta["message"] and "puerto 23" in alerta["message"] and "apágalo" in alerta["message"]
     assert enviados == [("Puerto peligroso abierto", alerta["message"])]
     for estado in (CERRADO, ABIERTO):                              # se cierra y se abre el mismo dia
         sonda.estados[23] = estado

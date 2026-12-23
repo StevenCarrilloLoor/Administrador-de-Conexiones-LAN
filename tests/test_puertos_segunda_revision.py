@@ -338,7 +338,7 @@ async def test_un_cambio_de_red_se_nota_al_momento_y_no_a_los_quince_segundos(  
     assert ports.cambio(app.state, e) is None
     redes[:] = [_subred(**k) for k in despues]
     router["arp"] = None if despues else CASA_MAC           # Windows aún no conoce al router nuevo
-    assert ports.cambio(app.state, e) == ("esta PC cambió de red", True)
+    assert ports.cambio(app.state, e) == ("Esta PC cambió de red.", True)
 
 
 async def test_si_se_cae_el_wifi_a_mitad_no_se_apunta_que_no_contestaron(  # noqa: F811
@@ -355,7 +355,7 @@ async def test_si_se_cae_el_wifi_a_mitad_no_se_apunta_que_no_contestaron(  # noq
     poner_sonda(app, sin_red)
     await hacer(client, app, {"device_id": red})
     estado = app.state.port_review.estado()
-    assert estado["interrupted"] == "esta PC cambió de red" and app.state.port_review.repo.revisiones()[red] == buena
+    assert estado["interrupted"] == "Esta PC cambió de red." and app.state.port_review.repo.revisiones()[red] == buena
 
 
 # -- una dirección, dos equipos ---------------------------------------------------------------------- #
@@ -385,7 +385,7 @@ async def test_en_un_empate_la_direccion_es_de_quien_diga_windows(app, disputada
     if si:
         assert ports.cambio(app.state, si[0]) is None
         windows_dice(None)
-        assert ports.cambio(app.state, si[0]) == ("otro equipo usa ahora su dirección", False)
+        assert ports.cambio(app.state, si[0]) == ("Otro equipo usa ahora su dirección.", False)
 
 
 # -- lo que se enseña ----------------------------------------------------------------------------------- #

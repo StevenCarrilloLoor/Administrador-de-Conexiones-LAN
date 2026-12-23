@@ -30,6 +30,7 @@ from agent.presence_daily import (
     uncovered,
 )
 from agent.presence_history import analyze_presence
+from agent.security_review import por_revisar
 from agent.watch_guard import CAIDA
 from agent.watch_guard import abrir as abrir_incidencia
 from db.repositories import parse_iso
@@ -625,6 +626,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
     macs = local_macs if local_macs is not None else local_mac_addresses()
     out["is_self"] = normalize_mac(row.get("mac")) in macs
+    out["needs_review"] = por_revisar(row, datetime.now(timezone.utc), propia=out["is_self"])
     return out
 
 

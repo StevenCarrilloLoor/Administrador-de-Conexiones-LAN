@@ -7,31 +7,64 @@ Cada uno tiene una clave estable para que su dueño pueda darlo por bueno.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Callable, Optional
+from typing import Callable, Container, Optional
 
 from db.repositories import iso, parse_iso
 
-from .port_review import PUERTOS, RIESGOS, abiertos, evaluar  # noqa: F401  (PUERTOS se importa desde aqui)
-from .router_upnp import tipo_de_ip
+from .en_palabras import cuando, mayuscula
+from .port_review import (  # noqa: F401  (PUERTOS se importa desde aqui)
+    CERRAR, FICHAS, PROTEGER, PUERTOS, RIESGOS, ROUTER, abiertos, botones, evaluar, explicar,
+)
+from .router_upnp import clave_de_regla, tipo_de_ip
 
 ORDEN = {"alta": 0, "media": 1, "baja": 2, "info": 3}
 RECIENTE = timedelta(days=30)
+ESTA_SEMANA = timedelta(days=7)
+BIEN = "Está bien así"
 
 # Expuestos a internet, estos son graves siempre: se atacan a diario y de forma automática.
 SENSIBLES = {80, 443, 5000, 5001, 8000, 8080, 8443} | RIESGOS.keys()
 
 
-def _hallazgo(key: str, severity: str, title: str, text: str, action: str, *,
-              device_id: Optional[int] = None, seen_at: Optional[str] = None) -> dict:
-    return {"key": key, "severity": severity, "title": title, "text": text, "action": action,
-            "device_id": device_id, "seen_at": seen_at}
+def por_revisar(fila: dict, now: datetime, *, propia: bool = False) -> bool:
+    """¿Falta decir de quien es? Se le ha visto esta semana, no se marco como mio, de casa, visita o desconocido, y no es
+    esta PC (`propia`). Es la UNICA cuenta: la portada, el filtro de Dispositivos y Seguridad dicen el mismo numero.
+    """
+    visto = parse_iso(fila.get("last_seen"))
+    return not propia and not fila.get("trust") and visto is not None and now - visto <= ESTA_SEMANA
 
 
-def _regla(m: dict) -> dict:
-    """{key, severity} de un puerto que el router deja entrar desde internet."""
+def _hallazgo(key: str, severity: str, title: str, text: str, action: str, *, device_id: Optional[int] = None,
+              seen_at: Optional[str] = None, bien: Optional[str] = BIEN, **mas) -> dict:
+    """Todos los hallazgos llevan las mismas claves; las que no vienen al caso, a None (steps, a [])."""
+    return {"key": key, "severity": severity, "title": title, "text": text, "action": action, "device_id": device_id,
+            "seen_at": seen_at, "port": None, "technical": None, "steps": [], "mode": None,
+            "buttons": botones(None, bien), "name": None, "ip": None, "type": None, "page_url": None, "checked_at": None,
+            "banner": None, "internet": None, "rule": None, "to_review": None, **mas}
+
+
+def _regla(m: dict, leido_el: Optional[str] = None) -> dict:
+    """{key, severity, rule, seen_at} de un puerto que el router deja entrar desde internet."""
     serio = m["internal_port"] in SENSIBLES or m["external_port"] in SENSIBLES
-    return {"key": f"abierto:{m['protocol']}:{m['external_port']}:{m['internal_ip']}:{m['internal_port']}",
-            "severity": "alta" if serio else "media"}
+    return {"key": clave_de_regla(m), "severity": "alta" if serio else "media", "seen_at": m.get("read_at") or leido_el,
+            "rule": {k: m[k] for k in ("external_port", "internal_port", "internal_ip", "protocol", "description")}}
+
+
+def contar_regla(regla: dict, quien: Optional[str] = None, **mas) -> dict:
+    """El hallazgo de una regla del router (lo que devuelve `desde_fuera`). `quien`: nombre del equipo al que lleva."""
+    r = regla["rule"]
+    fuera, dentro, ip = r["external_port"], r["internal_port"], r["internal_ip"]
+    lleva = f"el puerto {fuera} a {ip}" if fuera == dentro else f"el puerto {fuera} al puerto {dentro} de {ip}"
+    borrar = f"bórralo en el router, en su sección de puertos (NAT o UPnP). Es la regla que lleva {lleva}."
+    alta = regla["severity"] == "alta"
+    texto = [] if alta else ["Los juegos y las videollamadas abren puertos así."]
+    if r["description"]:
+        texto.append(f"La abrió «{r['description']}».")
+    return _hallazgo(regla["key"], regla["severity"],
+                     f"Desde internet se puede entrar a {quien or ip} por el puerto {fuera}", " ".join(texto),
+                     ("Si no lo abriste tú, " if alta else "Si no reconoces el programa, ") + borrar,
+                     **{"seen_at": regla["seen_at"], "name": quien, "ip": ip, "mode": ROUTER,
+                        "buttons": botones(ROUTER, BIEN), "internet": True, "rule": r, **mas})
 
 
 def desde_fuera(igd: Optional[dict]) -> Optional[dict[tuple[str, int], list[dict]]]:
@@ -41,39 +74,59 @@ def desde_fuera(igd: Optional[dict]) -> Optional[dict[tuple[str, int], list[dict
     salida: dict[tuple[str, int], list[dict]] = {}
     for m in igd["mappings"]:
         if m["enabled"] and str(m["protocol"]).upper() == "TCP":
-            salida.setdefault((m["internal_ip"], int(m["internal_port"])), []).append(_regla(m))
+            salida.setdefault((m["internal_ip"], int(m["internal_port"])), []).append(
+                _regla(m, igd.get("read_at")))
     return salida
 
 
+def clave_de_wifi(aviso: dict) -> str:
+    """La misma en Seguridad y en la pantalla del Wi‑Fi: decir «es mía» en una vale para las dos."""
+    return f"wifi:{aviso['key']}:{aviso.get('bssid') or ''}"
+
+
+def _tipo(fila: dict, perfiles: dict) -> Optional[str]:
+    """El que puso el dueño, el que se reconoció o el de la lista, en ese orden."""
+    return (fila.get("custom_type") or (perfiles.get(int(fila["id"])) or {}).get("detected_type")
+            or fila.get("device_type"))
+
+
 def _de_equipos(filas: list[dict], perfiles: dict, nombre: Callable, now: datetime, puertos: dict,
-                fuera: dict, por_ip: dict) -> list[dict]:
+                fuera: dict, por_ip: dict, paginas: dict[int, str], todo_leido: bool) -> list[dict]:
     salida = []
     for fila in filas:
         visto = parse_iso(fila.get("last_seen"))
         if visto is None or now - visto > RECIENTE:
             continue
         perfil = perfiles.get(int(fila["id"])) or {}
-        tipo = fila.get("custom_type") or perfil.get("detected_type") or fila.get("device_type")
-        for puerto, abierto_el in abiertos(perfil, puertos.get(int(fila["id"]))).items():
-            r = evaluar(puerto, tipo)
+        tipo = _tipo(fila, perfiles)
+        vistos = puertos.get(int(fila["id"])) or {}
+        el = {"device_id": int(fila["id"]), "name": nombre(fila), "ip": fila.get("ip"), "type": tipo,
+              "page_url": paginas.get(int(fila["id"]))}
+        for puerto, abierto_el in abiertos(perfil, vistos).items():
+            r = evaluar(puerto, tipo, nombre=el["name"], ip=el["ip"], page_url=el["page_url"])
             suya = (por_ip.get(fila.get("ip")) or {}).get("id") == fila["id"]
             # Si se entra desde internet ya sale con la regla del router: dos veces lo mismo confunde.
             if r["severity"] is None or suya and (fila["ip"], puerto) in fuera:
                 continue
             # La clave lleva la MAC: aceptar el Telnet de un equipo no acepta el de otro.
-            salida.append({**_hallazgo(f"puerto:{fila['mac']}:{puerto}", r["severity"],
-                                       f"{nombre(fila)}: {r['service']}", f"Tiene abierto el puerto {puerto} en tu red.",
-                                       r["action"], device_id=int(fila["id"]), seen_at=abierto_el), "port": puerto})
+            anotado = vistos.get(puerto) or {}
+            salida.append(_hallazgo(
+                f"puerto:{fila['mac']}:{puerto}", r["severity"],
+                **{k: r[k] for k in ("title", "text", "action", "port", "technical", "steps", "mode", "buttons")}, **el,
+                # Si el router lo contó todo y aquí no llega ninguna regla, desde internet no se entra.
+                internet=False if suya and todo_leido else None, seen_at=abierto_el,
+                checked_at=anotado.get("last_checked") or abierto_el, banner=anotado.get("banner")))
         if fila.get("trust") == "desconocido":
             salida.append(_hallazgo(f"desconocido:{fila['mac']}", "media",
-                                    f"{nombre(fila)}: marcado como desconocido y sigue entrando",
+                                    f"{el['name']}: marcado como desconocido y sigue entrando",
                                     "Tú lo marcaste como desconocido y se le ha visto en el último mes.",
                                     "Cambia la contraseña del Wi‑Fi: es la única forma de que no vuelva.",
-                                    device_id=int(fila["id"]), seen_at=fila.get("last_seen")))
+                                    seen_at=fila.get("last_seen"), **el))
     return salida
 
 
-def _del_router(igd: Optional[dict], por_ip: dict, nombre: Callable) -> list[dict]:
+def _del_router(igd: Optional[dict], por_ip: dict, nombre: Callable, now: datetime, paginas: dict[int, str],
+                perfiles: dict) -> list[dict]:
     if not igd or not igd.get("available"):
         return []
     salida = []
@@ -81,73 +134,170 @@ def _del_router(igd: Optional[dict], por_ip: dict, nombre: Callable) -> list[dic
         if not m["enabled"]:
             continue
         fila = por_ip.get(m["internal_ip"])
-        quien = nombre(fila) if fila else m["internal_ip"]
-        regla = _regla(m)
-        pista = f" La abrió «{m['description']}»." if m["description"] else ""
-        salida.append(_hallazgo(
-            regla["key"], regla["severity"],
-            f"Desde internet se puede entrar a {quien} por el puerto {m['external_port']}",
-            f"El router lleva el puerto {m['external_port']} ({m['protocol']}) al puerto {m['internal_port']} de "
-            f"{m['internal_ip']}.{pista}",
-            "Si no lo abriste tú, bórralo en la sección de puertos (NAT o UPnP) del router y revisa ese equipo."
-            if regla["severity"] == "alta" else "Los juegos y las videollamadas abren puertos así. Si no reconoces el programa, "
-            "bórralo en el router.",
-            device_id=int(fila["id"]) if fila else None))
+        salida.append(contar_regla(_regla(m, igd.get("read_at")), nombre(fila) if fila else None, **(
+            {"device_id": int(fila["id"]), "type": _tipo(fila, perfiles), "page_url": paginas.get(int(fila["id"]))}
+            if fila else {})))
     if not igd.get("complete", True):
         salida.append(_hallazgo(
             "puertos_sin_leer", "info", "No se pudo leer entera la lista de puertos abiertos",
             "El router dejó de contestar a mitad: puede haber puertos abiertos que no salen aquí.",
-            "Vuelve a comprobarlo dentro de un momento, o míralo en la sección de puertos (NAT o UPnP) del router."))
+            "Vuelve a comprobarlo dentro de un momento, o míralo en la sección de puertos (NAT o UPnP) del router.",
+            bien=None))                   # no es algo que se pueda dar por bueno: es algo que no se sabe
     elif not salida:
+        hora = cuando(igd.get("read_at"), now) or "cuando se le preguntó,"
         salida.append(_hallazgo(
             "upnp", "baja", "Los programas de tu red pueden abrir puertos del router",
-            "El router tiene UPnP encendido. Ahora mismo no hay ningún puerto abierto así.",
+            f"El router tiene UPnP encendido. {mayuscula(hora)} no había ningún puerto abierto así.",
             "Si nadie juega en línea con consola o PC, puedes apagar UPnP en el router."))
     tipo = tipo_de_ip(igd.get("external_ip"))
     if tipo in ("cgnat", "privada"):
         salida.append(_hallazgo(
             f"ip:{tipo}", "info",
-            "Tu proveedor te comparte la dirección con otros clientes" if tipo == "cgnat"
+            "Sales a internet con la misma dirección que otros clientes" if tipo == "cgnat"
             else "Tienes un router detrás de otro",
-            "Desde internet no se puede llegar a tu casa directamente: protege, pero abrir puertos o jugar como "
-            "anfitrión no funcionará." if tipo == "cgnat" else
+            "Eso te protege: desde fuera no se puede entrar directo. A cambio, no podrás abrir puertos ni crear partidas "
+            "en línea desde tu casa." if tipo == "cgnat" else
             "El router recibe una dirección privada: hay otro aparato (normalmente el del proveedor) delante.",
-            "Si necesitas entrar desde fuera, pide al proveedor una IP pública." if tipo == "cgnat" else
+            "Si necesitas entrar desde fuera, pide a tu proveedor una dirección solo para ti (él la llama «IP pública»)."
+            if tipo == "cgnat" else
             "Pon el primero en modo puente si tienes problemas con juegos o al abrir puertos."))
     return salida
+
+
+def agrupar(hallazgos: list[dict]) -> list[dict]:
+    """Los hallazgos iguales de varios equipos, juntos: el título de varios, la solución una vez y los equipos dentro.
+
+    Lo peor primero y, a igual gravedad, a lo que se llega desde internet y lo que afecta a más equipos. `id` es
+    solo para distinguir los grupos: lo que se acepta son las `keys`, una por equipo, las de siempre.
+    """
+    juntos: dict[str, list[dict]] = {}
+    for h in hallazgos:
+        igual = (f"{h['severity']}:{h['port']}" if h["mode"] in (CERRAR, PROTEGER) else
+                 "desconocido" if h["key"].startswith("desconocido:") else h["key"])
+        juntos.setdefault(igual, []).append(h)
+    grupos = [_grupo(i, hs) for i, hs in juntos.items()]
+    grupos.sort(key=lambda g: (ORDEN[g["severity"]], g["internet"] is not True, -g["count"]))
+    return grupos
+
+
+def _grupo(ident: str, hs: list[dict]) -> dict:
+    uno, desde_internet = hs[0], [h["internet"] for h in hs]
+    comunes = {k: uno[k] for k in ("title", "technical", "text", "action", "steps", "mode", "buttons")}
+    if len(hs) > 1 and uno["port"] is not None:
+        comunes = explicar(uno["port"], hs)
+        if any(h["buttons"]["accept"] is None for h in hs):
+            comunes["buttons"]["accept"] = None      # con uno que no se puede dar por bueno, no se aceptan todos de golpe
+    elif len(hs) > 1:
+        comunes.update(title=f"{len(hs)} equipos que marcaste como desconocidos siguen entrando",
+                       text="Tú los marcaste como desconocidos y se les ha visto en el último mes.",
+                       buttons=botones(None, "Están bien así"))
+    return {"id": ident, "severity": uno["severity"], "port": uno["port"], "count": len(hs), "keys": [h["key"] for h in hs],
+            **comunes, "internet": True if True in desde_internet else None if None in desde_internet else False,
+            "rule": uno["rule"], "to_review": uno["to_review"], "seen_at": uno["seen_at"],
+            "devices": [{k: h[k] for k in ("key", "device_id", "name", "ip", "type", "page_url", "seen_at", "checked_at",
+                                           "banner", "internet", "buttons")} for h in hs if h["name"]]}
 
 
 def revisar(filas: list[dict], perfiles: dict, *, now: datetime, nombre: Callable[[dict], str],
             igd: Optional[dict] = None, avisos_wifi: Optional[list[dict]] = None,
             aceptados: Optional[dict[str, str]] = None, por_ip: Optional[dict] = None,
-            puertos: Optional[dict] = None, revisados: Optional[dict] = None) -> dict:
-    """{findings, accepted, counts, checked, ports_reviewed}. `igd` None = no se le pregunto al router.
-    `puertos` y `revisados`: PortRepository.registro() y .revisiones()."""
-    hallazgos = _de_equipos(filas, perfiles, nombre, now, puertos or {}, desde_fuera(igd) or {}, por_ip or {})
-    hallazgos += _del_router(igd, por_ip or {}, nombre)
+            puertos: Optional[dict] = None, revisados: Optional[dict] = None,
+            propias: Container[int] = (), paginas: Optional[dict[int, str]] = None) -> dict:
+    """{findings, groups, accepted, counts, checked, ports_reviewed, needs_review}. `igd` None = no se le pregunto
+    al router. `puertos` y `revisados`: PortRepository.registro() y .revisiones(). `propias`: ids de esta PC.
+    `paginas`: {id: la pagina web del equipo, si se llega a ella}."""
+    paginas = paginas or {}
+    hallazgos = _de_equipos(filas, perfiles, nombre, now, puertos or {}, desde_fuera(igd) or {}, por_ip or {}, paginas,
+                            bool(igd and igd.get("available") and igd.get("complete", True)))
+    hallazgos += _del_router(igd, por_ip or {}, nombre, now, paginas, perfiles)
     for a in avisos_wifi or []:
-        hallazgos.append(_hallazgo(f"wifi:{a['key']}:{a.get('bssid') or ''}", a["severity"], a["title"],
-                                   a["text"], ""))
-    sin_revisar = [f for f in filas if not f.get("trust") and not f.get("custom_name")
-                   and (v := parse_iso(f.get("last_seen"))) and now - v <= timedelta(days=7)]
-    if sin_revisar:
+        hallazgos.append(_hallazgo(clave_de_wifi(a), a["severity"], a["title"], a["text"],
+                                   a.get("action") or "", seen_at=a.get("seen_at"),
+                                   bien="Es mía" if a["key"] == "red_gemela" else BIEN))
+    faltan = [f for f in filas if por_revisar(f, now, propia=int(f["id"]) in propias)]
+    if faltan:
         hallazgos.append(_hallazgo(
             "sin_revisar", "baja",
-            f"{len(sin_revisar)} equipo{'s' if len(sin_revisar) > 1 else ''} de esta semana sin revisar",
+            f"{len(faltan)} equipo{'s' if len(faltan) > 1 else ''} de esta semana por revisar",
             "Todavía no dijiste si son tuyos, de casa o de visita. Un intruso se escondería ahí.",
-            "Repásalos en Dispositivos y marca de quién es cada uno."))
+            "Repásalos en Dispositivos y marca de quién es cada uno.",
+            to_review=[{"device_id": int(f["id"]), "name": nombre(f), "type": _tipo(f, perfiles)} for f in faltan]))
     aceptados = aceptados or {}
     hallazgos.sort(key=lambda h: (ORDEN[h["severity"]], h["title"]))
     pendientes = [h for h in hallazgos if h["key"] not in aceptados]
     return {
         "findings": pendientes,
+        "groups": agrupar(pendientes),
         "accepted": [{**h, "accepted_at": aceptados[h["key"]]} for h in hallazgos if h["key"] in aceptados],
         "counts": {g: sum(h["severity"] == g for h in pendientes) for g in ORDEN},
         "checked": {"devices": sum(1 for f in filas if (perfiles.get(int(f["id"])) or {}).get("last_identified")),
                     "router": None if igd is None else bool(igd.get("available")),
                     "wifi": avisos_wifi is not None},
         # Los que contestaron a una revision de puertos; del resto solo se conoce la lista corta.
-        "ports_reviewed": sum(1 for f in filas if ((revisados or {}).get(int(f["id"])) or {}).get("answered"))}
+        "ports_reviewed": sum(1 for f in filas if ((revisados or {}).get(int(f["id"])) or {}).get("answered")),
+        # Aunque el aviso se diera por bueno: cuantos faltan sigue siendo verdad.
+        "needs_review": len(faltan)}
+
+
+def buscar_regla(igd: dict, clave: str) -> Optional[dict]:
+    """La regla del router con esa clave, encendida o apagada, tal como la contó. None = no está en lo que contó."""
+    return next((m for m in igd.get("mappings") or [] if clave_de_regla(m) == clave), None)
+
+
+def partes_de_regla(clave: str) -> Optional[dict]:
+    """{protocol, external_port, internal_ip, internal_port} de una clave `abierto:TCP:23:192.168.1.31:23`."""
+    trozos = str(clave).split(":")
+    if len(trozos) != 5 or trozos[0] != "abierto" or not (trozos[2].isdecimal() and trozos[4].isdecimal()):
+        return None
+    return {"protocol": trozos[1], "external_port": int(trozos[2]), "internal_ip": trozos[3],
+            "internal_port": int(trozos[4])}
+
+
+def comprobar_regla(clave: str, leido: dict, *, quien: Optional[str] = None, puerto: Optional[dict] = None,
+                    abierto: Optional[bool] = None) -> dict:
+    """«Ya lo borré, pregunta al router»: {key, fixed, title, text, note, checked_at}.
+
+    `leido`: lo que el router contestó AHORA. fixed True = ya no está; False = sigue; None = no se sabe, porque no contestó o
+    no acabó la lista. `puerto`: evaluar() del puerto de dentro; `abierto`: si sigue abierto en la red (None = no se sabe).
+    """
+    partes = partes_de_regla(clave) or {}
+    ip, dentro = partes.get("internal_ip"), partes.get("internal_port")
+    quien = quien or ip
+    base = {"key": clave, "checked_at": leido.get("read_at")}
+    regla = buscar_regla(leido, clave)
+    if regla is not None and regla["enabled"]:
+        return {**base, "fixed": False, "title": "El router todavía tiene esa regla",
+                "text": f"Desde internet se sigue pudiendo entrar a {quien} por el puerto {partes['external_port']}.",
+                "note": "Bórrala en la página del router, en su sección de puertos (NAT o UPnP), y guarda los cambios. Si "
+                        "vuelve a salir, puede que la abra un programa: apagar UPnP en el router lo impide."}
+    if regla is None and leido.get("available") is None:
+        return {**base, "fixed": None, "title": "No se sabe si la regla sigue",
+                "text": "Esta PC no está conectada a ningún router al que preguntar.",
+                "note": "Conéctala a tu red y pregunta otra vez."}
+    if regla is None and not leido["available"]:
+        return {**base, "fixed": None, "title": "No se sabe si la regla sigue",
+                "text": "El router no contestó. Puede estar ocupado, o tener apagado UPnP, que es por donde se le pregunta.",
+                "note": "Espera un minuto y pregunta otra vez, o míralo en la página del router, en su sección de puertos "
+                        "(NAT o UPnP)."}
+    if regla is None and not leido.get("complete", True):
+        return {**base, "fixed": None, "title": "No se sabe si la regla sigue",
+                "text": "El router dejó de contestar a mitad de la lista, y en lo que contó no sale.",
+                "note": "Espera un momento y pregunta otra vez."}
+    texto, nota = "", ""
+    if abierto and puerto and puerto["severity"]:
+        texto = f"En tu red, el puerto {dentro} de {quien} sigue abierto."
+        nota = FICHAS[dentro].del_todo or puerto["action"]
+    elif abierto:
+        texto = f"En tu red, el puerto {dentro} de {quien} sigue abierto, pero ahí no es un riesgo conocido."
+    elif abierto is False:
+        texto = f"En tu red, el puerto {dentro} de {quien} también está cerrado."
+    otra = next((m for m in leido["mappings"] if m["enabled"] and m["internal_ip"] == ip and m["internal_port"] == dentro
+                 and str(m["protocol"]).upper() == str(partes.get("protocol")).upper()), None)
+    if otra:                              # borrar una no quita la otra: decir solo «ya no esta» tranquilizaria de mas
+        texto = f"Pero otra regla sigue dejando entrar a ese equipo desde internet, por el puerto {otra['external_port']}."
+        nota = "Bórrala también en la página del router."
+    return {**base, "fixed": True, "text": texto, "note": nota,
+            "title": "El router ya no tiene esa regla" if regla is None else "El router tiene esa regla apagada"}
 
 
 class AceptadosRepository:
