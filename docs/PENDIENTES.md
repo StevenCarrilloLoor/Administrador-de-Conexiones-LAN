@@ -13,6 +13,7 @@ Releases, publicada con el sí del dueño.
 | Probar en un móvil de verdad: el código QR de los avisos, la portada y «Ver desde el móvil» | Dueño | Avisos en el móvil, y la dirección que da Ajustes |
 | Mirar los registros tras los primeros días de uso real | IA | `dist\logs\app.log`: cortes de internet, avisos de vigilados y repaso de puertos |
 | Wi‑Fi de casa y «¿Qué le pasa?» contra una red de verdad | IA, con permiso | Todo se midió con respuestas simuladas |
+| Preguntar el modelo a los aparatos Dahua por su propio descubrimiento | IA | UDP 37810, `DHDiscover.search`: contesta modelo, clase y versión sin contraseña. Hoy no se usa, y a un monitor de videoportero (`DeviceClass` VTH) que no da el modelo por otra vía se le llama «Cámara IP» |
 | Lector de pantalla de verdad | IA | Hoy solo se comprueba el texto que recibe la zona de voz |
 
 **Hecho sin dibujo previo** (el lienzo no lo traía; se usaron sus piezas y falta que el dueño lo vea): ninguna copia guardada y
@@ -36,6 +37,10 @@ aplicación se cierra sola al abrir, mirar el evento 1000 de Windows y `%LOCALAP
 `revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
 ## Decide el dueño
+
+- **Avisar cuando un modelo sale en un aviso oficial de seguridad:** hoy la aplicación dice qué puertos tiene un equipo, no si
+  su versión tiene un fallo publicado. Con modelo y versión se puede cotejar (NVD y los avisos del fabricante). La versión sola
+  engaña: Dahua corta por fecha de compilación, así que tendría que decir «puede que sí: mira esta fecha».
 
 - **Encender lo que nace apagado:** resumen diario, velocidad programada, consumo del router, escucha DHCP y revisión
   semanal de puertos. Cada una se enciende en su pantalla: En casa, Internet y Análisis.
