@@ -339,7 +339,7 @@ function ajuVecino(grupo) {
     Historial: ["aj-copias", ajuLocal() ? "Volver a una copia" : "Ver las copias"] }[grupo];
   return a ? `<button type="button" class="aju-enlace" data-go="settings:${a[0]}">${a[1]}</button>` : "";
 }
-const ajuIdGrupo = (g) => `aju-g-${g.toLowerCase()}`;
+const ajuIdGrupo = (g) => `aju-g-${esc(g.toLowerCase())}`;
 function ajuHtmlGrupo(nombre, ajustes) {
   const li = (a) => `<li id="aju-f-${esc(a.key)}"></li>`, g = ajustes.filter((a) => a.group === nombre), may = g.filter((a) => !a.minor), men = g.filter((a) => a.minor);
   if (!g.length) return "";

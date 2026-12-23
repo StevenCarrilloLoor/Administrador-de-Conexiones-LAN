@@ -1570,6 +1570,34 @@ antes de arreglarlo y lleva su prueba. Lo que se aprende de ellos:
 - **Las mediciones se borran antes que su resumen del día.** Un día sin muestras no es un día sin medir: `_dias_resumidos`.
 - **Una prueba que sustituye el servicio entero no ve sus fallos:** las del router usan ahora el servicio de verdad.
 
+### Las pantallas
+
+Cada una se programó en su rama y se juntó por separado; el porqué de cada decisión está en sus commits.
+
+| Archivo de `dashboard/vistas/` | Qué enseña |
+|---|---|
+| `portada.js`, `empezar.js` | El hilo, lo que requiere atención, el resumen de hoy y los tres pasos del primer día |
+| `internet.js`, `conexion.js`, `dibujo.js`, `hilo.js` | Para qué da ahora, cortes, velocidad, consumo e informe |
+| `casa.js` | Quién está en casa, fuera o no se sabe, con su hora, y los avisos por persona |
+| `revisar.js` | Un equipo por pantalla, con sus pistas y la respuesta en una tecla |
+| `seguridad.js` | Qué arreglar, los puertos de cada equipo y los puertos de la ficha |
+| `ficha.js` | «¿Qué le pasa?» y «Qué cambió» |
+| `wifi.js` | Señal en vivo y mapa de la casa por sitios |
+| `ajustes.js` | General, copias (volver a una), «Cerrar y abrir ahora» y «Ver desde el móvil» |
+| `avisos.js`, `login.html` | Avisos en tres pasos, con su código QR hecho en la app, y la página de entrar |
+
+Lo que se aprende al juntarlas:
+
+- **Una sola palabra para cada cosa.** Unas decían «MAC privada» y otras «dirección cambiante»; «En la red» y «En línea».
+  Mandan «Dirección cambiante», «En línea», «Sin conexión» y «No se sabe». Los avisos guardados con la frase vieja se
+  siguen entendiendo (`INVENTARIO_RE`).
+- **Los recuentos van con `varios(n, uno, muchos)`** (`agent/en_palabras.py`): nada de «2 equipo(s)».
+- **El servidor puede cambiar mientras se dibuja.** Lo que se añadió después (`failed_at`, `forgotten`, `note` de un día)
+  se aplicó al juntar, con su prueba.
+- **Un dato que no se pudo confirmar no se dibuja como sabido:** la puerta con interrogante, no abierta en rojo.
+- **Los nombres ajenos se prueban con mala intención.** Se metió HTML en 69 campos de las 46 rutas que usa el panel y se
+  recorrieron todas las vistas y la ficha: nada se coló desde un equipo; cuatro títulos fijos de Ajustes iban sin `esc()`.
+
 **«Cerrar y abrir ahora», probado con el `.exe`** (`tools/probar_cerrar_y_abrir.py`, dos vueltas seguidas): contesta en 3-5 s,
 vuelve en 9-16 s en la misma dirección, el proceso viejo termina, no queda su carpeta temporal y no se abre otra pestaña.
 Sin probar: con permisos de administrador, que es como se usa (el aviso de Windows solo lo acepta el dueño).
