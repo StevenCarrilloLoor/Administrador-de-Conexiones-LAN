@@ -155,3 +155,24 @@ def test_sin_tarjeta_y_sin_conectar_dicen_que_se_puede_hacer(windows):
     assert (r["title"], r["explanation"], r["action"]) == (
         "El Wi‑Fi de esta PC no está conectado", "Puede que vaya por cable o que no tenga ninguna conexión.",
         "Conéctate a tu Wi‑Fi para medir su señal.")
+
+
+def test_una_red_que_aparece_despues_no_lleva_la_hora_de_la_busqueda(windows):
+    """Windows busca también por su cuenta: diría «vista a las 19:30» de una red que a esa hora no estaba."""
+    aviso = lambda: w.leer()["analysis"]["warnings"]  # noqa: E731
+    windows.redes = [MIA]
+    w.leer(scan=True)
+    windows.reloj += w.TARDA_EN_BUSCAR
+    assert aviso() == []
+    windows.redes, windows.reloj = [MIA, FALSA], windows.reloj + 600
+    assert aviso()[0]["seen_at"] is None and w.leer()["searched_at"] == "hora-1000"
+    w.leer(scan=True)
+    windows.reloj += w.TARDA_EN_BUSCAR
+    assert aviso()[0]["seen_at"] == f"hora-{windows.reloj - w.TARDA_EN_BUSCAR:.0f}"
+
+
+def test_si_la_lista_se_lee_tarde_no_se_sabe_que_encontro_la_busqueda(windows):
+    windows.redes = [MIA, FALSA]
+    w.leer(scan=True)
+    windows.reloj += w.TARDA_EN_BUSCAR + w.RECIEN_BUSCADO + 1
+    assert w.leer()["analysis"]["warnings"][0]["seen_at"] is None

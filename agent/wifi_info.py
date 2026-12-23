@@ -21,7 +21,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from db.repositories import iso
 
@@ -558,7 +558,8 @@ def senal() -> dict:
 # tambien busca por su cuenta y no dice cuando.
 TARDA_EN_BUSCAR = 4.0             # lo que Windows da de plazo a la tarjeta
 BUSQUEDA_VALE = 15 * 60.0         # pasado esto, lo que ensena Windows ya es de otra busqueda
-_busqueda: dict[str, Optional[tuple[float, str]]] = {"en_marcha": None, "hecha": None}
+RECIEN_BUSCADO = 60.0             # leida despues, la lista ya puede traer redes que no encontro esa busqueda
+_busqueda: dict[str, Any] = {"en_marcha": None, "hecha": None, "vistas": None}
 _reloj = time.monotonic
 
 
@@ -574,6 +575,18 @@ def _cuando_se_busco(ahora: float) -> dict:
     hecha = _busqueda["hecha"]
     return {"searched_at": hecha[1] if hecha and ahora - hecha[0] <= BUSQUEDA_VALE else None,
             "searching": _busqueda["en_marcha"] is not None}
+
+
+def _las_encontro(redes: list, ahora: float) -> set[str]:
+    """Las redes que encontro la ultima busqueda: Windows suma despues otras por su cuenta, y esas no son de esa hora."""
+    hecha = _busqueda["hecha"]
+    if hecha is None:
+        return set()
+    de, vistas = _busqueda.get("vistas") or (None, set())
+    if de != hecha:                       # la primera lectura despues de buscar
+        vistas = {r.bssid for r in redes} if ahora - hecha[0] <= TARDA_EN_BUSCAR + RECIEN_BUSCADO else set()
+        _busqueda["vistas"] = (hecha, vistas)
+    return vistas
 
 
 def _sin_leer(code: str) -> dict:
@@ -599,6 +612,7 @@ def leer(*, scan: bool = False) -> dict:
             conexion = _conexion(wlan, interfaz) if interfaz.estado == _CONECTADA else None
             buscado = _cuando_se_busco(_reloj())       # antes de leer la lista: que no presuma de lo que no trae
             redes = wlan.redes(interfaz.guid)
+            suyas = _las_encontro(redes, _reloj())
     except WifiError as exc:
         return _sin_leer(exc.code)
     except Exception:
@@ -609,7 +623,7 @@ def leer(*, scan: bool = False) -> dict:
             "connection": conexion, "networks": [r.como_dict() for r in redes],
             "analysis": analizar(conexion, redes), **buscado}
     for aviso in base["analysis"]["warnings"]:
-        aviso["seen_at"] = buscado["searched_at"]
+        aviso["seen_at"] = buscado["searched_at"] if aviso.get("bssid") in suyas else None
     if conexion is None:
         base.update({k: v for k, v in _fallo("desconectado").items()
                      if k in ("reason", "title", "explanation", "action")})

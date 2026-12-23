@@ -78,3 +78,10 @@ async def test_la_ruta_lo_junta_con_los_puertos_de_ahora(client, app, red):  # n
 async def test_sin_cambios_se_sabe_desde_cuando_sigue_igual(client, app, red):  # noqa: F811
     r = (await client.get(f"/api/devices/{red}/changes")).json()
     assert r["changes"] == [] and r["first_seen"]
+
+
+def test_ahora_solo_se_dice_de_lo_que_se_reconoce_ahora():
+    nuevo, viejo, marca = contar(cambio(20, "type", "Camara IP", "Apple (iPhone/iPad)"), cambio(9, "type", None, "Camara IP"),
+                                 cambio(8, "manufacturer", None, "Imou"))
+    assert nuevo["title"] == "Ahora se reconoce como Apple (iPhone/iPad)", "una marca no va en minúscula"
+    assert viejo["title"] == "Se reconoció como camara IP" and marca["title"] == "Ahora se reconoce como Imou"

@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 
 from agent import wifi_info
-from agent.en_palabras import cuando
+from agent.en_palabras import cuando, mayuscula
 from agent.port_review import ABIERTO, CERRADO, MUDO, evaluar
 from agent.router_service import RouterService
 from agent.security_review import agrupar, comprobar_regla
@@ -167,8 +167,9 @@ def leido(*puertos, **mas):
 
 def test_ya_no_esta_y_dice_si_en_casa_sigue_abierto():
     telnet = evaluar(23, "Cámara IP", nombre="Cámara patio")
-    r = comprobar_regla(REGLA, leido(), quien="Cámara patio", puerto=telnet, abierto=True)
-    assert r == {"key": REGLA, "checked_at": iso(AHORA), "fixed": True, "title": "El router ya no tiene esa regla",
+    r = comprobar_regla(REGLA, leido(), quien="Cámara patio", puerto=telnet, abierto=True, mirado=iso(AHORA),
+                        page_url="http://192.168.1.20/", now=AHORA)
+    assert r == {"port": 23, "port_open": True, "port_checked_at": iso(AHORA), "key": REGLA, "checked_at": iso(AHORA), "fixed": True, "title": "El router ya no tiene esa regla",
                  "text": "En tu red, el puerto 23 de Cámara patio sigue abierto.",
                  "note": "Para cerrarlo del todo, apaga «Telnet» en su página."}
     assert "también está cerrado" in comprobar_regla(REGLA, leido(), quien="x", puerto=telnet, abierto=False)["text"]
@@ -301,3 +302,151 @@ def test_todos_los_hallazgos_traen_las_mismas_claves():
     assert len({frozenset(h) for h in r["findings"]}) == 1 and len({frozenset(g) for g in r["groups"]}) == 1
     gemela = next(h for h in r["findings"] if h["key"] == "wifi:red_gemela:A")
     assert gemela["action"] == "y" and gemela["buttons"] == {"check": None, "accept": "Es mía"}
+
+
+# -- lo que encontró la revisión en limpio ---------------------------------------------------------------- #
+def test_las_pc_se_llaman_pc_con_el_tipo_que_les_pone_la_app():
+    """La app llama «PC / Servidor Windows» a cualquiera con el escritorio remoto abierto: justo las de este aviso."""
+    from agent.identity_service import _type_from_services
+    tipo = _type_from_services([], [3389])[0]
+    filas = [fila(i, f"A4:00:00:00:00:0{i}", f"192.168.1.{i}", custom_type=tipo) for i in (1, 2)]
+    (g,) = hacer(filas, {i: {"open_ports": [3389]} for i in (1, 2)})["groups"]
+    assert g["title"] == "2 PC dejan entrar a su escritorio" and g["buttons"]["check"].startswith("Ya lo cerré en todas")
+    filas[1]["custom_type"] = "NAS / Servidor"
+    (g,) = hacer(filas, {i: {"open_ports": [3389]} for i in (1, 2)})["groups"]
+    assert g["title"] == "2 equipos dejan entrar a su escritorio"
+
+
+def test_la_misma_regla_por_tcp_y_udp_no_sale_dos_veces_igual_ni_se_calla_la_otra():
+    reglas = [puerto(3074, "192.168.1.20", 3074, p) for p in ("TCP", "UDP")]
+    a, b = hacer(igd=igd(*reglas))["findings"]
+    assert sorted((a["title"], b["title"])) == [
+        f"Desde internet se puede entrar a Equipo 1 por el puerto 3074 ({p})" for p in ("TCP", "UDP")]
+    r = comprobar_regla("abierto:TCP:3074:192.168.1.20:3074", leido(reglas[1]), quien="Consola", puerto=evaluar(3074))
+    assert r["fixed"] is True and r["text"].endswith("por el puerto 3074 (UDP).")
+
+
+def test_lo_que_el_router_ya_no_contesta_se_dice_en_pasado_y_con_su_hora(db):
+    """La app aconseja apagar UPnP: quien le hace caso no puede quedarse con el aviso rojo en presente para siempre."""
+    falso, reloj = Caido([puerto(23, "192.168.1.20", 23)]), [AHORA]
+    s = servicio(db, falso, reloj)
+    s.leer()
+    assert s.olvidar(REGLA) is False, "mientras el router conteste, manda él"
+    falso.caido, reloj[0] = True, AHORA + timedelta(hours=1)
+    s.leer()
+    r = hacer(igd=s.ultima)
+    (h,) = r["findings"]
+    assert h["title"] == "Desde internet se podía entrar a Equipo 1 por el puerto 23" and h["internet"] is None
+    assert cuando(AHORA, AHORA) in h["text"] and mayuscula(cuando(reloj[0], AHORA)) in h["text"]
+    assert h["buttons"] == {"check": "Pregunta otra vez al router", "accept": "Lo miré y ya no está"}
+    assert r["groups"][0]["failed_at"] == h["failed_at"] == iso(reloj[0]) and h["seen_at"] == iso(AHORA)
+    assert s.olvidar("abierto:TCP:80:192.168.1.20:80") is False
+    assert s.olvidar(REGLA) is True and hacer(igd=s.ultima)["findings"] == [], (
+        "ni «tiene UPnP encendido», que ya no se sabe")
+    falso.caido = False
+    s.leer()
+    assert REGLA in {h["key"] for h in hacer(igd=s.ultima)["findings"]}, "si vuelve a contarla, vuelve a avisar"
+
+
+def test_lo_que_se_quedo_sin_contar_dos_veces_seguidas_conserva_su_hora(db):
+    falso, reloj = Caido([puerto(80, "192.168.1.20", 80), puerto(23, "192.168.1.20", 23)]), [AHORA]
+    s = servicio(db, falso, reloj)
+    s.leer()
+    falso.corte = 1
+    for horas in (1, 2):
+        reloj[0] = AHORA + timedelta(hours=horas)
+        s.leer()
+    h = {x["key"]: x for x in hacer(igd=s.ultima)["findings"]}
+    assert (h[REGLA]["seen_at"], h[REGLA]["failed_at"]) == (iso(AHORA), iso(reloj[0]))
+    assert h["abierto:TCP:80:192.168.1.20:80"]["failed_at"] is None and s.olvidar(REGLA) is True
+
+
+def test_mientras_contesta_el_router_nuevo_no_se_enseña_lo_del_anterior(db):
+    ip, falso = [ROUTER], RouterFalso([puerto(23, "192.168.1.20", 23)])
+    s = RouterService(db, router_ip=lambda: ip[0], activo=lambda: True, upnp=upnp(falso), now=lambda: AHORA)
+    s.leer()
+    ip[0], vistas, leer = "10.0.0.1", [], s.upnp.leer
+    s.upnp.leer = lambda *a: vistas.append(s.ultima) or leer(*a)
+    s.leer()
+    assert vistas == [None]
+
+
+@pytest.mark.parametrize("abierto,frase", [
+    (True, "En tu red, el puerto 23 de Patio estaba abierto cuando se miró, {}."),
+    (False, "En tu red, el puerto 23 de Patio estaba cerrado cuando se miró, {}.")])
+def test_lo_que_se_miro_hace_rato_no_se_dice_en_presente(abierto, frase):
+    ayer = AHORA - timedelta(days=1)
+    r = comprobar_regla(REGLA, leido(), quien="Patio", puerto=evaluar(23), abierto=abierto, mirado=iso(ayer), now=AHORA)
+    assert r["text"] == frase.format(cuando(ayer, AHORA)) and r["port_checked_at"] == iso(ayer)
+    casi = comprobar_regla(REGLA, leido(), quien="Patio", puerto=evaluar(23), abierto=abierto,
+                           mirado=iso(AHORA - timedelta(minutes=9)), now=AHORA)
+    assert "cuando se miró" not in casi["text"]
+
+
+def test_sin_pagina_conocida_no_se_manda_a_ella():
+    solo, con = evaluar(23, nombre="Patio"), evaluar(23, nombre="Patio", page_url="http://192.168.1.20/")
+    assert "«Telnet» en su configuración" in solo["action"] and "«Telnet» en su página" in con["action"]
+    r = comprobar_regla(REGLA, leido(), quien="Patio", puerto=solo, abierto=True)
+    assert r["note"] == "Para cerrarlo del todo, apaga «Telnet» en su configuración."
+
+
+@pytest.fixture
+def con_router_de_verdad(app, monkeypatch):
+    """El servicio real con un router simulado que se puede caer: ninguna pieza de por medio se sustituye."""
+    falso = Caido([puerto(23, "192.168.1.9", 23)])
+    monkeypatch.setattr(app.state.router_service, "upnp", upnp(falso))
+    monkeypatch.setattr(app.state.router_service, "_router_ip", lambda: ROUTER)
+    monkeypatch.setattr(app.state.router_service, "_clave", lambda: ROUTER)
+    monkeypatch.setattr(wifi_info, "leer", lambda *a, **k: {
+        "connection": None, "title": "Esta PC no tiene Wi‑Fi", "analysis": {"warnings": []}})
+    return falso
+
+
+async def test_un_router_que_se_cae_entre_dos_preguntas(client, app, red, con_router_de_verdad):  # noqa: F811
+    clave = "abierto:TCP:23:192.168.1.9:23"
+    poner_sonda(app, Equipo({23: ABIERTO, 80: ABIERTO}))
+    await revisar_puertos(client, app, {"device_id": red})
+    r = (await client.post("/api/security/check", json={"key": clave})).json()
+    assert r["rule_check"]["fixed"] is False
+    grupo = next(g for g in (await client.get("/api/ports")).json()["groups"] if clave in g["keys"])
+    assert grupo["mode"] == "router" and grupo["rule"]["external_port"] == 23 and grupo["internet"] is True
+
+    con_router_de_verdad.caido = True
+    r = (await client.post("/api/security/check", json={"key": clave})).json()
+    # A quien pregunta se le contesta lo de ahora, no lo que se recordaba.
+    assert r["rule_check"]["fixed"] is None and "no contestó" in r["rule_check"]["text"]
+    h = next(f for f in r["findings"] if f["key"] == clave)
+    assert "se podía entrar" in h["title"]
+    fila_router = next(f for f in r["looked"] if f["key"] == "router")
+    assert fila_router["ok"] is False and "Lo que se ve es lo que contó" in fila_router["text"]
+    p = next(p for p in (await client.get(f"/api/devices/{red}/ports")).json()["ports"] if p["port"] == 23)
+    assert p["internet"] is None and p["rules"][0]["buttons"]["accept"] == "Lo miré y ya no está"
+    otro = next(p for p in (await client.get(f"/api/devices/{red}/ports")).json()["ports"] if p["port"] == 80)
+    assert otro["internet"] is None, "si el router no contesta, tampoco se sabe de los demás"
+
+    assert (await client.post("/api/security/accept", json={"key": clave})).json() == {"ok": True, "forgotten": True}
+    r = (await client.get("/api/security")).json()
+    assert clave not in {f["key"] for f in r["findings"] + r["accepted"]}, "se olvida, no se da por buena"
+    assert (await client.post("/api/security/accept", json={"key": "upnp"})).json() == {"ok": True, "forgotten": False}
+
+
+async def test_un_equipo_que_da_a_la_calle_no_se_junta_con_los_que_no(  # noqa: F811
+        client, app, red, seed, con_router_de_verdad):
+    otra = seed(app, mac="A4:00:00:00:01:01", ip="192.168.1.31", hostname="camara-1").device_id
+    poner_sonda(app, Equipo({23: ABIERTO}))
+    await revisar_puertos(client, app, {})
+    await client.post("/api/security/check")
+    calle, casa = [g for g in (await client.get("/api/ports")).json()["groups"] if g["port"] == 23]
+    assert [d["device_id"] for d in calle["devices"]] == [red] and calle["buttons"]["check"] == "Ya lo borré, pregunta al router"
+    assert [d["device_id"] for d in casa["devices"]] == [otra] and casa["internet"] is False and casa["rule"] is None
+
+
+async def test_al_revisar_se_sabe_que_da_a_la_calle_y_que_se_dio_por_bueno(client, app, red, con_router_de_verdad):  # noqa: F811
+    from api.routers.ports import objetivos
+    poner_sonda(app, Equipo({23: ABIERTO, 554: ABIERTO}))
+    await revisar_puertos(client, app, {})
+    await client.post("/api/security/check")
+    mac = app.state.device_repo.get(red)["mac"]
+    await client.post("/api/security/accept", json={"key": f"puerto:{mac}:554"})
+    (e,) = objetivos(app.state, [red])[0]
+    assert e["accepted"] == {554} and e["by_rule"] == {23: "alta"}

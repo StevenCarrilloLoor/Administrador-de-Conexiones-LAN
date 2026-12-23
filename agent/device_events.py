@@ -91,15 +91,17 @@ def contar_cambios(cambios: list[dict], ficha: dict) -> list[dict]:
     """
     abiertos = {p["port"]: p for p in ficha["ports"]}
     cerrados = {p["port"] for p in ficha["closed"] if p["state"] == CERRADO}
-    vistos: set[int] = set()
+    vistos: set = set()                   # puertos y clases de cambio de los que ya salió el último
     salida = []
     for c in cambios:
         mas = {"port": None, "title": "Cambió de modelo", "technical": None, "severity": None, "accepted": False,
                "open_now": None, "before_text": None}
         if c["kind"] in _RECONOCE:
             como = _RECONOCE[c["kind"]]
-            mas.update(title=f"Ahora se reconoce como {como(c['after'])}",
+            # «Ahora» solo el último: los de antes ya no son verdad.
+            mas.update(title=f"{'Se reconoció' if c['kind'] in vistos else 'Ahora se reconoce'} como {como(c['after'])}",
                        before_text=f"Antes, como {como(c['before'])}" if c["before"] else None)
+            vistos.add(c["kind"])
         elif c["kind"] in ("port_open", "port_closed"):
             puerto, abrio = int(c["after"] or c["before"]), c["kind"] == "port_open"
             ahora = abiertos.get(puerto)

@@ -50,10 +50,12 @@ class RouterService:
             return {"available": None, "router_ip": None, "mappings": [], "external_ip": None,
                     "read_at": None, "wan_status": None, "uptime_seconds": None, "complete": True}
         with self._candado:
-            antes = self.ultima
-            self._ultima_de = self._clave()
+            antes, clave = self.ultima, self._clave()
             nueva = {**self.upnp.leer(ip), "read_at": iso(self._now()), "failed_at": None}
+            # Preguntar tarda segundos: hasta tener la respuesta, lo de otro router no puede pasar por lo de este.
+            self._ultima_de = None
             self._ultima = self._sin_olvidar(antes, nueva)
+            self._ultima_de = clave
             return nueva
 
     @staticmethod
@@ -67,8 +69,22 @@ class RouterService:
             return nueva
         contadas = {clave_de_regla(m) for m in nueva["mappings"]}
         return {**nueva, "mappings": nueva["mappings"] + [
-            {**m, "read_at": m.get("read_at") or antes["read_at"]} for m in antes["mappings"]
-            if clave_de_regla(m) not in contadas]}
+            {**m, "read_at": m.get("read_at") or antes["read_at"], "failed_at": nueva["read_at"]}
+            for m in antes["mappings"] if clave_de_regla(m) not in contadas]}
+
+    def olvidar(self, clave: str) -> bool:
+        """El dueño miró en el router y esa regla ya no está. Solo si el router dejó de contarla: si contesta, manda él.
+
+        Hace falta porque la propia app aconseja apagar UPnP, y con UPnP apagado el router no vuelve a contestar nunca.
+        """
+        with self._candado:
+            igd = self.ultima
+            quedan = [m for m in (igd or {}).get("mappings", ()) if clave_de_regla(m) != clave
+                      or not (m.get("failed_at") or igd.get("failed_at"))]
+            if igd is None or len(quedan) == len(igd["mappings"]):
+                return False
+            self._ultima = {**igd, "mappings": quedan}
+            return True
 
     # -- consumo total ------------------------------------------------------------
     def muestrear(self) -> Optional[tuple[int, int]]:
