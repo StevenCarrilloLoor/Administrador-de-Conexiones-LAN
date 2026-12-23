@@ -153,7 +153,7 @@ def _solo_lectura(ruta: Path, espera: float = 5) -> sqlite3.Connection:
     return sqlite3.connect(f"{ruta.resolve().as_uri()}?mode=ro", uri=True, timeout=espera)
 
 
-def _revisar_copia(ruta: Path, *, version_maxima: int, a_fondo: bool) -> dict:
+def _revisar_copia(ruta: Path, *, version_maxima: int) -> dict:
     """{devices, named, rules, schema_version}: que hay dentro. CopiaNoValida si no se
     puede usar; el texto no nombra el archivo porque lo lee la persona, junto a su fila."""
     try:
@@ -161,11 +161,11 @@ def _revisar_copia(ruta: Path, *, version_maxima: int, a_fondo: bool) -> dict:
         try:
             version = con.execute("PRAGMA user_version").fetchone()[0]
             dentro = {**_contar(con), "schema_version": int(version)}
-            sana = not a_fondo or str(con.execute("PRAGMA quick_check").fetchone()[0]).lower() == "ok"
+            sana = str(con.execute("PRAGMA quick_check").fetchone()[0]).lower() == "ok"
         finally:
             con.close()
     except (sqlite3.Error, OSError) as exc:
-        if _codigo(exc) & 0xFF == sqlite3.SQLITE_CANTOPEN or isinstance(exc, OSError):
+        if _la_tiene_otro(exc, ruta):
             raise CopiaOcupada("Ahora no se puede abrir esta copia: quizá la tiene otro programa, como el "
                                "antivirus. Espera un minuto y vuelve a mirar.") from exc
         raise CopiaNoValida(_DANADA) from exc
@@ -175,6 +175,14 @@ def _revisar_copia(ruta: Path, *, version_maxima: int, a_fondo: bool) -> dict:
         raise CopiaMasNueva("Esta copia es de una versión más nueva de la aplicación. "
                             "Actualízala para poder usarla.", int(version))
     return dentro
+
+
+def _la_tiene_otro(exc: BaseException, ruta: Path) -> bool:
+    """Ese error es de otro programa (un antivirus, uno de copias), no de la copia."""
+    codigo = _codigo(exc) & 0xFF
+    return (isinstance(exc, OSError) or codigo in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            # Con un trozo bloqueado, SQLite dice lo mismo que con el disco roto.
+            or (codigo == sqlite3.SQLITE_IOERR and not _no_se_puede_leer(ruta)))
 
 
 def _contar(con: sqlite3.Connection) -> dict:
@@ -470,7 +478,7 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
         copia = backup_dir_for(db_path) / Path(str(nota["file"])).name
         if not copia.is_file():
             raise CopiaNoValida("Esa copia ya no está en la carpeta de copias. Elige otra.")
-        _revisar_copia(copia, version_maxima=BASE_SCHEMA_VERSION, a_fondo=True)
+        dentro = _revisar_copia(copia, version_maxima=BASE_SCHEMA_VERSION)
         antes = _nombre_antes(db_path)
         origen = _solo_lectura(copia)
         try:
@@ -480,7 +488,9 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
         # Con 0 bytes ni se abre: SQLite la daria por buena y borraria su -wal.
         sana, cuenta = _guardar_la_de_hoy(base, antes) if habia and base.stat().st_size else (False, None)
         hecha = {"file": copia.name, "requested_at": nota.get("requested_at"), "previous": antes.name if habia else None,
-                 "applied_at": datetime.now(timezone.utc).isoformat(), "account_lost": cuenta is None}
+                 "applied_at": datetime.now(timezone.utc).isoformat(), "account_lost": cuenta is None,
+                 # Lo de antes solo sirve para deshacer si estaba sano.
+                 "previous_damaged": habia and not sana}
         destino = sqlite3.connect(str(nueva))
         try:
             destino.execute("PRAGMA journal_mode = MEMORY")      # sin un -journal que otro intento heredaria
@@ -506,7 +516,7 @@ def aplicar_vuelta(db_path: str | Path, nota: Optional[dict] = None) -> bool:
         _anotar(db_path, {**nota, "state": "fallo", "error": _por_que_fallo(exc)})
         return False
     log.info("Se volvio a la copia %s; la base anterior queda en %s", copia.name, hecha["previous"])
-    _anotar(db_path, {**nota, **hecha, "state": "hecha"})
+    _anotar(db_path, {**nota, **dentro, **hecha, "state": "hecha"})
     patron = dict(_tipos(backup_prefix(db_path)))["antes_de_volver"]
     viejas = sorted(p for p in backup_dir_for(db_path).iterdir() if patron.match(p.name))[:-RESTORE_KEEP]
     for vieja in viejas:
@@ -543,7 +553,7 @@ def ultima_copia_buena(db_path: str | Path) -> Optional[dict]:
         cuando = datetime.fromtimestamp(hora, timezone.utc).isoformat()
         while True:
             try:
-                dentro = _revisar_copia(ruta, version_maxima=BASE_SCHEMA_VERSION, a_fondo=True)
+                dentro = _revisar_copia(ruta, version_maxima=BASE_SCHEMA_VERSION)
                 return {"file": nombre, "at": cuando, "busy": ocupada, **dentro}
             except CopiaOcupada:
                 if intentos > 1:              # entre todas, unos tres segundos
@@ -602,6 +612,7 @@ class BackupService:
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
         self._avisadas: set = set()         # copias que no sirven ya apuntadas en el registro
+        self._miradas: dict = {}            # lo que hay en cada copia, mientras el archivo no cambie
 
     @property
     def enabled(self) -> bool:
@@ -772,7 +783,8 @@ class BackupService:
 
         `state`: 'pendiente' (se hara al cerrar y abrir), 'hecha' o 'fallo' (y `error`
         dice por que). `undo_file`: la copia de lo que habia antes, si sigue ahi: volver
-        a ella es deshacer. `copy_exists`: si la elegida sigue ahi para intentarlo otra vez.
+        a ella es deshacer. `previous_damaged`: lo de antes estaba dañado; quedo apartado, pero
+        no sirve para deshacer. `copy_exists`: si la elegida sigue ahi para intentarlo otra vez.
         """
         nota = _leer_nota(self.db.path)
         if nota is None:
@@ -780,11 +792,13 @@ class BackupService:
         nombre, previa = Path(str(nota["file"])).name, nota.get("previous")
         copia = self._ficha(self.directory / nombre)
         quedo = self._ficha(self.directory / Path(str(previa)).name) if previa and nota["state"] == "hecha" else None
+        danada = quedo is not None and (nota.get("previous_damaged") or self._mirar(
+            self.directory / quedo["file"], quedo, self.db.schema_version())["state"] in ("danada", "mas_nueva"))
         return {"state": nota["state"], "file": nombre, "kind": self._tipo(nombre),
                 "copy_at": nota.get("copy_at") or (copia or {}).get("at"), "copy_exists": copia is not None,
                 **{k: nota.get(k) for k in ("devices", "named", "rules", "requested_at", "applied_at", "previous",
                                             "account_lost", "error")},
-                "undo_file": (quedo or {}).get("file")}
+                "previous_damaged": bool(danada), "undo_file": quedo["file"] if quedo and not danada else None}
 
     def _tipo(self, nombre: str) -> Optional[str]:
         return next((t for t, patron in self._tipos if patron.match(nombre)), None)
@@ -848,20 +862,30 @@ class BackupService:
             tipo, ficha = self._tipo(ruta.name), self._ficha(ruta)
             if tipo is None or ficha is None:
                 continue
-            try:
-                dentro = {**_revisar_copia(ruta, version_maxima=version, a_fondo=False),
-                          "state": "ok", "newer": False, "usable": True, "problem": None}
-            except CopiaNoValida as exc:
-                nueva = isinstance(exc, CopiaMasNueva)
-                estado = "mas_nueva" if nueva else "ocupada" if isinstance(exc, CopiaOcupada) else "danada"
-                dentro = {"devices": None, "named": None, "rules": None, "state": estado, "usable": False,
-                          "schema_version": getattr(exc, "version", None), "newer": True if nueva else None,
-                          "problem": str(exc)}
-                if (ficha["file"], ficha["at"], estado) not in self._avisadas:      # una vez, no en cada visita
-                    self._avisadas.add((ficha["file"], ficha["at"], estado))
-                    log.warning("La copia %s no se puede usar (%s): %s", ruta, estado, exc.__cause__ or exc)
-            copias.append({**ficha, "kind": tipo, **dentro})
+            copias.append({**ficha, "kind": tipo, **self._mirar(ruta, ficha, version)})
         return sorted(copias, key=lambda c: (c["at"], c["file"]), reverse=True)
+
+    def _mirar(self, ruta: Path, ficha: dict, version: int) -> dict:
+        """Una copia revisada ENTERA: con mirarla por encima, una rota salia como buena hasta
+        pulsar «Volver a esta». Una vez por archivo; si estaba ocupada, se mira otra vez."""
+        clave = (ficha["file"], ficha["at"], ficha["size"])
+        if clave in self._miradas:
+            return dict(self._miradas[clave])
+        try:
+            dentro = {**_revisar_copia(ruta, version_maxima=version),
+                      "state": "ok", "newer": False, "usable": True, "problem": None}
+        except CopiaNoValida as exc:
+            nueva = isinstance(exc, CopiaMasNueva)
+            estado = "mas_nueva" if nueva else "ocupada" if isinstance(exc, CopiaOcupada) else "danada"
+            dentro = {"devices": None, "named": None, "rules": None, "state": estado, "usable": False,
+                      "schema_version": getattr(exc, "version", None), "newer": True if nueva else None,
+                      "problem": str(exc)}
+            if (*clave, estado) not in self._avisadas:      # una vez, no en cada visita
+                self._avisadas.add((*clave, estado))
+                log.warning("La copia %s no se puede usar (%s): %s", ruta, estado, exc.__cause__ or exc)
+        if dentro["state"] != "ocupada":
+            self._miradas[clave] = dentro
+        return dict(dentro)
 
     def preparar_vuelta(self, file: str) -> dict:
         """Deja apuntado que al abrir la aplicacion se vuelva a esa copia."""
@@ -873,7 +897,7 @@ class BackupService:
         if ruta is None:
             raise CopiaNoValida("Esa copia ya no existe. Elige una de la lista.")
         with self._lock:        # si se esta rehaciendo ahora mismo, se elige la que quede
-            dentro = _revisar_copia(ruta, version_maxima=self.db.schema_version(), a_fondo=True)
+            dentro = _revisar_copia(ruta, version_maxima=self.db.schema_version())
             _escribir_nota(self.db.path, {"state": "pendiente", "file": ruta.name, **dentro,
                                           "copy_at": (self._ficha(ruta) or {}).get("at"),
                                           "requested_at": datetime.now(timezone.utc).isoformat()})
