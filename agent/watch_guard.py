@@ -20,7 +20,7 @@ from typing import Callable, Iterable, Optional
 from db.repositories import iso, parse_iso
 
 from .internet_monitor import duracion
-from .nombres import en_un_aviso
+from .nombres import nombre_de
 
 CAIDA, INESTABLE = "caida", "inestable"
 # Ausencia continua y comprobada para avisar de quien NO se vio irse (al abrir la
@@ -98,7 +98,7 @@ class WatchGuard:
         for f in filas:
             mac = str(f["mac"])
             tipo = f["custom_type"] or f["detected_type"] or f["device_type"]
-            nombre = en_un_aviso({**f, "device_type": tipo})
+            nombre = nombre_de(alerts.db, f)
             caida = incidencias.get((f["id"], CAIDA))
             if mac in vistos:
                 ausentes.pop(mac, None)

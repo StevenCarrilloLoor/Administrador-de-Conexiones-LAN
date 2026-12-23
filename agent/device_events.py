@@ -15,7 +15,7 @@ from db.repositories import (
 )
 
 from .en_palabras import minuscula
-from .nombres import en_un_aviso
+from .nombres import nombre_de, visible_name
 from .port_review import CERRADO, nombre_tecnico
 
 log = logging.getLogger("lanmanager.events")
@@ -192,7 +192,7 @@ def avisar_conflicto(alerts: AlertRepository, c: sqlite3.Connection, ip: str,
                  " AND timestamp > ?",
                  (f"%dirección {ip}:%", iso(now - timedelta(hours=24)))).fetchone():
         return None
-    texto = (f"Dos equipos usan la misma dirección {ip}: '{en_un_aviso(a)}' ({a['mac']}) y '{en_un_aviso(b)}' "
+    texto = (f"Dos equipos usan la misma dirección {ip}: '{nombre_de(alerts.db, a)}' ({a['mac']}) y '{nombre_de(alerts.db, b)}' "
              f"({b['mac']}). A los dos les fallará la conexión a ratos. Reinícialos; si uno tiene la IP "
              "puesta a mano, cámbiala o resérvala en el router.")
     alerts.add("ip_conflict", texto, device_id=a.get("id"), severity="warning", ts=now)
@@ -232,7 +232,8 @@ class BlockedReturns:
         if related is None:
             from .identity_links import find_related as related
         hallados = []
-        for grupo in related(list(filas.values()), self.profiles.map_all()) or []:
+        perfiles = self.profiles.map_all()
+        for grupo in related(list(filas.values()), perfiles) or []:
             if int(grupo.get("confidence") or 0) < self.CONFIANZA:
                 continue
             ids = {int(i) for i in grupo.get("device_ids") or []}
@@ -243,8 +244,7 @@ class BlockedReturns:
                 if antiguo is None or self.alerts.query(
                         limit=1, alert_types=["blocked_returned"], device_id=nuevo):
                     continue
-                nombre = (filas[antiguo].get("custom_name") or filas[antiguo].get("hostname")
-                          or filas[antiguo]["mac"])
+                nombre = visible_name(filas[antiguo], perfiles.get(antiguo))
                 texto = (f"'{nombre}', que tienes bloqueado, parece haber vuelto con otra dirección "
                          f"({filas[nuevo]['mac']}, IP {filas[nuevo].get('ip') or 'desconocida'}) y navega sin "
                          "bloqueo. Los teléfonos cambian su dirección por privacidad. Si es él, bloquea "

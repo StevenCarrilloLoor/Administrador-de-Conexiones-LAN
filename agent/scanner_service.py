@@ -37,7 +37,7 @@ from .discovery import (DiscoveredDevice, cobertura_completa, discover,
                         motivo_incompleto, reanudar_barridos)
 from .interfaces import list_active_subnets
 from .device_events import DeviceChangeRepository, IpConflicts, avisar_conflicto
-from .nombres import en_un_aviso, marca_y_tipo, nombre_de_red
+from .nombres import marca_y_tipo, nombre_de, nombre_de_red
 from .oui import is_locally_administered
 from .presence_daily import (
     absence_provable,
@@ -193,6 +193,7 @@ CONOCIDO_RECIENTE = timedelta(days=7)
 CLOCK_JUMP_TOLERANCE = 5.0
 # Cada cuanto se resume la salud del dia (device_metrics -> device_daily).
 HEALTH_ROLLUP_MINUTES = 15
+YA_NO_ESTA = "esta PC ya no está en esa red"       # lo dice el ultimo escaneo: si volvio despues, ver devices.red_ciega
 # Cierre: cuanto espera stop() a que termine de GUARDARSE un ciclo que ya estaba
 # escribiendo (milisegundos en la practica). Al descubrimiento no se le espera:
 # puede tardar varios segundos y un cierre brusco de Windows no los concede.
@@ -820,7 +821,7 @@ class ScannerService:
         hacer = " No entres al banco ni escribas contraseñas en esta red hasta aclararlo."
         if ahora in vecinos:
             fila = self.devices.get_by_mac(ahora) or {}
-            nombre = en_un_aviso({**fila, "mac": ahora})
+            nombre = nombre_de(self.devices.db, {**fila, "mac": ahora})
             return {**result, "verdict": "equipo", "evidence":
                     f" Quien contesta ahora como router es '{nombre}' ({vecinos[ahora]}), un equipo de tu red."
                     + hacer}
@@ -1594,7 +1595,7 @@ class ScannerService:
                         else f"el router que lleva a esa red ({next_hop}) no contestó"
                     )}
         for cidr in self._known_networks.keys() - listed:
-            blind[cidr] = {"cidr": cidr, "reason": "esta PC ya no está en esa red"}
+            blind[cidr] = {"cidr": cidr, "reason": YA_NO_ESTA}
 
         for cidr, item in blind.items():
             if cidr not in self._blind:
@@ -2013,7 +2014,7 @@ class ScannerService:
         `closed_at` la fecha en la ultima observacion cuando el ciclo llega
         tras un hueco (ver `_last_observation`).
         """
-        label = en_un_aviso({**dev, "mac": mac})
+        label = nombre_de(batch.devices.db, dev)
         batch.events.add(dev["id"], "disconnected", ts=closed_at or cycle.now,
                          detail="Inferido: su red no se pudo observar")
         cycle.closed[mac] = closed_at or cycle.now
@@ -2189,7 +2190,7 @@ class ScannerService:
         se sigue contando desde ahora, que es cuando se confirmo.
         """
         now = cycle.now
-        label = en_un_aviso({**dev, "mac": mac})
+        label = nombre_de(batch.devices.db, dev)
         item = {"id": dev["id"], "mac": mac, "label": label}
         if closed_at is None:
             batch.events.add(dev["id"], "disconnected", ts=now)
@@ -2266,7 +2267,7 @@ class ScannerService:
             del cycle.pending_down[mac]
             if row is None or not row.get("is_watched"):
                 continue          # se borro o se dejo de vigilar mientras tanto
-            label = en_un_aviso({**row, "mac": mac})
+            label = nombre_de(batch.devices.db, row)
             msg = f"El equipo vigilado '{label}' ({mac}) se desconecto de la red."
             last_seen = parse_iso(row.get("last_seen") or pending.get("last_seen"))
             if self.down_grace and last_seen is not None:
