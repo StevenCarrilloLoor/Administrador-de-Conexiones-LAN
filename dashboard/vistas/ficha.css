@@ -1,1 +1,111 @@
 /* ficha.css: Lo nuevo de la ficha: «¿Qué le pasa?» y «Qué cambió». */
+.fic-q{margin:-18px -20px 0}
+#dw-que-pasa,#dw-cambios{flex:none;min-width:0}
+.fic-banda{position:relative;overflow:hidden;padding-top:16px;background:var(--hilo-bg);--h:88px}
+.fic-cab{display:flex;align-items:baseline;gap:8px;padding:0 20px}
+.fic-cab h3{font-size:var(--fs-sm);color:var(--hilo)}
+.fic-cab span{margin-left:auto;font-size:var(--fs-xs);color:var(--muted)}
+.fic-banda h4{margin:0;padding:6px 20px 0;font-family:var(--display);font-size:var(--fs-title);font-weight:var(--fw-semi);line-height:1.2;text-wrap:balance;overflow-wrap:anywhere}
+.fic-banda h4.largo-t{font-size:var(--fs-lg);line-height:1.3;text-wrap:wrap}
+.fic-banda>p{max-width:640px;padding:6px 20px 0;font-size:var(--fs-lead);color:var(--muted);text-wrap:pretty;overflow-wrap:anywhere}
+
+/* ---- El hilo, a la medida de la ficha ---- */
+.fic-banda .fic-hilo{--h:inherit;--trazo:5px;padding:18px 26px 56px 0}
+.fic-hilo::before{content:"";position:absolute;left:0;right:0;bottom:0;height:56px;background:var(--hilo-suelo)}
+.fic-banda .h-obj.izq{margin-left:22px}
+.fic-banda .h-pie{max-width:116px;top:calc(var(--h) + 8px)}
+.fic-banda .h-obj.izq .h-pie{left:0}
+.fic-banda .h-pie b{font-size:var(--fs-sm);line-height:1.25}
+.fic-banda .h-pie b>span{color:inherit;font-size:inherit}
+.fic-banda .h-pie b>.mal{color:var(--crit)}.fic-banda .h-pie b>.nose{color:var(--muted-2)}
+.fic-banda .h-pie span{font-size:var(--fs-xs)}
+.fic-banda .h-rot{top:calc(var(--h) * .1);padding:2px 6px 2px 4px;font-size:var(--fs-xs);z-index:2}
+.fic-banda .h-ico .ico{width:calc(var(--h) * .39);height:calc(var(--h) * .39) !important}
+.fic-bola{position:absolute;left:54%;top:calc(var(--h) * .545);width:16px;height:16px;margin:-8px;border-radius:50%;background:var(--hilo);box-shadow:0 0 0 5px color-mix(in srgb,var(--hilo) 22%,transparent)}
+.fic-era{position:absolute;inset:0}
+.fic-hueco .cuerpo{fill:transparent;stroke:var(--muted-2);stroke-dasharray:9 10}
+.fic-hueco .lleno{fill:transparent}
+.fic-hueco .h-ico .ico{stroke:var(--muted-2)}
+.fic-esq{position:absolute;right:calc(var(--h) * -.02);top:calc(var(--h) * .15);display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--surface);color:var(--muted-2)}
+.fic-esq .ico{width:20px;height:20px !important;stroke:currentColor;stroke-width:2.2}
+/* El equipo está al otro lado de la pared: es de otra red. */
+.fic-muro::before{content:"";position:absolute;right:0;bottom:0;height:calc(var(--h) + 74px);width:142px;background:var(--hilo-fuera);border-left:10px solid var(--hilo-muro)}
+.fic-muro .fic-hilo::before{right:142px}
+.fic-muro .fic-hilo::after{content:"";position:absolute;right:0;bottom:0;width:132px;height:56px;background:var(--hilo-fuera-2);z-index:-1}
+
+/* ---- Qué hacer y los pasos ---- */
+.fic-sig{padding:18px 20px 20px;display:flex;flex-direction:column;gap:16px;background:var(--surface)}
+.fic-hacer h5{margin:0 0 4px;font-size:var(--fs-lg);font-weight:var(--fw-semi)}
+.fic-hacer p{font-size:var(--fs-lead);text-wrap:pretty;overflow-wrap:anywhere}
+.fic-aviso{display:flex;gap:8px;padding:8px 12px;border-radius:var(--r-sm);background:var(--warn-soft);color:var(--text);font-size:var(--fs-sm)}
+.fic-aviso .ico{flex:none;margin-top:1px;color:var(--warn)}
+.fic-pasos{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.fic-pasos li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;align-items:start;padding:9px 0;border-bottom:1px solid var(--line);font-size:var(--fs-sm)}
+.fic-pasos li>span:nth-child(2){color:var(--muted);overflow-wrap:anywhere}
+.fic-pasos b{max-width:180px;font-weight:var(--fw-semi);text-align:right;font-variant-numeric:tabular-nums}
+.fic-p-i{display:grid;place-items:center;height:19px}
+.fic-p-i .ico{width:16px;height:16px;stroke-width:2.4}
+.fic-falta{width:10px;height:10px;border-radius:50%;border:2px dotted var(--muted-2)}
+.fic-spin{display:inline-block;flex:none;width:14px;height:14px;border-radius:50%;border:2.5px solid var(--line-2);border-top-color:var(--hilo);animation:spin .9s linear infinite}
+.fic-antes{padding:18px 20px 20px}
+.fic-antes h4{padding:0}
+.fic-antes>p{padding:4px 0 0}
+.fic-antes .btn-row{margin-top:14px}
+.fic-antes .btn:not(.btn-primary){background:var(--surface)}
+
+/* ---- Qué cambió: lo último en grande, el resto en una línea ---- */
+.fic-riesgo{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 20px 0;font-size:var(--fs-sm)}
+.fic-riesgo .tag{font-size:var(--fs-sm);line-height:22px;padding:0 8px;background:var(--surface)}
+.fic-riesgo .tag .ico{width:14px;height:14px}
+.tag.fic-tag-alta,.fic-riesgo .tag.fic-tag-alta{background:var(--crit-fill);color:#fff}
+.fic-riesgo .inline-link{min-height:24px}
+.fic-cambio{--h:112px}
+.fic-cambio.texto{--h:88px}
+.fic-cambio.texto .fic-hilo{padding-bottom:40px}
+.fic-cambio.texto .fic-hilo::before{height:40px}
+.fic-cambio .fic-hilo{padding:14px 56px 56px}
+.fic-cambio .h-obj.izq,.fic-cambio .h-obj{margin-left:0}
+.fic-cambio .fic-hilo svg{overflow:visible}
+.fic-cambio .h-obj .fic-vano{fill:var(--hilo)}
+.fic-r-alta .h-obj .fic-vano{fill:var(--crit)}
+.fic-r-media .h-obj .fic-vano{fill:color-mix(in srgb,var(--warn),#ff9d00 45%)}
+.fic-r-baja .h-obj .fic-vano{fill:var(--muted-2)}
+.fic-caja{display:grid;place-items:center;height:var(--h);padding-top:calc(var(--h) * .09)}
+.fic-placa{display:grid;place-items:center;max-width:140px;min-width:84px;min-height:44px;max-height:100%;overflow:hidden;padding:5px 12px;border:3px solid var(--hilo);border-radius:var(--r-md);background:var(--hilo-obj);font-size:var(--fs-md);font-weight:var(--fw-semi);line-height:1.15;text-align:center;overflow-wrap:anywhere}
+.fic-linea{list-style:none;margin:0;padding:20px 20px 0}
+.fic-linea li{position:relative;padding:0 0 22px 28px}
+.fic-linea li::before{content:"";position:absolute;left:5px;top:-20px;bottom:0;width:4px;background:var(--hilo)}
+.fic-linea li::after{content:"";position:absolute;left:0;top:3px;width:14px;height:14px;border-radius:50%;background:var(--surface);border:4px solid var(--hilo)}
+.fic-linea li.fin{padding-bottom:0}
+.fic-linea li.fin::before{bottom:auto;height:30px}
+.fic-linea li.fin::after{background:var(--hilo)}
+.fic-l-cab{display:flex;align-items:baseline;gap:12px}
+.fic-l-cab b{min-width:0;font-size:var(--fs-lead);font-weight:var(--fw-semi);overflow-wrap:anywhere}
+.fic-l-cab time{margin-left:auto;font-size:var(--fs-xs);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.fic-linea p{font-size:var(--fs-sm);color:var(--muted);overflow-wrap:anywhere}
+.fic-linea dl{margin:6px 0 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.fic-linea dt{font-size:var(--fs-xs);color:var(--muted-2)}
+.fic-linea dd{margin:0;font-size:var(--fs-md);overflow-wrap:anywhere}
+.fic-linea dl div:first-child dd{color:var(--muted)}
+.fic-linea dl div:last-child dd{font-weight:var(--fw-semi)}
+#dw-cambios>.vacio{padding:4px 0 0}
+#dw-cambios>.vacio p{margin-bottom:0}
+#dw-cambios>.vacio .btn{margin-top:12px}
+.fic-nolei{padding:4px 0 0}
+
+/* Presencia: «Sin conexión» y «No se sabe» se distinguen también en la leyenda. */
+.drawer .sw-off{background:var(--surface-3);box-shadow:inset 0 0 0 1px var(--field-line)}
+.drawer .sw-unk{background:repeating-linear-gradient(135deg,var(--muted-2) 0 1.5px,transparent 1.5px 4.5px),var(--surface-3);box-shadow:inset 0 0 0 1px var(--field-line)}
+
+@media (max-width:860px){
+  .fic-riesgo .inline-link,.fic-linea .inline-link{min-height:44px}
+}
+@media (max-width:400px){   /* tramos con sitio para su rótulo */
+  .fic-banda:not(.fic-cambio){--h:74px}
+  .fic-banda .h-pie{max-width:104px}
+  .fic-cambio .h-pie{max-width:116px}
+}
+@media (max-width:400px){   /* las cuatro acciones, en una fila */
+  .dw-actions .btn{padding:0 8px}
+  .dw-actions .btn .ico{display:none}
+}

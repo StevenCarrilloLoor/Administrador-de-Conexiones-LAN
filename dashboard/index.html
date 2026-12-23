@@ -255,7 +255,31 @@
         <section class="view" id="view-revisar" data-title="Equipos de esta semana por revisar" aria-labelledby="page-title" hidden></section>
 
         <!-- =============================== WI‑FI DE CASA =============================== -->
-        <section class="view" id="view-wifi" data-title="Wi‑Fi de casa" aria-labelledby="page-title" hidden></section>
+        <section class="view" id="view-wifi" data-title="Wi‑Fi de casa" aria-labelledby="page-title" hidden>
+          <p class="wifi-volver"><a href="#internet">Volver a Internet</a></p>
+          <div id="wifi-aviso" hidden></div>
+          <section class="wifi-senal" id="wifi-senal" aria-label="Señal en casa" hidden>
+            <div class="wifi-ahora">
+              <div class="wifi-ahora-t" id="wifi-vivo"></div>
+              <form class="wifi-medir" id="wifi-medir" autocomplete="off" novalidate>
+                <label for="wifi-sitio">¿En qué sitio estás?</label>
+                <input id="wifi-sitio" type="text" maxlength="60" placeholder="Estudio, terraza…" list="wifi-nombres" aria-describedby="wifi-tarda" />
+                <datalist id="wifi-nombres"></datalist>
+                <button type="submit" class="btn btn-primary" id="wifi-mide">Mide aquí</button>
+                <small id="wifi-tarda">Tarda unos 3 segundos. Deja la PC quieta.</small>
+                <small id="wifi-cual" hidden>Se mide la PC, no este móvil: llévala contigo a cada sitio.</small>
+                <p class="wifi-fin" id="wifi-fin"></p>
+              </form>
+            </div>
+            <div class="wifi-mapa" id="wifi-mapa"></div>
+          </section>
+          <div id="wifi-no"></div>
+          <section class="panel" id="wifi-sitios" aria-label="Sitios medidos" hidden></section>
+          <div class="fila f21" id="wifi-mas" hidden>
+            <section class="panel" id="wifi-canal" aria-label="Canal"></section>
+            <section class="panel" id="wifi-conexion" aria-label="Tu conexión"></section>
+          </div>
+        </section>
 
         <!-- =============================== AVISOS EN EL MÓVIL =============================== -->
         <section class="view" id="view-avisos" data-title="Avisos en el móvil" aria-labelledby="page-title" hidden></section>
