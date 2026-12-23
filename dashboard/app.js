@@ -1691,6 +1691,10 @@ function renderDevices() {
     : "";
   renderActiveFilters();
   updateBulkBar();
+  // A Revisar solo se invita si queda alguno; en el teléfono, desde su lista.
+  const faltan = state.devices.some(porRevisar);
+  $("#revisar-btn").classList.toggle("nada", !faltan);
+  $("#revisar-btn-movil").classList.toggle("nada", !faltan || state.segment !== "revisar");
 }
 
 function renderTable(page, shown) {
@@ -5458,6 +5462,9 @@ function onKeydown(e) {
   if (!state.shortcutsEnabled) return;
   const tag = (document.activeElement && document.activeElement.tagName) || "";
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) || e.ctrlKey || e.altKey || e.metaKey || topModal()) return;
+  // Las teclas propias de una pantalla mandan sobre las del panel (en Revisar, 1 a 4 contestan).
+  const suya = vistas[state.view] && vistas[state.view].tecla;
+  if (suya && suya(e)) { e.preventDefault(); return; }
   const k = e.key;
   if (k === "/") { e.preventDefault(); navigate("dispositivos"); setTimeout(() => { $("#search").focus(); $("#search").select(); }, 30); }
   else if (k === "r" || k === "R") { e.preventDefault(); void doScan(); }
