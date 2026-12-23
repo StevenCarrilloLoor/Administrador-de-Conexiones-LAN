@@ -196,15 +196,15 @@ def test_un_repetidor_no_parece_una_direccion_repetida(db, monkeypatch, red, rel
 # --------------------------------------------------------------------------- #
 # Cable y Wi‑Fi en dos redes con las mismas direcciones
 # --------------------------------------------------------------------------- #
-def _rutas(monkeypatch, *adaptadores) -> list[ActiveSubnet]:
-    """(nombre, IP, router o None, métrica), todos /24."""
+def _rutas(monkeypatch, *adaptadores, mascara: int = 0xFFFFFF00) -> list[ActiveSubnet]:
+    """(nombre, IP, router o None, métrica), todos con la misma máscara (/24)."""
     def n(ip):
         return int(ipaddress.IPv4Address(ip))
     rutas = []
     for nombre, ip, router, metrica in adaptadores:
         if router:
             rutas.append((0, 0, router, nombre, ip, metrica))
-        rutas.append((n(ip) & 0xFFFFFF00, 0xFFFFFF00, "0.0.0.0", nombre, ip, metrica))
+        rutas.append((n(ip) & mascara, mascara, "0.0.0.0", nombre, ip, metrica))
     conf = types.SimpleNamespace(route=types.SimpleNamespace(routes=rutas))
     monkeypatch.setitem(sys.modules, "scapy.all", types.SimpleNamespace(conf=conf))
     monkeypatch.setattr(interfaces, "ip_to_description", lambda: {

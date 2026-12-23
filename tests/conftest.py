@@ -42,6 +42,7 @@ def _sin_red_de_windows(monkeypatch):
     monkeypatch.setattr(discovery, "_ULTIMOS", {})
     monkeypatch.setattr(discovery, "_EN_CURSO", {})
     monkeypatch.setattr(discovery, "_VARIAS_IP", discovery._VariasIp())
+    monkeypatch.setattr(discovery, "_SIGUIENTE", {})
     discovery.reanudar_barridos()
 
 

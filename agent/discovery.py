@@ -551,6 +551,11 @@ def _sendarp(ip: str, origen: Optional[str] = None) -> Optional[str]:
     return normalize_mac(":".join(f"{b:02X}" for b in buffer[:6]))
 
 
+# {red: IP por la que sigue el proximo barrido entero}, solo si al ultimo no le dio tiempo
+# a todas. Empezando siempre por el principio, las del final no se preguntarian nunca.
+_SIGUIENTE: dict[str, str] = {}
+
+
 def windows_sendarp_scan_subnet(
     cidr: str,
     local_ip: str,
@@ -570,9 +575,9 @@ def windows_sendarp_scan_subnet(
     depende de la captura, sino de la pila de red de Windows. Se pregunta primero
     al router y despues a las IP de `prioridad` (los equipos ya conocidos): en una
     red grande en la que no da tiempo a todas, al menos a ellos se les pregunta
-    siempre. Las MAC de esta PC se descartan (con el cable y el Wi-Fi en la
-    misma red, Windows contesta por la IP del otro adaptador aunque este
-    desconectado).
+    siempre, y el resto sigue por donde se quedo el barrido anterior. Las MAC de
+    esta PC se descartan (con el cable y el Wi-Fi en la misma red, Windows contesta
+    por la IP del otro adaptador aunque este desconectado).
 
     Los hilos son daemon y dejan de tomar direcciones al vencer el plazo o al
     cerrar la aplicacion: ni el ciclo ni el cierre esperan a las que siguen
@@ -591,6 +596,9 @@ def windows_sendarp_scan_subnet(
     network = ipaddress.ip_network(cidr, strict=False)
     if ips is None:
         hosts = [str(h) for h in network.hosts() if str(h) != str(local_ip)]
+        if _SIGUIENTE.get(cidr) in hosts:
+            sitio = hosts.index(_SIGUIENTE[cidr])
+            hosts = hosts[sitio:] + hosts[:sitio]
     else:
         hosts = []
         for ip in ips:
@@ -600,6 +608,7 @@ def windows_sendarp_scan_subnet(
                 continue
             if dentro and str(ip) != str(local_ip) and str(ip) not in hosts:
                 hosts.append(str(ip))
+    primero: list[str] = []
     if prioridad:
         primero = [ip for ip in dict.fromkeys(str(p) for p in prioridad if p) if ip in set(hosts)]
         resto = set(primero)
@@ -608,6 +617,7 @@ def windows_sendarp_scan_subnet(
         hosts.remove(gateway)
         hosts.insert(0, gateway)
     total = len(hosts)
+    orden = hosts
     if total > max_hosts:
         log.info("SendARP en %s: se preguntan las %d primeras de %d direcciones",
                  cidr, max_hosts, total)
@@ -682,6 +692,11 @@ def windows_sendarp_scan_subnet(
         motivo = "plazo"
     else:
         motivo = "limite"
+    if ips is None and completa:
+        _SIGUIENTE.pop(cidr, None)
+    elif ips is None and len(primero) < terminadas < total:
+        # Las terminadas y no las preguntadas: las que quedaron en el aire se repiten.
+        _SIGUIENTE[cidr] = orden[terminadas]
     if not completa:
         log.info("SendARP en %s: de %d direcciones, %d sin preguntar, %d sin respuesta a "
                  "tiempo y %d con fallo (%s); en este barrido no se dan bajas en esa red",
@@ -926,8 +941,8 @@ def macs_con_varias_ip() -> set[str]:
 # usa como motivo de la red "ciega" y el panel como aviso).
 _MOTIVOS_INCOMPLETO = {
     "plazo": "no dio tiempo a preguntar a todas las direcciones del barrido",
-    "limite": (f"la red es demasiado grande: solo se pregunta a las {SENDARP_MAX_HOSTS} "
-               "primeras direcciones"),
+    "limite": (f"la red es demasiado grande: en cada barrido se pregunta solo a "
+               f"{SENDARP_MAX_HOSTS} direcciones"),
     "parada": "el barrido se cortó al cerrar la aplicación",
     "fallo": "falló la consulta a Windows",
 }
@@ -975,6 +990,7 @@ def _anotar_barrido(sub: ActiveSubnet, entries: list[dict], direct: int, windows
     registro = {
         "cidr": sub.cidr, "description": getattr(sub, "description", "") or "",
         "iface": str(getattr(sub, "iface", "") or ""),
+        "full_cidr": getattr(sub, "full_cidr", None),
         "local_ip": sub.local_ip, "gateway": gateway,
         "direct": direct, "windows": windows, "doubtful": dudosos, "sendarp": sendarp,
         "total": len(ips), "gateway_seen": bool(gateway) and gateway in ips,

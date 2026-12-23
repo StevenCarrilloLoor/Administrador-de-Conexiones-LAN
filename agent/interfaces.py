@@ -38,6 +38,7 @@ class ActiveSubnet:
     # Los otros adaptadores con router propio y las mismas direcciones: no se barren.
     # Suelen estar en la misma red; si es otra, discovery lo avisa.
     same_range: tuple["ActiveSubnet", ...] = ()
+    full_cidr: Optional[str] = None  # la red entera, si `cidr` es solo un trozo de ella
 
     def as_dict(self) -> dict:
         return {
@@ -185,8 +186,10 @@ def list_active_subnets(max_prefixlen_hosts: int = 4096,
             # Descartar rutas de host/broadcast (/31, /32): no son subredes LAN utiles.
             if network.prefixlen >= 31:
                 continue
+            full_cidr = None
             if network.num_addresses > max_prefixlen_hosts:
                 # Reducir a un /24 alrededor de la IP local para subredes gigantes
+                full_cidr = str(network)
                 network = ipaddress.IPv4Network(f"{outip}/24", strict=False)
             name = _iface_name(iface)
             sub = ActiveSubnet(
@@ -196,6 +199,7 @@ def list_active_subnets(max_prefixlen_hosts: int = 4096,
                 gateway=gateways.get(name, (None, 0))[0],
                 host_count=max(network.num_addresses - 2, 0),
                 description=desc,
+                full_cidr=full_cidr,
             )
             default_route = gateways.get(name)
             # Si dos adaptadores anuncian la misma subred (por ejemplo Ethernet

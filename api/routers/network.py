@@ -1,6 +1,8 @@
 """Endpoints de red: escaneo inmediato y test de velocidad."""
 from __future__ import annotations
 
+import ipaddress
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -191,6 +193,23 @@ def _aviso_varias_ip(ips: list[str]) -> str:
             "se les ve desde esta PC; o un solo equipo con varias direcciones.")
 
 
+def _fuera(b: dict) -> bool:
+    """El router queda en la parte de la red que no se mira: no se le pregunto."""
+    return bool(b.get("full_cidr") and b["gateway"]
+                and ipaddress.ip_address(b["gateway"]) not in ipaddress.ip_network(b["cidr"]))
+
+
+def _aviso_recortada(b: dict) -> str:
+    entera, parte = ipaddress.ip_network(b["full_cidr"]), ipaddress.ip_network(b["cidr"])
+    miles = f"{entera.num_addresses - 2:,}".replace(",", ".")
+    texto = (f"Esta red tiene {miles} direcciones y solo se miran {parte.num_addresses - 2}, las que rodean a "
+             f"esta PC (de {parte[1]} a {parte[-2]}). Los equipos con otra dirección no salen en la lista.")
+    if _fuera(b):
+        texto += (f" El router ({b['gateway']}) tampoco está en esa parte, así que no se sabe si contesta."
+                  + (" En esa parte no contestó nadie." if b["total"] == 0 and b["complete"] else ""))
+    return texto
+
+
 def _consejo_redes(redes: list[dict]) -> str | None:
     """Con la PC conectada a dos routers ya se ven las dos redes, y nada lo contaba."""
     from agent.household import _lista
@@ -216,7 +235,7 @@ def network_visibility():
     redes = []
     for b in ultimos_barridos():
         avisos = []
-        if b["total"] == 0 and b["complete"]:
+        if b["total"] == 0 and b["complete"] and not _fuera(b):
             avisos.append({"kind": "nadie", "text": (
                 "No contestó nadie, ni el router: el adaptador puede estar desconectado "
                 "o la red no responde.")})
@@ -249,6 +268,8 @@ def network_visibility():
             avisos.append({"kind": "incompleto", "text": (
                 f"{motivo[:1].upper()}{motivo[1:]}{cifras}: en este barrido no se dan bajas "
                 "en esta red.")})
+        if b.get("full_cidr"):
+            avisos.append({"kind": "recortada", "text": _aviso_recortada(b)})
         if b.get("other_network"):
             avisos.append({"kind": "otra_red_igual", "text": _aviso_otra_red_igual(b)})
         avisos += [{"kind": "varias_ip", "text": _aviso_varias_ip(fila["ips"])}
