@@ -322,6 +322,39 @@ def test_la_red_de_delante_puesta_como_ruta_tambien_se_mira():
         assert ver(PRINCIPAL, redes=[*RED, otra], salida=PRIVADA)["upstream"]["state"] == "yes"
 
 
+def test_una_ruta_mas_ancha_que_la_red_de_casa_tampoco_se_ve_entera():
+    ancha = {"cidr": "192.168.0.0/20", "gateway": PASILLO["ip"], "routed": True}
+    r = ver(PRINCIPAL, PASILLO, redes=[*RED, ancha])
+    assert papel(r, 2)["partial"] and "(192.168.0.0/20) solo salen los equipos que ya se conocían." in r["line"]
+
+
+def test_de_una_red_a_la_que_esta_pc_esta_conectada_no_se_dice_que_uno_nuevo_no_sale():
+    ruta = {"cidr": "10.20.30.0/24", "gateway": "192.168.1.1", "routed": True}
+    for tarjeta in (DOS[1], {**DOS[1], "gateway": None}):
+        r = ver(PRINCIPAL, DE_FUERA, redes=[RED[0], tarjeta, ruta], salida=PRIVADA)
+        assert "ya se conocían" not in r["upstream"]["text"] + r["line"] and r["upstream"]["maybe"]
+    # Y la fila de un router al que está conectada habla de su red, no de la que haya detrás: esa la dice la línea.
+    for motivo, dice in ((None, "(10.9.9.x) solo salen"), ("nadie contestó", "(10.9.9.x) ahora no se puede mirar: nadie contestó.")):
+        r = ver(PRINCIPAL, DE_FUERA, redes=[*DOS, {"cidr": "10.9.9.0/24", "gateway": DE_FUERA["ip"], "routed": True, "blind": motivo}])
+        fila = papel(r, DE_FUERA["id"])
+        assert fila["role"] == "watched" and not fila["partial"] and fila["text"].endswith("lo suyo sale en la lista.") and dice in r["line"]
+
+
+def test_lo_que_el_router_conto_hace_meses_vale_si_la_ruta_contesta_hoy():
+    vieja, ruta = {**PRIVADA, "at": HACE_MUCHO.isoformat()}, {"cidr": "10.20.30.0/24", "gateway": "192.168.1.1", "routed": True}
+    r = ver(PRINCIPAL, redes=[*RED, ruta], salida=vieja)
+    assert r["upstream"]["state"] == "watched" and r["upstream"]["partial"] and r["upstream"]["since"] is None
+    # Si no contesta, no se sabe si sigue ahí: se dice con su fecha, y que esa red no se puede mirar.
+    r = ver(PRINCIPAL, redes=[*RED, {**ruta, "blind": "nadie contestó"}], salida=vieja)
+    assert r["upstream"]["since"] and "(10.20.30.x) ahora no se puede mirar: nadie contestó." in r["line"]
+
+
+def test_la_misma_red_por_dos_rutas_no_sale_como_vista_y_como_ciega():
+    una = {"cidr": "10.9.9.0/24", "gateway": "192.168.1.1", "routed": True}
+    r = ver(PRINCIPAL, redes=[*RED, una, {**una, "gateway": "192.168.1.77", "blind": "nadie contestó"}])
+    assert "solo salen" in r["line"] and "no se puede mirar" not in r["line"]
+
+
 def test_una_ruta_que_no_se_puede_mirar_se_dice_aunque_su_router_no_tenga_fila():
     """Se avisaba de que solo salían los conocidos y, al caerse la ruta, la línea se iba: parecía que ya se veía todo."""
     ruta = {"cidr": "10.9.9.0/24", "gateway": "192.168.1.1", "routed": True, "blind": "no está puesta la ruta"}

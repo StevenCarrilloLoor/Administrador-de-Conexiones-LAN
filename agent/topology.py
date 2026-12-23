@@ -259,9 +259,10 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
     aqui = [ipaddress.ip_network(r["cidr"], strict=False) for r in fisicas]
     puertas = [str(r["gateway"]) for r in fisicas]
     # A la red de otro router se llega por una ruta: se sigue a los que ya se conocian y uno nuevo no se descubre, salvo que
-    # esta PC este ademas conectada a ella.
+    # esta PC este ademas conectada a toda ella.
+    conectada = [ipaddress.ip_network(r["cidr"], strict=False) for r in redes if not r.get("routed")]
     for r in redes:
-        r["partial"] = bool(r.get("routed")) and not any(ipaddress.ip_network(r["cidr"], strict=False).overlaps(a) for a in aqui)
+        r["partial"] = bool(r.get("routed")) and not any(ipaddress.ip_network(r["cidr"], strict=False).subnet_of(a) for a in conectada)
     detras: dict[str, list[dict]] = {}
     for r in redes:
         if r.get("routed") and r.get("gateway"):
@@ -294,8 +295,8 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
     otra = next((donde(f["ip"]) for f in sueltos if (caras.get(f["id"]) or {}).get("ip") == puertas[0]), None)
     leida, contada = parse_iso((salida or {}).get("at")), (salida or {}).get("ip")
     ruta_delante = next((r for r in detras.get(puertas[0] if puertas else "", ()) if _dentro(contada, r["cidr"])), None)
-    por_ruta, duda = None, None
-    if otra is None and (salida or {}).get("tipo") == "privada" and leida is not None and ahora - leida <= PASADO:
+    por_ruta, duda, reciente = None, None, leida is not None and ahora - leida <= PASADO
+    if otra is None and (salida or {}).get("tipo") == "privada" and reciente:
         # O donde otro router tenga la direccion que conto, si su MAC no lo dice. El rango solo no basta, porque dos routers
         # repiten 192.168.0.x: tampoco vale un movil con esa direccion, la red de uno que cuelga del principal, ni una
         # direccion de hace meses. Por su cara de internet muchos routers no dicen que lo son: ahi vale la marca del principal,
@@ -307,10 +308,12 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
         if cara is not None:
             otra, caras[cara["id"]] = donde(cara["ip"]), cara
         else:
-            # Si el dueño dijo que ese otro no tiene nada mas, que nadie conteste alli es lo normal.
-            por_ruta = None if nadie else ruta_delante
             # Ni que si ni que no: la misma MAC en sus dos caras, una copiada de otro aparato, o una red puesta a mano.
             duda = next((r for r in redes if not r.get("routed") and _dentro(contada, r["cidr"]) and donde(contada) not in {0, *cuelgan}), None)
+    # Si el dueño dijo que ese otro no tiene nada mas, que nadie conteste alli es lo normal. Lo que el router conto hace meses
+    # vale si la ruta contesta hoy.
+    if otra is None and not nadie and ruta_delante and ruta_delante["partial"] and (reciente or not ruta_delante["blind"]):
+        por_ruta = ruta_delante
     resto = [f for f in sueltos if f["id"] not in caras]
     # El que se vio repartiendo una red es un router aunque hoy se identifique mal: no depende del tipo.
     repartian = _repartian(resto, principales, antiguas, filas, anotadas or {}, propias, aqui)
@@ -319,10 +322,10 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
     ciegas = {n: str(r["blind"]) for n, r in enumerate(fisicas) if n and r.get("blind")}
     se_ven = list(dict.fromkeys(corta(red) for n, red in enumerate(aqui) if n not in ciegas))
 
-    def ficha(f: dict, papel: str, texto: str, puesto: bool = False, se_puede: bool = False) -> dict:
+    def ficha(f: dict, papel: str, texto: str, puesto: bool = False, se_puede: bool = False, parte: bool = False) -> dict:
         return {"device_id": int(f["id"]), "name": f["name"], "ip": f["ip"], "online": bool(f.get("online")), "role": papel,
                 "text": texto, "set_by_user": puesto, "can_set": se_puede,
-                "partial": papel == "watched" and any(r["partial"] for r in detras.get(f["ip"], ()))}
+                "partial": parte}
 
     def principal(f: dict) -> dict:
         if f["ip"] == puertas[0]:
@@ -339,7 +342,8 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
         if (motivo := ciegas.get(donde(f["ip"]))) and papel in (AMPLIA, "unknown"):
             suyos.append(ficha(f, CIEGA, f"Está en una red que ahora no se puede mirar: {motivo}."))
             continue
-        suyos.append(ficha(f, papel, texto, papel == puesto and sin_ruta, sin_ruta))
+        suyos.append(ficha(f, papel, texto, papel == puesto and sin_ruta, sin_ruta,
+                           parte=papel == "watched" and any(r["partial"] for r in detras[f["ip"]])))
     # Primero los que tapan algo: con ocho routers, el que hay que mirar quedaba al final.
     suyos.sort(key=lambda r: (_ORDEN.get(r["role"], len(_ORDEN) - r["partial"]), not r["online"], str(r["name"]).lower()))
     lista += suyos
@@ -351,7 +355,7 @@ def describir(*, filas: list[dict], redes: list[dict], salida: Optional[dict] = 
     conocidas = dict.fromkeys(corta(r["cidr"]) for r in rutas if not r.get("blind"))
     con_fila = {f["ip"] for f in otros}
     calladas = [(corta(r["cidr"]), str(r["blind"])) for r in rutas
-                if r.get("blind") and r is not por_ruta and str(r.get("gateway")) not in con_fila]
+                if r.get("blind") and r is not por_ruta and str(r.get("gateway")) not in con_fila and corta(r["cidr"]) not in conocidas]
     linea = _linea(se_ven, delante, lista, contado=bool(nombre), conocidas=conocidas, calladas=calladas)
     falta = delante["state"] == "yes" or conocidas or any(r["role"] in (PROPIA, "was_own", "unknown") for r in lista)
     # Con esta PC ya en dos redes, aconsejar que se conecte a dos no ayuda a saber cual es la del otro.
