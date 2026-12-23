@@ -201,6 +201,20 @@ def test_al_acabar_la_lista_lo_dice(js):  # noqa: F811
     assert r["avisos"] == [["No queda ningún equipo en esta lista", "good"]] and r["id"] == 1
 
 
+@con_node
+def test_en_el_movil_la_ficha_abierta_deja_fuera_a_la_pagina_de_debajo(js):  # noqa: F811
+    """La ficha ocupa toda la pantalla: el tabulador y el lector no deben entrar en lo que no se ve."""
+    r = js(f"""
+        __equipos({J([equipo(1)])});
+        fetchDrawerDetail = async () => {{}};
+        const fuera = () => [".skip-link", ".sidebar", ".main-col", ".barra5"].map((s) => __el(s).inert);
+        const vez = (estrecha) => {{ globalThis.matchMedia = (q) => ({{ matches: estrecha && q === "(max-width:860px)" }}); openDrawer(1); const abierta = fuera(); closeDrawer(); return [abierta, fuera()]; }};
+        return {{ movil: vez(true), ancha: vez(false) }};
+    """)
+    assert r["movil"] == [[True] * 4, [False] * 4], "al cerrar, la página vuelve"
+    assert r["ancha"] == [[False] * 4] * 2, "al lado de la lista se usan las dos a la vez"
+
+
 # --- alertas ------------------------------------------------------------------ #
 @con_node
 def test_la_alerta_de_suplantacion_se_entiende_y_ofrece_las_dos_salidas(js):  # noqa: F811
@@ -315,12 +329,12 @@ def test_pausar_y_editar_mandan_solo_lo_que_cambia(js):  # noqa: F811
 @con_node
 def test_un_canal_incompleto_no_sale_activo(js):  # noqa: F811
     r = js("""
-        __respuestas["GET /api/notifications"] = { body: { missing: { telegram: "Falta el token del bot" },
+        __respuestas["GET /api/notifications"] = { body: { missing: { telegram: "Falta el código del bot" },
           config: { telegram: { enabled: true, chat_id: "987" }, ntfy: {}, email: {} } } };
         await loadNotif();
         return { hay: state.hayAvisos, texto: __el("#ch-st-tg").textContent };
     """)
-    assert r["texto"] == "No puede avisar: falta el token del bot"
+    assert r["texto"] == "No puede avisar: falta el código del bot"
     assert r["hay"] is False, "vigilar un equipo no avisaria a nadie"
 
 

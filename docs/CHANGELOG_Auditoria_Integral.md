@@ -1698,6 +1698,20 @@ ninguno: se junta lo que ya se sabía.
   (`maybe_asleep`). Medido en una noche: las 67 bajas eran de móviles o de MAC
   privadas; que siguieran en casa se supone por la hora. Solo cambia lo que se pinta: ni `online`, ni reglas, ni
   historial. Un vigilado sale «Sin conexión» al momento, porque para eso se vigila.
+- **Los de otras redes, contados:** la línea sobre la lista de Dispositivos dice cuántos de los registrados son de redes donde esta
+  PC ya no está (`elsewhere_line`). En una base real eran la mayoría, y en la tabla solo se leía «No se sabe» fila por fila.
+
+### Lo que estaba apuntado y sin hacer
+
+- **Wi‑Fi gemela:** un aviso por emisora. Con uno solo, decir «es mía» de la primera callaba también a la que pusiera otro.
+- **«Equipos por revisar» aceptado:** vuelve a salir si después llega uno nuevo (`first_seen` posterior a la fecha en que se aceptó).
+  Un intruso que entra luego es justo lo que ese aviso busca.
+- **Velocidad:** el historial, «lo habitual aquí» y el informe para el proveedor usan solo las pruebas de esta red (`rango@MAC` del
+  router). Las de otras se cuentan aparte (`elsewhere`), y las que no se sabe de dónde son no se descartan.
+- **Ficha en el móvil:** con 860 px o menos tapa la página entera, así que lo de debajo queda fuera del tabulador y del lector
+  de pantalla (`taparPagina`, atributo `inert`). Los botones en línea de la ficha miden más de 24 px de alto.
+- **Página de entrar:** usa el tema elegido en la aplicación (`acl-theme`), no solo el de Windows.
+- **Palabras:** «código del bot» y «nombre del canal» donde el servidor decía «token» y «tópico».
 
 ---
 

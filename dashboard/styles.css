@@ -499,6 +499,7 @@ td.c-num{font-variant-numeric:tabular-nums}
 .tabs [role="tab"][aria-selected="true"]{box-shadow:inset 0 -2px 0 var(--accent);color:var(--text);font-weight:var(--fw-semi)}
 .dw-body{flex:1;overflow-y:auto;overscroll-behavior:contain}
 .dw-body [role="tabpanel"]{padding:18px 20px 32px;display:flex;flex-direction:column;gap:22px;outline:none}
+.dw-body [role="tabpanel"]:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}      /* por dentro: el borde recorta */
 .dw-sec{display:flex;flex-direction:column;gap:8px}
 /* Notas del usuario: respetan sus saltos de línea y no desbordan con textos largos. */
 .dw-notes{white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--fs-sm);line-height:1.45;
@@ -1031,6 +1032,8 @@ body.has-floatbar .toasts{bottom:84px}
   .tb-actions .btn:not(#scan-btn) span{display:none}
   .banner{margin:10px var(--s4) 0}
   .drawer{width:100vw;border-left:0;z-index:55}
+  /* Con el dedo: más altos sin mover el texto. */
+  .drawer :is(.inline-link,.copy-btn,.pd-table summary),.alcance .inline-link{padding-block:6px;margin-block:-6px}
   .floatbar{bottom:84px;flex-wrap:wrap;justify-content:center}
   #bulk-bar:not([hidden])~#undo-bar{bottom:150px}
   .toasts{left:16px;right:16px;bottom:84px;align-items:stretch}

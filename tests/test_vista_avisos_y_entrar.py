@@ -480,7 +480,8 @@ const nodo = (id) => nodos[id] || (nodos[id] = { id, hidden: INICIO.includes(id)
   setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }, removeAttribute(k) { delete this.attrs[k]; },
   addEventListener(t, f) { this.oye[t] = f; }, focus() { document.activeElement = id; }, select() {} });
 INICIO.forEach(nodo);
-const document = { getElementById: nodo, activeElement: null }, location = { protocol: "http:", port: "8787", href: "", reload() { this.recargo = true; } }, peticiones = [];
+const raiz = nodo("html"), localStorage = { getItem: (k) => { if (TEMA === "roto") throw new Error("sin almacenamiento"); return k === "acl-theme" ? TEMA : null; } };
+const document = { getElementById: nodo, activeElement: null, documentElement: raiz }, location = { protocol: "http:", port: "8787", href: "", reload() { this.recargo = true; } }, peticiones = [];
 const fetch = async (ruta, o) => { peticiones.push([ruta, o ? JSON.parse(o.body) : null]); const r = RESPUESTAS[ruta]; if (!r) throw new TypeError("Failed to fetch");
   return { ok: r[0] < 300, status: r[0], json: async () => r[1], headers: { get: (k) => (r[2] || {})[k] || null } }; };
 """
@@ -488,15 +489,15 @@ const fetch = async (ruta, o) => { peticiones.push([ruta, o ? JSON.parse(o.body)
 
 @pytest.fixture
 def entra(tmp_path):
-    def ejecutar(respuestas, caso="", local=True):
+    def ejecutar(respuestas, caso="", local=True, tema=None):
         ocultos = re.findall(r'id="([\w-]+)"[^>]*\shidden>', LOGIN)
         assert "olvido" in ocultos and "falta" in ocultos
         guion = tmp_path / "entrada.cjs"
-        guion.write_text(f"(async () => {{ const INICIO = {J(ocultos)}, RESPUESTAS = {J(respuestas)};\n{ENTRADA}\n{LOGIN_JS}\n"
+        guion.write_text(f"(async () => {{ const INICIO = {J(ocultos)}, RESPUESTAS = {J(respuestas)}, TEMA = {J(tema)};\n{ENTRADA}\n{LOGIN_JS}\n"
                          "const espera = () => new Promise((r) => setImmediate(r)); await espera(); await espera(); await espera();\n"
                          "const pulsa = async () => { await $('form').oye.submit({ preventDefault() {} }); };\n"
                          f"{caso}\nconst t = (id) => nodo(id).textContent;\n"
-                         "process.stdout.write(JSON.stringify({ msg: t('msg'), sub: t('mode-sub'), boton: t('submit'), url: t('falta-url'), nota: t('note'), href: location.href, foco: document.activeElement, peticiones,\n"
+                         "process.stdout.write(JSON.stringify({ msg: t('msg'), sub: t('mode-sub'), boton: t('submit'), url: t('falta-url'), nota: t('note'), href: location.href, foco: document.activeElement, peticiones, tema: raiz.attrs['data-theme'] || null,\n"
                          "  ocultos: Object.values(nodos).filter((n) => n.hidden).map((n) => n.id).sort(), mal: Object.values(nodos).filter((n) => n.attrs['aria-invalid']).map((n) => n.id), quieto: nodo('submit').disabled, abierto: nodo('olvide').attrs['aria-expanded'] }));\n"
                          "})().catch((e) => { console.error(e); process.exit(1); });", encoding="utf-8")
         p = subprocess.run([NODE, str(guion)], capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -579,6 +580,15 @@ def test_la_contrasena_olvidada_se_abre_se_cierra_y_se_cierra_con_esc(entra):
     assert "olvido" in r["ocultos"] and r["abierto"] == "false" and r["foco"] == "olvide"
     r = entra(hay(), abre_ + '$("olvide").oye.keydown({ key: "Escape" });')
     assert "olvido" in r["ocultos"] and r["abierto"] == "false", "también con el foco aún en el enlace"
+
+
+@con_node
+def test_la_entrada_sale_con_el_tema_elegido_en_el_panel(entra):
+    assert [entra(hay(), tema=t)["tema"] for t in ("dark", "light", "auto", None, "roto", "otro")] == ["dark", "light"] + [None] * 4
+    # Y la hoja lo obedece en los dos sentidos: elegir oscuro con Windows en claro, y al revés.
+    assert '@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){' in LOGIN
+    claros = re.findall(r'color-scheme:light;\s*(--bg:.*?)\}', LOGIN, re.S)
+    assert len(claros) == 2 and claros[0] == claros[1], "los dos claros son el mismo"
 
 
 def test_la_pagina_de_entrar_no_pide_nada_que_el_servidor_no_entregue_sin_sesion():

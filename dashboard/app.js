@@ -2120,6 +2120,7 @@ function openDrawer(id, tab) {
   const drawer = $("#drawer");
   drawer.hidden = false;
   $("#app").classList.add("has-drawer");
+  taparPagina();
   markOpenRow();
   renderDrawerHead();
   selectDrawerTab(state.drawerTab, false);
@@ -2136,6 +2137,14 @@ function openDrawer(id, tab) {
   $("#dw-title").setAttribute("tabindex", "-1");
   $("#dw-title").focus({ preventScroll: true });
 }
+/* A lo ancho de un móvil la ficha tapa la página entera: sin esto, el tabulador y el lector de pantalla
+   seguían entrando en lo de debajo. Al lado de la lista (ventana ancha) las dos se usan a la vez. */
+const FICHA_TAPA = "(max-width:860px)";
+function taparPagina() {
+  const tapa = !$("#drawer").hidden && typeof matchMedia === "function" && matchMedia(FICHA_TAPA).matches;
+  [".skip-link", ".sidebar", ".main-col", ".barra5"].forEach((sel) => { const el = $(sel); if (el) el.inert = tapa; });
+}
+if (typeof matchMedia === "function") matchMedia(FICHA_TAPA).addEventListener("change", taparPagina);
 function closeDrawer() {
   if (state.drawerId == null) return;
   const id = state.drawerId;
@@ -2143,6 +2152,7 @@ function closeDrawer() {
   state.drawerDetail = null;
   $("#drawer").hidden = true;
   $("#app").classList.remove("has-drawer");
+  taparPagina();
   closeMenu();
   if (state.detailChart) { state.detailChart.destroy(); state.detailChart = null; }
   markOpenRow();

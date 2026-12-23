@@ -21,12 +21,6 @@ copias apagadas, copia de una versión más nueva, vuelta con la base dañada, e
 Telegram y correo, borrar un sitio del Wi‑Fi, «Esta PC no llega al router» en la ficha, los demás puertos con riesgo, Telnet
 sin página web y «el router todavía tiene la regla».
 
-**Apuntado y sin hacer:** el aviso de una Wi‑Fi gemela solo habla de la primera (`_gemelas`); dar por bueno el aviso de «equipos
-sin revisar» lo oculta también para los que lleguen después; el historial de velocidad mezcla pruebas hechas en otras redes;
-en el móvil, los botones en línea de la ficha miden menos de 24 px de alto y, con la ficha abierta a 768 px o menos, el
-tabulador entra en la página tapada; la página de entrar no usa el tema elegido en la app; quedan palabras de dentro
-(«tópico», «token») en mensajes del servidor sobre avisos.
-
 **Visto una vez, sin explicar (22-dic-2026, 21:43):** `tools/servir_muestra.py` se cerró al arrancar con `0xC0000005`. El volcado
 sitúa la lectura inválida en el hilo principal, dentro de `python313.dll`, mientras se importaban módulos (aún sin SQLite ni
 `wlanapi`). No se repitió en 103 arranques, 65 de ellos matando y abriendo sobre los mismos archivos con WebSocket. Si la
