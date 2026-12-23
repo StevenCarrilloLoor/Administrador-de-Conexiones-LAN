@@ -137,7 +137,7 @@ async def test_un_cambio_que_no_es_cosa_de_excel_si_se_importa(client, app, ante
 def test_el_panel_aplica_con_la_huella_y_repinta_el_detalle():
     raiz = Path(__file__).resolve().parents[1] / "dashboard"
     html = (raiz / "index.html").read_text(encoding="utf-8")
-    js = (raiz / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as js
     assert '<div id="import-preview" aria-live="polite"></div>' in html, \
         "la region viva no se oculta: si no, el lector de pantalla no la anuncia"
     assert "expected: importHuella" in js

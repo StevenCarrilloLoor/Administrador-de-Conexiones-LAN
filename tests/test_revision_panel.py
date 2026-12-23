@@ -20,11 +20,10 @@ from pathlib import Path
 
 import pytest
 
+from panel import APP_JS, CSS, INDEX  # noqa: F401  (otras pruebas los toman de aqui)
+
 RAIZ = Path(__file__).resolve().parents[1]
 PANEL = RAIZ / "dashboard"
-APP_JS = (PANEL / "app.js").read_text(encoding="utf-8")
-INDEX = (PANEL / "index.html").read_text(encoding="utf-8")
-CSS = (PANEL / "styles.css").read_text(encoding="utf-8")
 
 NODE = shutil.which("node")
 con_node = pytest.mark.skipif(NODE is None, reason="node no esta instalado en esta maquina")
@@ -113,6 +112,11 @@ const ctx = {
 ctx.window = ctx;
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(rutaApp, "utf8"), ctx, { filename: "app.js" });
+// Y despues las vistas, en el orden en que las carga index.html.
+const carpeta = require("path").dirname(rutaApp);
+for (const m of fs.readFileSync(`${carpeta}/index.html`, "utf8").matchAll(/<script src="(vistas\/[\w-]+\.js)"/g)) {
+  vm.runInContext(fs.readFileSync(`${carpeta}/${m[1]}`, "utf8"), ctx, { filename: m[1] });
+}
 
 // Dobles de lo que habla con el usuario: se anota en vez de pintarse.
 const avisos = [];
@@ -198,7 +202,7 @@ def test_gateway_con_nombre_largo_va_en_una_linea_con_title(js):
         return __el("#nc-gw").innerHTML;
     """)
     # El nombre completo en el title y en un solo elemento recortable; la IP aparte.
-    assert f'<span class="nc-gw-name" title="Gateway {largo}">Gateway {largo}</span>' in r
+    assert f'<span class="nc-gw-name" title="Router {largo}">Router {largo}</span>' in r
     assert '<span class="mono nc-gw-ip">192.168.0.1</span>' in r
     assert " · .1" not in r
 
@@ -216,7 +220,7 @@ def test_gateway_sin_equipo_conocido_muestra_solo_la_ip(js):
         renderNetCard();
         return [conGateway, __el("#nc-gw").innerHTML];
     """)
-    assert r[0] == '<span class="nc-gw-name">Gateway</span><span class="mono nc-gw-ip">10.0.0.1</span>'
+    assert r[0] == '<span class="nc-gw-name">Router</span><span class="mono nc-gw-ip">10.0.0.1</span>'
     # Lo que viene del servidor sale escapado, tambien dentro del title.
     assert "&lt;AX201&gt;" in r[1] and "<AX201>" not in r[1]
     assert r[1].startswith('<span class="nc-gw-name" title="Intel(R) Wi-Fi 6 &lt;AX201&gt; 160MHz">')
@@ -322,8 +326,8 @@ def test_el_inventario_no_cae_en_el_asunto_de_mac_privada(js):
     assert "MAC privada" not in inventario["title"] + inventario["explain"]
     assert "iOS" not in inventario["explain"]
     privadas = por_clave["new_device|privada"]
-    assert privadas["n"] == 2 and privadas["title"] == "Equipos nuevos con MAC privada"
-    assert privadas["lead"].startswith("2 direcciones privadas")
+    assert privadas["n"] == 2 and privadas["title"] == "Equipos nuevos con dirección cambiante"
+    assert privadas["lead"].startswith("2 equipos sin marca a la vista")
 
 
 @con_node
@@ -336,7 +340,7 @@ def test_solo_el_inventario_no_titula_mac_privada_y_cuenta_las_privadas(js):
         return [uno, raro].map((gs) => ({{ n: gs.length, key: gs[0].key, ...describeAlertGroup(gs[0]) }}));
     """)
     assert r[0]["n"] == 1 and r[0]["title"] == "Inventario inicial de 10.10.10.0/24"
-    assert r[0]["lead"] == "5 equipos encontrados al entrar en esta red, 1 con MAC privada."
+    assert r[0]["lead"] == "5 equipos encontrados al entrar en esta red, 1 con dirección cambiante."
     # Texto que no casa con el patron: asunto propio igualmente y el mensaje ENTERO.
     assert r[1]["key"] == "new_device|inventario"
     assert r[1]["title"] == "Inventario inicial de una red nueva"
@@ -376,7 +380,7 @@ def test_el_detalle_del_inventario_muestra_el_texto_completo(js):
         return {{ lista: __el("#alert-groups").innerHTML, detalle: __el("#alert-detail").innerHTML }};
     """)
     assert "Inventario inicial de 10.10.10.0/24" in r["lista"]
-    assert "Equipos nuevos con MAC privada" not in r["lista"] + r["detalle"]
+    assert "dirección cambiante" not in r["lista"] + r["detalle"]
     # Antes se cortaba en 80 caracteres ("...No se avisa uno por uno; los e").
     assert INVENTARIO in r["detalle"]
     assert "Avisos de este asunto" in r["detalle"]
@@ -460,7 +464,7 @@ def test_sin_portada_del_servidor_se_cuenta_lo_cargado_y_no_se_duplica_lo_ya_car
     assert r["sinPortada"]["warning"] == 3 and r["sinPortada"]["truncated"] is False
     assert r["faltan"] == 0
     assert "TITULO DEL SERVIDOR" not in r["atencion"]
-    assert r["atencion"].count("Cambió la MAC del gateway 192.168.0.1") == 1
+    assert r["atencion"].count("Cambió la dirección (MAC) del router 192.168.0.1") == 1
 
 
 @con_node
@@ -920,8 +924,8 @@ def test_el_lote_dice_el_motivo_de_cada_equipo(js):
 
 @con_node
 def test_el_aviso_del_lote_no_repite_que_hay_reglas_sin_aplicar(js):
-    servidor = ("1 de 2 dispositivo(s) procesado(s). 1 regla(s) de bloqueo quedaron guardadas sin aplicar: "
-                "se aplicarán solas cuando sea posible, o puedes borrarlas en Reglas.")
+    servidor = ("Hecho en 1 de 2 equipos. 1 regla de bloqueo quedó guardada sin aplicar: "
+                "se aplicará sola cuando sea posible, o puedes borrarla en Reglas.")
     r = js(f"""
         __equipos({json.dumps([equipo(1), equipo(2)])});
         const lote = async (mensaje, fallos) => {{
@@ -934,14 +938,14 @@ def test_el_aviso_del_lote_no_repite_que_hay_reglas_sin_aplicar(js):
         }};
         const fallo = [{{ device_id: 1, reason: "motivo" }}];
         return {{ guardadas: await lote({json.dumps(servidor)}, fallo),
-                 otro: await lote("1 de 2 dispositivo(s) procesado(s).", fallo),
-                 limpio: await lote("2 dispositivo(s) procesado(s).", []) }};
+                 otro: await lote("Hecho en 1 de 2 equipos.", fallo),
+                 limpio: await lote("Hecho en 2 equipos.", []) }};
     """)
     # El mensaje del servidor ya habla de las reglas sin aplicar: no se le añade nada.
     assert r["guardadas"] == [servidor, "warn"]
     # Un fallo cuyo mensaje no lo dice sí lleva el recuento; sin fallos, el mensaje tal cual.
-    assert r["otro"] == ["1 de 2 dispositivo(s) procesado(s). · 1 sin aplicar", "warn"]
-    assert r["limpio"] == ["2 dispositivo(s) procesado(s).", "good"]
+    assert r["otro"] == ["Hecho en 1 de 2 equipos. · 1 sin aplicar", "warn"]
+    assert r["limpio"] == ["Hecho en 2 equipos.", "good"]
 
 
 def test_el_fallo_de_un_bloqueo_ya_no_recarga_solo_los_equipos():
@@ -1031,14 +1035,14 @@ def test_todas_las_vistas_se_pintan_sin_errores_con_datos_de_todas_las_correccio
         }};
     """)
     assert r["errores"] == []
-    assert 'title="Gateway EC220-G5 AC1300 MU-MIMO Wi-Fi Router"' in r["red"]
+    assert 'title="Router EC220-G5 AC1300 MU-MIMO Wi-Fi Router"' in r["red"]
     assert "En horario, sin bloquear" in r["reglas"] and SIN_ADMIN in r["reglas"]
     assert "Pendiente de aplicar" in r["reglas"] and ROUTER in r["reglas"]
     assert "Bloqueando" not in r["reglas"]
     # El detalle de la tablet (grupo Peques) ensena el horario de su grupo, sin aplicar.
     assert "En horario, sin bloquear" in r["detalleReglas"] and "Bloqueo pendiente" in r["cabecera"]
     assert "Inventario inicial de 10.10.10.0/24" in r["asuntos"]
-    assert "Equipos nuevos con MAC privada" in r["asuntos"]
+    assert "con dirección cambiante" in r["asuntos"]
     assert "1 crítica" in r["kpis"]
     assert "Posible suplantacion del router" in r["atencion"]
     # El telefono sin conexion no ensena su latencia vieja (60 ms) en la tabla.
@@ -1344,7 +1348,7 @@ def test_la_defensa_muestra_si_la_entrada_esta_fijada(js):
     assert r["libre"]["quitar"] is True and r["libre"]["fijar"] is False
     assert r["sinDato"]["fila"] == [True, True]
     assert r["sinDato"]["quitar"] is True and r["sinDato"]["fijar"] is False
-    assert r["sinGateway"] == [True, True, "Sin gateway detectado"]
+    assert r["sinGateway"] == [True, True, "No se encontró el router"]
 
 
 @con_node
@@ -1394,7 +1398,7 @@ def test_fijar_la_entrada_pide_confirmacion_y_muestra_la_negativa_del_servidor(j
                  rutas: __peticiones.map((p) => `${{p.metodo}} ${{p.ruta}}`), dialogo: __dialogos[0].titulo }};
     """)
     assert r["cancelado"] == 0
-    assert r["dialogo"] == "¿Fijar la entrada ARP del gateway?"
+    assert r["dialogo"] == "¿Fijar la dirección del router?"
     # El mensaje del servidor tal cual, sin achacarlo a la falta de administrador.
     assert r["negada"]["avisos"] == [[negativa, "bad"]]
     assert r["negada"]["mensaje"] == [False, negativa]

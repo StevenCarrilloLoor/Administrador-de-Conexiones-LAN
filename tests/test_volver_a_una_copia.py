@@ -152,7 +152,10 @@ def test_una_copia_que_abre_pero_esta_danada_por_dentro_se_rechaza(casa):
     datos = bytearray(ruta.read_bytes())
     datos[(pagina - 1) * tam:pagina * tam] = b"\xff" * tam
     ruta.write_bytes(bytes(datos))
-    assert copias.listar()[0]["devices"] == 1
+    con = sqlite3.connect(str(ruta))
+    assert con.execute("SELECT COUNT(*) FROM devices").fetchone()[0] == 1
+    con.close()
+    assert copias.listar()[0]["state"] == "danada", "tampoco sale como buena en la lista"
     with pytest.raises(CopiaNoValida, match="dañada"):
         copias.preparar_vuelta(AYER)
 

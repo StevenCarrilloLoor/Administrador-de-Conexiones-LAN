@@ -31,6 +31,7 @@ from db.repositories import (
     parse_iso,
 )
 
+from .en_palabras import con_tildes, varios
 from .discovery import (DiscoveredDevice, cobertura_completa, discover, macs_propias,
                         motivo_incompleto, interrumpir_barridos, reanudar_barridos)
 from .interfaces import list_active_subnets
@@ -223,15 +224,15 @@ def _etiqueta_legible(d: DiscoveredDevice) -> str:
     Antes era `hostname or vendor or mac`: salian razones sociales enteras ("Hui
     Zhou Gaoshengda Technology Co.,LTD") o el texto tecnico "MAC aleatoria /
     localmente administrada" como si fuera un nombre. Ahora: el nombre de red si
-    lo hay; si no, marca corta y tipo; con MAC privada y sin nombre, lo dice asi.
+    lo hay; si no, marca corta y tipo; con direccion cambiante y sin nombre, lo dice asi.
     """
     host = str(d.hostname or "").strip()
     if host:
         return host
     if d.is_random_mac:
-        return "equipo con MAC privada (aún sin nombre)"
+        return "equipo con dirección cambiante (aún sin nombre)"
     marca = short_vendor(d.vendor)
-    tipo = str(d.device_type or "").split("(")[0].split("/")[0].strip(" ·")
+    tipo = con_tildes(str(d.device_type or "").split("(")[0].split("/")[0].strip(" ·"))
     partes = [p for p in (marca, tipo) if p]
     if len(partes) == 2 and partes[0].lower() in partes[1].lower():
         partes = [partes[1]]
@@ -2019,10 +2020,10 @@ class ScannerService:
             total = previous_total + len(items)
             private = previous_private + sum(1 for item in items if item["random_mac"])
             message = (
-                f"Inventario inicial de {cidr}: {total} equipo(s)"
-                + (f", {private} con MAC privada" if private else "")
+                f"Inventario inicial de {cidr}: {varios(total, 'equipo', 'equipos')}"
+                + (f", {private} con dirección cambiante" if private else "")
                 + ". No se avisa uno por uno; los equipos que aparezcan a partir de "
-                "ahora si generaran su propia alerta."
+                "ahora sí generarán su propia alerta."
             )
             alert_id = None
             if previous_id is not None:
@@ -2098,8 +2099,8 @@ class ScannerService:
             if d.is_random_mac:
                 batch.alerts.add(
                     "new_device",
-                    f"Nueva dirección MAC privada en la red: {label} ({d.ip} / {d.mac}). "
-                    "Suele ser un móvil que rota su MAC, no necesariamente un equipo distinto.",
+                    f"Equipo nuevo con dirección cambiante: {label} ({d.ip} / {d.mac}). "
+                    "Suele ser un móvil de casa que cambió de dirección, no necesariamente un equipo distinto.",
                     device_id=res.device_id, severity="info", ts=now,
                 )
             else:

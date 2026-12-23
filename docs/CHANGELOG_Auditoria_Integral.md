@@ -1540,6 +1540,93 @@ Al subir la 2.1.0 fallaron las pruebas en Windows y el «Quality Gate» de Sonar
 
 ---
 
+## 6.sexdecies Decimosexta entrega: las pantallas del lienzo «El hilo» (22-dic-2026)
+
+**Qué es:** la decimoquinta entrega dejó el servidor sabiendo si internet va, quién está y qué está abierto; el panel
+casi no lo enseñaba. **Pedido del dueño:** aprobó el lienzo (dirección A, «El hilo») y que la portada nazca animada.
+**Estado:** ver la tabla. El porqué completo de cada punto está en su commit.
+
+### El servidor
+
+| Commit | Qué |
+|---|---|
+| `41ef437` | Ajustes con sus límites a la vista, «Cerrar y abrir ahora», «Ver desde el móvil», copias que dicen qué les pasa, lote con confianza y dueño (y lo de antes, para deshacer), identidad en llano |
+| `4cee4fb` | Internet: «va lento o a ratos», tramos, siete días, velocidad por pasos; En casa con horas y motivos; «¿Qué le pasa?» paso a paso |
+| `d6ca1bd` | Puertos y seguridad en palabras, riesgos iguales juntos, una sola cuenta de «por revisar», «Qué cambió» con su riesgo de ahora |
+| `2802482` | Una sola forma de decir la hora con palabras |
+| `727a4eb` | Copias: una bloqueada por el antivirus ya no sale «dañada»; una rota por dentro ya no sale buena; lo dañado que se apartó no se ofrece para deshacer |
+| `4a2cd49` | Identidad: una conjetura dice en qué se apoya |
+| `9a35878` | «Cerrar y abrir»: si cambia la dirección, el navegador lo abre la nueva; no se cierra si no podría volver |
+| `63297c1` | Seguridad: lo que el router ya no contesta se dice en pasado; lo que da a la calle va aparte, con su regla |
+| `7694696` | Internet, En casa y «¿Qué le pasa?»: lo no medido no pasa por medido |
+
+Tres revisores en contexto limpio, uno por parte, encontraron los fallos de los cuatro últimos commits; cada uno se reprodujo
+antes de arreglarlo y lleva su prueba. Lo que se aprende de ellos:
+
+- **Un tramo de escaneo nuevo no es una interrupción.** `touch_run` abre otro, pegado al anterior, al encender una VPN. Quien
+  pregunte «desde cuándo se mira» o «cuándo no se miró» usa `mirando_desde` y `rato_sin_mirar` (`agent/household.py`).
+- **La app aconseja apagar UPnP y después el router no vuelve a contestar.** Por eso una regla puede quedar con `failed_at`: se
+  cuenta en pasado y «Lo miré y ya no está» la olvida (`forgotten`), en vez de darla por buena para siempre.
+- **Las mediciones se borran antes que su resumen del día.** Un día sin muestras no es un día sin medir: `_dias_resumidos`.
+- **Una prueba que sustituye el servicio entero no ve sus fallos:** las del router usan ahora el servicio de verdad.
+
+### Las pantallas
+
+Cada una se programó en su rama y se juntó por separado; el porqué de cada decisión está en sus commits.
+
+| Archivo de `dashboard/vistas/` | Qué enseña |
+|---|---|
+| `portada.js`, `empezar.js` | El hilo, lo que requiere atención, el resumen de hoy y los tres pasos del primer día |
+| `internet.js`, `conexion.js`, `dibujo.js`, `hilo.js` | Para qué da ahora, cortes, velocidad, consumo e informe |
+| `casa.js` | Quién está en casa, fuera o no se sabe, con su hora, y los avisos por persona |
+| `revisar.js` | Un equipo por pantalla, con sus pistas y la respuesta en una tecla |
+| `seguridad.js` | Qué arreglar, los puertos de cada equipo y los puertos de la ficha |
+| `ficha.js` | «¿Qué le pasa?» y «Qué cambió» |
+| `wifi.js` | Señal en vivo y mapa de la casa por sitios |
+| `ajustes.js` | General, copias (volver a una), «Cerrar y abrir ahora» y «Ver desde el móvil» |
+| `avisos.js`, `login.html` | Avisos en tres pasos, con su código QR hecho en la app, y la página de entrar |
+
+Lo que se aprende al juntarlas:
+
+- **Una sola palabra para cada cosa.** Unas decían «MAC privada» y otras «dirección cambiante»; «En la red» y «En línea».
+  Mandan «Dirección cambiante», «En línea», «Sin conexión» y «No se sabe». Los avisos guardados con la frase vieja se
+  siguen entendiendo (`INVENTARIO_RE`).
+- **Los recuentos van con `varios(n, uno, muchos)`** (`agent/en_palabras.py`): nada de «2 equipo(s)».
+- **El servidor puede cambiar mientras se dibuja.** Lo que se añadió después (`failed_at`, `forgotten`, `note` de un día)
+  se aplicó al juntar, con su prueba.
+- **Un dato que no se pudo confirmar no se dibuja como sabido:** la puerta con interrogante, no abierta en rojo.
+- **Los nombres ajenos se prueban con mala intención.** Se metió HTML en 69 campos de las 46 rutas que usa el panel y se
+  recorrieron todas las vistas y la ficha: nada se coló desde un equipo; cuatro títulos fijos de Ajustes iban sin `esc()`.
+
+**«Cerrar y abrir ahora», probado con el `.exe`** (`tools/probar_cerrar_y_abrir.py`, dos vueltas seguidas): contesta en 3-5 s,
+vuelve en 9-16 s en la misma dirección, el proceso viejo termina, no queda su carpeta temporal y no se abre otra pestaña.
+Sin probar: con permisos de administrador, que es como se usa (el aviso de Windows solo lo acepta el dueño).
+
+### Los dos revisores del final (`de0d261`)
+
+Uno leyó el código del panel y otro miró las pantallas, los dos en contexto limpio. Ningún fallo impedía usar la app; estos
+sí engañaban. Cada uno se reprodujo antes de arreglarlo y tiene su prueba (`tests/test_panel_a_destiempo.py` y
+`tests/test_otra_red_en_pantalla.py`):
+
+| Qué pasaba | Qué hace ahora |
+|---|---|
+| Doble clic o Intro mantenido en «Revisar uno tras otro»: contestaba también por el siguiente | Una pulsación, un equipo (`repetida` y `unaVez` en `app.js`) |
+| Un ajuste cambiado mientras se guardaba el anterior se perdía | Se guarda detrás, y el error de uno no se carga al otro (`aju.vuelo`) |
+| «Deshacer» un lote decía «hecho» aunque fallara en alguno | Cuenta equipo a equipo y ofrece lo que falta (`deshacerLote`) |
+| «Cerrar y abrir» con otra dirección, si no llegaba a cerrarse: pantalla sin salida | Se sigue mirando la de siempre y, pasado el plazo, se dice |
+| Un puerto que se volvió a abrir seguía «ya está cerrado» | Manda lo más nuevo (`segMasNuevo`) |
+| El resumen daba por ausentes a los vigilados de otra red | «No se sabe de…: no se miró su red», con el criterio de la barra de la ficha (`absence_provable`) |
+| Seguridad mandaba comprobar equipos de otra red | Lo dice antes de los pasos (`other_network`) |
+
+- **Una respuesta que llega tarde no pisa a una más nueva.** Quien lea lo mismo dos veces lleva un turno (`aju.turnos`,
+  `genteTurno`, `hoyTurno`).
+- **Un dato nuevo de `/api/overview` no llega al panel si no está en `OverviewOut`** (`api/models.py`): FastAPI lo quita sin
+  avisar. La prueba tiene que leerlo por la API, no llamando a la función.
+- **Lo que pasa en esta PC puede no abrir en otra.** Una f-string que Python 3.11 no lee dejó en rojo las pruebas de GitHub;
+  con 3.13 no se notaba. El `.exe` lleva su propio Python y no le afectaba.
+
+---
+
 ## 7. Cómo se verificó
 
 1. **Suite completa**: 1551 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).

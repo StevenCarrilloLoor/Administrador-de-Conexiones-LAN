@@ -1,0 +1,192 @@
+/* wifi.css: Wi‑Fi de casa: qué tal llega a cada sitio. Cuelga de Internet.
+   Todo se reparte por el ancho de la propia vista (con la ficha abierta es menos que la ventana):
+   desde 992 px, señal y dibujo a los lados; hasta 692, uno sobre otro; por debajo no cabe el dibujo y queda la lista. */
+#view-wifi{container:wifi / inline-size}
+.wifi-volver{margin:0 0 -4px;font-size:var(--fs-sm)}
+
+/* ---- La señal de ahora ---- */
+.wifi-senal{border-radius:var(--r-xl);overflow:hidden;background:var(--surface);border:1px solid var(--line)}
+.wifi-ahora{padding:20px 24px 22px;display:grid;gap:20px 36px;min-width:0}
+.wifi-ahora-t>h2{font-family:var(--display);font-size:var(--fs-3xl);line-height:1.08;letter-spacing:-.01em}
+.wifi-ahora-t>p{margin-top:6px;font-size:var(--fs-lead);color:var(--muted)}
+.wifi-ahora-t>p.wifi-pista{margin-top:8px;font-size:var(--fs-sm)}
+.wifi-vivo{display:flex;align-items:center;gap:12px;margin-top:16px}
+.wifi-vivo b{font-size:var(--fs-xl);font-weight:var(--fw-semi);font-variant-numeric:tabular-nums;white-space:nowrap}
+.wifi-barra{position:relative;display:block;flex:1;height:16px;border-radius:var(--r-xs);background:var(--surface-3);box-shadow:inset 0 0 0 1px var(--field-line);overflow:hidden}
+.wifi-barra i{position:absolute;left:0;top:0;bottom:0;width:var(--v,0%);background:var(--hilo);transition:width .32s cubic-bezier(.2,.8,.2,1)}
+.wifi-barra.nd{background:var(--trama);box-shadow:inset 0 0 0 1.5px var(--field-line)}
+.wifi-barra.nd i{display:none}
+.wifi-cal{display:inline-flex;align-items:center;gap:5px;font-weight:var(--fw-semi);font-size:var(--fs-lead);white-space:nowrap}
+.wifi-cal .ico{stroke-width:2.4}
+
+/* ---- Medir aquí ---- */
+.wifi-medir{display:flex;flex-direction:column;gap:8px;min-width:0;max-width:520px}
+.wifi-medir[hidden]{display:none}
+.wifi-medir label{font-size:var(--fs-lg);font-weight:var(--fw-semi)}
+.wifi-medir input{height:40px;padding:0 12px;border:1px solid var(--field-line);border-radius:var(--r-sm);background:var(--surface);color:var(--text);font:inherit;font-size:var(--fs-lead);min-width:0}
+.wifi-medir input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.wifi-medir input[aria-invalid="true"]{border-color:var(--crit)}
+.wifi-medir .btn{height:40px}
+.wifi-medir small{font-size:var(--fs-xs);color:var(--muted)}
+.wifi-fin{display:flex;gap:6px;align-items:flex-start;font-size:var(--fs-sm);overflow-wrap:anywhere}
+.wifi-fin:empty{display:none}
+.wifi-medir:has(.wifi-fin:not(:empty)) #wifi-tarda{display:none}
+.wifi-fin .ico{margin-top:1px;stroke-width:2.4}
+.wifi-midiendo h2{font-family:var(--display);font-size:var(--fs-title);line-height:1.2;overflow-wrap:anywhere;outline:none}
+.wifi-midiendo>p{margin-top:2px;font-size:var(--fs-md);color:var(--muted)}
+.wifi-lect{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 16px;margin-top:16px;border-bottom:2px solid var(--hilo-muro)}
+.wifi-l-n{padding-bottom:12px}
+.wifi-l-n>b{display:block;font-family:var(--display);font-size:var(--fs-3xl);line-height:1.1;font-weight:var(--fw-semi);font-variant-numeric:tabular-nums}
+.wifi-lect ol{display:flex;align-items:flex-end;gap:8px;list-style:none;margin:0;padding:0;height:72px}
+.wifi-lect li{height:100%;display:flex;align-items:flex-end}
+.wifi-lect li i{display:block;width:18px;border-radius:var(--r-xs) var(--r-xs) 0 0;background:var(--hilo);transform-origin:bottom}
+.wifi-lect li.falta i{height:53%;background:transparent;border:2px dashed var(--field-line);border-bottom:0}
+.wifi-midiendo>p.wifi-cual{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:var(--fs-sm);color:var(--text)}
+.wifi-cual .ico{color:var(--hilo)}
+
+.wifi-ahora:has(.wifi-midiendo){background:var(--hilo-bg)}
+
+/* ---- El dibujo ---- */
+.wifi-mapa{display:none;position:relative;min-height:432px;min-width:692px;overflow:hidden;background:var(--hilo-suelo)}
+.wifi-mapa>svg{display:block;fill:none}
+.wifi-mapa .z1{fill:color-mix(in srgb,var(--hilo) 27%,var(--surface))}.wifi-mapa .z2{fill:color-mix(in srgb,var(--hilo) 18%,var(--surface))}.wifi-mapa .z3{fill:color-mix(in srgb,var(--hilo) 10%,var(--surface))}.wifi-mapa .z4{fill:color-mix(in srgb,var(--hilo) 4%,var(--surface))}
+.wifi-mapa .onda{stroke:var(--hilo)}
+.wifi-mapa .suelo{fill:var(--hilo-suelo)}
+.wifi-aparato{position:absolute;left:29px;top:284px;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wifi-aparato svg{display:block;height:100px;width:106px}
+.wifi-zona{position:absolute;top:384px;height:48px;display:grid;place-items:center;font-size:var(--fs-sm);font-weight:var(--fw-semi)}
+.wifi-yo{position:absolute;z-index:2;display:flex;align-items:center;gap:8px;transform:translate(-26px,-50%)}
+.wifi-yo .h-obj{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wifi-yo .h-obj svg{display:block;width:51px;height:58px}
+.wifi-yo b{padding:4px 10px;border-radius:var(--r-sm);background:var(--hilo);color:var(--surface);font-size:var(--fs-sm);font-weight:var(--fw-semi);white-space:nowrap}
+.wifi-yo.punto{transform:translate(-50%,-50%);width:16px;height:16px;border-radius:50%;background:var(--hilo);box-shadow:0 0 0 5px color-mix(in srgb,var(--hilo) 30%,transparent)}
+.wifi-yo.punto .h-obj{display:none}
+.wifi-yo.corta b,.wifi-yo.punto b{position:absolute !important;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0 0 0 0)}
+.wifi-mapa ol{list-style:none;margin:0;padding:0}
+.wifi-mapa li{position:absolute;display:flex;flex-direction:column;gap:1px;margin-left:14px;transform:translateY(-50%);padding:9px 12px 10px;border-radius:var(--r-md);background:var(--surface)}
+.wifi-mapa li::before{content:"";position:absolute;left:-22px;top:50%;width:16px;height:16px;margin-top:-8px;border-radius:50%;background:var(--surface);border:5px solid var(--hilo)}
+.wifi-mapa li .wifi-n{padding-right:26px;font-size:var(--fs-lg);line-height:21px;font-weight:var(--fw-semi);overflow-wrap:anywhere}
+.wifi-mapa li>span{font-size:var(--fs-xs);color:var(--muted)}
+.wifi-mapa li.mini1{flex-direction:row;align-items:center;gap:8px;padding:5px 10px}
+.wifi-mapa li.mini1 .wifi-n{padding:0;max-width:110px;font-size:var(--fs-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wifi-mapa li.mini1 .wifi-cal{font-size:var(--fs-sm)}
+.wifi-mapa li:not(.solo){z-index:1}
+.wifi-mapa li.solo{padding:0;height:0}
+.wifi-mapa li.izq{margin-left:-14px;transform:translate(-100%,-50%)}
+.wifi-mapa li.izq::before{left:auto;right:-22px}
+.wifi-x{color:var(--muted-2)}
+.wifi-x:hover{color:var(--crit)}
+.wifi-mapa .wifi-x{position:absolute;right:4px;top:4px}
+.wifi-pista-m{position:absolute;right:24px;top:24px;width:280px;padding:12px 14px;border-radius:var(--r-md);background:var(--surface);font-size:var(--fs-sm);color:var(--muted)}
+
+/* ---- Los sitios, en lista ---- */
+.wifi-lista{list-style:none;margin:0;padding:4px 18px 8px}
+.wifi-lista li{padding:10px 0 12px;display:flex;flex-direction:column;gap:6px;break-inside:avoid}
+.wifi-lista li>div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.wifi-lista .wifi-n{font-size:var(--fs-lg);font-weight:var(--fw-semi);overflow-wrap:anywhere}
+.wifi-lista p{font-size:var(--fs-sm);color:var(--muted)}
+.wifi-lista .wifi-barra{flex:none;height:14px}
+.wifi-lista .va .wifi-cal{color:var(--muted);font-weight:var(--fw-normal);font-size:var(--fs-md)}
+.wifi-f-pie .wifi-x{margin:-6px -8px -6px 0}
+.wifi-carga{padding:16px 18px}
+
+/* ---- El canal ---- */
+.wifi-can{padding:18px 18px 12px}
+.wifi-can-t h3{font-family:var(--display);font-size:var(--fs-xl);line-height:1.25;text-wrap:balance}
+.wifi-can-t p{margin-top:4px;font-size:var(--fs-md);color:var(--muted);max-width:74ch;text-wrap:pretty}
+.wifi-canales{list-style:none;margin:14px 0 0;padding:0}
+.wifi-canales li{display:grid;grid-template-columns:44px 156px minmax(0,1fr) auto;gap:12px;align-items:center;min-height:48px;padding:4px 12px;margin:0 -12px;border-radius:var(--r-md)}
+.wifi-canales li>b{font-size:var(--fs-lg);font-weight:var(--fw-semi);font-variant-numeric:tabular-nums}
+.wifi-canales li.mio{background:var(--hilo-bg)}
+.wifi-canales li.mejor{box-shadow:inset 0 0 0 2px var(--accent)}
+.wifi-casas{display:flex;gap:3px}
+.wifi-casa{width:28px;height:26px;flex:none;fill:var(--muted-2)}
+.wifi-casa .v{fill:var(--surface)}
+.wifi-casa.mia{fill:var(--hilo)}
+.wifi-casas.muchas{flex-wrap:wrap}
+.wifi-casas.muchas .wifi-casa{width:14px;height:13px}
+.wifi-q-red{display:flex;flex-direction:column;line-height:1.35;font-size:var(--fs-md);min-width:0}
+.wifi-q-red small{font-size:var(--fs-xs);color:var(--muted);overflow-wrap:anywhere}
+.wifi-otra{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-sm);margin-left:6px}
+.wifi-otra[aria-disabled="true"]{color:var(--muted);cursor:progress;text-decoration:none}
+.wifi-otra-m{display:none;width:100%;margin:8px 0 6px}
+#wifi-conexion .kv{gap:14px}
+
+/* ---- Cuando no se puede medir, y los avisos ---- */
+#wifi-aviso{display:flex;flex-direction:column;gap:var(--s5)}
+#wifi-aviso[hidden]{display:none}
+.wifi-no{overflow:hidden}
+.wifi-escena{position:relative;display:flex;flex-direction:column;justify-content:flex-end;background:var(--hilo-bg);overflow:hidden}
+.wifi-escena>svg{display:block;fill:none;stroke-linecap:round;stroke-linejoin:round;width:100%;height:auto;max-width:440px;margin-inline:auto;overflow:visible}
+.wifi-escena .suelo{fill:var(--hilo-suelo)}
+.wifi-escena::after{content:"";position:absolute;left:0;right:0;bottom:0;height:36px;background:var(--hilo-suelo)}
+.wifi-escena>svg,.wifi-rots{z-index:1}
+.wifi-escena>svg{position:relative}
+.wifi-escena .arco{stroke:var(--hilo)}
+.wifi-escena .arco.nd{stroke:var(--muted-2);stroke-dasharray:.1 11}
+.wifi-escena .cable{stroke:var(--hilo);stroke-width:6}
+.wifi-escena .cable.nd{stroke:var(--muted-2);stroke-dasharray:.1 13}
+.wifi-escena .hueco{stroke:var(--muted-2);stroke-width:2.5;stroke-dasharray:5 6}
+.wifi-escena .nd .cuerpo,.wifi-escena .nd .raya{stroke:var(--muted-2)}
+.wifi-escena .nd .lleno{fill:var(--muted-2)}
+.wifi-escena .falsa .cuerpo,.wifi-escena .falsa .raya{stroke:var(--crit)}
+.wifi-escena .falsa .lleno{fill:var(--crit)}
+.wifi-cand .asa{stroke:var(--text);stroke-width:4.5}
+.wifi-cand .caja{fill:var(--text)}
+.wifi-cand .ojo{stroke:var(--surface);stroke-width:4}
+.wifi-cand.bien .asa{stroke:var(--hilo)}.wifi-cand.bien .caja{fill:var(--hilo)}
+.wifi-cand.mal .asa{stroke:var(--crit)}.wifi-cand.mal .caja{fill:var(--crit)}
+.wifi-rots{position:absolute;left:50%;bottom:0;width:min(100%,440px);height:36px;transform:translateX(-50%);font-size:var(--fs-sm);font-weight:var(--fw-semi)}
+.wifi-rots span{position:absolute;top:0;height:100%;display:flex;align-items:center;transform:translateX(-50%);white-space:nowrap}
+.wifi-rots span:first-child{left:19.4%}.wifi-rots span:last-child{left:76%}
+.wifi-rots.e-cable span:last-child{left:78%}
+.wifi-rots.mitad{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.wifi-rots.mitad span{position:static;transform:none;display:block;padding:0 8px;line-height:36px;text-align:center;overflow:hidden;text-overflow:ellipsis}
+.wifi-no-t{padding:18px 20px 20px;display:flex;flex-direction:column;align-items:flex-start;min-width:0}
+.wifi-no-cab{align-self:stretch;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;margin-bottom:8px;font-size:var(--fs-xs);color:var(--muted)}
+.wifi-no-cab .tag{font-size:var(--fs-sm);line-height:22px;padding:0 8px}
+.tag.wifi-tag-alta{background:var(--crit-fill);color:#fff}
+.wifi-no-t h2{font-family:var(--display);font-size:var(--fs-xl);line-height:1.25;text-wrap:balance;overflow-wrap:anywhere}
+.wifi-no-t p{margin-top:6px;font-size:var(--fs-md);color:var(--muted);max-width:74ch;text-wrap:pretty;overflow-wrap:anywhere}
+.wifi-no-t h3{margin-top:14px;font-size:var(--fs-md)}
+.wifi-no-t p.h{margin-top:2px;color:var(--text)}
+.wifi-no-t .btn-row{margin-top:16px}
+
+@container wifi (min-width:560px){
+  .wifi-ahora{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wifi-ahora:has(.wifi-medir[hidden]){grid-template-columns:minmax(0,1fr)}
+}
+@container wifi (min-width:692px){
+  .wifi-mapa{display:block}
+  #wifi-sitios.pocos{display:none}
+  .wifi-lista{columns:2;column-gap:36px}
+  .wifi-lista:has(>li:only-child){columns:1}
+  .wifi-no{display:grid;grid-template-columns:minmax(0,440px) minmax(0,1fr)}
+  .wifi-no-t{padding:22px 24px 24px}
+}
+@container wifi (min-width:992px){
+  .wifi-senal{display:grid;grid-template-columns:minmax(300px,3fr) minmax(692px,7fr)}
+  .wifi-ahora{padding:24px 24px 22px;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}
+  .wifi-medir{align-self:end;width:100%}
+  .wifi-lect{flex-direction:column;align-items:stretch;gap:8px}
+  .wifi-lect ol{height:120px}
+  .wifi-lect li{flex:1}
+  .wifi-lect li i{width:100%}
+}
+@container wifi (max-width:691px){
+  #wifi-mas{grid-template-columns:minmax(0,1fr)}
+  .wifi-volver a{display:inline-flex;align-items:center;min-height:44px;margin-block:-12px}
+  .wifi-ahora{padding:16px}
+  .wifi-midiendo>p.wifi-cual{margin:0 -16px -16px;padding:12px 16px 14px;background:var(--hilo-suelo)}
+  .wifi-midiendo:has(.wifi-cual) .wifi-lect{margin-inline:-16px;padding-inline:16px}
+  .wifi-medir{max-width:none}
+  .wifi-medir input,.wifi-medir .btn{height:44px}
+  .wifi-x{width:44px;height:44px}
+  .wifi-f-pie .wifi-x{margin:-14px -14px -14px 0}
+  .wifi-lista{padding-inline:16px}
+  .wifi-can{padding:16px 16px 10px}
+  .wifi-canales li{grid-template-columns:36px minmax(0,1fr) auto;gap:2px 10px;padding:8px 12px}
+  .wifi-q-red{grid-column:2/-1;grid-row:2;font-size:var(--fs-sm);color:var(--muted)}
+  .wifi-q-red small,.wifi-otra{display:none}
+  .wifi-otra-m{display:flex}
+}

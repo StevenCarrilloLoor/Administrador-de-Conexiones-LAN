@@ -250,14 +250,14 @@ async def test_la_api_dice_si_las_copias_estan_desactivadas(tmp_path, monkeypatc
                                  base_url="http://test") as c:
         assert (await c.get("/api/backup")).json()["enabled"] is False
         r = await c.post("/api/backup")
-        assert r.status_code == 409 and "backup_keep = 0" in r.json()["detail"]
+        assert r.status_code == 409 and "están apagadas" in r.json()["detail"] and "backup_keep" not in r.json()["detail"]
 
 
 def test_el_panel_muestra_las_copias_al_abrir_ajustes():
     raiz = Path(__file__).resolve().parents[1] / "dashboard"
     html = (raiz / "index.html").read_text(encoding="utf-8")
-    js = (raiz / "app.js").read_text(encoding="utf-8")
-    assert 'id="backup-btn"' in html and 'id="backup-text"' in html
+    from panel import APP_JS as js
+    assert 'id="aj-copias"' in html and 'data-hacer="aju-copia"' in js
     assert "void loadRoutedInterface(); void loadBackup();" in js
     assert 'api("/api/backup", { method: "POST" })' in js
 

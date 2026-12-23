@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Query, Request
 
+from agent.en_palabras import varios
+from agent.household import cobertura
 from agent.interfaces import ActiveSubnet
 from db.repositories import iso, parse_iso
 from ..models import OverviewOut
@@ -77,6 +79,7 @@ def overview(request: Request,
       not_visible: {total, watched}: los que la app no puede ver ahora (otra red,
           red sin barrer, escaner parado): no se sabe si estan encendidos.
           - new_24h: primera vez visto en las ultimas 24 h.
+      looked_24h_pct: que parte de esas 24 h se miro la red (0-100).
           - unidentified: sin nombre manual, DNS, anunciado ni modelo.
       network: red principal (la primera fisica con gateway) o null:
           {label, kind, cidr, gateway, local_ip, interface, description}
@@ -220,9 +223,9 @@ def overview(request: Request,
         conectadas = sum(1 for row in privadas if int(row["id"]) in online_ids)
         attention.append({
             "kind": "new_private_macs", "device_id": None,
-            "title": f"{len(privadas)} MAC privada(s) nueva(s) sin identificar",
-            "detail": ("Suelen ser moviles que rotan su direccion por privacidad; "
-                       f"{conectadas} en linea ahora."),
+            "title": f"{varios(len(privadas), 'equipo nuevo', 'equipos nuevos')} con dirección cambiante, sin identificar",
+            "detail": ("Suelen ser móviles que cambian de dirección por privacidad; "
+                       f"{conectadas} en línea ahora."),
             "at": ultima, "severity": "info", "alert_id": None,
         })
     attention = attention[:attention_limit]
@@ -273,11 +276,14 @@ def overview(request: Request,
 
     escaner = st.scanner.status
     alertas = st.alert_repo.unack_by_severity()
+    with st.db.connect() as c:
+        mirado = round(cobertura(c, hace_24h, ahora))       # «0 nuevos» habiendo mirado el 9 % no es «ninguno»
 
     return {
         "generated_at": iso(ahora),
         "counts": counts,
         "not_visible": sin_ver,
+        "looked_24h_pct": mirado,
         "network": principal,
         "networks": redes,
         "scanner": {

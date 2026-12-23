@@ -2,9 +2,8 @@
 
 **Qué es:** el material para `/design` de todo lo que el servidor ya sabe hacer y todavía no tiene pantalla.
 **Cuándo leerlo:** antes de tocar la portada, de añadir una vista o de diseñar cualquiera de las piezas de abajo.
-**Estado:** PENDIENTE DE LIENZO (escrito el 22-dic-2026). La parte del servidor está hecha y probada. De interfaz solo
-hay la primera cifra de la portada («Internet · Funciona»), el aviso de corte y, en la ficha, «Puertos abiertos» con su
-botón, hecho con piezas que ya existían (`renderDrawerPorts` en `dashboard/app.js`): funciona, falta su diseño.
+**Estado:** LIENZO APROBADO por el dueño el 22-dic-2026: https://claude.ai/artifact/A924WMu8m6ofvvYWxmWVqR, dirección A («El
+hilo») y con el movimiento de la muestra. Programado ese mismo día: §6.sexdecies del CHANGELOG.
 **Guía que se sigue:** `C:\Users\steve\.claude\prompts\diseno-de-interfaces.md` entera. No es un escaparate: es una
 herramienta de uso diario, pero con color e identidad.
 
@@ -236,7 +235,7 @@ texto ≥ 4,5:1, bordes de campos, iconos y gráficos ≥ 3:1; todo con teclado;
 errores; pruebas del panel con el arnés de Node (`tests/test_panel_*`, `tests/test_revision_*`); y el subagente
 `revisor-de-interfaces` en contexto limpio antes de darlo por terminado.
 
-## 7. Para lanzar
+## 7. Para lanzar (ya se lanzó el 22-dic-2026; queda por si hay que rehacerlo)
 
 Pegar en el chat el prompt que empieza por `/design` (el completo lo escribe la sesión en la conversación). Versión
 corta: `/design Lee docs/ENCARGO_DISENO_pantallas_nuevas.md y C:\Users\steve\.claude\prompts\diseno-de-interfaces.md y

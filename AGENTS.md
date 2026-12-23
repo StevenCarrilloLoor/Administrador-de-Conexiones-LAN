@@ -18,6 +18,9 @@ por entregas (no hay `CAMBIOS.md`).
 | Contar pruebas | `.venv\Scripts\python.exe -m pytest --co -q -p no:cacheprovider` |
 | Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log`. Desde PowerShell, con ruta completa: `& "<raíz>\build.bat"` (`cmd /c build.bat` arranca en otra carpeta y no lo encuentra) |
 | Comprobar qué lleva el `.exe` | `.venv\Scripts\python.exe tools\verify_bundle.py dist\AdministradorLAN.exe agent.identity_explain …`: el panel byte a byte igual al repo y los módulos pedidos en el PYZ; sale con 0 si cuadra |
+| Ver una pantalla sin tocar la red | `.venv\Scripts\python.exe tools\ver_panel.py --db <copia.db> --ver "#internet" --internet proveedor --salida <carpeta>`: enciende el panel real sobre una copia, lo captura y mide en 375, 768, 1280 y 2560 px, claro y oscuro, y lo apaga. `--respuestas` enseña un estado que la copia no tiene; `--recorte` amplía un trozo |
+| Tenerlo encendido para probarlo | `tools\servir_muestra.py --db <copia.db> --puerto 8791`; provoca cortes con `POST /muestra/internet/<estado>` (lista en su cabecera). No acepta la base en uso |
+| Probar «Cerrar y abrir ahora» con el `.exe` | `.venv\Scripts\python.exe tools\probar_cerrar_y_abrir.py --db <copia.db>`: dos vueltas seguidas sobre una copia, sin red ni navegador; sale con 0. Usa `dist\AdministradorLAN-test.exe`: con permisos de administrador no se puede probar sin el dueño delante |
 | Arrancar en local | `run_server.bat` (o `.venv\Scripts\python.exe main.py --host 127.0.0.1 --port 8777`) |
 
 **El `.exe` va al día:** cada cambio que llegue al usuario se recompila con `build.bat` y se
@@ -49,7 +52,9 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **La revisión de puertos es defensiva y solo de la red propia:** abre y cierra la conexión y lee el saludo que
   llega solo. No se le añade probar contraseñas, enviar datos a un servicio ni mirar direcciones de fuera.
 - **Toda interfaz pasa por `/design`** (la lanza el dueño, no la IA). El material y la orden exacta
-  para pegar quedan en un `docs/ENCARGO_DISENO_*.md`.
+  para pegar quedan en un `docs/ENCARGO_DISENO_*.md`. El lienzo de la portada y las pantallas nuevas está **aprobado
+  desde el 22-dic-2026: dirección A, «El hilo», con el movimiento de la muestra**. Lo que no está dibujado se hace con
+  las piezas del lienzo y se le enseña.
 
 ## Mapa del código
 
@@ -63,15 +68,34 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   Desde el 22-dic-2026: `internet_monitor.py` + `connectivity_service.py` (vigilancia por capas, cortes,
   velocidad en `speedtest.py`), `wifi_info.py` (wlanapi), `watch_guard.py` (vigilados por estado),
   `household.py` (quién está en casa y resumen del día), `security_review.py`, `port_review.py`,
-  `router_upnp.py` + `router_service.py` (solo lectura), `device_diagnosis.py`, `device_events.py`, `startup.py`.
+  `router_upnp.py` + `router_service.py` (solo lectura), `device_diagnosis.py`, `device_events.py`, `startup.py`,
+  `relaunch.py` («Cerrar y abrir ahora») y `en_palabras.py` (la hora dicha con palabras, para todos).
 - `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
   tools, alerts, auth, home, internet, wifi, ports, settings), `models.py`, `config.py`, `auth.py`,
   `preferences.py` (lo que se cambia al momento) y `settings_spec.py` (lo de `config.ini`).
 - `db/` — `database.py` (esquema y migraciones versionadas, v9), `schema.sql` (lo de v8 y v9 va tras sus
   marcas `-- v8:` y `-- v9:` y es lo que ejecuta cada migración; una versión ya entregada no se edita: se añade otra), `repositories.py`, `anchors.py` (anclas por MAC), `backup.py`
   (copias y volver a una: se aplica al arrancar, antes de abrir la base).
-- `dashboard/` — panel (JS puro, CSP estricta; `app.js`, `index.html`, `styles.css`).
+- `dashboard/` — panel (JS puro, CSP estricta; `app.js`, `index.html`, `styles.css` y una pareja `vistas/<pantalla>.js|css` por pantalla nueva; ver «El panel por dentro»).
 - `tests/` — pytest, sin Npcap ni red real.
+
+## El panel por dentro (dónde va cada cosa)
+
+- **Cada pantalla nueva es su archivo en `dashboard/vistas/`**, no más `app.js`. Son guiones clásicos con `defer`: comparten
+  ámbito con `app.js` (`state`, `api`, `esc`, `icon`, `paint`…), así que un nombre repetido entre dos vistas rompe el panel.
+- **Se conectan por registro** (cabecera «vistas aparte» de `app.js`): `registrarVista(nombre, {sub, pintar, entrar, salir,
+  refrescar})`, `acciones["algo"] = (elemento) => …` para un botón `data-hacer="algo"`, y `alLlegar(tipo, fn)` para un
+  mensaje del WebSocket. `CUELGA` dice de qué pantalla cuelga cada una; hasta que se registra, no hay enlace que lleve a ella.
+- **Nada de `on…=` ni `style=` en el HTML que se pinta:** lo primero lo bloquea la CSP sin avisar; lo segundo hoy lo admite,
+  pero el encargo lo prohíbe y una prueba lo vigila. Un ancho que sale de un dato va como `data-v="20"` y la hoja lo lee en
+  `var(--v)`. `paint()` no repinta si el HTML no cambió.
+- **El hilo:** `conexion.js` traduce el estado del servidor (`vistaInternet`: clave, frase, qué hacer, voz) y es la única
+  lectura; portada, cifra e Internet salen de ahí. `dibujo.js` da el SVG (vivo o quieto) y `hilo.js` lo mueve.
+- **Movimiento:** solo al llegar un dato o al pulsar, con `pintarVivo` (`data-cifra` gira un número, `data-sitio` desliza una
+  fila) y `crecer`. Nada al abrir ni con «reducir movimiento», y lo que pasó con la pantalla cerrada no se anima al volver.
+- **Un solo botón azul por pantalla.** Lo que cambia sin que se pulse se dice con `decir()` (lector de pantalla).
+- **`tests/panel.py`** da `APP_JS`, `CSS` e `INDEX` con las vistas incluidas: una prueba que lee solo `app.js` deja de
+  vigilar lo que se muda a una vista.
 
 ## Identificación de equipos (dónde mirar)
 
@@ -105,6 +129,22 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   sola clave para aceptarlo. Puertos y Seguridad la usan las dos: si se separan, aceptar en una no vale en la otra.
 - En las pruebas nadie contesta (`tests/conftest.py`, `_sin_llamar_a_puertos`).
 
+## Lo que mandan las pantallas nuevas (22-dic-2026)
+
+- **Las frases las escribe el servidor** y el panel las pinta: `internet_monitor.py`, `household.py`, `security_review.py`,
+  `port_review.py` (tabla `FICHAS`), `device_diagnosis.py`, `identity_explain.py`. La hora en palabras sale solo de
+  `en_palabras.py`: con dos funciones, dos pantallas dirían la misma hora de dos maneras.
+- **«Por revisar» es una sola cuenta:** `security_review.por_revisar` (visto en 7 días, sin confianza marcada, no es esta
+  PC). Llega en cada equipo como `needs_review`; no se vuelve a contar en el panel.
+- **Un `null` es «no se sabe»,** nunca «no» ni 0, y trae su motivo al lado.
+- **Lo que se mide paso a paso llega por WebSocket** (`internet_check`, `speedtest`, `port_review`, `device_diagnose`) con
+  la foto entera en cada aviso; la respuesta de la petición es la que manda.
+- **«Cerrar y abrir ahora» (`agent/relaunch.py`):** la nueva se lanza ANTES de cerrar la vieja y espera su turno. Si no
+  puede abrirse, la vieja no se cierra. Si la dirección cambia, el navegador lo abre la nueva: la CSP no deja que la
+  pestaña vieja pregunte a otro puerto.
+- **Desde esta PC por su dirección de red** (`http://192.168…`) cuenta como «de fuera»: no se puede cambiar el acceso, y
+  `local_url` dice por dónde entrar.
+
 ## Lista de fabricantes (`data/oui.csv`)
 
 Sale de las tres listas oficiales de la IEEE (22-dic-2026). Para renovarla (`_local\` no se sube):
@@ -125,7 +165,15 @@ Sale con 0 y dice cuántos prefijos quedan; si una lista llegó mal, con 1 y sin
 Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows con Python 3.11, 3.12 y 3.13
 (`.github/workflows/tests.yml`) y el «Quality Gate» de SonarCloud, que pide 0 fallos y 0 vulnerabilidades en lo nuevo.
 
-- **Pruebas:** `gh run list --limit 3` y `gh run view <id> --log-failed`.
+- **Pruebas:** `gh run list --limit 3` y `gh run view <id> --log-failed`. Mientras quede otra versión en marcha ese registro
+  sale vacío: `gh api repos/<dueño>/<repo>/actions/jobs/<id del trabajo>/logs`.
+- **Python 3.11 lee menos que el de esta PC:** repetir la misma comilla dentro de las llaves de una f-string aquí funciona y
+  allí no deja abrir la aplicación. Lo busca `tests/test_python_311.py`.
+- **GitHub va con la hora UTC y sin router:** una prueba que lee la hora de verdad o la red de la PC pasa aquí y falla allí.
+  Para verlo en esta PC, desde Git Bash: `TZ=UTC0 .venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`; con
+  `TZ=XXX3` (UTC−3) u otro huso de América se prueba otra hora. Con +12 o más fallan las de copias, que fijan las 12:00 UTC.
+- **El resumen del día tiene tres relojes** (`people._now`, `digest._now` y el `datetime` de `api/routers/home.py`): una prueba
+  que cambie la hora fija los tres.
 - **SonarCloud**, sin clave: `https://sonarcloud.io/api/issues/search?componentKeys=StevenCarrilloLoor_Administrador-de-Conexiones-LAN&pullRequest=<n>&types=BUG,VULNERABILITY&ps=200`.
 - En `app.js`, una función asíncrona que no se espera lleva `void` delante, y captura sus propios errores.
 - Lo que llega en una petición (dirección, archivo, cantidad) no se usa tal cual: se elige de una lista propia o tiene tope.
@@ -161,9 +209,6 @@ Tras cada `push`, mirarlos y dejarlos en verde. Son dos: las pruebas en Windows 
   portada ignora `If-None-Match`/`If-Modified-Since` porque su HTML no es el del disco. No quitarlo:
   sin la huella, tras actualizar el exe el usuario ve la versión anterior. Al verificar en el
   navegador, comprobar `document.scripts` (debe llevar `?v=`).
-- **Verificar el panel en el navegador sin tocar la red:** copia de la base real (solo lectura,
-  hash antes y después) y, EN LA COPIA, `UPDATE rules SET active=0` y `UPDATE devices SET
-  is_blocked=0` (el planificador de reglas arranca siempre, aunque no se escanee). Arrancar con
-  `LANMGR_DB_PATH=<copia>`, `LANMGR_LOG_DIR`, `LANMGR_AUTO_SCAN=false`, `LANMGR_AUTH_REQUIRED=false`,
-  `LANMGR_HOST=127.0.0.1` y sin administrador. Sin escaneo todo sale «sin conexión»: para ver los
-  demás estados, poner `last_seen` futuro a unos equipos de la copia.
+- **Verificar el panel sin tocar la red:** `tools\ver_panel.py` o `servir_muestra.py` (tabla de arriba), siempre sobre una
+  copia con sus `-wal` y `-shm`. Arrancar `main.py` sobre la copia no basta: el planificador de reglas y la vigilancia de
+  internet salen a la red aunque no se escanee.

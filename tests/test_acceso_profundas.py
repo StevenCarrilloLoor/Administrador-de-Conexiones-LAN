@@ -612,7 +612,7 @@ def test_olvidar_tras_arrancar_quita_el_equipo_de_los_paneles_abiertos(app, monk
 # --------------------------------------------------------------------------- #
 def test_la_documentacion_del_etag_no_promete_lo_que_no_pasa():
     from api.middleware import ETagMiddleware
-    panel = (RAIZ / "dashboard" / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as panel
     readme = (RAIZ / "README.md").read_text(encoding="utf-8")
     api = readme.split("\n## 8. API", 1)[1].split("\n## ", 1)[0]
     # El panel no reenvia la etiqueta: si algun dia lo hace, hay que revisar esto.

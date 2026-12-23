@@ -100,7 +100,7 @@ async def test_olvidar_borra_el_historial_conserva_las_alertas_y_copia_antes(cli
 
     r = (await client.post("/api/devices/forget", json={"device_ids": [dev, 999999], "apply": True})).json()
     assert r["forgotten"] == [dev] and r["missing"] == [999999]
-    assert r["message"] == "1 equipo(s) olvidado(s)."
+    assert r["message"] == "1 equipo olvidado."
     assert app.state.device_repo.get(dev) is None
     for tabla in ("connection_events", "device_daily", "device_metrics"):
         assert _filas(app, tabla, dev) == 0, tabla
@@ -280,7 +280,7 @@ async def test_una_base_con_problemas_los_muestra(client, app, monkeypatch):
 def test_el_panel_ofrece_olvidar_y_el_estado_de_la_base():
     raiz = Path(__file__).resolve().parents[1] / "dashboard"
     html = (raiz / "index.html").read_text(encoding="utf-8")
-    js = (raiz / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as js
     assert 'data-dw="forget"' in html and 'symbol id="i-trash"' in html
     assert 'id="stale-btn"' in html and 'id="db-check-btn"' in html
     assert 'else if (a === "forget") void forgetDevice(d.id);' in js

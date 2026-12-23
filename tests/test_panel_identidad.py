@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from test_revision_panel import APP_JS, CSS, INDEX, con_node, equipo, js  # noqa: F401
 
 
@@ -64,12 +66,16 @@ def test_identidad_sin_nada_explica_por_que_y_como_averiguarlo(js):
     assert "No sabemos qué es" in sin_escucha
     assert "Cómo averiguarlo" in sin_escucha
     assert "192.168.0.42" in sin_escucha                       # su IP real, para buscarla en el router
-    assert "passive_dhcp = true" in sin_escucha                # cómo activar la escucha
-    assert "Oculto (MAC privada)" in sin_escucha
+    # La escucha se enciende con un botón: ya no se manda a editar config.ini.
+    assert 'data-hacer="id-escuchar" data-va="1"' in sin_escucha and "config.ini" not in sin_escucha
+    assert "No lo dice: tiene dirección cambiante" in sin_escucha
     assert "Solo contesta cuando se pregunta quién está en la red" in sin_escucha
     con_escucha = _identidad(js, dev, {"config": {"passive_dhcp": True, "passive_dhcp_running": True}})
     # Con la escucha ya en marcha no se propone activarla.
-    assert "passive_dhcp = true" not in con_escucha
+    assert "Empezar a escuchar" not in con_escucha and "Dejar de escuchar" in con_escucha
+    # Encendida pero sin poder oír (sin permisos o sin Npcap): se dice, no se ofrece encenderla otra vez.
+    sorda = _identidad(js, dev, {"config": {"passive_dhcp": True, "passive_dhcp_running": False}})
+    assert "ahora no se puede" in sorda and 'data-hacer="id-escuchar"' not in sorda
     assert "Cómo averiguarlo" in con_escucha
 
 
@@ -536,15 +542,17 @@ def test_sugerencias_de_nombre_sin_repetir_y_sin_inventar(js):
 # Lista: «Por revisar», marca de origen del nombre y «MAC privada» explicada
 # --------------------------------------------------------------------------- #
 @con_node
-def test_por_revisar_solo_lo_reciente_sin_marcar_y_nunca_esta_pc(js):
+def test_por_revisar_es_lo_que_dice_el_servidor(js):
+    # Qué cuenta (de esta semana, sin marcar, nunca esta PC) lo decide el servidor en needs_review y lo prueba
+    # test_por_revisar.py. Aquí se comprueba que el panel no lo vuelve a calcular con la fecha ni la marca.
     r = js(f"""
         const hace = (dias) => new Date(Date.now() - dias * 86400e3).toISOString();
         __equipos([
-          {json.dumps(equipo(1, online=True))},
-          {json.dumps(equipo(2, online=True, trust="mio"))},
-          Object.assign({json.dumps(equipo(3, online=False))}, {{ last_seen: hace(40) }}),
-          Object.assign({json.dumps(equipo(4, online=False))}, {{ last_seen: hace(3) }}),
-          {json.dumps(equipo(5, online=True, is_self=True))},
+          Object.assign({json.dumps(equipo(1, online=True, needs_review=True))}, {{ last_seen: hace(40) }}),
+          {json.dumps(equipo(2, online=True, trust="mio", needs_review=False))},
+          Object.assign({json.dumps(equipo(3, online=True, needs_review=False))}, {{ last_seen: hace(0) }}),
+          {json.dumps(equipo(4, online=False, needs_review=True))},
+          {json.dumps(equipo(5, online=True))},
         ]);
         return state.devices.filter(porRevisar).map((d) => d.id);
     """)
@@ -579,7 +587,7 @@ def test_no_anuncia_nada_solo_cuando_el_servidor_lo_dice(js):
         return [subLine(state.byId.get(1)), subLine(state.byId.get(2))];
     """)
     assert "no anuncia nada" not in r[0] and "sin identificar" in r[0]
-    assert r[1] == "MAC privada · no anuncia nada"
+    assert r[1] == "Dirección cambiante · no anuncia nada"
 
 
 @con_node
@@ -727,3 +735,42 @@ def test_estilos_distinguen_por_forma_y_no_solo_por_color():
     assert ".trust-opt:has(input:checked)" in CSS
     assert re.search(r"@media \(max-width:860px\)\{\s*\.trust-btn,[^}]*min-height:44px", CSS)
     assert "is-zero" in CSS and 'classList.toggle("is-zero"' in APP_JS
+
+
+@con_node
+@pytest.mark.parametrize("aviso", [None, "Guardado, pero ahora mismo no se puede escuchar: abre la aplicación como administrador."])
+def test_empezar_a_escuchar_se_hace_con_un_boton_y_dice_si_no_se_pudo(js, aviso):
+    r = js(f"""
+        const sale = [], dichos = [];
+        api = async (u, o) => {{ sale.push([u, o && o.body]); return {{ passive_dhcp: true, warning: {json.dumps(aviso)} }}; }};
+        toast = (t, tono) => dichos.push([t, tono]);
+        loadStatus = async () => {{ sale.push(["estado"]); }}; renderDrawerIdentidad = () => {{ sale.push(["pinta"]); }};
+        await acciones["id-escuchar"]({{ dataset: {{ va: "1" }} }});
+        return {{ sale, dichos }};
+    """)
+    assert r["sale"] == [["/api/preferences", '{"changes":{"passive_dhcp":true}}'], ["estado"], ["pinta"]]
+    assert r["dichos"][0] == [aviso, "bad"] if aviso else r["dichos"][0][1] == "good"
+
+
+@con_node
+def test_en_el_telefono_un_titulo_deducido_no_repite_la_marca_debajo(js):
+    """El título «Marca · Tipo · .20» ya lo dice: repetirlo debajo solo alargaba la lista. Con dueño, sí se enseña."""
+    filas = [equipo(20, display_name="Tuya · IoT · .20", name_source="deducido"), equipo(21, display_name="Sin identificar · .21"),
+             equipo(22, display_name="Tuya · IoT · .22", name_source="deducido", owner="Ana"),
+             equipo(23, display_name="Tele del salón", name_source="tuyo")]
+    r = js(f"""
+        let html = ""; paint = (el, h) => {{ if (h.includes("<tr ")) html = h; }};
+        const filas = prepareDevices({json.dumps(filas)});
+        renderTable(filas, filas);
+        return html.split("<tr ").slice(1).map((f) => f.includes('cell-sub repite"'));
+    """)
+    assert r == [True, True, False, False]
+
+
+@con_node
+def test_el_router_no_se_nombra_dos_veces(js):
+    r = js("""
+        const con = (n) => { state.devices = [{ id: 1, ip: "10.0.0.1", online: true, display_name: n }]; return netCardGatewayHtml("10.0.0.1", null); };
+        return [con("Router · .1"), con("ROUTER del pasillo"), con("Huawei · .1"), con("Routerboard")].map((h) => h.match(/>([^<]*)</)[1]);
+    """)
+    assert r == ["Router", "ROUTER del pasillo", "Router Huawei", "Router Routerboard"]

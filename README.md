@@ -48,9 +48,9 @@ desde la propia PC o desde cualquier dispositivo de la LAN.
   confianza del vínculo, y marca **la propia PC** en el inventario por todas sus MAC.
 - **Etiquetado manual**: nombre personalizado y grupo por dispositivo (p. ej.
   "Notebook de Juan", grupo "familia").
-- **Panel web en tiempo real** (WebSocket, sin refrescar) organizado en seis secciones con
+- **Panel web en tiempo real** (WebSocket, sin refrescar) organizado en siete secciones con
   navegación lateral, que en el celular pasa a una barra inferior (ver §5.6): **Resumen**,
-  **Dispositivos**, **Alertas**, **Reglas y horarios**, **Análisis** y **Ajustes**.
+  **Internet**, **Dispositivos**, **Alertas**, **Reglas y horarios**, **Análisis** y **Ajustes**.
 - **Resumen** de un vistazo: indicadores, lo que **requiere atención** (alertas críticas,
   vigilados caídos, bloqueos activos, equipos sin identificar o nuevos), quién está en línea,
   la actividad reciente con cambios de IP y las redes donde se vieron equipos.
@@ -233,8 +233,8 @@ Ejercita la API, el dashboard y un escaneo real, y escribe `logs\verify.log`.
 
 ### 5.4 Acceder desde el celular / otra PC de la LAN
 1. Ejecuta **`run_server_lan.bat`** (escucha en `0.0.0.0`).
-2. Averigua la IP de esta PC con `ipconfig` (p. ej. `192.168.0.15`).
-3. En el otro dispositivo abre `http://192.168.0.15:18765/`.
+2. Mira en Ajustes, General, «Ver desde el móvil»: da la dirección completa (p. ej. `http://192.168.0.15:18765/`).
+3. Ábrela en el otro dispositivo, conectado a la misma red.
 4. Si no carga, permite el puerto 18765 en el Firewall de Windows para redes privadas.
 
 > **Seguridad**: el dashboard **exige inicio de sesión** (`server.auth_required = true`
@@ -285,16 +285,18 @@ sistema en ningún momento**.
 
 | Sección | Para qué sirve |
 |---|---|
-| **Resumen** | Estado de la red de un vistazo y lista de lo que requiere atención, con el botón que lo resuelve al lado. |
-| **Dispositivos** | Inventario completo. Vistas rápidas (Todos, En línea, Nuevos, Vigilados, Sin identificar, Bloqueados), buscador por palabras, filtros por red, tipo, grupo y conexión, tabla ordenable o tarjetas. Clic en una fila abre el detalle, con la presencia de las últimas 24 h y la de **30 o 90 días, día a día**. |
+| **Resumen** | Si internet va, dibujado: esta PC, el router y la calle unidos por un hilo que se corta donde falla, con qué hacer al lado. Debajo, lo que requiere atención con el botón que lo resuelve, quién está en línea, la actividad y el resumen de hoy. El primer día guía con tres pasos («Para empezar»). |
+| **En casa** (desde el Resumen) | Qué personas están en casa y desde cuándo, según sus móviles; quién salió y de quién no se sabe. Avisos por persona y resumen de cada noche. |
+| **Internet** | Para qué da ahora la conexión; cortes de 24 horas y 7 días, con lo que no se midió a puntos; velocidad frente a lo contratado; consumo de la casa si el router lo da; informe para el proveedor. Desde aquí, **Wi‑Fi de casa**: la señal en vivo y en qué sitio llega mal. |
+| **Dispositivos** | Inventario completo. Vistas rápidas (Todos, En línea, Nuevos, Vigilados, Sin identificar, Bloqueados), buscador por palabras, filtros por red, tipo, grupo y conexión, tabla ordenable o tarjetas. **Revisar uno tras otro** pregunta por los equipos nuevos, uno por pantalla, y marcar varios los contesta de una vez. Clic en una fila abre el detalle: **¿Qué le pasa?** mide el equipo junto con el router y dice de qué lado está el problema; **Qué cambió** guarda sus cambios; sus puertos abiertos salen como puertas, con cómo cerrar cada una; y la presencia de las últimas 24 h y la de **30 o 90 días, día a día**. |
 | **Alertas** | Bandeja agrupada por asunto, con filtros por estado y gravedad, detalle con explicación y "marcar como leídas" por asunto o todo. |
 | **Reglas y horarios** | Constructor de reglas en frase, vista previa en la semana y lista de reglas con su estado en vivo. |
-| **Análisis** | Identificación; **redes virtuales de esta PC** (quién está en línea ahora en Tailscale, ZeroTier, Radmin VPN y Hamachi, por su nombre, con «Comprobar ahora» para preguntar a los ya conocidos); **qué vio el último barrido** de cada red física (cuántos equipos encontró cada método y los avisos en palabras); salud de 24 h desglosada por fuente, presencia de 30 días por equipo (vigilados o todos, ordenados por horas de ausencia), tipos y fabricantes (clic para filtrar), ancho de banda y router. La tarjeta «Red actual» de la barra lateral avisa en una línea cuando el último barrido lo justifica (no contestó nadie, barrido a medias, solo contesta el router, Npcap no oye) y lleva a la explicación. |
-| **Ajustes** | Ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación (Excel, CSV y JSON) e importación de nombres, grupos y notas con vista previa, copias de seguridad, limpieza de equipos que ya no se ven, estado e integridad de la base, prueba de velocidad, atajos y límites. |
+| **Análisis** | Primero **Seguridad**: qué hay que arreglar, de lo más grave a lo menos, cómo se hace y un botón para comprobar que quedó cerrado; y los puertos de cada equipo. En las demás pestañas: identificación; **redes virtuales de esta PC** (quién está en línea ahora en Tailscale, ZeroTier, Radmin VPN y Hamachi, por su nombre, con «Comprobar ahora» para preguntar a los ya conocidos); **qué vio el último barrido** de cada red física (cuántos equipos encontró cada método y los avisos en palabras); salud de 24 h desglosada por fuente, presencia de 30 días por equipo (vigilados o todos, ordenados por horas de ausencia), tipos y fabricantes (clic para filtrar), ancho de banda y router. La tarjeta «Red actual» de la barra lateral avisa en una línea cuando el último barrido lo justifica (no contestó nadie, barrido a medias, solo contesta el router, Npcap no oye) y lleva a la explicación. |
+| **Ajustes** | General: lo que antes se cambiaba en `config.ini`, con sus límites y cuándo se aplica, **Cerrar y abrir ahora**, «Ver desde el móvil» y abrir con Windows. Copias de seguridad: hacer una y **volver a una**, comparando antes lo que se gana y se pierde. Avisos en el móvil paso a paso. Además, ruta a redes secundarias, lista DHCP del router, notificaciones, defensa ARP, exportación (Excel, CSV y JSON) e importación de nombres, grupos y notas con vista previa, limpieza de equipos que ya no se ven, estado e integridad de la base, prueba de velocidad, atajos y límites. |
 
 Atajos de teclado (se pueden desactivar en Ajustes, salvo `Ctrl`+`K`): `Ctrl`+`K` paleta de
 comandos (equipos, filtros y acciones; empieza con `>` para ver solo acciones), `/` filtrar la
-lista, `R` escanear, `V` tabla o tarjetas, `T` tema, `1`…`6` secciones, `J`/`K` siguiente o
+lista, `R` escanear, `V` tabla o tarjetas, `T` tema, `1`…`7` secciones, `J`/`K` siguiente o
 anterior equipo con el detalle abierto, `?` ayuda y `Esc` cerrar.
 
 El tema sigue al sistema por defecto y puede fijarse en claro u oscuro desde la barra lateral.
@@ -415,9 +417,10 @@ Administrador de Conexiones LAN/
 │   └── routers/           # devices, overview, alerts, rules, network, tools, auth, home,
 │                          # internet, wifi, ports, settings
 ├── dashboard/             # Panel (HTML + CSS + JS vanilla, sin compilación)
-│   ├── index.html         # estructura: navegación, seis secciones, detalle, diálogos
+│   ├── index.html         # estructura: navegación, secciones, detalle, diálogos
 │   ├── styles.css         # sistema visual: tokens, temas claro/oscuro, responsive
-│   ├── app.js             # lógica del panel
+│   ├── app.js             # lógica común, dispositivos, alertas y reglas
+│   ├── vistas/            # una pareja .js y .css por pantalla (Internet, En casa, Seguridad…)
 │   ├── login.html, login.js
 │   └── vendor/chart.umd.min.js
 ├── db/                    # SQLite: esquema + repositorios
@@ -451,13 +454,13 @@ falla si aparece una sin documentar o se documenta una que no existe.
 
 | Método | Ruta | Estado |
 |---|---|---|
-| GET | `/api/status` | ✅ capacidades, contadores, límites |
+| GET | `/api/status` | ✅ capacidades, contadores, límites; `run_id` cambia en cada arranque (para saber que ya volvió), y `from_this_pc` / `local_url` dicen si se mira desde la PC donde está instalada |
 | GET | `/api/overview` | ✅ portada en un solo viaje: conteos, red actual, escáner, alertas por gravedad, "requiere atención", actividad reciente, latencia y equipos de esta PC |
 | GET | `/api/stats/vendors` | ✅ número de equipos por fabricante |
 | GET | `/api/devices` | ✅ lista con estado actual (incluye `is_self` para la propia PC) |
 | GET | `/api/devices/related` | ✅ grupos de "probablemente el mismo equipo" con motivo y confianza |
 | GET | `/api/devices/presence?days=N` | ✅ resumen de presencia por equipo en una sola consulta, para comparar |
-| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar) con una sola reconciliación; al agrupar, el grupo se recorta como en `PATCH` (solo espacios = quitarlo) |
+| POST | `/api/devices/bulk` | ✅ acción sobre varios equipos (bloquear, desbloquear, vigilar, dejar de vigilar, agrupar, confianza, dueño) con una sola reconciliación; grupo, confianza y dueño se guardan como en `PATCH` (vacío = quitarlo) y `previous` devuelve lo que tenía cada equipo, para deshacer |
 | GET | `/api/devices/stale?days=N` | ✅ equipos sin verse desde hace N días (1–3650, 30 por defecto); por defecto solo los de MAC privada y sin nombre, grupo ni notas (`random_only`, `unlabeled`). Cada uno dice si se puede olvidar, por qué no, y cuánto historial tiene |
 | POST | `/api/devices/forget` | ✅ olvida equipos (`{device_ids, apply}`): con `apply=false` describe qué se borraría; con `true` guarda antes una copia propia de la base, `lanmanager-olvido-AAAAMMDD-HHMMSS.db` (se conservan las 5 últimas; la diaria no se toca; `backup` dice su nombre; si falla, no borra nada) y borra el equipo con su historial (conexiones, presencia diaria, mediciones); sus alertas se conservan sin equipo. Con `backup_keep = 0` no hay copia (`backup: null`) y `message` lo dice. No se puede con esta PC, equipos conectados, vigilados o con reglas propias o de su grupo |
 | GET | `/api/devices/{id}` | ✅ detalle, eventos y sesiones de conexión normalizadas. Las sesiones salen de todo el historial retenido, así que `connection_count` es el mismo total que da la exportación (también en lo que devuelven `PATCH` y `/watch`); `history` lleva los 200 eventos más recientes y `sessions` las 100 últimas |
@@ -482,7 +485,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/network/subnets` | ✅ subredes físicas activas y redes enrutadas configuradas (solo lectura) |
 | POST | `/api/network/speedtest` | ✅ mide latencia, descarga y subida (lo mismo que `POST /api/internet/speedtest`; se conserva por compatibilidad) |
 | GET | `/api/internet` | ✅ estado de internet ahora por capas (esta PC, router, internet, DNS, portal de acceso), cortes con su causa, disponibilidad por día y latencia. Lo que no se midió va como «sin datos», nunca como corte |
-| POST | `/api/internet/check` | ✅ comprueba ahora cada capa y dice cuál falla y qué hacer; cada resultado llega también por `/ws/live` (`internet_check`) |
+| POST | `/api/internet/check` | ✅ comprueba ahora cada capa y dice cuál falla y qué hacer; cada resultado llega también por `/ws/live` (`internet_check`). `slow: true` es «va lento o a ratos» aunque haya internet |
 | GET | `/api/internet/speedtests` | ✅ pruebas de velocidad guardadas |
 | POST | `/api/internet/speedtest` | ✅ mide descarga, subida, latencia y cuánto sube la latencia con la línea ocupada; se guarda y se compara con el plan contratado. 409 si ya hay una en curso |
 | GET | `/api/internet/report.txt` | ✅ informe en texto con los cortes y las velocidades, para mandarlo al proveedor |
@@ -490,10 +493,10 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/wifi/signal` | ✅ solo la señal de ahora, para medir caminando por la casa |
 | GET / POST | `/api/wifi/spots` | ✅ sitios medidos (`{"place": "Cocina"}`): señal y latencia al router en cada uno |
 | DELETE | `/api/wifi/spots/{id}` | ✅ borra un sitio medido |
-| GET | `/api/people` | ✅ quién está en casa según el móvil o reloj de cada dueño; `state` null = no se sabe, con su motivo |
+| GET | `/api/people` | ✅ quién está en casa según el móvil o reloj de cada dueño; `state` null = no se sabe, con su motivo. `candidates`: móviles sin dueño |
 | GET | `/api/digest` | ✅ el resumen del día línea a línea (el que se envía a la hora elegida si se activa) |
 | GET | `/api/security` | ✅ lo expuesto en la red con lo que ya se sabe, por gravedad y con qué hacer; no pregunta nada a nadie |
-| POST | `/api/security/check` | ✅ pregunta además al router por UPnP, solo lectura: puertos abiertos a internet, IP pública y doble router |
+| POST | `/api/security/check` | ✅ pregunta además al router por UPnP, solo lectura: puertos abiertos a internet, IP pública y doble router. Con `{"key": …}` de una regla del router contesta en `rule_check` si esa ya no está (`fixed: null` = no se sabe) |
 | POST | `/api/security/accept` | ✅ da por bueno un punto (`{"key": …}`): deja de contar, sin borrarse |
 | POST | `/api/security/reopen` | ✅ vuelve a contar un punto que se dio por bueno |
 | GET | `/api/ports` | ✅ puertos abiertos conocidos por equipo, el peor primero: qué es, qué riesgo tiene, cómo cerrarlo y si se llega desde internet; no pregunta nada a nadie. `network_reviewed` dice si esta red ya se revisó a mano (sin eso, lo automático no actúa en ella) |
@@ -502,10 +505,12 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | GET | `/api/devices/{device_id}/ports` | ✅ los puertos de un equipo: abiertos, cerrados desde entonces y si se puede revisar ahora |
 | POST | `/api/devices/{device_id}/ports/{port}/check` | ✅ «ya lo cerré»: pregunta otra vez por ese puerto (`fixed: null` = el equipo no contestó, no se sabe) |
 | GET | `/api/router/traffic` | ✅ consumo total de internet de la casa, si el router lo cuenta por UPnP y se activó en ajustes. Por equipo no se puede saber desde una PC |
-| GET | `/api/devices/{id}/changes` | ✅ qué cambió en un equipo: marca, modelo, tipo y puertos que abrió |
-| POST | `/api/devices/{id}/diagnose` | ✅ «¿qué le pasa?»: mide el equipo y el router a la vez y dice de quién es la culpa |
+| GET | `/api/devices/{id}/changes` | ✅ qué cambió en un equipo: marca, modelo, tipo y puertos que abrió o cerró, con sus palabras y el riesgo de ahora |
+| POST | `/api/devices/{id}/diagnose` | ✅ «¿qué le pasa?»: mide el equipo y el router a la vez y dice de quién es la culpa; cada paso llega también por `/ws/live` (`device_diagnose`) |
 | GET / PUT | `/api/preferences` | ✅ preferencias de la app (vigilancia de internet, plan contratado, pruebas de velocidad programadas, resumen diario…) |
 | GET / PUT | `/api/settings` | ✅ los ajustes de `config.ini` que se pueden cambiar desde el panel, con su ayuda y sus límites. Lo que abre la app a la red solo se cambia desde la propia PC y nunca sin contraseña |
+| GET | `/api/access` | ✅ la dirección para abrir el panel desde el móvil, o por qué no la hay y qué cambiar |
+| POST | `/api/restart` | ✅ «Cerrar y abrir ahora»: deja la aplicación nueva en espera, contesta, devuelve la red a su sitio y se cierra (solo desde la propia PC; 409 si no es la versión `.exe` o si con lo guardado no podría volver a abrirse). Si cambia la dirección, el navegador lo abre la nueva (`opens_tab`) |
 | GET / PUT | `/api/startup` | ✅ si la app se abre al iniciar Windows (solo en la versión `.exe` y desde la propia PC) |
 | POST | `/api/network/identify` | ✅ identifica uno o todos los equipos con evidencias |
 | GET | `/api/network/health` | ✅ resumen e historial de salud, con el desglose `icmp_response_pct` / `tcp_confirmed_pct` / `silent_present_pct` y una nota por equipo. Un equipo que casi siempre contesta al ping (`habitual_icmp`) y deja de hacerlo cuenta como fallo (`failed_pct`), no como «presente sin responder» |
@@ -527,7 +532,7 @@ falla si aparece una sin documentar o se documenta una que no existe.
 | POST | `/api/maintenance/database/check` | ✅ comprueba la integridad (`PRAGMA quick_check`) y dice cuánto tardó |
 | GET | `/api/backup` | ✅ estado de las copias de seguridad: activadas, cuántas se conservan, carpeta, la última (archivo, hora y tamaño) y el último fallo |
 | POST | `/api/backup` | ✅ rehace ahora la copia de hoy (409 si `backup_keep = 0`) |
-| GET | `/api/backup/copies` | ✅ todas las copias, con cuántos equipos, nombres y reglas lleva cada una y si se puede usar |
+| GET | `/api/backup/copies` | ✅ todas las copias, con cuántos equipos, nombres y reglas lleva cada una, si se puede usar y por qué no; y lo que hay ahora, para comparar |
 | POST | `/api/backup/restore` | ✅ vuelve a una copia al cerrar y abrir la aplicación: guarda antes la base de hoy y conserva la contraseña actual (solo desde esta PC) |
 | DELETE | `/api/backup/restore` | ✅ cancela la vuelta pendiente (solo desde esta PC) |
 | GET / PUT | `/api/notifications` | ✅ lee y guarda la configuración de Telegram, ntfy y correo. El token y la contraseña se guardan cifrados y nunca se devuelven |
@@ -588,8 +593,8 @@ hora local; se conservan las 5 últimas de ese nombre, así que olvidar otro equ
 no pisa la copia que tenía al anterior). Cada copia se
 hace con la API de copia de SQLite (es consistente aunque el escáner esté escribiendo), queda
 en un solo archivo, se comprueba con `quick_check` y solo entonces sustituye a la anterior.
-Ajustes › Datos y exportación muestra la última y permite hacer una al momento. Para
-**restaurar**: `POST /api/backup/restore` desde esta PC y cerrar y abrir la aplicación; guarda
+Ajustes, Copias de seguridad, las enseña todas y permite hacer una al momento. Para
+**restaurar**: «Volver a esta» desde esta PC y «Cerrar y abrir ahora»; guarda
 antes la base de hoy y conserva la contraseña actual. Si la base se estropea y no se puede leer,
 al abrir la aplicación se ofrece volver a la última copia buena, y la dañada se guarda aparte. A
 mano: cierra la aplicación, pon la copia en lugar de `lanmanager.db` (borrando

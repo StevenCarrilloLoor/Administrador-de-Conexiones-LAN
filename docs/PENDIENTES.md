@@ -1,24 +1,44 @@
 # Pendientes: Administrador de Conexiones LAN
 
 **Qué es:** dónde está el trabajo y qué sigue. **Cuándo leerlo:** al retomar el proyecto, antes de tocar código.
-**Estado:** VIVO, 22-dic-2026. Servidor terminado y revisado dos veces en contexto limpio; faltan las pantallas nuevas.
+**Estado:** VIVO, 22-dic-2026. Las pantallas del lienzo aprobado («El hilo») están programadas en la rama
+`auditoria-integral`; en `main` sigue la 2.1.1 hasta que el dueño dé el sí.
 
 ## Lo siguiente
 
 | Qué | Quién | Con qué |
 |---|---|---|
-| Fusionar el PR a `main` | El dueño da el sí | `StevenCarrilloLoor/Administrador-de-Conexiones-LAN#1`: hasta entonces la portada del proyecto es la de julio |
-| Lienzo de las pantallas nuevas: portada, Internet, Wi‑Fi, Seguridad y puertos, En casa, Ajustes y copias | El dueño lanza `/design` | `docs/ENCARGO_DISENO_pantallas_nuevas.md` (el prompt completo se escribe en el chat) |
-| Implementarlas con el lienzo aprobado | IA | Sección 6 del encargo: capturas a cuatro anchos, dos temas, y el subagente `revisor-de-interfaces` |
+| Fusionar `auditoria-integral` en `main` | Dueño | Su sí, con el PR en verde |
+| «Cerrar y abrir ahora» con permisos de administrador | Dueño | Ajustes, General: el aviso de Windows solo lo acepta la persona. Sin permisos ya está medido (§6.sexdecies) |
+| Probar en un móvil de verdad: el código QR de los avisos, la portada y «Ver desde el móvil» | Dueño | Avisos en el móvil, y la dirección que da Ajustes |
 | Mirar los registros tras los primeros días de uso real | IA | `dist\logs\app.log`: cortes de internet, avisos de vigilados y repaso de puertos |
+| Wi‑Fi de casa y «¿Qué le pasa?» contra una red de verdad | IA, con permiso | Todo se midió con respuestas simuladas |
+| Lector de pantalla de verdad | IA | Hoy solo se comprueba el texto que recibe la zona de voz |
 
-Todo lo de esas pantallas funciona ya por la API. En el panel actual solo se ven la primera cifra de la portada, el
-aviso de corte y «Puertos abiertos» en la ficha de cada equipo.
+**Hecho sin dibujo previo** (el lienzo no lo traía; se usaron sus piezas y falta que el dueño lo vea): ninguna copia guardada y
+copias apagadas, copia de una versión más nueva, vuelta con la base dañada, error junto a un campo de Ajustes, formularios de
+Telegram y correo, borrar un sitio del Wi‑Fi, «Esta PC no llega al router» en la ficha, los demás puertos con riesgo, Telnet
+sin página web y «el router todavía tiene la regla».
+
+**Apuntado y sin hacer:** el aviso de una Wi‑Fi gemela solo habla de la primera (`_gemelas`); dar por bueno el aviso de «equipos
+sin revisar» lo oculta también para los que lleguen después; el historial de velocidad mezcla pruebas hechas en otras redes;
+en el móvil, los botones en línea de la ficha miden menos de 24 px de alto y, con la ficha abierta a 768 px o menos, el
+tabulador entra en la página tapada; la página de entrar no usa el tema elegido en la app; quedan palabras de dentro
+(«tópico», «token») en mensajes del servidor sobre avisos.
+
+**Visto una vez, sin explicar (22-dic-2026, 21:43):** `tools/servir_muestra.py` se cerró al arrancar con `0xC0000005`. El volcado
+sitúa la lectura inválida en el hilo principal, dentro de `python313.dll`, mientras se importaban módulos (aún sin SQLite ni
+`wlanapi`). No se repitió en 103 arranques, 65 de ellos matando y abriendo sobre los mismos archivos con WebSocket. Si la
+aplicación se cierra sola al abrir, mirar el evento 1000 de Windows y `%LOCALAPPDATA%\CrashDumps`.
+
+**Rehacer o tocar el lienzo:** su fuente está en `_local\lienzo\` (solo en este PC). `node fuente\construir.mjs` lo monta en
+`project\` y `node fuente\ver.mjs <salida>` lo mide (tiene que terminar en «sin fallos»); nombres y textos, en
+`revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
 ## Decide el dueño
 
 - **Encender lo que nace apagado:** resumen diario, velocidad programada, consumo del router, escucha DHCP y revisión
-  semanal de puertos. Hoy solo se enciende por la API (`PUT /api/preferences`); con las pantallas, desde Ajustes.
+  semanal de puertos. Cada una se enciende en su pantalla: En casa, Internet y Análisis.
 
 ## Al retomar
 
@@ -26,6 +46,6 @@ aviso de corte y «Puertos abiertos» en la ficha de cada equipo.
 2. Esquema de la base real, SIN abrirla para escribir:
    `.venv\Scripts\python.exe -c "import sqlite3; print(sqlite3.connect('file:dist/data/lanmanager.db?mode=ro', uri=True).execute('PRAGMA user_version').fetchone())"`.
    La v9 salió publicada en la 2.1.0: **no se edita**. Un cambio de esquema va en una v10.
-3. Lo que está medido y lo que no: §6.quindecies de `docs/CHANGELOG_Auditoria_Integral.md`.
+3. Lo que está medido y lo que no: §6.quindecies y §6.sexdecies de `docs/CHANGELOG_Auditoria_Integral.md`.
 
 `_local\` se queda en este PC: está fuera del repositorio y no se sube.

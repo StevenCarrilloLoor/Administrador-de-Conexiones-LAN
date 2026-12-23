@@ -1,0 +1,73 @@
+/* empezar.css: «Para empezar», en la portada. Tres pasos en un hilo; el primero, una cuenta por equipo. */
+.emp-quitar{border:0;background:none;padding:4px 0;margin:-4px 0 -4px 6px;color:var(--accent);font:inherit;font-size:var(--fs-sm)}
+.emp-quitar:hover{text-decoration:underline;text-underline-offset:2px}
+.emp .panel-note{color:var(--muted)}
+.emp-fuera{display:flex;align-items:center;gap:16px;padding:12px 18px;color:var(--muted)}
+.emp-fuera span{flex:1}
+
+.emp-pasos{list-style:none;margin:0;padding:24px;display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr) minmax(0,1fr);column-gap:32px}
+.emp-pasos>li{position:relative;min-width:0}
+.emp-pasos>li:not(:last-child)::before{content:"";position:absolute;left:32px;right:-32px;top:15px;height:2px;background:var(--field-line)}
+.emp-tramo{position:absolute;left:32px;right:-32px;top:13px;height:6px;background:var(--hilo);transform-origin:0 0}
+.emp-h{display:flex;align-items:center;height:32px;margin-bottom:18px}
+.emp-nodo{position:relative;z-index:1;flex:none;width:32px;height:32px;border-radius:var(--r-md);display:grid;place-items:center;background:var(--surface);border:2px solid var(--field-line);color:var(--muted);font-weight:var(--fw-semi);font-variant-numeric:tabular-nums}
+.hecho .emp-nodo{border:3px solid var(--hilo);color:var(--text)}
+.hecho .emp-nodo .ico{stroke-width:2.6}
+.actual .emp-nodo{background:var(--hilo);border-color:var(--hilo);color:var(--hilo-obj)}
+.emp-cuentas{position:relative;flex:1;display:flex;justify-content:space-around;margin-right:-8px}
+.emp-hilo{position:absolute;left:0;width:var(--v,0%);top:11px;height:6px;background:var(--hilo)}
+.emp-cuentas span{position:relative;z-index:1;width:28px;height:28px;border-radius:var(--r-sm);display:grid;place-items:center;background:var(--surface);border:1.5px solid var(--field-line);color:var(--muted)}
+.emp-cuentas .q{border-style:dashed}
+.emp-cuentas .ya{background:var(--hilo-bg);border:2px solid var(--hilo);color:var(--hilo)}
+.emp-tit{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.emp-tit h3,.emp-tit b{font-family:var(--display);font-size:var(--fs-title);line-height:1.2;font-weight:var(--fw-semi)}
+.emp-tit b{color:var(--hilo);font-variant-numeric:tabular-nums;white-space:nowrap}
+.emp-t h3{font-size:var(--fs-lg)}
+.emp-tit h3{font-size:var(--fs-title)}
+.emp-t p{margin-top:4px;color:var(--muted);text-wrap:pretty}
+.emp-tit+p{font-size:var(--fs-lead);max-width:52ch}
+.emp-pasos .btn{margin-top:14px}
+
+/* Mientras salen los tres pasos y nada urge, la portada es la del primer día: los equipos junto a quién está en casa. */
+.emp-solo .p-atencion{display:none}
+/* Lo que urge va antes que los pasos. */
+.emp-urge #inet-resumen{order:-2}
+.emp-urge .fila:has(.p-atencion){order:-1}
+.emp-futuro .act-time{color:var(--muted-2)}
+@media (min-width:861px){
+  #view-resumen.emp-solo:not([hidden]){display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+  .emp-solo>*{grid-column:1/-1}
+  .emp-solo .fila{display:contents}
+  .emp-solo .p-linea{grid-column:span 4;order:1}
+  .emp-solo .p-casa{grid-column:span 2;order:2}
+  .emp-solo .p-actividad{grid-column:span 3;order:3}
+  .emp-solo .p-hoy{grid-column:span 3;order:4}
+  .emp-solo .cifras{order:5}
+  .emp-solo .p-redes{grid-column:1/-1;order:6}
+}
+
+/* De pie: el hilo baja y los pasos van uno debajo de otro. */
+@media (max-width:1100px){
+  .emp-pasos{display:block;padding:20px 18px}
+  .emp-pasos>li{display:grid;grid-template-columns:32px minmax(0,1fr);column-gap:12px;padding-bottom:20px}
+  .emp-pasos>li:last-child{padding-bottom:0}
+  .emp-pasos>li:not(:last-child)::before{left:15px;right:auto;top:32px;bottom:0;width:2px;height:auto}
+  .emp-tramo{left:13px;right:auto;top:32px;bottom:0;width:6px;height:auto}
+  .emp-h{display:contents}
+  .emp-nodo{grid-area:1/1}
+  .emp-t{grid-area:1/2}
+  .emp-cuentas{grid-area:2/2;display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:6px;margin:12px 0 0}
+  .emp-cuentas span{width:auto;height:32px}
+  .emp-hilo{display:none}
+  .emp-pasos .btn{grid-area:3/2;justify-self:start;margin-top:12px}
+}
+@media (max-width:860px){
+  #empezar{order:1}
+  .emp-urge #empezar{order:3}
+  .emp-pasos{padding:16px}
+  .emp-tit h3,.emp-tit b{font-size:var(--fs-xl)}
+  .emp-tit+p{font-size:var(--fs-md)}
+  .emp-quitar{min-height:44px;margin-block:-12px;padding-left:8px}
+  .emp-fuera{flex-direction:column;align-items:flex-start}
+}
+@media (max-width:560px){.emp-cuentas{grid-template-columns:repeat(7,minmax(0,1fr))}}

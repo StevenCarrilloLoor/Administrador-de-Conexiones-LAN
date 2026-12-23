@@ -13,7 +13,9 @@ import math
 import os
 import posixpath
 import re
+import secrets
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
@@ -26,7 +28,7 @@ from agent.arp_defense import ArpDefense
 from agent.arp_cutter import ArpCutController
 from agent.connectivity_service import ConnectivityService
 from agent.device_events import BlockedReturns
-from agent.household import DigestService, PeopleService, mirando_desde
+from agent.household import DigestService, PeopleService, mirando_desde, ultima_mirada
 from agent.notifier import NotificationManager
 from agent.oui import shared_lookup
 from agent.platform_checks import check_capabilities
@@ -100,7 +102,7 @@ def _normalized_path(path: str) -> str:
     return posixpath.normpath("/" + path.replace("\\", "/").lstrip("/"))
 
 
-_RECURSO_RE = re.compile(r'(src|href)="(app\.js|styles\.css|login\.js)"')
+_RECURSO_RE = re.compile(r'(src|href)="(app\.js|styles\.css|login\.js|vistas/[\w-]+\.(?:js|css))"')
 
 
 @functools.lru_cache(maxsize=32)
@@ -296,6 +298,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
     # Estado compartido
     st = app.state
     st.config = cfg
+    st.run_id, st.started_at = secrets.token_hex(8), datetime.now(timezone.utc).isoformat()
     st.db = db
     st.device_repo = DeviceRepository(db)
     st.profile_repo = DeviceProfileRepository(db)
@@ -434,7 +437,7 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
         clave=_router_actual, retention_days=cfg.metrics_retention_days)
     st.people = PeopleService(
         st.settings_repo, filas=lambda: home_router.filas_con_dueno(st),
-        mirando=lambda ahora: mirando_desde(db, ahora, 3 * cfg.scan_interval + 90),
+        mirando=lambda ahora: mirando_desde(db, ahora, 3 * cfg.scan_interval + 90), vista=lambda: ultima_mirada(db),
         vigilar=lambda: st.preferences.get("notify_people"), notify=st.scanner.queue_notification)
     st.digest = DigestService(
         st.settings_repo, preferencias=st.preferences.get, notify=st.scanner.queue_notification,
@@ -593,12 +596,20 @@ def _montar(cfg: Config, db: Database) -> FastAPI:
     app.include_router(settings_router.router)
 
     @app.get("/api/status", tags=["status"])
-    def status():
+    def status(request: Request):
         caps = st.capabilities.as_dict()
         return {
             "app": "Administrador de Conexiones LAN",
             "version": app.version,
             "phase": 3,
+            # Cambian en cada arranque: asi sabe el panel que la aplicacion ya
+            # volvio despues de «Cerrar y abrir ahora».
+            "run_id": st.run_id, "started_at": st.started_at,
+            # Si «Cerrar y abrir ahora» se puede usar desde donde se esta mirando.
+            "can_restart": getattr(st, "relevo", None) is not None and settings_router.desde_esta_pc(request),
+            "from_this_pc": settings_router.desde_esta_pc(request),
+            # En esta PC, pero entrando por su direccion de red: por donde entrar para cambiar algo.
+            "local_url": settings_router.direccion_local(request),
             "capabilities": caps,
             "scanner": st.scanner.status,
             "rule_enforcement": st.rule_enforcer.status,

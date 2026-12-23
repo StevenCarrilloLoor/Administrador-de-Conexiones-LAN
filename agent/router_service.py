@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from db.repositories import iso, parse_iso
 
-from .router_upnp import RouterUpnp, avance
+from .router_upnp import RouterUpnp, avance, clave_de_regla
 
 FUENTE = "igd"
 TRAMOS_MAX = 336            # el numero de tramos llega en la peticion: aqui tiene tope
@@ -40,18 +40,51 @@ class RouterService:
 
     @property
     def ultima(self) -> Optional[dict]:
-        """Ultima lectura completa, si es del router de ahora."""
+        """Lo ultimo que conto el router de ahora. `failed_at`: si despues se le pregunto y no contesto, cuando."""
         return self._ultima if self._ultima and self._ultima_de == self._clave() else None
 
     def leer(self) -> dict:
+        """Le pregunta y devuelve lo que contesta AHORA. `ultima` conserva ademas lo que no quiso repetir."""
         ip = self._router_ip()
         if not ip:
             return {"available": None, "router_ip": None, "mappings": [], "external_ip": None,
                     "read_at": None, "wan_status": None, "uptime_seconds": None, "complete": True}
         with self._candado:
-            self._ultima_de = self._clave()
-            self._ultima = {**self.upnp.leer(ip), "read_at": iso(self._now())}
-            return self._ultima
+            antes, clave = self.ultima, self._clave()
+            nueva = {**self.upnp.leer(ip), "read_at": iso(self._now()), "failed_at": None}
+            # Preguntar tarda segundos: hasta tener la respuesta, lo de otro router no puede pasar por lo de este.
+            self._ultima_de = None
+            self._ultima = self._sin_olvidar(antes, nueva)
+            self._ultima_de = clave
+            return nueva
+
+    @staticmethod
+    def _sin_olvidar(antes: Optional[dict], nueva: dict) -> dict:
+        """Que el router calle no cierra nada: lo que dejaba entrar se sigue enseñando, con la hora en que lo dijo."""
+        if not antes or not antes["available"]:
+            return nueva
+        if not nueva["available"]:
+            return {**antes, "failed_at": nueva["read_at"]}
+        if nueva["complete"]:
+            return nueva
+        contadas = {clave_de_regla(m) for m in nueva["mappings"]}
+        return {**nueva, "mappings": nueva["mappings"] + [
+            {**m, "read_at": m.get("read_at") or antes["read_at"], "failed_at": nueva["read_at"]}
+            for m in antes["mappings"] if clave_de_regla(m) not in contadas]}
+
+    def olvidar(self, clave: str) -> bool:
+        """El dueño miró en el router y esa regla ya no está. Solo si el router dejó de contarla: si contesta, manda él.
+
+        Hace falta porque la propia app aconseja apagar UPnP, y con UPnP apagado el router no vuelve a contestar nunca.
+        """
+        with self._candado:
+            igd = self.ultima
+            quedan = [m for m in (igd or {}).get("mappings", ()) if clave_de_regla(m) != clave
+                      or not (m.get("failed_at") or igd.get("failed_at"))]
+            if igd is None or len(quedan) == len(igd["mappings"]):
+                return False
+            self._ultima = {**igd, "mappings": quedan}
+            return True
 
     # -- consumo total ------------------------------------------------------------
     def muestrear(self) -> Optional[tuple[int, int]]:

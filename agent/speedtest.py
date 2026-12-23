@@ -39,6 +39,7 @@ TOPE_SUBIDA = 100_000_000
 TROZO_BAJADA = 25_000_000
 TROZO_SUBIDA = 1_000_000
 MUESTRAS_LATENCIA = 12
+AVISO_CADA = 0.5                    # segundos entre dos «por ahora» de la misma fase
 
 
 class PruebaRechazada(Exception):
@@ -103,7 +104,8 @@ class _Medidor:
     """Una prueba completa. La sesion y el reloj se inyectan para probarla sin red."""
 
     def __init__(self, sesiones: Callable[[], object], *, timeout: float, max_seconds: float,
-                 conexiones: int, avisar: Optional[Callable[[str, dict], None]]):
+                 conexiones: int, avisar: Optional[Callable[[str, dict], None]],
+                 avance: Optional[Callable[[str, float], None]] = None):
         self.sesiones = sesiones
         self.max_seconds = max(1.0, float(max_seconds))
         # Cada operacion de socket se acota al menor de los dos: una fase nunca
@@ -111,6 +113,8 @@ class _Medidor:
         self.timeout = max(1.0, min(float(timeout), self.max_seconds))
         self.conexiones = max(1, int(conexiones))
         self.avisar = avisar or (lambda fase, datos: None)
+        self.avance = avance
+        self._avisado = 0.0
         self._candado = threading.Lock()
 
     # -- latencia ---------------------------------------------------------------
@@ -168,9 +172,25 @@ class _Medidor:
                 empezo: Optional[float] = None) -> bool:
         """Anota un trozo; False si ya se llego al tope de bytes."""
         with self._candado:
-            fin = time.monotonic() - inicio
+            ahora = time.monotonic()
+            fin = ahora - inicio
             marcas.append((fin, n) if empezo is None else (fin, n, empezo - inicio))
-            return sum(m[1] for m in marcas) < tope
+            sigue = sum(m[1] for m in marcas) < tope
+            copia = None
+            if self.avance is not None and ahora - self._avisado >= AVISO_CADA:
+                self._avisado, copia = ahora, list(marcas)
+        if copia:
+            self._contar("bajada" if empezo is None else "subida", copia)
+        return sigue
+
+    def _contar(self, fase: str, marcas: list) -> None:
+        """Lo que va saliendo. Contarlo no puede estropear la medida."""
+        try:
+            mbps = caudal_mbps(marcas, arranque=ARRANQUE)
+            if mbps is not None:
+                self.avance(fase, mbps)
+        except Exception:
+            log.debug("No se pudo contar el avance de la prueba", exc_info=True)
 
     def bajada(self, total: int) -> list[tuple[float, int]]:
         trozo = min(TROZO_BAJADA, total)
@@ -205,10 +225,12 @@ def run_speedtest(download_bytes: int = TOPE_BAJADA,
                   *, connections: int = CONEXIONES,
                   latency_samples: int = MUESTRAS_LATENCIA,
                   on_phase: Optional[Callable[[str, dict], None]] = None,
+                  on_progress: Optional[Callable[[str, float], None]] = None,
                   sesiones: Optional[Callable[[], object]] = None) -> dict:
     """Mide la conexion. Nunca lanza: {"ok": False, "error": ...} si no se pudo.
 
-    `on_phase("latencia"|"bajada"|"subida", datos)` avisa al acabar cada fase.
+    `on_phase("latencia"|"bajada"|"subida", datos)` avisa al acabar cada fase y
+    `on_progress("bajada"|"subida", mbps)` dice, un par de veces por segundo, lo que va.
     """
     if sesiones is None:
         try:
@@ -217,7 +239,7 @@ def run_speedtest(download_bytes: int = TOPE_BAJADA,
             return {"ok": False, "error": f"falta 'requests': {exc}"}
         sesiones = requests.Session
     m = _Medidor(sesiones, timeout=timeout, max_seconds=max_seconds, conexiones=connections,
-                 avisar=on_phase)
+                 avisar=on_phase, avance=on_progress)
     try:
         reposo = m.latencia(latency_samples)
         latencia = round(statistics.median(reposo), 1)
@@ -263,6 +285,11 @@ def run_speedtest(download_bytes: int = TOPE_BAJADA,
     }
 
 
+def _en_mbps(valor: float) -> str:
+    """212.34 -> «212»; por debajo de 10, con un decimal y coma."""
+    return f"{round(valor) if valor >= 10 else round(valor, 1):g}".replace(".", ",")
+
+
 def frente_al_plan(resultado: dict, plan_bajada: Optional[float],
                    plan_subida: Optional[float] = None) -> Optional[dict]:
     """Que parte de lo contratado llega. None si no se dijo cuanto se contrato."""
@@ -270,7 +297,8 @@ def frente_al_plan(resultado: dict, plan_bajada: Optional[float],
         return None
     pct = round(100.0 * resultado["download_mbps"] / float(plan_bajada))
     nivel = "bien" if pct >= 80 else "regular" if pct >= 50 else "mal"
-    texto = f"Llegan {resultado['download_mbps']:g} de los {float(plan_bajada):g} Mbps contratados ({pct} %)."
+    texto = (f"Llegan {_en_mbps(resultado['download_mbps'])} de los {_en_mbps(float(plan_bajada))} Mbps "
+             f"contratados ({pct} %).")
     if nivel != "bien":
         texto += {
             "cable": " Se midió por cable, así que el límite no es tu Wi‑Fi: puedes reclamar al proveedor "

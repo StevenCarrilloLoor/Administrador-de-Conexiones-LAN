@@ -26,9 +26,11 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, NamedTuple, Optional
 
 from db.repositories import iso, parse_iso
+
+from .en_palabras import cuando
 
 log = logging.getLogger("lanmanager.ports")
 
@@ -43,84 +45,140 @@ _PC = r"\bpc\b|computador|port[aá]til|laptop|windows|\bmac\b"
 _SERVIDOR = r"\bnas\b|servidor|server"
 _ROUTER = r"router|gateway|punto de acceso|repetidor|switch"
 
-_BASE = ("Una base de datos abierta a toda la red: quien entre puede leerla o borrarla. Haz que escuche solo en su "
-         "propio equipo (127.0.0.1) o ciérrala en su cortafuegos, y ponle contraseña.")
-_COMPARTIR = ("Quien esté en tu red puede intentar abrir sus carpetas. Comprueba que ninguna se comparta sin contraseña "
-              "y, si no compartes nada, apaga «Compartir archivos e impresoras».")
+# Que se le pide a la persona, y de ahi salen los botones:
+CERRAR = "cerrar"          # se cierra, y la app puede comprobarlo
+PROTEGER = "proteger"      # sigue abierto y bien puesto: solo lo sabe quien lo hizo
+ROUTER = "router"          # se borra una regla del router, y se le puede preguntar
+
+
+class Riesgo(NamedTuple):
+    """Un puerto que es un riesgo, contado para quien no sabe de puertos.
+
+    `titulo` y `varios` dicen que pasa ({equipo}: su nombre; {equipos}: «3 camaras»). El
+    nombre de verdad va aparte, en pequeño. En `pasos`, "" es el de llegar a su pagina. {donde}: «su página», o
+    «su configuración» si no se conoce ninguna.
+    """
+    gravedad: str
+    servicio: str                        # como sale en las listas
+    titulo: str
+    varios: str
+    porque: str
+    hacer: str
+    normal_en: Optional[str] = None      # en que tipo de equipo no es un riesgo
+    modo: str = CERRAR
+    bien: bool = False                   # hay quien lo tiene abierto a proposito: «Esta bien asi»
+    tecnico: Optional[str] = None        # si no es el mismo que `servicio`
+    hacer_varios: Optional[str] = None
+    pasos: tuple[str, ...] = ()
+    si_sigue: Optional[str] = None       # que decir cuando se comprueba y sigue abierto
+    del_todo: Optional[str] = None       # tras quitar la regla del router, como se cierra tambien en casa
+
+
+_MANEJAR = ("{equipo} se puede manejar desde tu red", "{equipos} se pueden manejar desde tu red")
+_CONTROL = ("{equipo} deja entrar a su control", "{equipos} dejan entrar a su control")
+_PANTALLA = ("{equipo} deja entrar a su pantalla", "{equipos} dejan entrar a su pantalla")
+_ADMINISTRAR = ("{equipo} se puede administrar desde tu red", "{equipos} se pueden administrar desde tu red")
+_DATOS = ("{equipo} tiene una base de datos abierta a tu red", "{equipos} tienen una base de datos abierta a tu red")
+_CARPETAS = ("{equipo} puede estar compartiendo carpetas", "{equipos} pueden estar compartiendo carpetas")
+_NAVEGAR = ("Otros pueden navegar con la conexión de {equipo}", "Otros pueden navegar con la conexión de {equipos}")
+
+_TELNET = dict(
+    porque="Cuando alguien entra por ahí, su contraseña queda a la vista de cualquiera en tu red. Además, es por donde "
+           "entran los virus de cámaras y routers.",
+    hacer="Busca «Telnet» en {donde}, en Red o en Seguridad, y apágalo. Si no aparece, actualiza su programa interno "
+          "o quítale internet.",
+    pasos=("", "Busca «Telnet» en Red o en Seguridad y apágalo.",
+           "Si no aparece, actualiza su programa interno o quítale internet."),
+    si_sigue="Si «Telnet» no aparece en {donde}, actualiza su programa interno o quítale internet.",
+    del_todo="Para cerrarlo del todo, apaga «Telnet» en {donde}.", tecnico="Telnet")
+_VNC = dict(porque="Deja ver y manejar la pantalla.",
+            hacer="Ponle una contraseña larga o apágalo cuando no lo uses.")
+_ANTIGUO = dict(porque="Es un servicio antiguo e inseguro.", hacer="Desactívalo en su configuración.")
+_BASE = dict(porque="Quien entre puede leerla o borrarla.",
+             hacer="Haz que escuche solo en su propio equipo (127.0.0.1) o ciérrala en su cortafuegos, y ponle contraseña.")
+_COMPARTIR = dict(porque="Quien esté en tu red puede intentar abrir sus carpetas.",
+                  hacer="Comprueba que ninguna se comparta sin contraseña y, si no compartes nada, apaga «Compartir "
+                        "archivos e impresoras».", modo=PROTEGER)
+_PROXY = dict(porque="Otros pueden navegar usando este equipo.",
+              hacer="Si no lo pusiste tú, busca qué programa lo abrió y quítalo.")
+_WINRM = dict(porque="Permite dar órdenes a esa PC.",
+              hacer="Si no lo usas, en PowerShell como administrador: Disable-PSRemoting -Force.", bien=True)
 
 # Los seis de siempre: la identificacion los mira cada 15 minutos (identity_service.COMMON_PORTS).
-PUERTOS = {
-    23: ("alta", "Telnet: control remoto sin cifrar",
-         "Quien esté en tu red puede leer la contraseña al usarlo, y es la puerta que buscan los virus de cámaras y "
-         "routers. Desactívalo en la configuración del equipo."),
-    5555: ("alta", "Depuración de Android (ADB) abierta",
-           "Permite instalar aplicaciones y controlar el equipo desde la red, muchas veces sin contraseña. Apaga "
-           "«Depuración por red» en las opciones de desarrollador."),
-    21: ("media", "FTP: archivos sin cifrar",
-         "Los archivos y la contraseña viajan a la vista. Usa SFTP o apágalo si no lo utilizas."),
-    5900: ("media", "VNC: pantalla compartida",
-           "Deja ver y manejar la pantalla. Ponle una contraseña larga o apágalo cuando no lo uses."),
-    3389: ("media", "Escritorio remoto de Windows",
-           "Normal si lo usas; si no, apágalo en Configuración → Sistema → Escritorio remoto."),
-    1883: ("baja", "MQTT sin cifrar (domótica)",
-           "Los sensores y órdenes de la casa viajan a la vista dentro de tu red. Pon usuario y contraseña al servidor."),
+PUERTOS: tuple[int, ...] = (23, 5555, 21, 5900, 3389, 1883)
+
+FICHAS: dict[int, Riesgo] = {
+    23: Riesgo("alta", "Telnet: control remoto sin cifrar", *_MANEJAR, **_TELNET),
+    5555: Riesgo("alta", "Depuración de Android (ADB) abierta", *_MANEJAR,
+                 "Permite instalar aplicaciones y controlar el equipo desde la red, muchas veces sin contraseña.",
+                 "Apaga «Depuración por red» en las opciones de desarrollador.", tecnico="Depuración de Android (ADB)"),
+    21: Riesgo("media", "FTP: archivos sin cifrar", *_CARPETAS, "Los archivos y la contraseña viajan a la vista.",
+               "Usa SFTP o apágalo si no lo utilizas.", bien=True, tecnico="FTP"),
+    5900: Riesgo("media", "Pantalla compartida (VNC)", *_PANTALLA, **_VNC),
+    3389: Riesgo("media", "Escritorio remoto de Windows", "{equipo} deja entrar a su escritorio",
+                 "{equipos} dejan entrar a su escritorio", "Es normal si lo usas.",
+                 "Si no lo usas, apágalo en {equipo}: Configuración → Sistema → Escritorio remoto.", bien=True,
+                 hacer_varios="Si no lo usas, apágalo en cada una de esas PC: Configuración → Sistema → Escritorio remoto."),
+    1883: Riesgo("baja", "MQTT sin cifrar (domótica)", "Las órdenes de tu domótica viajan a la vista",
+                 "Las órdenes de tu domótica viajan a la vista en {equipos}",
+                 "Los sensores y órdenes de la casa viajan a la vista dentro de tu red.",
+                 "Pon usuario y contraseña al servidor de domótica, que es {equipo}.", modo=PROTEGER,
+                 hacer_varios="Pon usuario y contraseña a cada servidor de domótica.", tecnico="Domótica (MQTT)"),
+    2323: Riesgo("alta", "Telnet en un puerto alternativo", *_MANEJAR, **_TELNET),
+    9530: Riesgo("alta", "Puerta de servicio de algunos grabadores", *_MANEJAR,
+                 "En grabadores con chip HiSilicon permite encender el control remoto sin permiso.",
+                 "Actualiza su programa interno; si el fabricante ya no lo mantiene, cámbialo o quítalo de la red."),
+    512: Riesgo("alta", "Órdenes remotas sin cifrar (rexec)", *_MANEJAR, **_ANTIGUO),
+    513: Riesgo("alta", "Acceso remoto sin cifrar (rlogin)", *_MANEJAR, **_ANTIGUO),
+    514: Riesgo("alta", "Órdenes remotas sin cifrar (rsh)", *_MANEJAR, **_ANTIGUO),
+    2375: Riesgo("alta", "Docker sin contraseña", *_MANEJAR, "Quien llegue a este puerto controla el equipo entero.",
+                 "Quita la opción de escuchar por TCP en Docker o limítala a 127.0.0.1."),
+    6379: Riesgo("alta", "Base de datos Redis", *_DATOS, **_BASE),
+    9200: Riesgo("alta", "Base de datos Elasticsearch", *_DATOS, **_BASE),
+    11211: Riesgo("alta", "Memoria compartida (Memcached)", *_DATOS, **_BASE),
+    27017: Riesgo("alta", "Base de datos MongoDB", *_DATOS, **_BASE),
+    1433: Riesgo("media", "Base de datos SQL Server", *_DATOS, bien=True, **_BASE),
+    1521: Riesgo("media", "Base de datos Oracle", *_DATOS, bien=True, **_BASE),
+    3306: Riesgo("media", "Base de datos MySQL", *_DATOS, bien=True, **_BASE),
+    5432: Riesgo("media", "Base de datos PostgreSQL", *_DATOS, bien=True, **_BASE),
+    1080: Riesgo("media", "Proxy SOCKS", *_NAVEGAR, **_PROXY),
+    3128: Riesgo("media", "Proxy web", *_NAVEGAR, **_PROXY),
+    1723: Riesgo("media", "VPN antigua (PPTP)", "{equipo} usa una VPN antigua", "{equipos} usan una VPN antigua",
+                 "Su cifrado está roto desde hace años.", "Cámbiala por WireGuard u OpenVPN."),
+    873: Riesgo("media", "Copia de archivos (rsync)", *_CARPETAS, "Puede dejar leer carpetas sin contraseña.",
+                "Ponle usuario y clave, o apágalo.", modo=PROTEGER),
+    2049: Riesgo("media", "Carpetas compartidas (NFS)", *_CARPETAS, "Suele fiarse de cualquiera de la red.",
+                 "Limita qué equipos pueden entrar, o apágalo.", modo=PROTEGER),
+    5901: Riesgo("media", "Pantalla compartida (VNC)", *_PANTALLA, **_VNC),
+    5985: Riesgo("media", "Administración remota de Windows", *_ADMINISTRAR, **_WINRM),
+    5986: Riesgo("media", "Administración remota de Windows", *_ADMINISTRAR, **_WINRM),
+    10000: Riesgo("media", "Panel de administración (Webmin)", *_ADMINISTRAR, "Controla el servidor entero.",
+                  "Ponlo al día y limita desde dónde se entra.", modo=PROTEGER),
+    34567: Riesgo("media", "Control del grabador de cámaras", *_CONTROL, "Muchos salen de fábrica sin contraseña.",
+                  "Ponle una contraseña larga y actualiza su programa interno.", modo=PROTEGER),
+    37777: Riesgo("media", "Control de cámaras Dahua", _CONTROL[0], "{equipos} Dahua dejan entrar a su control",
+                  "Las versiones antiguas tienen fallos conocidos.",
+                  "Actualiza su programa interno y usa una contraseña larga.", modo=PROTEGER),
+    135: Riesgo("baja", "Servicios internos de Windows (RPC)", *_CARPETAS, normal_en=_PC, **_COMPARTIR),
+    139: Riesgo("baja", "Carpetas compartidas (NetBIOS)", *_CARPETAS, normal_en=f"{_PC}|{_SERVIDOR}|{_IMPRESORA}",
+                **_COMPARTIR),
+    445: Riesgo("baja", "Carpetas compartidas (SMB)", *_CARPETAS, normal_en=f"{_PC}|{_SERVIDOR}|{_IMPRESORA}",
+                **_COMPARTIR),
+    22: Riesgo("baja", "Control remoto cifrado (SSH)", *_ADMINISTRAR, "Es seguro con una contraseña larga o una clave.",
+               "Si no sabías que estaba, apágalo en su configuración.", f"{_SERVIDOR}|{_ROUTER}", bien=True),
+    554: Riesgo("baja", "Vídeo en directo (RTSP)", "Comprueba que el vídeo de {equipo} pida contraseña",
+                "Comprueba que el vídeo de {equipos} pida contraseña", "",
+                "En el programa VLC, abre Medio → Abrir ubicación de red y escribe {rtsp}. Si el vídeo sale sin pedir "
+                "contraseña, ponle una en {donde}.", modo=PROTEGER,
+                hacer_varios="En el programa VLC, abre Medio → Abrir ubicación de red y escribe rtsp:// y la dirección que "
+                             "sale junto a su nombre. Si el vídeo sale sin pedir contraseña, ponle una en {donde}."),
+    7547: Riesgo("baja", "Gestión del proveedor (TR-069)", "Tu proveedor puede configurar {equipo}",
+                 "Tu proveedor puede configurar {equipos}", "La usa tu proveedor para configurar el router.",
+                 "Si el router es tuyo, desactívala en su configuración.", bien=True),
 }
-# puerto -> (gravedad, que es, por que importa y que hacer, en que tipo de equipo es normal)
+# puerto -> (gravedad, que es, que hacer, en que tipo de equipo es normal): lo justo para decidir.
 RIESGOS: dict[int, tuple[str, str, str, Optional[str]]] = {
-    **{p: (*datos, None) for p, datos in PUERTOS.items()},
-    2323: ("alta", "Telnet en un puerto alternativo",
-           "Control remoto sin cifrar, y la puerta que buscan los virus de cámaras y routers. Desactívalo en la "
-           "configuración del equipo.", None),
-    9530: ("alta", "Puerta de servicio de algunos grabadores",
-           "En grabadores con chip HiSilicon permite encender el control remoto sin permiso. Actualiza su programa "
-           "interno; si el fabricante ya no lo mantiene, cámbialo o quítalo de la red.", None),
-    512: ("alta", "Órdenes remotas sin cifrar (rexec)", "Es un servicio antiguo e inseguro. Desactívalo.", None),
-    513: ("alta", "Acceso remoto sin cifrar (rlogin)", "Es un servicio antiguo e inseguro. Desactívalo.", None),
-    514: ("alta", "Órdenes remotas sin cifrar (rsh)", "Es un servicio antiguo e inseguro. Desactívalo.", None),
-    2375: ("alta", "Docker sin contraseña",
-           "Quien llegue a este puerto controla el equipo entero. Quita la opción de escuchar por TCP en Docker o "
-           "limítala a 127.0.0.1.", None),
-    6379: ("alta", "Base de datos Redis", _BASE, None),
-    9200: ("alta", "Base de datos Elasticsearch", _BASE, None),
-    11211: ("alta", "Memoria compartida (Memcached)", _BASE, None),
-    27017: ("alta", "Base de datos MongoDB", _BASE, None),
-    1433: ("media", "Base de datos SQL Server", _BASE, None),
-    1521: ("media", "Base de datos Oracle", _BASE, None),
-    3306: ("media", "Base de datos MySQL", _BASE, None),
-    5432: ("media", "Base de datos PostgreSQL", _BASE, None),
-    1080: ("media", "Proxy SOCKS",
-           "Otros pueden navegar usando este equipo. Si no lo pusiste tú, busca qué programa lo abrió y quítalo.", None),
-    3128: ("media", "Proxy web",
-           "Otros pueden navegar usando este equipo. Si no lo pusiste tú, busca qué programa lo abrió y quítalo.", None),
-    1723: ("media", "VPN antigua (PPTP)", "Su cifrado está roto desde hace años. Cámbiala por WireGuard u OpenVPN.", None),
-    873: ("media", "Copia de archivos (rsync)",
-          "Puede dejar leer carpetas sin contraseña. Ponle usuario y clave, o apágalo.", None),
-    2049: ("media", "Carpetas compartidas (NFS)",
-           "Suele fiarse de cualquiera de la red. Limita qué equipos pueden entrar, o apágalo.", None),
-    5901: ("media", "VNC: pantalla compartida",
-           "Deja ver y manejar la pantalla. Ponle una contraseña larga o apágalo cuando no lo uses.", None),
-    5985: ("media", "Administración remota de Windows",
-           "Permite dar órdenes a esa PC. Si no lo usas, en PowerShell como administrador: Disable-PSRemoting -Force.", None),
-    5986: ("media", "Administración remota de Windows",
-           "Permite dar órdenes a esa PC. Si no lo usas, en PowerShell como administrador: Disable-PSRemoting -Force.", None),
-    10000: ("media", "Panel de administración (Webmin)",
-            "Controla el servidor entero. Ponlo al día y limita desde dónde se entra.", None),
-    34567: ("media", "Control del grabador de cámaras",
-            "Muchos salen de fábrica sin contraseña. Ponle una larga y actualiza su programa interno.", None),
-    37777: ("media", "Control de cámaras Dahua",
-            "Las versiones antiguas tienen fallos conocidos. Actualiza su programa interno y usa una contraseña larga.", None),
-    135: ("baja", "Servicios internos de Windows (RPC)", _COMPARTIR, _PC),
-    139: ("baja", "Carpetas compartidas (NetBIOS)", _COMPARTIR, f"{_PC}|{_SERVIDOR}|{_IMPRESORA}"),
-    445: ("baja", "Carpetas compartidas (SMB)", _COMPARTIR, f"{_PC}|{_SERVIDOR}|{_IMPRESORA}"),
-    22: ("baja", "Control remoto cifrado (SSH)",
-         "Es seguro con una contraseña larga o una clave. Si no sabías que estaba, apágalo en su configuración.",
-         f"{_SERVIDOR}|{_ROUTER}"),
-    554: ("baja", "Vídeo en directo (RTSP)",
-          "Comprueba que pida contraseña: ábrelo con VLC (Medio → Abrir ubicación de red → rtsp:// y su IP). "
-          "Si se ve sin pedirla, ponle una.", None),
-    7547: ("baja", "Gestión del proveedor (TR-069)",
-           "La usa tu proveedor para configurar el router. Si el router es tuyo, desactívala en su configuración.", None),
-}
+    p: (r.gravedad, r.servicio, r.hacer, r.normal_en) for p, r in FICHAS.items()}
 
 NOMBRES: dict[int, str] = {
     25: "Correo (SMTP)", 53: "Nombres de páginas (DNS)", 80: "Página web", 81: "Página web", 82: "Página web",
@@ -137,23 +195,137 @@ NOMBRES: dict[int, str] = {
 CONOCIDOS: tuple[int, ...] = tuple(sorted(RIESGOS.keys() | NOMBRES.keys()))
 GRAVES: tuple[int, ...] = tuple(sorted(p for p, r in RIESGOS.items() if r[0] == "alta"))
 WEB = {80, 81, 82, 88, 443, 5000, 5001, 8000, 8080, 8081, 8096, 8123, 8443, 8888, 9000, 10000, 32400}
+# Por cual se entra a la pagina de un equipo si tiene varias; las demas, en su orden.
+_PRIMERAS = (80, 443, 8080, 8443)
 NIVELES = ("rapida", "completa")
 # Sin una sola respuesta hasta aqui, el equipo se calla a proposito: seguir hasta el
 # 65535 serian minutos para no saber nada.
 BASTA_SI_CALLA = 1024
 
 
-def evaluar(puerto: int, tipo: object = None) -> dict:
-    """{port, service, severity, normal, action}. severity None = no es un riesgo conocido."""
-    riesgo = RIESGOS.get(int(puerto))
-    if riesgo is None:
-        return {"port": int(puerto), "service": NOMBRES.get(int(puerto)), "severity": None, "normal": False,
-                "action": "" if int(puerto) in NOMBRES else
-                "No sabemos qué programa lo usa. Si el equipo es tuyo, míralo en su configuración."}
-    gravedad, que, hacer, normal_en = riesgo
-    normal = bool(normal_en and re.search(normal_en, str(tipo or ""), re.I))
-    return {"port": int(puerto), "service": que, "severity": None if normal else gravedad, "normal": normal,
-            "action": hacer}
+def direccion_web(ip: str, puerto: int) -> str:
+    return f"http{'s' if puerto in (443, 5001, 8443) else ''}://{ip}:{puerto}/"
+
+
+def pagina(ip: Optional[str], puertos: Iterable[int]) -> Optional[str]:
+    """La pagina de un equipo, por el mejor de sus puertos web abiertos. None = no tiene, o no se conoce."""
+    webs = sorted(WEB & set(puertos), key=lambda p: (_PRIMERAS.index(p) if p in _PRIMERAS else 99, p))
+    return direccion_web(ip, webs[0]) if ip and webs else None
+
+
+# (que tipos, como se llaman varios, «todas» o «todos»). Lo que puede ser otra cosa («PC / impresora HP») es un equipo.
+# «PC / Servidor Windows» sí es una PC: es como llama la app a cualquiera con el escritorio remoto abierto.
+_VARIOS = ((re.compile(r"c[aá]mara(?!.*(grabador|nvr|dvr))", re.I), "cámaras", "todas"),
+           (re.compile(r"(?!.*(impresora|router|\bnas\b|shield|consola))"
+                       r".*(\bpc\b|computador|port[aá]til|laptop|windows)", re.I), "PC", "todas"))
+
+
+def cuantos(tipos: list) -> tuple[str, str]:
+    """(«3 cámaras», «todas»). Si no son todos de la misma clase, «3 equipos» y «todos»."""
+    for patron, nombre, todos in _VARIOS:
+        if all(patron.match(str(t or "")) for t in tipos):
+            return f"{len(tipos)} {nombre}", todos
+    return f"{len(tipos)} equipos", "todos"
+
+
+def botones(modo: Optional[str], bien: Optional[str] = None, *, todos: Optional[str] = None) -> dict:
+    """{check, accept}: el que lo comprueba y el que lo da por bueno. None = no se ofrece.
+
+    `bien`: el texto del segundo cuando no lo decide `modo`. `todos`: «todas» o «todos» si vale para un grupo.
+    """
+    if modo == PROTEGER:
+        return {"check": None, "accept": f"Ya lo hice en {todos}" if todos else "Ya lo hice"}
+    return {"check": {CERRAR: f"Ya lo cerré en {todos}, compruébalo" if todos else "Ya lo cerré, compruébalo",
+                      ROUTER: "Ya lo borré, pregunta al router"}.get(modo), "accept": bien}
+
+
+def _abrir(equipos: list[dict], todos: str) -> str:
+    """El primer paso. Dónde está el botón lo sabe la pantalla cuando es uno solo; con varios, junto a cada nombre."""
+    con = sum(bool(e.get("page_url")) for e in equipos)
+    if len(equipos) == 1:
+        return "Abre su página." if con else "Entra en su configuración."
+    cada = "cada una" if todos == "todas" else "cada uno"
+    if not con:
+        return f"Entra en la configuración de {cada}."
+    return f"Abre la página de {cada} (botón junto a su nombre)." + (
+        "" if con == len(equipos) else " Si no tiene botón, entra en su configuración.")
+
+
+def _donde(*paginas: Optional[str]) -> str:
+    """Dónde se cambia: si de alguno no se conoce su página, no se manda a ella."""
+    return "su página" if paginas and all(paginas) else "su configuración"
+
+
+def cerrar_del_todo(puerto: int, page_url: Optional[str] = None) -> Optional[str]:
+    """Tras quitar la regla del router, cómo se cierra también en casa. None = no hay frase propia."""
+    r = FICHAS.get(int(puerto))
+    return r.del_todo.format(donde=_donde(page_url)) if r and r.del_todo else None
+
+
+def explicar(puerto: int, equipos: list[dict]) -> dict:
+    """{title, technical, text, action, steps, mode, buttons} de un puerto con riesgo, para un equipo o para varios iguales.
+
+    equipos: [{name, ip, type, page_url}]. text = por qué importa («» si no hay nada que añadir); action = qué hacer,
+    en una frase; steps = lo mismo paso a paso, o [].
+    """
+    r, varios, uno = FICHAS[int(puerto)], len(equipos) > 1, equipos[0]
+    grupo, todos = cuantos([e.get("type") for e in equipos])
+    ip = uno.get("ip")
+    pon = lambda t: t.format(equipo=uno.get("name") or "el equipo", equipos=grupo,  # noqa: E731
+                             rtsp=f"rtsp://{ip}" if ip else "rtsp:// y su dirección",
+                             donde=_donde(*(e.get("page_url") for e in equipos)))
+    return {"title": pon(r.varios if varios else r.titulo), "technical": tecnico(puerto), "text": r.porque,
+            "action": pon(r.hacer_varios if varios and r.hacer_varios else r.hacer),
+            "steps": [p or _abrir(equipos, todos) for p in r.pasos], "mode": r.modo,
+            "buttons": botones(r.modo, ("Están bien así" if varios else "Está bien así") if r.bien else None,
+                               todos=todos if varios else None)}
+
+
+def nombre_tecnico(puerto: int) -> Optional[str]:
+    """«Telnet». None = no se conoce."""
+    r = FICHAS.get(int(puerto))
+    return (r.tecnico or r.servicio) if r else NOMBRES.get(int(puerto))
+
+
+def tecnico(puerto: int) -> str:
+    """«Telnet, puerto 23»: el nombre de verdad, para la letra pequeña."""
+    nombre = nombre_tecnico(puerto)
+    return f"{nombre}, puerto {puerto}" if nombre else f"Puerto {puerto}"
+
+
+def evaluar(puerto: int, tipo: object = None, *, nombre: Optional[str] = None, ip: Optional[str] = None,
+            page_url: Optional[str] = None) -> dict:
+    """{port, service, severity, normal, title, technical, text, action, steps, mode, buttons}.
+
+    severity None = no es un riesgo conocido: entonces title y mode también son None.
+    """
+    puerto = int(puerto)
+    r = FICHAS.get(puerto)
+    normal = bool(r and r.normal_en and re.search(r.normal_en, str(tipo or ""), re.I))
+    base = {"port": puerto, "service": r.servicio if r else NOMBRES.get(puerto),
+            "severity": None if r is None or normal else r.gravedad, "normal": normal}
+    if r is None:
+        return {**base, "title": None, "technical": tecnico(puerto), "text": "",
+                "action": "" if puerto in NOMBRES else
+                "No sabemos qué programa lo usa. Si el equipo es tuyo, míralo en su configuración.",
+                "steps": [], "mode": None, "buttons": botones(None)}
+    cuento = explicar(puerto, [{"name": nombre, "ip": ip, "type": tipo, "page_url": page_url}])
+    return {**base, **cuento, **({"title": None, "mode": None, "buttons": botones(None)} if normal else {})}
+
+
+def resultado(puerto: int, nombre: str, arreglado: Optional[bool], page_url: Optional[str] = None) -> dict:
+    """{title, text, note}: qué se le dice a quien pulsó «Ya lo cerré, compruébalo»."""
+    if arreglado is None:
+        return {"title": "No se sabe", "note": "",
+                "text": f"{nombre} no contestó: no se sabe si el puerto {puerto} quedó cerrado. Prueba otra vez con el "
+                        "equipo encendido."}
+    if arreglado:
+        return {"title": "Cerrado", "text": f"{nombre}: el puerto {puerto} ya está cerrado.",
+                "note": "Queda guardado en «Ya cerrado» con su fecha."}
+    r = FICHAS.get(int(puerto))
+    return {"title": "Sigue abierto", "text": f"{nombre}: el puerto {puerto} sigue abierto.",
+            "note": "" if r is None else r.si_sigue.format(donde=_donde(page_url)) if r.si_sigue else
+            explicar(puerto, [{"name": nombre, "page_url": page_url}])["action"]}
 
 
 # --------------------------------------------------------------------------- #
@@ -482,11 +654,23 @@ class _Guardia:
     def __call__(self) -> bool:
         ahora = self._s._reloj()
         if not self.motivo and ahora - self._ultima > self.DORMIDA:
-            self.motivo, self.de_la_pc = "esta PC se suspendió a mitad", True
+            self.motivo, self.de_la_pc = "Esta PC se suspendió a mitad.", True
         self._ultima = ahora
         if self.motivo is None and ahora - self._mirada >= self.CADA:
             self.mirar()
         return self.motivo is None and self._s._sigue()
+
+
+PESO = {"alta": 0, "media": 1, "baja": 2, None: 3}
+CORTADA = "La revisión se cortó a la mitad. Prueba otra vez."
+
+
+def _peor(equipo: dict, estados: dict[int, str]) -> Optional[str]:
+    """La gravedad peor de lo que tiene abierto, con la misma cuenta que su ficha: lo dado por
+    bueno no cuenta y lo que el router deja entrar desde internet manda. None = ninguna."""
+    fuera, buenos = equipo.get("by_rule") or {}, equipo.get("accepted") or ()
+    return min((fuera[p] if p in fuera else None if p in buenos else evaluar(p, equipo.get("type"))["severity"]
+                for p, e in estados.items() if e == ABIERTO), key=PESO.get, default=None)
 
 
 class PortReviewService:
@@ -508,7 +692,9 @@ class PortReviewService:
                  reloj: Callable[[], float] = time.monotonic,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         """`objetivos(ids)` -> (equipos, saltados): solo los que se pueden mirar ahora desde esta PC.
-        Equipo: {id, name, ip, type, network, registered}; saltado: {device_id, name, type, reason}.
+        Equipo: {id, name, ip, type, network, registered, accepted, by_rule}; saltado: {device_id, name, type,
+        reason, action, code}. accepted: puertos dados por buenos; by_rule: {puerto: gravedad} de lo que se
+        abre a internet.
         `cambio(equipo)` -> None, o (por que ya no se le puede seguir mirando, es cosa de esta PC)."""
         self.repo = PortRepository(db)
         self._objetivos, self._perfiles, self._automatica = objetivos, perfiles, automatica
@@ -519,14 +705,30 @@ class PortReviewService:
         self._turno, self._parar, self._fin = threading.Lock(), threading.Event(), threading.Event()
         self._hilo: Optional[threading.Thread] = None
         self._candado = threading.Lock()
-        self._estado: dict = {"running": False, "level": None, "total": 0, "done": 0, "current": [], "skipped": [],
+        self._estado: dict = {"running": False, "level": None, "total": 0, "done": 0, "devices": [], "skipped": [],
                               "started_at": None, "finished_at": None, "cancelled": False, "failed": [],
-                              "automatic": False, "interrupted": None}
+                              "automatic": False, "interrupted": None, "interrupted_at": None}
 
     # -- estado ------------------------------------------------------------------
     def estado(self) -> dict:
+        """`devices`: todos los de esta revision, en su orden, con su `status`:
+        espera | mirando | hecho | fallo | sin_mirar (se paro antes). `current`: los que se miran ahora."""
         with self._candado:
-            return {**self._estado, "current": [dict(c) for c in self._estado["current"]]}
+            e = {**self._estado, "devices": [dict(d) for d in self._estado["devices"]],
+                 "failed": [dict(f) for f in self._estado["failed"]]}
+        e["current"] = [{k: d[k] for k in ("device_id", "name", "checked", "total")}
+                        for d in e["devices"] if d["status"] == "mirando"]
+        for f in e["failed"]:
+            f["detail"] = self._detalle(f["at"])
+        e["interrupted_detail"] = self._detalle(e.pop("interrupted_at"))
+        return e
+
+    def _detalle(self, cuando_fallo: Optional[str]) -> Optional[str]:
+        """Donde mirar un fallo de la app. Se compone al pedirlo: «hoy» deja de ser verdad mañana."""
+        if not cuando_fallo:
+            return None
+        return (f"El fallo de {cuando(cuando_fallo, self._now())} está apuntado en el archivo app.log, en la carpeta logs "
+                "de la aplicación.").replace("El fallo de el ", "El fallo del ")
 
     def _cambiar(self, **cambios) -> None:
         with self._candado:
@@ -546,9 +748,12 @@ class PortReviewService:
             equipos, saltados = self._objetivos(ids)
             equipos = [e for e in equipos if ip_de_casa(e["ip"])]
             self._parar.clear()
-            self._cambiar(running=bool(equipos), level=nivel, total=len(equipos), done=0, current=[], skipped=saltados,
-                          started_at=iso(self._now()), finished_at=None if equipos else iso(self._now()),
-                          cancelled=False, failed=[], automatic=not a_mano, interrupted=None)
+            fichas = [{"device_id": int(e["id"]), "name": e["name"], "type": e.get("type"), "status": "espera",
+                       "checked": 0, "total": None, "answered": None, "worst": None} for e in equipos]
+            self._cambiar(running=bool(equipos), level=nivel, total=len(equipos), done=0, devices=fichas,
+                          skipped=saltados, started_at=iso(self._now()),
+                          finished_at=None if equipos else iso(self._now()), cancelled=False, failed=[],
+                          automatic=not a_mano, interrupted=None, interrupted_at=None)
             if equipos:
                 hilo = threading.Thread(target=self._trabajar, args=(equipos, nivel, a_mano), daemon=True,
                                         name="puertos")
@@ -576,18 +781,27 @@ class PortReviewService:
                         self.repo.programar(equipo["id"], self._now() + self.MANANA)
         except Exception:
             log.exception("La revision de puertos no pudo continuar")
-            self._cambiar(interrupted="algo falló; el detalle está en el registro de la aplicación")
+            self._cambiar(interrupted=CORTADA, interrupted_at=iso(self._now()))
         finally:
-            self._cambiar(running=False, current=[], cancelled=self._parar.is_set(), finished_at=iso(self._now()))
+            with self._candado:
+                for d in self._estado["devices"]:
+                    if d["status"] == "espera":
+                        d["status"] = "sin_mirar"
+            self._cambiar(running=False, cancelled=self._parar.is_set(), finished_at=iso(self._now()))
             self._hilo = None
             self._turno.release()
 
     def _sigue(self) -> bool:
         return not (self._parar.is_set() or self._fin.is_set() or self._estado["interrupted"])
 
-    def _falla(self, equipo: dict, motivo: str) -> None:
+    def _ficha(self, equipo: dict) -> dict:
+        return next(d for d in self._estado["devices"] if d["device_id"] == int(equipo["id"]))
+
+    def _falla(self, equipo: dict, motivo: str, *, de_la_app: bool = False) -> None:
         with self._candado:
-            self._estado["failed"].append({"device_id": int(equipo["id"]), "name": equipo["name"], "reason": motivo})
+            self._ficha(equipo)["status"] = "fallo"
+            self._estado["failed"].append({"device_id": int(equipo["id"]), "name": equipo["name"], "reason": motivo,
+                                           "at": iso(self._now()) if de_la_app else None})
 
     def _uno(self, equipo: dict, nivel: str, previos: dict[int, dict], a_mano: bool) -> bool:
         """Revisa un equipo. Falso si se quedo sin mirar (se paro o cambio la red)."""
@@ -595,9 +809,9 @@ class PortReviewService:
             if self._estado["interrupted"]:
                 self._falla(equipo, self._estado["interrupted"])
             return False
-        ficha = {"device_id": int(equipo["id"]), "name": equipo["name"], "checked": 0, "total": None}
+        ficha = self._ficha(equipo)
         with self._candado:
-            self._estado["current"].append(ficha)
+            ficha["status"] = "mirando"
         ultimo = [0.0]
 
         def avance(hechos: int, total: int) -> None:
@@ -623,6 +837,8 @@ class PortReviewService:
             # Con la hora de INICIO: si alguien comprueba un puerto mientras tanto, manda lo suyo.
             self._anotar(equipo, r["states"], visto=inicio, banners=r["banners"], nivel=nivel, contesta=r["answered"],
                          completa=r["complete"])
+            with self._candado:
+                ficha.update(status="hecho", answered=bool(r["answered"]), worst=_peor(equipo, r["states"]))
             if a_mano:
                 self.repo.anotar_a_mano(equipo["id"], self._now())
                 if equipo.get("network"):
@@ -631,18 +847,18 @@ class PortReviewService:
             if entera or not a_mano:
                 self.repo.programar(equipo["id"], self._now() + (self.SEMANA if entera else self.MANANA))
         except Exception as exc:
-            motivo = "falló a la mitad; el detalle está en el registro de la aplicación"
             if isinstance(exc, RespondeATodo):
-                motivo = ("acepta conexiones en cualquier puerto: hay un cortafuegos o un antivirus delante, y así no "
-                          "se puede saber qué tiene abierto de verdad")
+                self._falla(equipo, "Acepta conexiones en cualquier puerto: hay un cortafuegos o un antivirus delante, y "
+                                    "así no se puede saber qué tiene abierto de verdad.")
             else:
                 log.exception("La revision de puertos de %s fallo", equipo["ip"])
-            self._falla(equipo, motivo)
+                self._falla(equipo, CORTADA, de_la_app=True)
             if not a_mano:
                 self.repo.programar(equipo["id"], self._now() + self.SEMANA)
         finally:
             with self._candado:
-                self._estado["current"].remove(ficha)
+                if ficha["status"] == "mirando":            # se paro a mitad: no se sabe nada de el
+                    ficha["status"] = "sin_mirar"
                 self._estado["done"] += 1
             self._difundir({"type": "port_review", "data": self.estado()})
         return True
@@ -678,7 +894,8 @@ class PortReviewService:
             # Sin su ficha no se sabe que tipo de equipo es, ni por tanto que es normal en el.
             if not puertos or "type" not in equipo:
                 continue
-            riesgos = [r for p in puertos if (r := evaluar(p, equipo["type"]))["severity"] in ("alta", "media")]
+            riesgos = [r for p in puertos if (r := evaluar(p, equipo["type"], nombre=equipo.get("name"),
+                                                           ip=equipo.get("ip")))["severity"] in ("alta", "media")]
             try:
                 if riesgos:
                     self._avisar(equipo, riesgos)
@@ -725,7 +942,7 @@ class PortReviewService:
         if r := self._cambio(equipo):
             raise CambioDeRed(r[0])
         if self._reloj() - inicio > _Guardia.DORMIDA:
-            raise CambioDeRed("esta PC se suspendió a mitad")
+            raise CambioDeRed("Esta PC se suspendió a mitad.")
         return estados, hay_alguien
 
     # -- tareas periodicas ---------------------------------------------------------

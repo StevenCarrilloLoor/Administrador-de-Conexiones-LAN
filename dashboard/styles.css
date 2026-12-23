@@ -364,7 +364,7 @@ button.mini:hover{background:var(--hover)}
 .vsep{width:1px;height:22px;background:var(--line-2);margin:0 4px}
 .field-search{flex:1 1 280px;min-width:min(240px,100%);display:flex;align-items:center;gap:8px;height:34px;padding:0 8px 0 10px;
   border:1px solid var(--field-line);border-radius:var(--r-sm);background:var(--surface);color:var(--muted-2)}
-.field-search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.field-search:focus-within{border-color:var(--accent);outline:2px solid var(--focus);outline-offset:1px}
 ::placeholder{color:var(--muted-2);opacity:1}
 .field-search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;color:var(--text);font-size:var(--fs-sm)}
 .select-chip{position:relative;display:inline-flex}
@@ -551,7 +551,6 @@ td.c-num{font-variant-numeric:tabular-nums}
 .evidence .ev-k{color:var(--muted)}
 .evidence .ev-v{overflow-wrap:anywhere}
 .evidence .ev-v .sub{display:block;margin-top:2px}
-.evidence.puertos li{grid-template-columns:48px minmax(0,1fr) auto}
 .evidence .ev-s{font-size:var(--fs-xs);color:var(--muted-2);text-align:right}
 .conf-bar{height:6px;border-radius:3px;background:var(--surface-3);overflow:hidden}
 .conf-bar i{display:block;height:100%;background:var(--accent)}
@@ -648,7 +647,7 @@ td.c-num{font-variant-numeric:tabular-nums}
 .field legend{padding:0;margin-bottom:6px}
 .field input:not([type="checkbox"]):not([type="radio"]),.field select,.field textarea{height:38px;padding:0 10px;
   border:1px solid var(--field-line);border-radius:var(--r-sm);background:var(--surface);color:var(--text);font-size:var(--fs-md);width:100%}
-.field input:focus,.field select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.field input:focus,.field select:focus{outline:2px solid var(--focus);outline-offset:1px;border-color:var(--accent)}
 .field input[type="time"]{font-variant-numeric:tabular-nums}
 /* Campo de contraseña con botón de mostrar, como en la página de acceso. La
    regla del relleno repite los :not() de arriba para ganarle en especificidad. */
@@ -1046,6 +1045,10 @@ body.has-floatbar .toasts{bottom:84px}
   .cell-name b{flex:0 1 auto;min-width:6ch;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
   /* El nombre va entero; «deducido» u otras etiquetas bajan si no caben. */
   .cell-name{flex-wrap:wrap;row-gap:2px}
+  /* En dos renglones: en uno solo quedaba la dirección, y el botón «Dirección cambiante» detrás de la columna de estado. */
+  .cell-sub{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+  .cell-sub.repite{display:block}
+  .cell-sub.repite .sub-que,.cell-sub.repite .m-sep{display:none}
   .dtable .c-act{width:30px}
   .cell-dev{max-width:none}
   .cell-id{flex:1}
@@ -1200,7 +1203,8 @@ body.has-floatbar .toasts{bottom:84px}
 .ev-grp>.ico{color:var(--muted-2)}
 .vias{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
 .vias li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px;font-size:var(--fs-sm);color:var(--muted)}
-.vias li .ico{margin-top:2px;color:var(--muted-2)}
+.vias .btn{display:flex;width:max-content;margin-top:8px}
+.vias li>.ico{margin-top:2px;color:var(--muted-2)}
 
 /* Editor: aviso de nombre repetido, sugerencias y la confianza como opciones. */
 .field-warn{display:flex;gap:8px;padding:8px 10px;border-radius:var(--r-sm);background:var(--warn-soft);color:var(--warn);

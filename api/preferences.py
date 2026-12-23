@@ -24,7 +24,7 @@ def _mbps(v: Any) -> Optional[float]:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ValueError("tiene que ser un número de Mbps, o vacío si no lo sabes")
     if not 0.1 <= float(v) <= 100_000:
-        raise ValueError("tiene que estar entre 0,1 y 100000 Mbps")
+        raise ValueError("tiene que estar entre 0,1 y 100.000 Mbps")
     return float(v)
 
 
@@ -72,6 +72,30 @@ DEFINICION: dict[str, tuple[Any, Callable[[Any], Any]]] = {
 }
 
 
+# Como se llama cada una para la persona: los errores la nombran, y el nombre
+# interno (plan_down_mbps) no le dice nada a nadie.
+NOMBRES = {
+    "internet_monitor": "Vigilar internet",
+    "passive_dhcp": "Escuchar a los equipos al conectarse",
+    "plan_down_mbps": "Bajada contratada",
+    "plan_up_mbps": "Subida contratada",
+    "speedtest_auto": "Prueba de velocidad automática",
+    "router_traffic": "Preguntar al router cuánto se ha usado",
+    "port_review_auto": "Revisar los puertos cada semana",
+    "daily_digest": "Resumen del día",
+    "daily_digest_time": "Hora del resumen",
+    "notify_people": "Avisar de quién llega o se va",
+}
+
+
+class PreferenciaInvalida(ValueError):
+    """`campo`: la clave junto a la que se pinta el error (None si no existe)."""
+
+    def __init__(self, texto: str, campo: Optional[str] = None):
+        super().__init__(texto)
+        self.campo = campo
+
+
 class Preferencias:
     def __init__(self, settings, *, por_defecto: Optional[dict] = None):
         self.settings = settings
@@ -91,15 +115,15 @@ class Preferencias:
         return {nombre: self.get(nombre) for nombre in DEFINICION}
 
     def actualizar(self, cambios: dict) -> dict:
-        """Valida TODO antes de guardar nada. ValueError con el campo y el motivo."""
+        """Valida TODO antes de guardar nada. PreferenciaInvalida con el campo y el motivo."""
         limpios = {}
         for nombre, valor in cambios.items():
             if nombre not in DEFINICION:
-                raise ValueError(f"No existe el ajuste «{nombre}».")
+                raise PreferenciaInvalida(f"No existe el ajuste «{nombre}».")
             try:
                 limpios[nombre] = DEFINICION[nombre][1](valor)
             except ValueError as exc:
-                raise ValueError(f"«{nombre}» {exc}.") from exc
+                raise PreferenciaInvalida(f"«{NOMBRES.get(nombre, nombre)}» {exc}.", nombre) from exc
         for nombre, valor in limpios.items():
             self.settings.set(f"pref_{nombre}", json.dumps(valor, ensure_ascii=False))
         return self.todas()

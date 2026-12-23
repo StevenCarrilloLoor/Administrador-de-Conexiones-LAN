@@ -4,13 +4,18 @@
    propio origen). Organización:
      utilidades · tema · diálogos · datos · navegación · Resumen · Dispositivos ·
      panel de detalle · Alertas · Reglas · Análisis · Ajustes · paleta · WebSocket
+   Las pantallas nuevas viven en vistas/*.js: cargan después de este archivo, comparten
+   sus funciones y se apuntan con registrarVista(), acciones y alLlegar().
    Regla de oro del renderizado: cada vista se pinta solo si está visible y solo
    si su HTML cambió; así el refresco periódico no roba el foco ni la selección. */
 "use strict";
 
 const DOW = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const DOW_LARGO = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
-const VIEWS = ["resumen", "dispositivos", "alertas", "reglas", "analisis", "ajustes"];
+const VIEWS = ["resumen", "internet", "dispositivos", "alertas", "reglas", "analisis", "ajustes"];   // las del menú, y sus teclas 1…7
+/* Pantallas sin sitio propio en el menú: marcan aquella de la que cuelgan. */
+const CUELGA = { casa: "resumen", revisar: "dispositivos", wifi: "internet", avisos: "ajustes", mas: "mas" };
+const BARRA5 = { resumen: "resumen", internet: "internet", dispositivos: "dispositivos", alertas: "alertas" };   // en el móvil, lo demás está en «Más»
 const PAGE_SIZE = 200;   // filas por tanda: con miles de equipos la tabla sigue fluida
 
 const state = {
@@ -62,6 +67,22 @@ const state = {
   rendered: {},                // última versión pintada de cada contenedor
 };
 
+/* ================================ vistas aparte ================================ */
+/* registrarVista("casa", {sub, pintar, entrar, refrescar}): `sub()` da la línea bajo el título, `pintar()` se
+   llama en cada repintado, `entrar()` al abrirla y `refrescar()` cuando el servidor avisa de cambios.
+   `direccion()`, si la vista tiene apartados, da lo que va detrás de #vista: "?ver=puertos".
+   acciones["escanear"] = (elemento) => …   responde a cualquier botón con data-hacer="escanear".
+   alLlegar("speedtest", (datos) => …)      escucha un tipo de mensaje del WebSocket (pueden ser varios). */
+const vistas = {};
+const acciones = {};
+const oyentes = {};
+function registrarVista(nombre, v) { vistas[nombre] = { ...(vistas[nombre] || {}), ...v }; }
+function alLlegar(tipo, fn) { (oyentes[tipo] = oyentes[tipo] || []).push(fn); }
+function emitir(tipo, datos) {
+  (oyentes[tipo] || []).forEach((fn) => { try { fn(datos); } catch (e) { console.error(tipo, e); } });
+}
+function esVista(n) { return VIEWS.includes(n) || (Object.hasOwn(CUELGA, n) && !!vistas[n]); }
+
 /* ================================ utilidades ================================ */
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -84,6 +105,8 @@ function paint(el, html) {
   const foco = focoDentro(el);
   el.innerHTML = html;
   if (key) state.rendered[key] = html;
+  // Un ancho que sale de un dato va como data-v="20" y la hoja lo lee en var(--v).
+  $$("[data-v]", el).forEach((n) => n.style.setProperty("--v", `${n.dataset.v}%`));
   if (foco != null) devolverFoco(el, foco);
   return true;
 }
@@ -132,7 +155,8 @@ async function api(path, opts) {
     throw new Error("No autenticado");
   }
   if (!res.ok && res.status !== 501) {
-    let msg = res.statusText;
+    // Un fallo sin explicar llega como «Internal Server Error»: a quien mira la pantalla no le dice nada.
+    let msg = res.status >= 500 ? "La aplicación tuvo un fallo al hacerlo. Vuelve a probar." : res.statusText;
     let detail = null;
     try { detail = (await res.json()).detail; msg = detailToText(detail, msg); } catch (_) {}
     if (res.status === 429) {
@@ -161,7 +185,7 @@ function toDate(iso) {
 }
 function hhmm(iso) { const d = toDate(iso); return d ? FMT_HORA.format(d) : "—"; }
 function diaCorto(iso) { const d = toDate(iso); return d ? FMT_DIA.format(d).replace(".", "") : "—"; }
-function esHoy(d) { const n = new Date(); return d.toDateString() === n.toDateString(); }
+function esHoy(v) { const d = toDate(v); return !!d && d.toDateString() === new Date().toDateString(); }
 function esAyer(d) { const n = new Date(); n.setDate(n.getDate() - 1); return d.toDateString() === n.toDateString(); }
 /* "17:30", "ayer, 21:13" o "22 jul, 21:13": la hora sola basta para hoy. */
 function cuando(iso) {
@@ -358,6 +382,7 @@ function dialogo({ titulo, texto, confirmar = "Aceptar", peligro = false, entrad
   if (entrada) {
     $("#dlg-input-label").textContent = entrada.etiqueta || "";
     $("#dlg-input").value = entrada.valor || "";
+    $("#dlg-input").setAttribute("list", entrada.lista || "group-suggestions");
   }
   openModal("#dialog-modal", entrada ? "#dlg-input" : (peligro ? "#dlg-cancel" : "#dlg-ok"));
   return new Promise((resolve) => {
@@ -437,8 +462,9 @@ function classify(d) {
 function visualOf(d) { return VISUAL[d._kind] || VISUAL.unknown; }
 function typeBucket(d) { return (VISUAL[d._kind] && VISUAL[d._kind].bucket) || d._kind || "unknown"; }
 
+const DIR_CAMBIANTE = "Dirección cambiante";   // lo que se dice donde iría la marca
 function makerOf(d) {
-  if (d.is_random_mac && (!d.vendor_short || /aleatoria/i.test(d.vendor_short))) return "MAC privada";
+  if (d.is_random_mac && (!d.vendor_short || /aleatoria/i.test(d.vendor_short))) return DIR_CAMBIANTE;
   return d.vendor_short || d.detected_manufacturer || "";
 }
 function subLine(d) {
@@ -446,7 +472,7 @@ function subLine(d) {
   const maker = makerOf(d);
   // «No anuncia nada» solo si el servidor lo dice; uno anterior que no manda el
   // motivo cae en la deducción del panel.
-  const callado = "unknown_reason" in d ? d.unknown_reason === "mac_privada_sin_senales" : maker === "MAC privada";
+  const callado = "unknown_reason" in d ? d.unknown_reason === "mac_privada_sin_senales" : maker === DIR_CAMBIANTE;
   const kind = d._kind === "unknown"
     ? (callado ? "no anuncia nada" : maker ? "sin identificar" : "Sin identificar")
     : visualOf(d).label;
@@ -454,12 +480,12 @@ function subLine(d) {
 }
 const MAC_PRIVADA_TIP = "Este equipo oculta su fabricante a propósito y puede cambiar de dirección cada cierto " +
   "tiempo. Por eso no sabemos su marca, y al cambiar puede aparecer como un equipo nuevo.";
-/* Subtítulo de la tabla: igual que subLine, con «MAC privada» explicado al pasar
+/* Subtítulo de la tabla: igual que subLine, con «Dirección cambiante» explicado al pasar
    el ratón o al enfocar (un botón, para que el teclado también llegue). */
 function subLineHtml(d) {
   const txt = esc(subLine(d));
-  if (isSelf(d) || makerOf(d) !== "MAC privada") return txt;
-  return txt.replace("MAC privada", `<button type="button" class="tip-btn" data-tip="${esc(MAC_PRIVADA_TIP)}">MAC privada</button>`);
+  if (isSelf(d) || makerOf(d) !== DIR_CAMBIANTE) return txt;
+  return txt.replace(DIR_CAMBIANTE, `<button type="button" class="tip-btn" data-tip="${esc(MAC_PRIVADA_TIP)}">${DIR_CAMBIANTE}</button>`);
 }
 
 /* ===================== identidad: de dónde sale el nombre ===================== */
@@ -565,23 +591,11 @@ async function loadStatus() {
     }
   } catch (e) { console.error("status", e); }
 }
+/* Estado de internet: llega por el WebSocket, con /api/status y al abrir. Lo escuchan el bloque
+   de la portada y la vista Internet, que deciden qué se mueve. */
 function ponerInternet(actual) {
-  const antes = String(cifraInternet());
   state.internet = actual;
-  if (state.view === "resumen" && antes !== String(cifraInternet())) renderOverview();
-}
-/* [valor, nota, clase] de la primera cifra de la portada, o null con la vigilancia
-   apagada. «Hay», «falla» y «no se sabe» nunca se ven igual. */
-function cifraInternet() {
-  const net = state.internet;
-  if (net && net.enabled === false) return null;
-  if (!net || !net.status) return ["No se sabe", (net && net.title) || "Todavía sin comprobar", ""];
-  if (FALLO_INTERNET.includes(net.status)) {
-    return ["Falla", net.outage && net.outage.started_at ? `Desde ${cuando(net.outage.started_at)}` : net.title || "", "crit"];
-  }
-  const ms = net.internet && net.internet.ms;
-  const nota = [ms != null ? `Responde en ${fmtMs(ms)}` : "", net.measured_at ? cuando(net.measured_at) : ""].filter(Boolean).join(" · ");
-  return ["Funciona", nota || net.title || "", "ok"];
+  emitir("internet", actual);
 }
 /* El mismo margen con el que el servidor deja de fiarse de lo último que vio. */
 function escaneoParado() {
@@ -1185,9 +1199,8 @@ async function loadOverview() {
 /* Estado de internet: se pide al abrir y después llega solo por el WebSocket. */
 async function loadInternet() {
   try {
-    state.internet = (await api("/api/internet?hours=1&days=1&buckets=12")).current;
-    if (state.view === "resumen") renderOverview();
-  } catch (_) { state.internet = null; }
+    ponerInternet((await api("/api/internet?hours=1&days=1&buckets=12")).current);
+  } catch (_) { ponerInternet(null); }
 }
 let relatedSupported = null;
 async function loadRelated() {
@@ -1220,6 +1233,8 @@ function scheduleRefresh() {
     const loads = [loadStatus(), loadAlerts(), loadOverview(), loadSubnets(), loadVisibility()];
     if (!state.deltaSeen) loads.push(loadDevices());
     if (state.view === "analisis") loads.push(loadVirtual());
+    const v = vistas[state.view];
+    if (v && v.refrescar) loads.push(v.refrescar());
     Promise.all(loads).catch(() => {});
   }, 400);
 }
@@ -1236,19 +1251,22 @@ function applyDevicesDelta(delta) {
 /* ================================== navegación ================================== */
 function viewFromHash() {
   const h = location.hash.replace(/^#/, "").split("?")[0];
-  return VIEWS.includes(h) ? h : null;
+  return esVista(h) ? h : null;
 }
 function navigate(view, extra) {
-  if (!VIEWS.includes(view)) return;
+  if (!esVista(view)) return;
   if (extra && extra.segment) setSegment(extra.segment, false);
   if (location.hash !== `#${view}`) location.hash = view;   // deja historial: Atrás funciona
   else switchView(view);
 }
 function switchView(name) {
-  if (!VIEWS.includes(name)) return;
+  if (!esVista(name)) return;
+  const deja = state.view;
   state.view = name;
-  $$(".nav-item").forEach((a) => {
-    if (a.dataset.view === name) a.setAttribute("aria-current", "page");
+  const madre = CUELGA[name] || name;
+  $$(".nav-item, .barra5 a").forEach((a) => {
+    const suya = a.closest(".barra5") ? BARRA5[madre] || "mas" : madre;
+    if (a.dataset.view === suya) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
   $$(".view").forEach((v) => { v.hidden = v.id !== `view-${name}`; });
@@ -1259,6 +1277,8 @@ function switchView(name) {
   if (name === "analisis") { void loadInsights(false); void loadVirtual(); void loadVisibility(); }
   if (name === "ajustes") { void loadDefense(); void loadNotif(); void loadRoutedInterface(); void loadBackup(); void loadDb(); }
   if (name === "resumen" && state.overviewSupported !== false) void loadOverview();
+  if (deja !== name && vistas[deja] && vistas[deja].salir) vistas[deja].salir();
+  if (vistas[name] && vistas[name].entrar) void vistas[name].entrar();
   renderView();
   syncUrl();
 }
@@ -1266,13 +1286,13 @@ function switchView(name) {
 function renderView() {
   renderSubtitle();
   switch (state.view) {
-    case "resumen": renderOverview(); break;
     case "dispositivos": renderDevices(); break;
     case "alertas": renderAlertsView(); break;
     case "reglas": renderRulesView(); break;
     case "analisis": renderInsights(); break;
     default: break;
   }
+  if (vistas[state.view] && vistas[state.view].pintar) vistas[state.view].pintar();
 }
 
 function renderSubtitle() {
@@ -1280,10 +1300,8 @@ function renderSubtitle() {
   const devs = state.devices;
   const online = devs.filter((d) => d.online).length;
   let text = "";
-  if (state.view === "resumen") {
-    const last = state.status && state.status.scanner && state.status.scanner.last_scan_at;
-    const hoy = FMT_FECHA_LARGA.format(new Date());
-    text = `${hoy.charAt(0).toUpperCase()}${hoy.slice(1)}${last ? ` · último escaneo ${cuando(last)}` : ""}`;
+  if (vistas[state.view] && vistas[state.view].sub) {
+    text = vistas[state.view].sub();
   } else if (state.view === "dispositivos") {
     const redes = new Set(devs.map((d) => d.network_key).filter(Boolean)).size;
     text = devs.length ? `${plural(devs.length, "registrado", "registrados")} en ${plural(redes, "red", "redes")} · ${online} en línea` : "";
@@ -1295,10 +1313,6 @@ function renderSubtitle() {
     else text = `${c.total} sin leer${grupos ? `, agrupadas en ${plural(grupos, "asunto", "asuntos")}` : ""}`;
   } else if (state.view === "reglas") {
     text = "Quita internet a un equipo o a un grupo, al momento o según un horario";
-  } else if (state.view === "analisis") {
-    text = "Qué hay en la red, quién es quién y cómo responde · las cifras sin datos no se estiman";
-  } else if (state.view === "ajustes") {
-    text = "Red, router, avisos, defensa y datos · todo se guarda en esta PC";
   }
   sub.textContent = text;
 }
@@ -1317,6 +1331,10 @@ function renderChrome() {
   const crit = sinLeer.critical > 0;
   badge.classList.toggle("quiet", !crit);
   badge.title = crit ? "Hay alertas críticas sin leer" : "Alertas sin leer";
+  const enBarra = $("#barra-badge-alerts");       // la misma cuenta, en la barra del móvil
+  enBarra.hidden = badge.hidden;
+  enBarra.textContent = badge.textContent;
+  enBarra.classList.toggle("quiet", !crit);
   const counts = segmentCounts();
   Object.entries(counts).forEach(([k, n]) => {
     const el = $(`#seg-n-${k}`);
@@ -1344,13 +1362,13 @@ function renderStatus() {
   const banner = $("#cap-banner");
   if (caps.can_scan === false) {
     banner.className = "banner banner-crit";
-    banner.innerHTML = "<b>Faltan requisitos para escanear.</b><ul>" +
-      (caps.messages || []).map((m) => `<li>${esc(m)}</li>`).join("") + "</ul>";
+    paint(banner, "<b>Faltan requisitos para escanear.</b><ul>" +
+      (caps.messages || []).map((m) => `<li>${esc(m)}</li>`).join("") + "</ul>");
     banner.hidden = false;
   } else if (caps.is_admin === false) {
-    banner.className = "banner banner-warn";
-    banner.innerHTML = "<b>Ahora no se puede cortar internet a nadie.</b> Para poder hacerlo, cierra la aplicación y " +
-      "ábrela con clic derecho › Ejecutar como administrador. Lo demás funciona igual.";
+    banner.className = "linea-admin";
+    paint(banner, `<details><summary>${icon("info", "ico-sm")}<span>Sin permisos de administrador: se ve todo, pero no se le puede bloquear internet a ningún equipo.</span>` +
+      "<span class=\"como\">Cómo activarlo</span></summary><p>Cierra la aplicación y ábrela con clic derecho › Ejecutar como administrador.</p></details>");
     banner.hidden = false;
   } else {
     banner.hidden = true;
@@ -1396,7 +1414,7 @@ function netCardGatewayHtml(gwIp, subnet) {
     const gwDev = state.devices.find((d) => d.ip === gwIp && d.online) || state.devices.find((d) => d.ip === gwIp);
     // Sin el sufijo " · .1" del nombre: la IP completa va justo al lado.
     const gwName = gwDev ? String(gwDev.display_name || "").replace(/\s·\s\.\d{1,3}$/, "").trim() : "";
-    const texto = gwName ? `Gateway ${gwName}` : "Gateway";
+    const texto = !gwName ? "Router" : /^router\b/i.test(gwName) ? gwName : `Router ${gwName}`;
     return `<span class="nc-gw-name"${gwName ? ` title="${esc(texto)}"` : ""}>${esc(texto)}</span>` +
       `<span class="mono nc-gw-ip">${esc(gwIp)}</span>`;
   }
@@ -1456,202 +1474,18 @@ function renderNetCard() {
   renderNetNotice();
 }
 
-/* ===================================== RESUMEN ===================================== */
-function renderOverview() {
-  const devs = state.devices;
-  const online = devs.filter((d) => d.online);
-  const nuevos = devs.filter((d) => d.is_new_device);
-  const nuevosPrivados = nuevos.filter((d) => d.is_random_mac).length;
-  const vigilados = devs.filter((d) => d.is_watched);
-  const vigiladosCaidos = vigilados.filter(ausente);
-  const vigiladosSinVer = vigilados.filter(sinSaber);
-  const unread = state.alerts.filter((a) => !a.acknowledged);
-  // Total y críticas según el servidor (cuenta todas), no según lo cargado.
-  const sinLeer = unreadCounts();
-  const unack = sinLeer.total;
-  const criticas = sinLeer.critical;
-  const redesOnline = new Set(online.map((d) => d.network_label).filter(Boolean));
-
-  // Latencia: la del servidor (24 h) si la ofrece; si no, la mediana actual de
-  // los equipos que responden. Nunca un promedio inflado por un único pico.
-  const ov = state.overview || {};
-  let latV = null, latNote = "";
-  if (ov.latency && ov.latency.median_ms != null) {
-    latV = ov.latency.median_ms;
-    const win = Number(ov.latency.window_minutes || 0);
-    const ventana = !win ? "" : win < 60 ? ` · últimos ${win} min` : win % 60 === 0 ? ` · últimas ${win / 60} h` : ` · últimos ${win} min`;
-    latNote = `${ov.latency.samples ? `Mediana de ${plural(ov.latency.samples, "medición", "mediciones")}` : "Mediana"}${ventana}`;
-  } else {
-    // «Actual» es de los últimos minutos: al abrir la app tras dos meses, aquí salían
-    // las mediciones de entonces hasta la primera ronda nueva.
-    const cada = ((state.status && state.status.config) || {}).health_interval || 60;
-    const reciente = (d) => !d.metric_at || Date.now() - toDate(d.metric_at) < Math.max(15 * 60, 3 * cada) * 1e3;
-    const medidos = online.filter((d) => reciente(d) && (d.metric_at || d.latency_ms != null));
-    const vals = medidos.map((d) => d.latency_ms).filter((v) => v != null);
-    latV = median(vals);
-    latNote = vals.length ? `Mediana actual de ${plural(vals.length, "equipo que responde", "equipos que responden")}`
-      : medidos.length ? "Ningún equipo contesta ahora" : "Todavía sin mediciones recientes";
-  }
-
-  const kpi = (go, k, v, small, note, noteCls) => `
-    <button type="button" class="kpi" data-go="${go}">
-      <span class="kpi-k">${esc(k)}</span>
-      <span class="kpi-v"><b>${esc(v)}</b>${small ? `<small>${esc(small)}</small>` : ""}</span>
-      <span class="kpi-n ${noteCls || ""}">${esc(note || "")}</span>
-    </button>`;
-  const net = cifraInternet();
-  paint($("#kpis"), [
-    net ? kpi("settings:aj-velocidad", "Internet", net[0], "", net[1], net[2]) : "",
-    kpi("seg:online", "En línea", online.length, `de ${devs.length} registrados`,
-      redesOnline.size === 1 ? `Todos en ${[...redesOnline][0]}` : (redesOnline.size ? `En ${redesOnline.size} redes` : nadieSeSabe() ? "No se sabe ahora" : "Ninguno ahora")),
-    kpi("seg:new", "Nuevos · 24 h", nuevos.length, "",
-      nuevos.length ? (nuevosPrivados ? (nuevosPrivados === nuevos.length ? `Los ${nuevos.length === 1 ? "" : nuevos.length + " "}con MAC privada`.replace("Los con", "Con") : `${nuevosPrivados} con MAC privada`) : "Con MAC de fábrica") : "Ninguno"),
-    kpi("seg:watched", "Vigilados", vigilados.length, "",
-      !vigilados.length ? "Ninguno" : vigiladosCaidos.length ? `${vigiladosCaidos.length} sin conexión`
-        : vigiladosSinVer.length ? `${vigiladosSinVer.length} no se ${vigiladosSinVer.length === 1 ? "puede" : "pueden"} ver ahora` : "Todos en línea",
-      vigiladosCaidos.length ? "warn" : (vigilados.length && !vigiladosSinVer.length ? "ok" : "")),
-    kpi("view:alertas", "Alertas sin leer", unack, "",
-      criticas ? plural(criticas, "crítica", "críticas") : (unack ? "Ninguna crítica" : "Al día"), criticas ? "crit" : ""),
-    kpi("view:analisis", "Latencia en la LAN", latV == null ? "—" : fmtMs(latV).replace(" ms", ""), latV == null ? "" : "ms", latNote),
-  ].join(""));
-
-  renderAttention({ online, nuevos, vigiladosCaidos, vigiladosSinVer, unread });
-  renderOnlineNow(online);
-  renderActivity();
-  renderNetworks();
-}
-
+/* ============================ lo que comparten las vistas ============================ */
 /* ¿Se sabe algo de la red? Sin la lista cargada o sin un solo escaneo terminado,
    «nada pendiente» sería un «no lo sé» pintado de verde. Devuelve qué falta, o "".
    Con un servidor que no informa del escaneo, se supone que ya terminó alguno. */
 function sinDatosAun() {
   if (state.carga === "fallo") return "No se pudo leer la lista de equipos. Se vuelve a intentar sola en unos segundos.";
-  if (!state.carga) return "Cargando los equipos…";
+  if (!state.carga) return "Leyendo tu red…";
   const esc_ = state.overview && state.overview.scanner;
   return !!esc_ && !esc_.last_scan_at && !state.devices.some((d) => d.online)
     ? "Todavía no hay datos: la aplicación no ha terminado ningún escaneo de la red." : "";
 }
 const FALLO_INTERNET = ["sin_red", "router", "proveedor", "sin_distinguir", "dns", "portal", "vpn"];
-function renderAttention({ nuevos, vigiladosCaidos, vigiladosSinVer = [], unread }) {
-  const items = [];
-  // 0) Internet caído: es lo que todo el mundo viene a mirar.
-  const net = state.internet;
-  if (net && FALLO_INTERNET.includes(net.status)) {
-    items.push({ sev: "crit", ico: "wifi-off", title: net.title, text: [net.explanation, net.action].filter(Boolean).join(" "),
-      meta: net.outage && net.outage.started_at ? `Desde ${cuando(net.outage.started_at)}` : "" });
-  }
-  // 1) Alertas críticas sin leer, agrupadas: lo primero que hay que mirar.
-  groupAlerts(unread).filter((g) => g.severity === "critical").forEach((g) => {
-    const info = describeAlertGroup(g);
-    items.push({
-      sev: "crit", ico: "shield", title: info.title, badge: "Crítica",
-      text: info.lead, meta: `${plural(g.ids.length, "aviso", "avisos")} · ${rango(g.primera, g.ultima)}`,
-      actions: [{ label: "Revisar", go: `alert:${g.key}` }],
-    });
-  });
-  // Críticas que el servidor enumera y la bandeja todavía no tiene cargadas: se
-  // enseñan con su texto en vez de callarlas (antes desaparecían de aquí en
-  // cuanto quedaban fuera de las 500 alertas más recientes).
-  const sinCargar = missingCriticalAttention();
-  sinCargar.slice(0, 5).forEach((x) => {
-    items.push({
-      sev: "crit", ico: "shield", title: x.title || "Alerta crítica", badge: "Crítica",
-      text: x.detail || "", meta: x.at ? cuando(x.at) : "",
-      actions: [{ label: "Ver alertas", go: "view:alertas" }],
-    });
-  });
-  if (sinCargar.length > 5) {
-    items.push({ sev: "crit", ico: "shield", title: `${plural(sinCargar.length - 5, "alerta crítica", "alertas críticas")} más sin leer`,
-      text: "", actions: [{ label: "Ver alertas", go: "view:alertas" }] });
-  }
-  // 2) Un equipo que el dueño dijo no conocer y está dentro ahora mismo.
-  const intrusos = state.devices.filter((d) => d.trust === "desconocido" && d.online && !d.is_blocked);
-  intrusos.slice(0, 3).forEach((d) => {
-    items.push({ sev: "crit", ico: "alert", title: `${d.display_name} está conectado y lo marcaste como «No lo conozco»`,
-      text: `${d.ip || "sin IP"} · ${d.network_label || "red actual"}. Si no es de nadie de casa, cambia la contraseña del Wi‑Fi: es lo único que lo deja fuera de verdad.`,
-      actions: [{ label: "Ver equipo", go: `dev:${d.id}` }] });
-  });
-  if (intrusos.length > 3) {
-    items.push({ sev: "crit", ico: "alert", title: `${intrusos.length - 3} equipos más que no conoces están conectados`, text: "",
-      actions: [{ label: "Ver en línea", go: "seg:online" }] });
-  }
-  // 3) Equipos vigilados que no están: para eso se vigilan.
-  vigiladosCaidos.slice(0, 4).forEach((d) => {
-    const twin = relatedOnline(d);
-    items.push({
-      sev: "warn", ico: "eye", title: `${d.display_name} está vigilado y sin conexión`,
-      text: `${d.ip || "sin IP"} · ${d.network_label || "red anterior"} · visto por última vez ${cuando(d.last_seen)}`,
-      meta: twin ? `Un registro relacionado está en línea como ${twin.ip}${twin.mac !== d.mac ? ", con otra MAC" : ""}` : "",
-      actions: [{ label: "Ver equipo", go: `dev:${d.id}` }],
-    });
-  });
-  if (vigiladosCaidos.length > 4) {
-    items.push({ sev: "warn", ico: "eye", title: `${vigiladosCaidos.length - 4} vigilados más sin conexión`,
-      text: "", actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
-  }
-  if (vigiladosSinVer.length) {
-    items.push({ sev: "info", ico: "eye", title: `No se ${vigiladosSinVer.length === 1 ? "puede" : "pueden"} comprobar ${plural(vigiladosSinVer.length, "equipo vigilado", "equipos vigilados")}`,
-      text: `${vigiladosSinVer.slice(0, 3).map((d) => d.display_name).join(", ")}${vigiladosSinVer.length > 3 ? "…" : ""}. Motivo: ${vigiladosSinVer[0].presence_unknown}.`,
-      actions: [{ label: "Ver vigilados", go: "seg:watched" }] });
-  }
-  // 4) Bloqueos activos: que nadie olvide que un equipo está sin internet.
-  const bloqueados = state.devices.filter((d) => d.is_blocked);
-  if (bloqueados.length) {
-    items.push({ sev: "crit", ico: "ban", title: `${plural(bloqueados.length, "equipo", "equipos")} con internet bloqueado`,
-      text: bloqueados.slice(0, 3).map((d) => d.display_name).join(", ") + (bloqueados.length > 3 ? "…" : ""),
-      actions: [{ label: "Ver", go: "seg:blocked" }] });
-  }
-  // 5) Por revisar: quién es cada equipo solo lo sabe el dueño.
-  const revisar = state.devices.filter(porRevisar);
-  if (revisar.length) {
-    const dentro = revisar.filter((d) => d.online).length;
-    items.push({ sev: "info", ico: "user", title: `${plural(revisar.length, "equipo", "equipos")} por revisar`,
-      text: `Aún no has dicho si son tuyos, de casa o de una visita. ${dentro ? `${dentro === 1 ? "Uno está conectado" : `${dentro} están conectados`} ahora.` : "Ninguno está conectado ahora."}`,
-      actions: [{ label: "Revisar", go: "seg:revisar" }] });
-  }
-  // 6) Sin identificar: se puede hacer algo al respecto con un clic. Mismo criterio
-  //    que la pestaña: con otro, la portada y la lista daban cifras distintas.
-  const desconocidos = state.devices.filter(SEGMENTS.unknown).length;
-  if (desconocidos) {
-    items.push({ sev: "info", ico: "unknown", title: `${plural(desconocidos, "equipo", "equipos")} sin identificar`,
-      text: "No anuncian nombre ni servicios y su fabricante no basta para saber qué son.",
-      actions: [{ label: "Identificar ahora", run: "identify" }, { label: "Ver", go: "seg:unknown" }] });
-  }
-  // 7) Nuevos en 24 h.
-  if (nuevos.length) {
-    const priv = nuevos.filter((d) => d.is_random_mac).length;
-    const ejemplos = nuevos.slice(0, 3).map((d) => `${d.display_name} (${d.ip || "sin IP"})`).join(", ");
-    items.push({ sev: "info", ico: "plus-circle", title: `${plural(nuevos.length, "equipo nuevo", "equipos nuevos")} en 24 h`,
-      text: ejemplos + (nuevos.length > 3 ? "…" : "") +
-        (priv ? `. ${priv === nuevos.length ? (priv === 1 ? "Oculta" : "Todos ocultan") : priv === 1 ? "1 oculta" : `${priv} ocultan`} su marca: puede ser un teléfono de casa que cambió de dirección o alguien que no conoces.` : "."),
-      actions: [{ label: "Revisar", go: "seg:new" }] });
-  }
-
-  $("#att-count").textContent = items.length || "";
-  const falta = items.length ? "" : sinDatosAun();
-  if (falta) {
-    paint($("#attention"), `<li class="all-clear"><span class="att-ico info">${icon("scan")}</span>
-      <span>${esc(falta)}</span></li>`);
-    return;
-  }
-  if (!items.length) {
-    paint($("#attention"), `<li class="all-clear"><span class="att-ico">${icon("check")}</span>
-      <span>Nada pendiente: ninguna alerta crítica, ${state.devices.some((d) => d.is_watched) ? "los vigilados en línea" : "ningún equipo vigilado"} y todos los equipos revisados.</span></li>`);
-    return;
-  }
-  paint($("#attention"), items.map((it) => `
-    <li class="att">
-      <span class="att-ico ${it.sev}">${icon(it.ico)}</span>
-      <div class="att-body">
-        <span class="att-title">${esc(it.title)}${it.badge ? `<span class="att-sev crit">${esc(it.badge)}</span>` : ""}</span>
-        ${it.text ? `<span class="att-text">${esc(it.text)}</span>` : ""}
-        ${it.meta ? `<span class="att-meta">${esc(it.meta)}</span>` : ""}
-      </div>
-      <div class="att-act">${(it.actions || []).map((a) => `<button type="button" class="btn btn-sm"
-        ${a.go ? `data-go="${esc(a.go)}"` : ""} ${a.run ? `data-run="${esc(a.run)}"` : ""}>${esc(a.label)}</button>`).join("")}</div>
-    </li>`).join(""));
-}
-
 /* Otro registro que parece el mismo equipo y sí está en línea (p. ej. el mismo
    iPhone con otra MAC privada en la red Wi-Fi nueva). */
 function relatedOnline(d) {
@@ -1685,80 +1519,11 @@ function latencyText(d) {
   return { text: "—", dim: true };
 }
 
-function renderOnlineNow(online) {
-  const list = [...online].sort((a, b) => ipSortKey(a.ip) - ipSortKey(b.ip));
-  $("#online-count").textContent = list.length || "";
-  if (!list.length) {
-    const motivo = nadieSeSabe();
-    paint($("#online-now"), `<li class="more-row muted">${motivo ? `No se sabe quién está conectado: ${esc(motivo)}.` : "Ningún equipo en línea en este momento."}</li>`);
-    return;
-  }
-  const max = 10;
-  paint($("#online-now"), list.slice(0, max).map((d) => {
-    const lat = latencyText(d);
-    return `<li><button type="button" class="mini" data-dev="${d.id}">
-      ${devIcon(d)}
-      <span class="mini-id"><span class="mini-name"><span>${esc(d.display_name)}</span>${isSelf(d) ? '<span class="tag accent">Este equipo</span>' : ""}</span>
-        <span class="mini-sub mono">${esc(d.ip || "sin IP")}</span></span>
-      <span class="mini-val${lat.dim ? " dim" : ""}">${esc(lat.text)}</span></button></li>`;
-  }).join("") + (list.length > max
-    ? `<li class="more-row"><a href="#dispositivos" data-seg="online">y ${list.length - max} más</a></li>` : ""));
-}
-
-function renderActivity() {
-  let items = [];
-  const ov = state.overview;
-  if (ov && Array.isArray(ov.activity) && ov.activity.length) {
-    $("#act-note").textContent = "Conexiones, desconexiones y cambios de IP";
-    items = ov.activity.slice(0, 9).map((e) => {
-      const type = e.event_type || e.type;
-      const verb = type === "disconnected" ? (e.inferred ? "ya no estaba" : "se desconectó") : type === "ip_changed" ? "cambió de IP" : "se conectó";
-      const dev = state.byId.get(e.device_id);
-      return {
-        at: e.timestamp || e.at, id: e.device_id, name: e.name || e.display_name || (dev && dev.display_name) || `#${e.device_id}`,
-        ip: e.ip || (dev && dev.ip) || "", verb, off: type === "disconnected", info: type === "ip_changed",
-        note: type === "ip_changed" && e.detail
-          ? ((/^\s*(\S+)\s*->\s*\S+/.exec(e.detail) || [])[1] ? `Antes: ${/^\s*(\S+)\s*->/.exec(e.detail)[1]}` : e.detail)
-          : e.inferred ? "Se fue con la aplicación cerrada: esa es la última vez que se vio" : "",
-      };
-    });
-  } else {
-    // Sin el endpoint de actividad, se deriva de lo que dicen los propios equipos:
-    // inicio de la sesión actual y última desconexión de las últimas 24 h.
-    $("#act-note").textContent = "Conexiones y desconexiones · 24 h";
-    const desde = Date.now() - 86400e3;
-    state.devices.forEach((d) => {
-      if (d.online && d.connected_since && toDate(d.connected_since) > desde) {
-        items.push({ at: d.connected_since, id: d.id, name: d.display_name, ip: d.ip, verb: "se conectó" });
-      }
-      if (!d.online && d.last_disconnected && toDate(d.last_disconnected) > desde) {
-        items.push({ at: d.last_disconnected, id: d.id, name: d.display_name, ip: d.ip, verb: "se desconectó", off: true });
-      }
-    });
-    items.sort((a, b) => (toDate(b.at) || 0) - (toDate(a.at) || 0));
-    items = items.slice(0, 9);
-  }
-  if (!items.length) {
-    paint($("#activity"), `<li class="more-row muted">Sin conexiones ni desconexiones registradas en las últimas 24 h.</li>`);
-    return;
-  }
-  paint($("#activity"), items.map((e) => `
-    <li class="act">
-      <span class="act-time">${esc(cuando(e.at))}</span>
-      <span class="act-dot${e.off ? " off" : e.info ? " info" : ""}" aria-hidden="true"></span>
-      <div class="act-body">
-        <button type="button" class="act-link" data-dev="${esc(e.id)}"><b>${esc(e.name)}</b>
-          <span class="act-verb">${esc(e.verb)}</span> <span class="mono">${esc(e.ip || "")}</span></button>
-        ${e.note ? `<span class="act-note">${esc(e.note)}</span>` : ""}
-      </div>
-    </li>`).join(""));
-}
-
 function networkGroups() {
   const nets = new Map();
   state.devices.forEach((d) => {
     const key = d.network_key || "sin-red";
-    const n = nets.get(key) || { key, label: d.network_label || "Red desconocida", total: 0, online: 0, active: false, kind: d.network_kind };
+    const n = nets.get(key) || { key, label: d.network_label || "Red desconocida", cidr: d.network_cidr || "", total: 0, online: 0, active: false, kind: d.network_kind };
     n.total += 1;
     if (d.online) n.online += 1;
     if (d.network_active) n.active = true;
@@ -1767,31 +1532,11 @@ function networkGroups() {
   return [...nets.values()].sort((a, b) => Number(b.active) - Number(a.active) || b.online - a.online || b.total - a.total);
 }
 
-function renderNetworks() {
-  const nets = networkGroups();
-  if (!nets.length) { paint($("#networks"), `<li class="more-row muted">Todavía no hay equipos registrados.</li>`); return; }
-  paint($("#networks"), nets.map((n) => {
-    const pct = n.total ? Math.round((n.online / n.total) * 100) : 0;
-    const ico = n.kind === "wifi" ? "wifi" : n.kind === "routed" ? "route" : n.active ? "wifi" : "";
-    return `<li class="net">
-      <div class="net-top">${ico && n.active ? icon(ico, "ico-sm") : ""}<b>${esc(n.label)}</b>
-        ${n.active ? '<span class="tag ok">Actual</span>' : ""}
-        <span class="net-n">${n.online ? `${n.online} de ${n.total} en línea` : plural(n.total, "equipo", "equipos")}</span></div>
-      <div class="meter" aria-hidden="true"><i style="width:${pct}%"></i></div>
-    </li>`;
-  }).join(""));
-}
-
 /* =================================== DISPOSITIVOS =================================== */
-const REVISAR_DIAS = 30;
-/* «Por revisar»: equipos vistos en los últimos 30 días a los que el dueño aún no
-   ha dicho si son suyos, de casa o una visita. Los de hace meses no piden nada,
-   y esta PC tampoco. */
-function porRevisar(d) {
-  if (d.trust || isSelf(d)) return false;
-  const visto = toDate(d.last_seen);
-  return !!d.online || (!!visto && Date.now() - visto.getTime() <= REVISAR_DIAS * 86400e3);
-}
+/* «Por revisar»: equipos vistos esta semana de los que el dueño aún no ha dicho si son
+   suyos, de casa o una visita. Lo decide el servidor (needs_review) y nadie más: así la
+   portada, la lista, Revisar y Seguridad cuentan los mismos. */
+function porRevisar(d) { return !!d.needs_review; }
 const SEGMENTS = {
   all: () => true,
   online: (d) => !!d.online,
@@ -1938,19 +1683,25 @@ function renderDevices() {
     : "";
   renderActiveFilters();
   updateBulkBar();
+  // A Revisar solo se invita si queda alguno; en el teléfono, desde su lista.
+  const faltan = state.devices.some(porRevisar);
+  $("#revisar-btn").classList.toggle("nada", !faltan);
+  $("#revisar-btn-movil").classList.toggle("nada", !faltan || state.segment !== "revisar");
 }
 
 function renderTable(page, shown) {
   const html = page.map((d) => {
     const marcado = state.selection.has(d.id);
     const lat = latencyText(d);
+    // Un título deducido ya es la marca y el tipo: en el teléfono no se repiten debajo.
+    const repite = !d.owner && !isSelf(d) && (d.name_source === "deducido" || /^sin identificar/i.test(d.display_name || ""));
     const cls = [marcado ? "is-checked" : "", state.drawerId === d.id ? "is-open" : ""].filter(Boolean).join(" ");
     return `<tr data-id="${d.id}" tabindex="0" class="${cls}" aria-label="${esc(d.display_name)}">
       <td class="c-sel"><input type="checkbox" class="row-sel" data-id="${d.id}" ${marcado ? "checked" : ""}
         aria-label="Seleccionar ${esc(d.display_name)}" /></td>
       <td class="c-name"><div class="cell-dev">${devIcon(d)}<div class="cell-id">
         <div class="cell-name"><b>${esc(d.display_name)}</b>${nameTags(d)}</div>
-        <span class="cell-sub"><span class="m-ip mono">${esc(d.ip || "sin IP")} · </span>${subLineHtml(d)}</span></div></div></td>
+        <span class="cell-sub${repite ? " repite" : ""}"><span class="m-ip mono">${esc(d.ip || "sin IP")}</span><span class="m-ip m-sep"> · </span><span class="sub-que">${subLineHtml(d)}</span></span></div></div></td>
       <td class="c-state">${statusCell(d)}</td>
       <td class="c-ip"><button type="button" class="copy-btn" data-copy="${esc(d.ip || "")}" title="Copiar IP">${esc(d.ip || "—")}</button></td>
       <td class="c-mac"><button type="button" class="copy-btn" data-copy="${esc(d.mac)}" title="Copiar MAC">${esc(d.mac)}</button></td>
@@ -2093,9 +1844,13 @@ function onRowCheck(ev, id) {
   renderDevices();
 }
 function updateBulkBar() {
-  const n = state.selection.size;
+  const n = state.selection.size, marcados = [...state.selection].map((id) => state.byId.get(id)).filter(Boolean);
   $("#bulk-bar").hidden = n === 0;
-  $("#bulk-count").textContent = plural(n, "seleccionado", "seleccionados");
+  $("#bulk-bar").classList.toggle("uno", n === 1);
+  $("#bulk-count").innerHTML = `<b>${n}</b> ${n === 1 ? "seleccionado" : "seleccionados"}`;
+  // Quitar algo solo se ofrece si alguno de los marcados lo tiene.
+  $("#bulk-unwatch").hidden = !marcados.some((d) => d.is_watched);
+  $("#bulk-unblock").hidden = !marcados.some((d) => d.is_blocked);
   syncFloatbars();
 }
 function syncFloatbars() {
@@ -2107,8 +1862,21 @@ function clearSelection() {
   renderDevices();
 }
 
-const BULK_LABEL = { block: "bloquear el internet de", unblock: "desbloquear", watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar" };
+/* En el teléfono, lo que no es decir de quién son va detrás de «Más». */
+acciones["lote-mas"] = (el) => {
+  const abre = el.getAttribute("aria-expanded") !== "true";
+  el.setAttribute("aria-expanded", String(abre));
+  $("#bulk-bar").classList.toggle("abierta", abre);
+};
+
+const BULK_LABEL = { block: "bloquear el internet de", unblock: "desbloquear", watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar", trust: "marcar", owner: "poner dueño a" };
 const BULK_DONE = { block: "bloqueados", unblock: "desbloqueados", watch: "vigilados", unwatch: "sin vigilar", group: "reagrupados" };
+/* Las que ponen un valor: en qué campo va y cómo se cuenta lo hecho. Se deshacen devolviendo a cada equipo el suyo. */
+const BULK_VALOR = {
+  group: { campo: "device_group", hecho: (n, v) => `${plural(n, "equipo movido", "equipos movidos")} a “${v || "sin grupo"}”` },
+  owner: { campo: "owner", hecho: (n, v) => (v ? `${plural(n, "equipo", "equipos")} de ${v}` : `${plural(n, "equipo", "equipos")} sin dueño`) },
+  trust: { campo: "trust", hecho: (n, v) => `${plural(n, "equipo", "equipos")}: ${{ mio: n === 1 ? "tuyo" : "tuyos", casa: "de casa", visita: "de visita", desconocido: "que no conoces" }[v]}` },
+};
 const BULK_INVERSA = { block: "unblock", unblock: "block", watch: "unwatch", unwatch: "watch" };
 
 /* Una acción en lote puede tocar decenas de equipos: durante 20 s se puede
@@ -2131,35 +1899,60 @@ function cerrarDeshacer() {
 }
 async function ejecutarDeshacer() {
   if (!deshacer) return;
-  const accion = deshacer;
+  const accion = deshacer, decia = $("#undo-text").textContent;
   cerrarDeshacer();
+  let r, queda = null;
   try {
-    // Una acción puede decir qué pasó de verdad (p. ej. «no había nada que deshacer»).
-    const r = await accion();
-    toast((r && r.mensaje) || "Acción deshecha", "good");
-    await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+    // Una acción puede decir qué pasó de verdad (p. ej. «no había nada que deshacer») y lo que le quedó por deshacer.
+    r = await accion();
+    toast((r && r.mensaje) || "Acción deshecha", (r && r.tono) || "good");
+    queda = r && r.queda;
   } catch (e) {
     toast("No se pudo deshacer: " + e.message, "bad");
+    queda = accion;
   }
+  // Lo que no se deshizo se puede volver a intentar, salvo que ya se ofrezca deshacer otra cosa.
+  if (queda && !deshacer) ofrecerDeshacer((r && r.texto) || decia, queda);
+  await Promise.all([loadDevices(), loadRules(), loadAlerts()]);
+}
+/* Deshace un lote por partes. El servidor contesta bien aunque algún equipo falle: se cuenta equipo a equipo. */
+async function deshacerLote(partes) {
+  const faltan = [];
+  let hechos = 0, motivo = "";
+  for (const p of partes) {
+    let fallos;
+    try { fallos = (await api("/api/devices/bulk", { method: "POST", body: JSON.stringify(p) })).failed || []; }
+    catch (e) { fallos = p.device_ids.map((id) => ({ device_id: id, reason: e.message })); }
+    hechos += p.device_ids.length - fallos.length;
+    if (fallos.length) { faltan.push({ ...p, device_ids: fallos.map((f) => f.device_id) }); motivo = motivo || fallos[0].reason; }
+  }
+  if (!faltan.length) return null;
+  const n = faltan.reduce((t, p) => t + p.device_ids.length, 0);
+  return { tono: "bad", mensaje: `${hechos ? `Deshecho en ${hechos} de ${hechos + n} equipos` : "No se pudo deshacer"}: ${motivo}`,
+    texto: `${plural(n, "equipo", "equipos")} sin deshacer`, queda: () => deshacerLote(faltan) };
 }
 
-async function runBulk(action) {
+async function runBulk(action, valor) {
   const ids = [...state.selection];
   if (!ids.length) return;
-  const gruposPrevios = new Map(ids.map((id) => [id, (state.byId.get(id) || {}).device_group || ""]));
+  const suyo = BULK_VALOR[action];
+  const previos = new Map(ids.map((id) => [id, (suyo && (state.byId.get(id) || {})[suyo.campo]) || ""]));
   const estadoPrevio = new Map(ids.map((id) => {
     const d = state.byId.get(id) || {};
     return [id, { is_watched: !!d.is_watched, is_blocked: !!d.is_blocked }];
   }));
-  let grupo;
-  if (action === "group") {
-    grupo = await dialogo({
+  if (action === "group" || action === "owner") {
+    valor = await dialogo(action === "group" ? {
       titulo: `Asignar grupo a ${plural(ids.length, "equipo", "equipos")}`,
       texto: "Escribe un grupo existente o uno nuevo. Déjalo vacío para quitar el grupo.",
       confirmar: "Asignar", entrada: { etiqueta: "Grupo", valor: "" },
+    } : {
+      titulo: ids.length === 1 ? "¿De quién es este equipo?" : `¿De quién son estos ${ids.length} equipos?`,
+      texto: "Escribe un nombre, como Ana. Déjalo vacío para quitar el dueño.",
+      confirmar: "Guardar", entrada: { etiqueta: ids.length === 1 ? "De quién es" : "De quién son", valor: "", lista: "owner-suggestions" },
     });
-    if (grupo === null) return;
-    grupo = String(grupo).trim();
+    if (valor === null) return;
+    valor = String(valor).trim();
   } else if (action === "block") {
     const nombres = ids.slice(0, 6).map((id) => (state.byId.get(id) || {}).display_name).filter(Boolean).join(", ");
     const ok = await dialogo({
@@ -2172,7 +1965,7 @@ async function runBulk(action) {
   try {
     const r = await api("/api/devices/bulk", {
       method: "POST",
-      body: JSON.stringify({ action, device_ids: ids, device_group: grupo ?? null }),
+      body: JSON.stringify({ action, device_ids: ids, ...(suyo ? { [suyo.campo]: valor } : {}) }),
     });
     const fallos = r.failed || [];
     // Si el mensaje del servidor ya habla de las reglas guardadas sin aplicar, no
@@ -2190,26 +1983,25 @@ async function runBulk(action) {
       if (action === "unblock") return previo.is_blocked;
       return true;
     });
-    if (aplicados.length && action === "group") {
-      const porGrupo = new Map();
+    if (aplicados.length && suyo) {
+      // Lo que tenía cada uno lo dice el servidor; lo que se veía aquí pudo cambiar en otro panel.
+      (r.previous || []).forEach((x) => previos.set(x.device_id, x[suyo.campo] || ""));
+      const porValor = new Map();
       aplicados.forEach((id) => {
-        const previo = gruposPrevios.get(id) ?? "";
-        if (previo === (grupo || "")) return;
-        if (!porGrupo.has(previo)) porGrupo.set(previo, []);
-        porGrupo.get(previo).push(id);
+        const previo = previos.get(id) ?? "";
+        if (previo === (valor || "")) return;
+        if (!porValor.has(previo)) porValor.set(previo, []);
+        porValor.get(previo).push(id);
       });
-      const movidos = [...porGrupo.values()].reduce((n, l) => n + l.length, 0);
+      const movidos = [...porValor.values()].reduce((n, l) => n + l.length, 0);
       if (movidos) {
-        ofrecerDeshacer(`${plural(movidos, "equipo movido", "equipos movidos")} a “${grupo || "sin grupo"}”`, async () => {
-          for (const [previo, lista] of porGrupo) {
-            await api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: "group", device_ids: lista, device_group: previo }) });
-          }
-        });
+        const partes = [...porValor].map(([previo, lista]) => ({ action, device_ids: lista, [suyo.campo]: previo }));
+        ofrecerDeshacer(suyo.hecho(movidos, valor), () => deshacerLote(partes));
       }
     } else if (cambiaron.length && BULK_INVERSA[action]) {
       const inversa = BULK_INVERSA[action];
       ofrecerDeshacer(`${plural(cambiaron.length, "equipo", "equipos")} ${BULK_DONE[action]}`,
-        () => api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: inversa, device_ids: cambiaron }) }));
+        () => deshacerLote([{ action: inversa, device_ids: cambiaron }]));
     }
     state.selection = new Set(fallos.map((f) => f.device_id));
     // El estado también: trae el motivo por equipo que enseñan las reglas pendientes.
@@ -2281,7 +2073,8 @@ function syncUrl() {
   if ($("#presence-filter").value) p.set("presencia", $("#presence-filter").value);
   if (state.sortColumn !== "seen" || state.sortDir !== "desc") p.set("orden", `${state.sortColumn}:${state.sortDir}`);
   const qs = p.toString();
-  history.replaceState(null, "", `${location.pathname}${qs ? "?" + qs : ""}#${state.view}`);
+  const v = vistas[state.view];
+  history.replaceState(null, "", `${location.pathname}${qs ? "?" + qs : ""}#${state.view}${v && v.direccion ? v.direccion() : ""}`);
 }
 function restoreFromUrl() {
   const p = new URLSearchParams(location.search);
@@ -2333,6 +2126,7 @@ function openDrawer(id, tab) {
     state.adopt = null;
     state.trustEditing = null;
     state.drawerPorts = null;
+    ficAbrir(id);
     renderDrawerPanels();
     void fetchDrawerDetail(id);
     void cargarPuertos(id);
@@ -2399,8 +2193,9 @@ async function fetchDrawerDetail(id) {
     state.presenceDay = null;
     renderDrawerPanels();
   } catch (e) {
-    if (state.drawerId === id) {
-      paint($("#dwp-resumen"), `<p class="loading">No se pudo cargar el detalle: ${esc(e.message)}</p>`);
+    if (state.drawerId === id) {   // lo que ya se sabía del equipo se queda; el hueco dice qué falta y deja repetir
+      ficFallo = { id, texto: e.message };
+      renderDrawerPanels();
     }
   }
 }
@@ -2417,9 +2212,9 @@ function renderDrawerHead() {
   const model = d.detected_model && !String(d.display_name).includes(d.detected_model) ? d.detected_model : "";
   $("#dw-sub").textContent = [makerOf(d), model || visualOf(d).label].filter(Boolean).join(" · ");
   const parts = [statusCell(d)];
-  parts.push(`<span class="small muted">${esc(d.online
-    ? (d.connected_since ? `desde hace ${elapsedFrom(d.connected_since)}` : "")
-    : `visto ${relTime(d.last_seen)}`)}</span>`);
+  parts.push(d.online
+    ? (d.connected_since ? `<span class="small muted" title="Lleva ${esc(elapsedFrom(d.connected_since))}">${esc(ficDesde(d.connected_since))}</span>` : "")
+    : `<span class="small muted">visto ${esc(relTime(d.last_seen))}</span>`);
   if (isSelf(d)) parts.push('<span class="tag accent">Este equipo</span>');
   if (d.is_watched) parts.push(`<span class="tag">${icon("eye")}Vigilado</span>`);
   // Una regla guardada que no se está aplicando: que se vea sin abrir Reglas.
@@ -2484,7 +2279,7 @@ async function setTrust(id, value, opciones) {
     const nombre = d.display_name;
     if (opciones && opciones.abrir) { navigate("dispositivos"); openDrawer(id); }
     if (!(opciones && opciones.silencioso)) {
-      ofrecerDeshacer(value ? `${nombre}: marcado como ${TRUST_FRASE[value] || value}` : `${nombre}: sin revisar`,
+      ofrecerDeshacer(value ? `${nombre}: marcado como ${TRUST_FRASE[value] || value}` : `${nombre}: por revisar`,
         () => api(`/api/devices/${id}`, { method: "PATCH", body: JSON.stringify({ trust: antes }) }));
     }
     renderDevices(); renderChrome();
@@ -2504,6 +2299,7 @@ function selectDrawerTab(tab, focus) {
   $$("#dw-body [role=tabpanel]").forEach((p) => { p.hidden = p.id !== `dwp-${state.drawerTab}`; });
   if (state.drawerTab === "reglas") renderDrawerRules();
   if (state.drawerTab === "resumen" && state.drawerDetail) drawLatencyChart(state.drawerDetail.metrics);
+  if (state.drawerTab === "actividad" && focus) void ficLeerCambios(state.drawerId);   // al volver a la pestaña, lo último
 }
 
 function renderDrawerPanels() {
@@ -2569,7 +2365,7 @@ function relatedBox(d) {
   }
   const ocupado = ad && ad.status === "busy";
   const boton = fuente ? `<div class="btn-row">
-        <button type="button" class="btn btn-sm btn-primary${ocupado ? " is-busy" : ""}" data-adopt="${d.id}" data-adopt-from="${fuente.id}"${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}Usar su nombre y grupo</button>
+        <button type="button" class="btn btn-sm${ocupado ? " is-busy" : ""}" data-adopt="${d.id}" data-adopt-from="${fuente.id}"${ocupado ? ' aria-disabled="true"' : ""}>${ocupado ? icon("spin", "ico-sm") : ""}Usar su nombre y grupo</button>
         ${ocupado ? '<span class="sub" role="status">Copiando la etiqueta…</span>' : ""}
       </div>` : "";
   let pie = "";
@@ -2581,7 +2377,7 @@ function relatedBox(d) {
     pie = `<div class="rel-err" role="alert">${icon("alert", "ico-sm")}<span><b>No se copió la etiqueta</b>${esc(ad.msg)}</span></div>
       ${ad.code === 409 ? '<p class="rel-txt">Si sabes que es el mismo, ponle el nombre tú desde «Editar».</p>' : boton}`;
   } else if (fuente && !yaIgual) {
-    const copia = isMobileLike(fuente) ? "Parece que este teléfono cambió su MAC privada." : "Parecen el mismo equipo con otra dirección.";
+    const copia = isMobileLike(fuente) ? "Parece que este teléfono cambió de dirección." : "Parecen el mismo equipo con otra dirección.";
     const propio = String(d.custom_name || "").trim();
     const sustituye = propio && propio !== fuente.custom_name ? ` Sustituye su nombre actual, «${esc(propio)}».` : "";
     pie = `<p class="rel-txt">${copia} Puedes darle la misma etiqueta: se copian el nombre, el grupo, el dueño, la confianza, el tipo y las notas que tenga ${esc(fuente.display_name)}, que no cambia.${sustituye}</p>
@@ -2688,7 +2484,7 @@ async function deshacerAdopcion(id) {
   repintarEquipo(id);
 }
 
-/* --------------------- explicación breve (MAC privada, etc.) --------------------- */
+/* --------------------- explicación breve (dirección cambiante, etc.) --------------------- */
 /* Al pasar el ratón, al enfocar con el teclado o al tocar: el mismo texto. */
 let tipAncla = null;
 function mostrarTip(btn) {
@@ -2723,17 +2519,17 @@ function renderDrawerResumen() {
   const rows = [
     ["IP", d.ip ? `<button type="button" class="copy-btn" data-copy="${esc(d.ip)}">${esc(d.ip)}</button>` : "Sin IP actual"],
     ["MAC", `<button type="button" class="copy-btn" data-copy="${esc(d.mac)}">${esc(d.mac)}</button>` +
-      `<span class="sub">${d.is_random_mac ? "Dirección privada: el sistema operativo la genera y puede cambiar" : vendorFull ? `Prefijo de ${esc(vendorFull)}` : "Fabricante del prefijo desconocido"}</span>`],
+      `<span class="sub">${d.is_random_mac ? "Dirección cambiante: se la pone el propio equipo y puede cambiar" : vendorFull ? `Prefijo de ${esc(vendorFull)}` : "Fabricante del prefijo desconocido"}</span>`],
     ["Red", esc(d.network_label || "—") + (d.network_cidr ? `<span class="sub">${esc(d.network_cidr)}</span>` : "")],
     ["Grupo", d.device_group ? esc(d.device_group) : `<button type="button" class="inline-link" data-act="edit">Asignar grupo</button>`],
   ];
   if (d.hostname && d.hostname !== d.display_name) rows.push(["Hostname", esc(d.hostname)]);
   rows.push(["Visto desde", `${esc(diaCorto(d.first_seen))}${det.connections_7d != null ? ` · ${plural(det.connections_7d, "conexión", "conexiones")} en 7 días` : ""}`]);
 
-  let presence = '<p class="loading">Cargando la presencia…</p>';
-  let latency = '<p class="loading">Cargando la latencia…</p>';
+  let presence = ficSinLeer() ? ficNoLeido("su presencia") : '<p class="loading">Cargando la presencia…</p>';
+  let latency = ficSinLeer() ? '<p class="dw-note">No se sabe: falta la misma lectura.</p>' : '<p class="loading">Cargando la latencia…</p>';
   if (data) {
-    presence = data.timeline ? timelineBar(data.timeline) : '<p class="dw-note">Sin datos de presencia para este equipo.</p>';
+    presence = data.timeline ? timelineBar(data.timeline) : '<p class="dw-note">No se sabe: no se pudo leer la presencia de este equipo.</p>';
     const s = (data.metrics && data.metrics.summary) || {};
     const conDatos = ((data.metrics && data.metrics.points) || []).filter((p) => p.latency_ms != null).length;
     // Con menos de 20 mediciones un percentil 95 es la máxima con otro nombre.
@@ -2751,23 +2547,28 @@ function renderDrawerResumen() {
   const services = uniqueServices(d.services).slice(0, 8);
   // La presencia por día va en su propio contenedor: cambiar de 30 a 90 días o
   // mover el día elegido no repinta el resto del resumen (ni la gráfica).
+  const foco = ficFoco("dw-que-pasa");
   const repintado = paint($("#dwp-resumen"), `
+    <section id="dw-que-pasa" aria-label="¿Qué le pasa?"></section>
     <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>
     ${d.notes ? `<section class="dw-sec"><div class="dw-sec-head"><h3>Notas</h3>
         <button type="button" class="inline-link aside" data-act="edit">Editar</button></div>
         <p class="dw-notes">${esc(d.notes)}</p></section>`
       : '<p class="dw-note"><button type="button" class="inline-link" data-act="edit">Añadir una nota</button> (ubicación, de quién es, número de serie…)</p>'}
     ${relatedBox(d)}
-    <section class="dw-sec" id="dw-puertos"></section>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia · últimas 24 h</h3></div>${presence}</section>
+    <section class="dw-sec sg-ficha" id="dw-puertos"></section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Presencia, últimas 24 h</h3></div>${presence}</section>
     <section class="dw-sec" id="dw-presencia"></section>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia · últimas 24 h</h3></div>${latency}</section>
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Latencia, últimas 24 h</h3></div>${latency}</section>
     <section class="dw-sec"><div class="dw-sec-head"><h3>Identidad</h3>
       <span class="aside">${d.identity_confidence ? `Confianza ${esc(confidenceLabel(d.identity_confidence))} · ${esc(d.identity_confidence)}` : "Sin evidencias"}</span></div>
       ${services.length ? `<div class="chips">${services.map((s) => `<span class="chip">${esc(serviceLabel(s))}</span>`).join("")}</div>` : '<p class="dw-note">No anunció servicios conocidos.</p>'}
       <button type="button" class="inline-link" data-tab="identidad" style="align-self:flex-start">Ver evidencias</button>
     </section>`);
-  if (repintado) state.rendered["dw-presencia"] = state.rendered["dw-puertos"] = null;   // contenedores nuevos
+  if (repintado) {   // contenedores nuevos
+    state.rendered["dw-presencia"] = state.rendered["dw-puertos"] = null;
+    ficRellenar("dw-que-pasa", ficPintarPrueba, foco);
+  } else ficPintarPrueba();
   renderDrawerPorts();
   renderPresenceDaily();
   if (data) drawLatencyChart(data.metrics);
@@ -2776,8 +2577,7 @@ function renderDrawerResumen() {
 /* ===================== puertos del equipo abierto =====================
    Qué tiene abierto, si es un riesgo y cómo se cierra. Revisar es siempre a
    petición: mientras dura se pregunta cada segundo y medio, y solo por la ficha
-   que está a la vista. */
-const RIESGO_PUERTO = { alta: [" crit", "Riesgo alto"], media: [" warn", "Riesgo medio"], baja: ["", "Riesgo bajo"] };
+   que está a la vista. Lo pinta segFicha() (vistas/seguridad.js). */
 let puertosEspera = null;
 function puertosEnCurso(p) {
   return (p && p.review && p.review.running && p.review.current.find((c) => c.device_id === p.id)) || null;
@@ -2797,6 +2597,7 @@ async function cargarPuertos(id) {
   if (state.drawerId !== id) return;   // ya se abrió otro equipo
   const estaba = puertosEnCurso(state.drawerPorts);
   const p = state.drawerPorts = { ...datos, id };
+  (p.ports || []).forEach((x) => { if (segMasNuevo(x.last_open, segEstado.ficha.get(x.port))) segEstado.ficha.delete(x.port); });
   renderDrawerPorts();
   clearTimeout(puertosEspera);
   if (otraVez) puertosEspera = setTimeout(() => { if (state.drawerId === id) void cargarPuertos(id); }, otraVez);
@@ -2817,6 +2618,8 @@ async function cargarPuertos(id) {
 }
 async function revisarPuertos(id, nivel) {
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
+  segEstado.ficha.clear();   // lo que contestó al comprobar es de antes de esta revisión
+  segEstado.respuestas.forEach((x, clave) => { if (x.equipo && x.equipo.device_id === id) segEstado.respuestas.delete(clave); });
   try { await api("/api/ports/review", { method: "POST", body: JSON.stringify({ device_id: id, level: nivel }) }); }
   catch (e) { toast(`${quien}: ${e.message}`, "bad"); }
   await cargarPuertos(id);
@@ -2827,11 +2630,13 @@ async function pararPuertos(id) {
 }
 async function comprobarPuerto(id, puerto) {
   const clave = `${id}:${puerto}`;
+  if (state.portChecking.has(clave)) return;
   const quien = (state.byId.get(id) || {}).display_name || "Equipo";
   state.portChecking.add(clave);
   renderDrawerPorts();
   try {
     const r = await api(`/api/devices/${id}/ports/${puerto}/check`, { method: "POST" });
+    if (state.drawerId === id) segEstado.ficha.set(puerto, r);   // se queda en el sitio de ese puerto
     if (r.fixed) toast(`${quien}: el puerto ${puerto} ya está cerrado`, "good");
     else if (r.fixed === false) toast(`${quien}: el puerto ${puerto} sigue abierto`, "warn");
     else toast(`${quien} no contestó: no se sabe si el puerto ${puerto} quedó cerrado. Prueba otra vez con el equipo encendido`, "warn");
@@ -2839,57 +2644,22 @@ async function comprobarPuerto(id, puerto) {
   state.portChecking.delete(clave);
   if (state.drawerId === id) await cargarPuertos(id);
 }
-function puertoFila(x) {
-  const riesgo = x.severity && !x.accepted ? RIESGO_PUERTO[x.severity] : null;
-  const comprobando = state.portChecking.has(`${state.drawerId}:${x.port}`);
-  const detalle = [
-    x.internet ? "<b>Se llega desde internet.</b>" : "", riesgo || !x.service ? esc(x.action || "") : "",
-    x.banner ? `Al conectarse dice: «${esc(x.banner)}».` : ""].filter(Boolean).join(" ");
-  const acciones = [
-    riesgo ? `<button type="button" class="inline-link" data-port-check="${esc(x.port)}"${comprobando ? " disabled" : ""}>${comprobando ? "Comprobando…" : "Ya lo cerré, compruébalo"}</button>` : "",
-    x.open_url ? `<a class="inline-link" href="${esc(x.open_url)}" target="_blank" rel="noopener noreferrer">Abrir su página</a>` : ""].filter(Boolean).join(" · ");
-  return `<li><span class="ev-k mono">${esc(x.port)}</span>
-    <span class="ev-v">${esc(x.service || "Servicio desconocido")}${detalle ? `<span class="sub small muted">${detalle}</span>` : ""}${acciones ? `<span class="sub small">${acciones}</span>` : ""}</span>
-    <span class="ev-s">${riesgo ? `<span class="tag${riesgo[0]}">${riesgo[1]}</span>` : x.accepted ? "Lo diste por bueno" : ""}</span></li>`;
-}
 function renderDrawerPorts() {
-  const box = $("#dw-puertos");
   const p = state.drawerPorts;
-  if (!box || state.drawerId == null) return;
+  if (!$("#dw-puertos") || state.drawerId == null) return;
   const titulo = (lado) => `<div class="dw-sec-head"><h3>Puertos abiertos</h3>${lado ? `<span class="aside">${esc(lado)}</span>` : ""}</div>`;
-  if (!p || p.id !== state.drawerId) { paint(box, `${titulo("")}<p class="loading">Cargando los puertos…</p>`); return; }
-  if (p.error) { paint(box, `${titulo("")}<p class="dw-note">No se pudieron cargar los puertos: ${esc(p.error)}</p>`); return; }
-  const curso = puertosEnCurso(p);
-  const marcha = p.review && p.review.running;
-  const fallo = p.review && !marcha && p.review.failed.find((f) => f.device_id === p.id);
-  let nota;
-  if (curso && p.review.cancelled) nota = "Parando…";
-  else if (curso) nota = curso.total ? `Revisando… ${curso.checked} de ${curso.total} puertos.` : "Revisando…";
-  else if (marcha) nota = p.review.total > 1 ? `Hay una revisión de la red en marcha: ${p.review.done} de ${p.review.total} equipos.` : "Hay otra revisión en marcha.";
-  else if (fallo) nota = `No se pudo revisar: ${fallo.reason}.`;
-  else if (!p.reviewed_at) nota = p.ports.length ? "Esto es lo que se vio al identificarlo. La revisión mira muchos más." : "Todavía no se ha revisado este equipo.";
-  else if (!p.answered) nota = `La última vez no contestó a nada, así que no se sabe qué tiene abierto.${p.ports.length ? " Esto es lo último que se vio." : ""}`;
-  else if (!p.complete) nota = p.ports.length ? "Dejó de contestar a la mitad: puede haber más puertos abiertos que estos."
-    : `Dejó de contestar a la mitad: de los ${p.checked} puertos que dio tiempo a mirar ninguno está abierto, pero del resto no se sabe.`;
-  else nota = p.ports.length ? "" : `Ninguno de los ${p.checked} puertos que se miraron está abierto.`;
-  const apagado = !p.can_review || marcha;
-  const cerrados = p.closed.filter((c) => c.closed_at).sort((a, b) => String(b.closed_at).localeCompare(String(a.closed_at))).slice(0, 3);
-  paint(box, `${titulo(p.reviewed_at ? `Revisado: ${cuando(p.reviewed_at)}` : "Sin revisar")}
-    ${nota ? `<p class="dw-note" role="status">${esc(nota)}</p>` : ""}
-    ${p.sinActualizar ? `<p class="dw-note">No se pudo actualizar (${esc(p.sinActualizar)}). Se intenta otra vez.</p>` : ""}
-    ${p.ports.length ? `<ul class="evidence puertos">${p.ports.map(puertoFila).join("")}</ul>` : ""}
-    ${cerrados.length ? `<p class="dw-note">Ya cerrados: ${cerrados.map((c) => `${esc(c.port)}${c.service ? ` (${esc(c.service)})` : ""}, ${esc(cuando(c.closed_at))}`).join(" · ")}.</p>` : ""}
-    <div class="btn-row">
-      <button type="button" class="btn btn-sm" data-act="ports-review"${apagado ? " disabled" : ""}>${icon("search", "ico-sm")}${p.reviewed_at ? "Revisar otra vez" : "Revisar puertos"}</button>
-      ${curso && !p.review.cancelled ? '<button type="button" class="btn btn-sm" data-act="ports-stop">Parar</button>' : ""}
-      ${apagado ? "" : '<button type="button" class="inline-link" data-act="ports-full">Revisar los 65 535 (unos minutos)</button>'}
-    </div>
-    ${p.can_review ? "" : `<p class="dw-note">Ahora no se puede revisar: ${esc(p.why_not || "")}.</p>`}`);
+  if (!p || p.id !== state.drawerId) {
+    segEstado.ficha.clear();
+    segPintar("#dw-puertos", `${titulo("")}<p class="loading">Cargando los puertos…</p>`);
+  } else if (p.error) {
+    segPintar("#dw-puertos", `${titulo("")}${segDice("alert", "warn", "No se pudieron cargar los puertos", p.error)}
+      <div class="btn-row"><button type="button" class="btn btn-sm" data-hacer="seg-ficha-otra-vez">Volver a probar</button></div>`);
+  } else segPintar("#dw-puertos", titulo(p.reviewed_at ? `Puertos revisados: ${cuando(p.reviewed_at)}` : p.can_review ? "Puertos sin revisar" : "") + segFicha(p));
 }
 
 /* ===================== presencia por día (30 / 90 días) =====================
    Cada columna es UN día de 24 h (hoy: lo transcurrido), apilada desde abajo:
-   en la red, ausente y, sin tinta, lo que no se pudo observar. Así una hora de
+   en línea, sin conexión y, sin tinta, lo que no se sabe. Así una hora de
    registro se ve como una hora y no como "todo el día". La palabra es presencia,
    no disponibilidad: un equipo bloqueado por la app sigue estando en la red. */
 const FMT_DIA_SEM = new Intl.DateTimeFormat("es", { weekday: "short", day: "numeric", month: "short" });
@@ -2921,18 +2691,18 @@ function presenceSerie() {
 }
 function presenceDayText(it) {
   const dia = it.is_today ? `Hoy, ${diaTxt(it.day, false)}` : diaTxt(it.day, true);
-  if (it.state === "antes_de_conocerse") return `${dia} · antes de la primera detección`;
+  if (it.state === "antes_de_conocerse") return `${dia} · antes de verlo por primera vez`;
   if (it.state === "sin_datos") {
     // Menos de 10 minutos registrados: se dice lo poco que hay, sin porcentaje.
     return it.observed_seconds >= 60
-      ? `${dia} · solo ${horasTxt(it.observed_seconds)} con registro (en la red ${horasTxt(it.online_seconds)}): muy poco para valorar el día`
-      : `${dia} · sin datos: la app no registró este día`;
+      ? `${dia} · solo se miró ${horasTxt(it.observed_seconds)} (en línea ${horasTxt(it.online_seconds)}): muy poco para valorar el día`
+      : `${dia} · no se sabe: la app no miró la red ese día`;
   }
   if (it.state === "estimado") {
-    return `${dia} · en la red aprox. ${horasTxt(it.online_seconds)} (estimado del historial; el resto no se conoce)`;
+    return `${dia} · en línea aprox. ${horasTxt(it.online_seconds)} (estimado del historial; el resto no se sabe)`;
   }
-  const partes = [`en la red ${horasTxt(it.online_seconds)} de ${horasTxt(it.observed_seconds)} con registro`];
-  if (it.absent_seconds >= 60) partes.push(`ausente ${horasTxt(it.absent_seconds)}`);
+  const partes = [`en línea ${horasTxt(it.online_seconds)} de ${horasTxt(it.observed_seconds)} que se miró`];
+  if (it.absent_seconds >= 60) partes.push(`sin conexión ${horasTxt(it.absent_seconds)}`);
   if (it.blocked_seconds >= 60) partes.push(`bloqueado ${horasTxt(it.blocked_seconds)}`);
   if (it.connections) partes.push(plural(it.connections, "conexión", "conexiones"));
   return `${dia} · ${partes.join(" · ")}`;
@@ -2941,7 +2711,7 @@ function presenceDayText(it) {
 function renderPresenceDaily() {
   const box = $("#dw-presencia");
   if (!box) return;
-  if (!state.drawerDetail) { box.hidden = false; paint(box, '<p class="loading">Cargando la presencia por día…</p>'); return; }
+  if (!state.drawerDetail) { box.hidden = ficSinLeer(); paint(box, '<p class="loading">Cargando la presencia por día…</p>'); return; }
   const ctx = presenceSerie();
   // Servidor sin este endpoint: la sección no existe, no se inventa nada.
   if (!ctx) { box.hidden = true; return; }
@@ -2964,23 +2734,24 @@ function renderPresenceDaily() {
 
   const frases = [];
   if (sum.observed_seconds >= 3600) {
-    frases.push(`En la red <b>${esc(horasTxt(sum.online_seconds))}</b> de ${esc(horasTxt(sum.observed_seconds))} con registro` +
-      (sum.presence_pct != null ? ` (<b>${esc(FMT_NUM1.format(sum.presence_pct))} %</b>)` : "") + ".");
-  } else if (sum.estimated_online_seconds > 0) {
-    frases.push("Todavía no hay registro diario suficiente en este periodo.");
+    frases.push(sum.presence_pct != null
+      ? `En línea el <b>${esc(FMT_NUM1.format(sum.presence_pct))} %</b> del tiempo que se miró: ${esc(horasTxt(sum.online_seconds))} de ${esc(horasTxt(sum.observed_seconds))}.`
+      : `En línea <b>${esc(horasTxt(sum.online_seconds))}</b> de ${esc(horasTxt(sum.observed_seconds))} que se miró.`);
+  } else if (sum.observed_seconds >= 60 || sum.estimated_online_seconds > 0) {
+    frases.push(`Todavía se ha mirado muy poco en este periodo${sum.observed_seconds >= 60 ? `: ${esc(horasTxt(sum.observed_seconds))}` : ""}.`);
   } else {
-    frases.push("Sin registro en este periodo: la barra se irá llenando con cada día que la app esté abierta.");
+    frases.push("No se sabe: la app no miró la red en este periodo. La barra se irá llenando con cada día que esté abierta.");
   }
   // El total es el tiempo desde que se conoce el equipo: los días anteriores a
-  // su primera detección no son "sin datos", simplemente no existía para la app.
+  // su primera detección no son «no se sabe», simplemente no existía para la app.
   const conocido = sum.known_seconds != null ? sum.known_seconds : sum.window_seconds;
   if (sum.nodata_seconds > 0 && conocido > 0) {
-    frases.push(`Sin datos ${esc(horasTxt(sum.nodata_seconds))} de ${esc(horasTxt(conocido))}${
+    frases.push(`No se sabe cómo estuvo ${esc(horasTxt(sum.nodata_seconds))} de las ${esc(horasTxt(conocido))}${
       sum.known_seconds != null && sum.known_seconds < sum.window_seconds ? " desde que se conoce el equipo" : ""}.`);
   }
   if (sum.blocked_seconds >= 60) frases.push(`Bloqueado por la app ${esc(horasTxt(sum.blocked_seconds))}.`);
-  if (sum.estimated_online_seconds >= 60) frases.push(`Del historial anterior se estiman aprox. ${esc(horasTxt(sum.estimated_online_seconds))} en la red.`);
-  if (p.basis === "tcp") frases.push("Red enrutada: solo cuenta cuando el equipo responde, así que no se registra como ausente.");
+  if (sum.estimated_online_seconds >= 60) frases.push(`Del historial anterior se estiman aprox. ${esc(horasTxt(sum.estimated_online_seconds))} en línea.`);
+  if (p.basis === "tcp") frases.push("Es de una red que se mira a través de otro router: solo cuenta cuando responde, así que nunca sale «Sin conexión».");
 
   const desde = p.tracking_since && serie.some((it, i) => i > 0 && it.day === p.tracking_since)
     ? `<span class="pd-since-note">Registro diario desde el ${esc(diaTxt(p.tracking_since, false))}</span>` : "";
@@ -2993,7 +2764,7 @@ function renderPresenceDaily() {
 
   const tablaAbierta = !!box.querySelector("details.pd-table[open]");
   paint(box, `
-    <div class="dw-sec-head"><h3>Presencia · ${win} días</h3>
+    <div class="dw-sec-head"><h3>Presencia, ${win} días</h3>
       <div class="seg seg-mini" role="group" aria-label="Periodo de la presencia por día">
         <button type="button" data-pd-win="30" aria-pressed="${win === 30}">30 d</button>
         <button type="button" data-pd-win="90" aria-pressed="${win === 90}">90 d</button>
@@ -3002,12 +2773,12 @@ function renderPresenceDaily() {
       aria-valuemin="0" aria-valuemax="${n - 1}" aria-valuenow="${sel}" aria-valuetext="${esc(presenceDayText(serie[sel]))}">${cols}</div>
     <div class="tl-axis"><span>${esc(diaTxt(serie[0].day, false))}</span>${desde}<span>hoy</span></div>
     <p class="pd-read" id="pd-read">${esc(presenceDayText(serie[sel]))}</p>
-    <div class="tl-legend"><span><i class="sw-pon"></i>En la red</span><span><i class="sw-abs"></i>Ausente</span>${
-      serie.some((d) => d.state === "estimado") ? '<span><i class="sw-pest"></i>Estimado</span>' : ""}<span><i class="sw-none"></i>Sin datos</span></div>
+    <div class="tl-legend"><span><i class="sw-pon"></i>En línea</span><span><i class="sw-abs"></i>Sin conexión</span>${
+      serie.some((d) => d.state === "estimado") ? '<span><i class="sw-pest"></i>Estimado</span>' : ""}<span><i class="sw-none"></i>No se sabe</span></div>
     <p class="dw-note">${frases.join(" ")}</p>
     <details class="pd-table"${tablaAbierta ? " open" : ""}><summary>Ver como tabla</summary>
-      <table class="htable"><thead><tr><th scope="col">Día</th><th scope="col" class="num">En la red</th>
-        <th scope="col" class="num">Ausente</th><th scope="col" class="num">Sin datos</th></tr></thead><tbody>${filas}</tbody></table>
+      <table class="htable"><thead><tr><th scope="col">Día</th><th scope="col" class="num">En línea</th>
+        <th scope="col" class="num">Sin conexión</th><th scope="col" class="num">No se sabe</th></tr></thead><tbody>${filas}</tbody></table>
     </details>`);
 }
 
@@ -3095,16 +2866,16 @@ function renderPresenceRanking() {
     .sort((a, b) => b.r.absent_seconds - a.r.absent_seconds || b.r.observed_seconds - a.r.observed_seconds);
   if (!rows.length) {
     paint($("#presence-ranking"), `<div class="panel-body"><p class="muted">${todos
-      ? "Todavía no hay registro diario. Se irá llenando con cada día que la app esté abierta."
-      : "Ningún equipo vigilado tiene registro diario todavía. Marca como vigilados los que deberían estar siempre."}</p></div>`);
+      ? "Todavía no se sabe. Se irá llenando con cada día que la app esté abierta."
+      : "De los equipos vigilados todavía no se sabe. Marca como vigilados los que deberían estar siempre."}</p></div>`);
     return;
   }
   paint($("#presence-ranking"), `<div class="table-scroll"><table class="htable"><thead><tr><th scope="col">Equipo</th>
-      <th scope="col">En la red</th><th scope="col" class="num">Ausente</th><th scope="col" class="num">Registrado</th>
+      <th scope="col">En línea</th><th scope="col" class="num">Sin conexión</th><th scope="col" class="num">Se miró</th>
       <th scope="col" class="num">Último día</th></tr></thead><tbody>${rows.slice(0, 15).map(({ r, d }) => {
     const pct = r.presence_pct;
     return `<tr><td><button type="button" class="name-btn" data-dev="${d.id}"><b>${esc(d.display_name)}</b><span class="mono">${esc(d.ip || "")}</span></button></td>
-      <td>${pct == null ? '<span class="dim">pocas horas registradas</span>'
+      <td>${pct == null ? '<span class="dim">se miró muy poco</span>'
         : `<div class="hbar good"><span><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></span><b>${esc(FMT_NUM1.format(pct))} %</b></div>`}</td>
       <td class="num${r.absent_seconds ? "" : " dim"}">${esc(horasTxt(r.absent_seconds))}</td>
       <td class="num">${esc(horasTxt(r.observed_seconds))}</td>
@@ -3145,7 +2916,7 @@ function timelineBar(data) {
   const segs = (data.segments || []).map((s) => {
     const desde = ((toDate(s.from).getTime() - inicio) / total) * 100;
     const ancho = ((toDate(s.to).getTime() - toDate(s.from).getTime()) / total) * 100;
-    const titulo = `${cuando(s.from)} → ${s.active ? "ahora" : cuando(s.to)} · ${durationText(s.seconds)}${s.inferred ? " (estimado)" : ""}`;
+    const titulo = `${cuando(s.from)} a ${s.active ? "ahora" : cuando(s.to)} · ${durationText(s.seconds)}${s.inferred ? " (estimado)" : ""}`;
     return `<span class="tl-seg${s.inferred ? " inferred" : ""}" style="left:${desde.toFixed(3)}%;width:${Math.max(ancho, 0.35).toFixed(3)}%" title="${esc(titulo)}"></span>`;
   }).join("");
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => `<span>${esc(FMT_HORA.format(new Date(inicio + f * total)))}</span>`).join("");
@@ -3154,7 +2925,7 @@ function timelineBar(data) {
   const huecos = (data.unobserved || []).map((u) => {
     const desde = ((toDate(u.from).getTime() - inicio) / total) * 100;
     const ancho = ((toDate(u.to).getTime() - toDate(u.from).getTime()) / total) * 100;
-    return ancho > 0.2 ? `<span class="tl-unknown" style="left:${Math.max(0, desde).toFixed(3)}%;width:${ancho.toFixed(3)}%" title="Sin datos: la aplicación no estaba observando la red de este equipo (${esc(cuando(u.from))} → ${esc(cuando(u.to))})"></span>` : "";
+    return ancho > 0.2 ? `<span class="tl-unknown" style="left:${Math.max(0, desde).toFixed(3)}%;width:${ancho.toFixed(3)}%" title="No se sabe: la aplicación no estaba mirando la red de este equipo (${esc(cuando(u.from))} a ${esc(cuando(u.to))})"></span>` : "";
   }).join("");
   // El tiempo en línea se cuenta solo dentro de lo registrado: una sesión que
   // cruza una suspensión de la PC sigue abierta, pero de esas horas no se sabe nada.
@@ -3163,19 +2934,23 @@ function timelineBar(data) {
   // Con registro por tramos (online_observed_seconds no nulo) el porcentaje solo
   // sale de lo que de verdad se pudo observar de este equipo.
   const conRegistro = data.online_observed_seconds != null;
-  const resumen = data.presence_pct != null
-    ? `${FMT_NUM1.format(data.presence_pct)} % del tiempo con registro en la red · ${durationText(enRegistrado)} de ${durationText(data.observed_seconds)}`
+  const mirado = durationText(data.observed_seconds), pct = data.presence_pct;
+  const resumen = pct != null
+    ? durationText(enRegistrado) === mirado || pct >= 100 ? `En línea todo el tiempo que se miró: ${mirado}.`
+      : !(enRegistrado > 0) ? `Sin conexión todo el tiempo que se miró: ${mirado}.`
+        : `En línea el ${FMT_NUM1.format(pct)} % del tiempo que se miró: ${durationText(enRegistrado)} de ${mirado}.`
     : conRegistro && !(data.observed_seconds > 0)
-      ? "Sin datos en este periodo: la app no estuvo observando la red de este equipo"
+      ? "No se sabe: la aplicación no estuvo mirando la red de este equipo."
       : conRegistro
-        ? `Solo ${durationText(data.observed_seconds)} con registro: muy poco para un porcentaje`
-        : `${FMT_NUM1.format(data.uptime_pct || 0)} % del tiempo conocido en línea · ${durationText(data.online_seconds)}`;
+        ? `Solo se miró ${mirado}: muy poco para un porcentaje.`
+        : `En línea el ${FMT_NUM1.format(data.uptime_pct || 0)} % del tiempo que se conoce: ${durationText(data.online_seconds)}.`;
   return `<div class="tl" role="img" aria-label="Presencia de las últimas ${esc(data.hours)} horas: ${esc(resumen)}">
-      ${segs}${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="Sin datos: la aplicación no estaba registrando"></span>` : ""}
+      ${segs}${sinDatos > 0.5 ? `<span class="tl-unknown" style="left:0;width:${sinDatos.toFixed(3)}%" title="No se sabe: la aplicación no estaba mirando"></span>` : ""}
       ${huecos}</div>
     <div class="tl-axis">${ticks}</div>
-    <div class="tl-legend"><span><i class="sw-on"></i>En la red</span><span><i class="sw-off"></i>Ausente</span><span><i class="sw-inf"></i>Estimado</span><span><i class="sw-unk"></i>Sin datos</span>
-      <span class="small muted">${esc(resumen)}</span></div>`;
+    <div class="tl-legend"><span><i class="sw-on"></i>En línea</span><span><i class="sw-off"></i>Sin conexión</span>${
+      (data.segments || []).some((s) => s.inferred) ? '<span><i class="sw-inf"></i>Estimado</span>' : ""}<span><i class="sw-unk"></i>No se sabe</span></div>
+    <p class="dw-note">${esc(resumen)}</p>`;
 }
 
 function drawLatencyChart(serie) {
@@ -3210,7 +2985,6 @@ function drawLatencyChart(serie) {
   });
 }
 
-function esHoy(v) { const t = toDate(v); return !!t && t.toDateString() === new Date().toDateString(); }
 /* El hueco que siguió a una sesión, que es lo que se busca («¿se cayó la cámara y
    cuánto tiempo?»). Lo calcula el servidor, que sabe qué horas miraba de verdad: con
    la app cerrada, un equipo encendido no se puede dar por ausente. */
@@ -3227,7 +3001,7 @@ function ausenciaHtml(s, ausencias, previa) {
     : `Sin conexión ${s === previa ? "al menos " : ""}${durationText(a.seconds)}`;
   const nota = !nada && a.unknown_seconds >= 60 ? ` · ${durationText(a.unknown_seconds)} sin comprobar, con la aplicación cerrada o en otra red` : "";
   return `<li class="sess falta${nada ? " nose" : ""}"><i aria-hidden="true"></i><div>
-          <b>${esc(txt)}</b><span>${esc(cuando(s.disconnected_at))} → ${a.ongoing ? "ahora" : esc(`${esHoy(a.to) && !esHoy(s.disconnected_at) ? "hoy, " : ""}${cuando(a.to)}`)}${esc(nota)}</span></div></li>`;
+          <b>${esc(txt)}</b><span>${a.ongoing ? `Desde ${esc(ficCuando(s.disconnected_at))}` : esc(ficRango(s.disconnected_at, a.to))}${esc(nota)}</span></div></li>`;
 }
 
 /* Días de historial que se guardan, si este equipo se conoce desde antes: entonces lo
@@ -3240,32 +3014,38 @@ function renderDrawerActividad() {
   const d = state.byId.get(state.drawerId);
   const data = state.drawerDetail;
   if (!d) return;
-  if (!data) { paint($("#dwp-actividad"), '<p class="loading">Cargando el historial…</p>'); return; }
+  const pinta = (html) => {
+    const foco = ficFoco("dw-cambios");
+    if (paint($("#dwp-actividad"), `<section id="dw-cambios" aria-label="Qué cambió"></section>${html}`)) ficRellenar("dw-cambios", ficPintarCambios, foco);
+    else ficPintarCambios();
+  };
+  if (!data) { pinta(ficSinLeer() ? ficNoLeido("sus sesiones") : '<p class="loading">Cargando las sesiones…</p>'); return; }
   const det = data.detail || {};
   const sessions = det.sessions || [];
   const dias = historialRecortado(det);
   const kv = [
-    ["Sesión actual", d.online ? (det.connected_since ? `Desde ${cuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea")
+    ["Sesión actual", d.online ? (det.connected_since ? `Desde ${ficCuando(det.connected_since)} · ${elapsedFrom(det.connected_since)}` : "En línea")
       : sinSaber(d) ? `No se sabe: ${d.presence_unknown}` : "Sin conexión"],
-    ["Primera detección", absTime(det.first_seen)],
-    ["Última desconexión", !det.last_disconnected && dias ? `No consta en los últimos ${dias} días` : absTime(det.last_disconnected)],
+    [d.online ? "Se vio por última vez antes" : "Se vio por última vez",
+      det.last_disconnected ? ficCuando(det.last_disconnected) : dias ? `No consta en los últimos ${dias} días` : d.online ? "No consta" : ficCuando(det.last_seen)],
     ["Conexiones", `${det.connections_24h ?? 0} en 24 h · ${det.connections_7d ?? 0} en 7 días · ${det.connection_count ?? 0} en ${dias ? `los últimos ${dias} días` : "total"}`],
   ];
   const recorte = (data.absences || []).find((x) => x.clipped);
   const previa = recorte && sessions.find((s) => !s.active && s.disconnected_at && toDate(s.disconnected_at) < toDate(recorte.from));
   const estimada = det.session_source && String(det.session_source).startsWith("estimated");
-  paint($("#dwp-actividad"), `
+  const vistas60 = sessions.slice(0, 60), todas = Math.max(sessions.length, det.connection_count || 0);
+  const cuantas = !vistas60.length ? "" : vistas60.length < todas ? `Las ${vistas60.length} últimas de ${todas}` : plural(todas, "sesión", "sesiones");
+  pinta(`
     <dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-    <p class="dw-note">Precisión aproximada: las altas se detectan en ±${esc(det.presence_accuracy_seconds ?? 30)} s y las bajas
-      tardan hasta ${esc(det.disconnection_delay_seconds ?? 120)} s en confirmarse para no dar falsos cortes.
-      ${estimada ? "El inicio de la sesión actual se estimó porque el historial anterior estaba incompleto." : ""}</p>
-    <section class="dw-sec"><div class="dw-sec-head"><h3>Sesiones</h3><span class="aside">${sessions.length ? plural(sessions.length, "sesión", "sesiones") : ""}</span></div>
-      ${sessions.length ? `<ol class="sessions">${sessions.slice(0, 60).map((s) => `${ausenciaHtml(s, data.absences, previa)}
+    <section class="dw-sec"><div class="dw-sec-head"><h3>Sesiones</h3><span class="aside">${cuantas}</span></div>
+      ${sessions.length ? `<ol class="sessions">${vistas60.map((s) => `${ausenciaHtml(s, data.absences, previa)}
         <li class="sess${s.active ? " active" : ""}"><i aria-hidden="true"></i><div>
-          <b>${s.active ? `En línea desde ${esc(cuando(s.connected_at))}` : `${esc(cuando(s.connected_at))} → ${esc(cuando(s.disconnected_at))}`}</b>
-          <span>${s.active ? `Lleva ${esc(elapsedFrom(s.connected_at))}` : `Duró ${esc(durationText(s.duration_seconds))}`}${s.inferred ? " · estimada" : ""}</span>
+          <b>${s.active ? `En línea desde ${esc(ficCuando(s.connected_at))}` : esc(ficRango(s.connected_at, s.disconnected_at))}</b>
+          <span>${s.active ? `Lleva ${esc(elapsedFrom(s.connected_at))}` : esc(durationText(s.duration_seconds))}${s.inferred ? ", estimada" : ""}</span>
         </div></li>`).join("")}</ol>` : `<p class="dw-note">${dias ? `No hay conexiones anotadas en los últimos ${dias} días, y lo anterior ya se borró. En «Presencia» se ven los días en que estuvo.`
     : "Aún no hay sesiones registradas para este equipo."}</p>`}
+      <p class="dw-note">Las horas son aproximadas: una conexión tarda unos ${esc(durationText(det.presence_accuracy_seconds ?? 30))} en verse, y una salida hasta
+        ${esc(durationText(det.disconnection_delay_seconds ?? 120))}, para no dar falsos cortes.${estimada ? " El inicio de la sesión actual es una estimación: faltaba historial." : ""}</p>
     </section>`);
 }
 
@@ -3350,13 +3130,26 @@ function identidadAveriguar(det) {
     [icon("router", "ico-sm"), `Busca su IP${det.ip ? ` <span class="mono">${esc(det.ip)}</span>` : ""} en la lista de clientes del router: suele mostrar el nombre con que se conectó.`],
   ];
   // Con la escucha ya en marcha no se propone: solo falta que el equipo se reconecte.
-  if (!config.passive_dhcp_running) {
-    vias.push([icon("signal", "ico-sm"), "Activa la escucha de DHCP: la app oirá el nombre que da el equipo al conectarse, sin enviar nada. " +
-      'Se activa con <span class="mono">passive_dhcp = true</span> en la sección <span class="mono">[scan]</span> de config.ini, reiniciando la aplicación.']);
-  }
+  const boton = (va, texto) => `<button type="button" class="btn btn-sm" data-hacer="id-escuchar" data-va="${va}">${texto}</button>`;
+  vias.push([icon("signal", "ico-sm"), config.passive_dhcp_running
+    ? `La app ya oye el nombre que da cada equipo al conectarse: apaga y enciende el Wi-Fi de este, y puede que lo diga. ${boton("", "Dejar de escuchar")}`
+    : config.passive_dhcp
+      ? "Escuchar a los equipos al conectarse está encendido, pero ahora no se puede: abre la aplicación como administrador y con Npcap instalado."
+      : `Escucha a los equipos al conectarse: muchos dicen entonces su nombre. La app solo oye, no envía nada. ${boton("1", "Empezar a escuchar")}`]);
   return `<section class="dw-sec" aria-labelledby="id-averiguar"><div class="dw-sec-head"><h3 id="id-averiguar">Cómo averiguarlo</h3></div>
     <ul class="vias">${vias.map(([ico, txt]) => `<li>${ico}<span>${txt}</span></li>`).join("")}</ul></section>`;
 }
+acciones["id-escuchar"] = async (boton) => {
+  const va = boton.dataset.va === "1";
+  boton.disabled = true;
+  try {
+    const r = await api("/api/preferences", { method: "PUT", body: JSON.stringify({ changes: { passive_dhcp: va } }) });
+    if (r.warning) toast(r.warning, "bad");
+    else toast(va ? "La app ya escucha. Apaga y enciende el Wi-Fi del equipo para que diga su nombre." : "La app dejó de escuchar.", "good");
+    await loadStatus();
+    renderDrawerIdentidad();
+  } catch (e) { boton.disabled = false; toast(`No se pudo guardar: ${e.message}`, "bad"); }
+};
 function identidadServicioDetalle(s) {
   const x = s.details || {};
   return [s.instance, x.title && `título: ${x.title}`, x.server && `servidor: ${x.server}`,
@@ -3383,7 +3176,7 @@ function renderDrawerIdentidad() {
   const marca = det.detected_manufacturer || (d.vendor && !/aleatoria/i.test(d.vendor) ? d.vendor : "");
   const fabricante = ev.manufacturer ? campoIdentidad(ev.manufacturer.value, deFuente(ev.manufacturer))
     : marca ? campoIdentidad(marca, "del prefijo de su MAC")
-      : campoDesconocido(det.is_random_mac ? "Oculto (MAC privada)" : "No lo dice");
+      : campoDesconocido(det.is_random_mac ? "No lo dice: tiene dirección cambiante" : "No lo dice");
   const modelo = ev.model ? campoIdentidad(ev.model.value, deFuente(ev.model))
     : det.detected_model ? campoIdentidad(det.detected_model, "") : campoDesconocido("No lo dice");
   const sistema = ev.system ? campoIdentidad(ev.system.value, deFuente(ev.system)) : campoDesconocido("No lo dice");
@@ -3695,7 +3488,8 @@ async function saveEdit(ev) {
 /* Cientos de avisos casi idénticos (un móvil que entra y sale, MAC privadas que
    rotan) enterraban los importantes. Se agrupan por asunto: equipo + tipo, todas
    las MAC privadas nuevas juntas, y cada gateway por separado. */
-const INVENTARIO_RE = /^Inventario inicial de (\S+): (\d+) equipo\(s\)(?:, (\d+) con MAC privada)?/;
+// Vale también para los avisos guardados por versiones anteriores («5 equipo(s), 2 con MAC privada»).
+const INVENTARIO_RE = /^Inventario inicial de (\S+): (\d+) equipos?(?:\(s\))?(?:, (\d+) con (?:dirección cambiante|MAC privada))?/;
 
 /* El resumen "Inventario inicial de <red>" es un new_device sin equipo: avisa de
    que esta PC entró en una red nueva, no de una MAC privada. */
@@ -3783,7 +3577,7 @@ function describeAlertGroup(g) {
     return {
       title: propia ? "Esta PC se vio a sí misma como router"
         : probado ? "Otro equipo se hace pasar por tu router" : "Algo podría estar haciéndose pasar por tu router",
-      lead: propia ? "No hay peligro ni tienes que hacer nada: esta PC confundió un momento su propia tarjeta de red con el router." : m ? `Cambió la MAC del gateway ${gw}: pasó de ${m[2]} a ${m[3]}${propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
+      lead: propia ? "No hay peligro ni tienes que hacer nada: esta PC confundió un momento su propia tarjeta de red con el router." : m ? `Cambió la dirección (MAC) del router ${gw}: pasó de ${m[2]} a ${m[3]}${propietario ? `, que es la de ${propietario.display_name}` : ""}.` : g.message,
       explain: propia
         ? `La dirección que apareció (${nueva}) es de esta misma PC. Si alguien se hiciera pasar por tu router, se vería la de otro aparato.`
         : probado ? visto
@@ -3817,7 +3611,7 @@ function describeAlertGroup(g) {
       title: m ? `Inventario inicial de ${m[1]}` : "Inventario inicial de una red nueva",
       // Sin el patrón conocido se enseña el texto del servidor entero, sin recortar.
       lead: m ? `${plural(Number(m[2]), "equipo encontrado", "equipos encontrados")} al entrar en esta red` +
-        `${privadas ? `, ${privadas} con MAC privada` : ""}.` : g.message,
+        `${privadas ? `, ${privadas} con dirección cambiante` : ""}.` : g.message,
       explain: "Al entrar en una red nueva no se avisa equipo por equipo: todo lo que había se resume en este aviso. " +
         "Los equipos que aparezcan a partir de ahora sí generan su propia alerta.",
       device: null,
@@ -3827,12 +3621,12 @@ function describeAlertGroup(g) {
   if (g.tipo === "new_device") {
     const privada = g.key === "new_device|privada";
     return {
-      title: privada ? "Equipos nuevos con MAC privada" : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
+      title: privada ? (n > 1 ? "Equipos nuevos con dirección cambiante" : "Equipo nuevo con dirección cambiante") : (n > 1 ? "Equipos nuevos en la red" : `Equipo nuevo: ${name || "desconocido"}`),
       lead: privada
-        ? `${plural(n, "dirección privada", "direcciones privadas")}: ${n === 1 ? "oculta" : "ocultan"} su marca. ${n === 1 ? "Puede ser un teléfono" : "Pueden ser teléfonos"} de casa que ${n === 1 ? "cambió" : "cambiaron"} de dirección o alguien que no conoces.`
+        ? `${plural(n, "equipo", "equipos")} sin marca a la vista. ${n === 1 ? "Puede ser un teléfono" : "Pueden ser teléfonos"} de casa que ${n === 1 ? "cambió" : "cambiaron"} de dirección o alguien que no conoces.`
         : (n > 1 ? `${plural(n, "equipo distinto", "equipos distintos")} detectados por primera vez.` : g.message),
       explain: privada
-        ? "iOS y Android usan una MAC distinta por red (y la cambian con el tiempo). Por eso un mismo teléfono puede aparecer varias veces."
+        ? "Los teléfonos usan una dirección distinta en cada red y la cambian con el tiempo. Por eso uno mismo puede aparecer varias veces."
         : "Equipos que el escáner no había visto antes. Revisa que los reconozcas; si no, puedes vigilarlos o bloquearlos.",
       device: n === 1 ? dev : null,
     };
@@ -4565,7 +4359,7 @@ function renderInsights() {
   const maxV = Math.max(1, ...top.map((t) => t[1]));
   paint($("#vendor-bars"), top.map(([k, n]) => {
     const clickable = !/^Otros \d/.test(k) && k !== "Sin dato";
-    const inner = `<span>${esc(k)}</span><div><i class="${k === "MAC privada" || k === "Sin dato" ? "dim" : ""}" style="width:${(n / maxV) * 100}%"></i></div><b>${n}</b>`;
+    const inner = `<span>${esc(k)}</span><div><i class="${k === DIR_CAMBIANTE || k === "Sin dato" ? "dim" : ""}" style="width:${(n / maxV) * 100}%"></i></div><b>${n}</b>`;
     return clickable ? `<li><button type="button" class="bar" data-vendor="${esc(k)}" title="Ver los equipos de ${esc(k)}">${inner}</button></li>` : `<li class="bar">${inner}</li>`;
   }).join("") || `<li class="muted">Sin equipos todavía.</li>`);
 
@@ -4577,8 +4371,8 @@ function renderInsights() {
   } else {
     paint($("#bandwidth-ranking"), `<div class="truth"><span class="t-ico">${icon("chart")}</span><div>
       <b>Sin datos por equipo</b>
-      <p>${esc(router.reason || "El router debe entregar contadores por cliente mediante una interfaz autenticada.")}
-      Windows no ve el tráfico que el router conmuta entre otros equipos, así que esta cifra solo puede venir del router.</p>
+      <p>${esc(router.reason || "Este router no dice cuánto usa cada equipo.")}
+      Esta PC no ve lo que hacen los demás equipos: esa cifra solo la puede dar el router.</p>
       <a href="#ajustes" data-go="settings:aj-router">Conectar el router en Ajustes</a></div></div>`);
   }
   // Router
@@ -4593,7 +4387,7 @@ function renderInsights() {
   if (router.firmware_ui) rows.push(["Interfaz", esc(router.firmware_ui)]);
   if (router.connection) rows.push(["Conectado por", esc(router.connection)]);
   paint($("#router-details"), rows.length ? rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")
-    : `<dt>Estado</dt><dd>${esc(router.reason || "Gateway no detectado")}</dd>`);
+    : `<dt>Estado</dt><dd>${esc(router.reason || "No se encontró el router")}</dd>`);
   const link = $("#router-admin-link");
   link.hidden = !router.admin_url;
   if (router.admin_url) link.href = router.admin_url;
@@ -4816,38 +4610,6 @@ async function importAplicar(btn) {
   }
 }
 
-/* ------------------------- copias de seguridad ------------------------- */
-function pintarBackup(r) {
-  const t = $("#backup-text");
-  $("#backup-btn").hidden = !r.enabled;
-  if (!r.enabled) {
-    t.textContent = "Desactivadas: backup_keep = 0 en config.ini.";
-    t.className = "status-line";
-    return;
-  }
-  const ultima = r.last
-    ? `Última: ${cuando(r.last.at)} (${FMT_NUM1.format(r.last.size / 1048576)} MB)`
-    : "Todavía no hay ninguna: la primera se hace a los pocos minutos de abrir la aplicación";
-  t.textContent = `${ultima} · ${r.count} de ${plural(r.keep, "diaria", "diarias")} · en ${r.directory}${
-    r.last_error ? ` · Último fallo: ${r.last_error}` : ""}`;
-  t.className = "status-line" + (r.last_error ? " bad" : "");
-}
-async function loadBackup() {
-  try { pintarBackup(await api("/api/backup")); }
-  catch (e) { $("#backup-text").textContent = "No se pudo leer el estado de las copias."; }
-}
-async function backupAhora() {
-  const b = $("#backup-btn");
-  b.classList.add("is-busy"); b.disabled = true;
-  try {
-    pintarBackup(await api("/api/backup", { method: "POST" }));
-    toast("Copia de seguridad hecha", "good");
-  } catch (e) {
-    toast("No se pudo hacer la copia: " + e.message, "bad");
-    void loadBackup();
-  } finally { b.classList.remove("is-busy"); b.disabled = false; }
-}
-
 /* ---------------------------- olvidar equipos ---------------------------- */
 function huellaTexto(t) {
   const partes = [];
@@ -4857,13 +4619,13 @@ function huellaTexto(t) {
   return partes.length ? partes.join(", ") : "nada de historial";
 }
 /* Lo que el diálogo de olvidar dice de la copia previa. Se pregunta al servidor
-   antes de abrirlo: con backup_keep = 0 no se hace copia y no se puede prometer. */
+   antes de abrirlo: con las copias apagadas no se hace y no se puede prometer. */
 async function avisoCopiaPrevia() {
   try {
     const b = await api("/api/backup");
     return b.enabled
       ? "Antes se guarda una copia de seguridad de la base."
-      : "Las copias de seguridad están desactivadas (backup_keep = 0): no se hará copia previa y no se podrá recuperar.";
+      : "Las copias de seguridad están apagadas: no se hará copia previa y no se podrá recuperar.";
   } catch (e) {
     return "No se pudo comprobar si las copias de seguridad están activadas: puede que no haya copia previa.";
   }
@@ -4984,27 +4746,13 @@ async function dbComprobar() {
     const r = await api("/api/maintenance/database/check", { method: "POST" });
     const s = r.seconds < 0.1 ? "menos de 0,1 s" : `${FMT_NUM1.format(r.seconds)} s`;
     out.textContent = r.ok ? `Íntegra: sin problemas (${s}).`
-      : `Problemas encontrados (${s}): ${(r.messages || []).join(" · ")}. Restaura una copia de seguridad (pasos arriba).`;
+      : `Problemas encontrados (${s}): ${(r.messages || []).join(" · ")}. Vuelve a una copia buena en «Copias de seguridad».`;
     out.className = "status-line " + (r.ok ? "good" : "bad");
   } catch (e) {
     out.textContent = "No se pudo comprobar: " + e.message; out.className = "status-line bad";
   } finally { b.classList.remove("is-busy"); b.disabled = false; }
 }
 
-async function runSpeedtest() {
-  const b = $("#speed-btn");
-  b.classList.add("is-busy"); b.disabled = true;
-  b.querySelector("span").textContent = "Midiendo…";
-  try {
-    const r = await api("/api/network/speedtest", { method: "POST" });
-    $("#speed-result").hidden = false;
-    $("#speed-lat").textContent = fmtMs(r.latency_ms);
-    $("#speed-down").textContent = `${FMT_NUM1.format(r.download_mbps)} Mbps`;
-    $("#speed-up").textContent = `${FMT_NUM1.format(r.upload_mbps)} Mbps`;
-    toast(r.truncated ? "Prueba completada (se cortó por tiempo)" : "Prueba de velocidad completada", r.truncated ? "warn" : "good");
-  } catch (e) { toast("No se pudo medir la velocidad: " + e.message, "bad"); }
-  finally { b.classList.remove("is-busy"); b.disabled = false; b.querySelector("span").textContent = "Medir ahora"; }
-}
 function defenseMessage(texto, cls) {
   const el = $("#def-msg");
   el.hidden = !texto;
@@ -5025,7 +4773,7 @@ function renderDefensePin(r) {
   if (sabe) {
     paint(dd, fijada
       ? `Fijada (estática)${r.pinned_mac ? ` en <span class="mono">${esc(r.pinned_mac)}</span>` : ""}` +
-        `<span class="sub">Windows no acepta otra MAC para el gateway mientras siga fijada. Quítala antes de cambiar de router.</span>`
+        `<span class="sub">Windows no acepta otra dirección para el router mientras siga fijada. Quítala antes de cambiar de router.</span>`
       : "Sin fijar (dinámica)");
   }
   $("#def-unpin").hidden = !fijada;
@@ -5040,8 +4788,8 @@ async function loadDefense(keepMessage) {
     $("#def-base").textContent = r.baseline || "—";
     $("#def-cur").textContent = r.current || "—";
     const st = $("#def-state");
-    if (r.gateway == null) { st.textContent = "Sin gateway detectado"; st.className = ""; }
-    else if (r.spoofed) { st.textContent = "Posible suplantación: la MAC del gateway cambió"; st.className = "bad"; }
+    if (r.gateway == null) { st.textContent = "No se encontró el router"; st.className = ""; }
+    else if (r.spoofed) { st.textContent = "Algo podría estar haciéndose pasar por el router: su dirección (MAC) cambió"; st.className = "bad"; }
     else if (r.self_inflicted || r.current_is_local) { st.textContent = "La MAC observada es de este equipo (no es un ataque)"; st.className = ""; }
     else if (r.pending_confirmation) { st.textContent = "Cambio en observación: se confirma en la próxima lectura"; st.className = ""; }
     else if (!r.baseline) { st.textContent = "Sin referencia todavía: no se pudo leer la dirección del router"; st.className = ""; }
@@ -5050,18 +4798,18 @@ async function loadDefense(keepMessage) {
   } catch (e) { toast("No se pudo leer la defensa: " + e.message, "bad"); }
 }
 async function defenseBaseline() {
-  const ok = await dialogo({ titulo: "¿Fijar la MAC actual como referencia?", texto: "Hazlo solo si confías en la red ahora mismo: a partir de aquí, cualquier cambio de la MAC del gateway se avisará.", confirmar: "Fijar referencia" });
+  const ok = await dialogo({ titulo: "¿Fijar la MAC actual como referencia?", texto: "Hazlo solo si confías en la red ahora mismo: a partir de aquí, te avisará de cualquier cambio en la dirección (MAC) del router.", confirmar: "Fijar referencia" });
   if (!ok) return;
   try { await api("/api/defense/baseline", { method: "POST" }); toast("Referencia ARP actualizada", "good"); void loadDefense(); }
   catch (e) { toast("No se pudo fijar la referencia: " + e.message, "bad"); }
 }
 async function defensePin() {
   const ok = await dialogo({
-    titulo: "¿Fijar la entrada ARP del gateway?",
-    texto: "Windows dejará de aceptar cambios en la MAC del gateway, que es lo que hace una suplantación ARP.\n\n" +
-      "Si cambias de router, quita antes la fijación: con la entrada apuntando al router antiguo esta PC se queda " +
+    titulo: "¿Fijar la dirección del router?",
+    texto: "Windows dejará de aceptar cambios en la dirección del router: así nadie puede hacerse pasar por él ante esta PC.\n\n" +
+      "Si cambias de router, quita antes la fijación: con la dirección del router antiguo esta PC se queda " +
       "sin salida a internet. Requiere ejecutar la aplicación como administrador.",
-    confirmar: "Fijar entrada",
+    confirmar: "Fijar dirección",
   });
   if (!ok) return;
   try {
@@ -5110,24 +4858,34 @@ function rellenarNotif(c) {
   $("#n-smtp-to").value = (c.email && c.email.to) || "";
   fillNotifEmail(c.email);
 }
+/* Lo guardado lo leen el formulario de Ajustes, «Avisos en el móvil» y «Para empezar»: una sola
+   lectura (state.notif) para los tres. undefined = todavía no se leyó. */
+function ponerNotif(r) {
+  const c = r.config || {};
+  if (!notifSucio) rellenarNotif(c);
+  // «Activo» solo si puede avisar de verdad: un Telegram sin token no avisa.
+  const falta = r.missing || {};
+  state.avisosFalta = falta;
+  const estado = (on, configurado, texto, canal) => on && falta[canal] ? { t: `No puede avisar: ${falta[canal].toLowerCase()}`, on: false }
+    : on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
+  const sets = [
+    ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`, "telegram")],
+    ["#ch-st-ntfy", estado(c.ntfy && c.ntfy.enabled, c.ntfy && c.ntfy.topic, `canal ${(c.ntfy && c.ntfy.topic) || ""}`, "ntfy")],
+    ["#ch-st-smtp", estado(c.email && c.email.enabled, c.email && c.email.host, (c.email && c.email.to) || "correo", "email")],
+  ];
+  state.hayAvisos = sets.some(([, s]) => s.on);
+  sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
+  state.notif = r;
+  state.notifError = "";
+  emitir("notificaciones", r);
+}
 async function loadNotif() {
-  try {
-    const r = await api("/api/notifications");
-    const c = r.config || {};
-    if (!notifSucio) rellenarNotif(c);
-    // «Activo» solo si puede avisar de verdad: un Telegram sin token no avisa.
-    const falta = r.missing || {};
-    state.avisosFalta = falta;
-    const estado = (on, configurado, texto, canal) => on && falta[canal] ? { t: `No puede avisar: ${falta[canal].toLowerCase()}`, on: false }
-      : on ? { t: `Activo · ${texto}`, on: true } : { t: configurado ? "Configurado, desactivado" : "Sin configurar", on: false };
-    const sets = [
-      ["#ch-st-tg", estado(c.telegram && c.telegram.enabled, c.telegram && c.telegram.chat_id, `chat ${(c.telegram && c.telegram.chat_id) || ""}`, "telegram")],
-      ["#ch-st-ntfy", estado(c.ntfy && c.ntfy.enabled, c.ntfy && c.ntfy.topic, `tópico ${(c.ntfy && c.ntfy.topic) || ""}`, "ntfy")],
-      ["#ch-st-smtp", estado(c.email && c.email.enabled, c.email && c.email.host, (c.email && c.email.to) || "correo", "email")],
-    ];
-    state.hayAvisos = sets.some(([, s]) => s.on);
-    sets.forEach(([sel, s]) => { const el = $(sel); el.textContent = s.t; el.classList.toggle("on", s.on); });
-  } catch (e) { console.error("notif", e); }
+  try { ponerNotif(await api("/api/notifications")); }
+  catch (e) {
+    console.error("notif", e);
+    state.notifError = e.message || "La aplicación no contestó.";
+    emitir("notificaciones", null);
+  }
 }
 /* Lo que el servidor dice tener guardado para el correo. `tls` null = no lo
    informa (servidor anterior al contrato de notificaciones). */
@@ -5293,23 +5051,10 @@ function setShortcutsEnabled(activos, avisar) {
   $("#shortcuts-enabled").checked = state.shortcutsEnabled;
   if (avisar) toast(state.shortcutsEnabled ? "Atajos de una tecla activados" : "Atajos de una tecla desactivados (Ctrl+K sigue disponible)", "good");
 }
+/* Abre Ajustes por un apartado, uno de sus grupos o una de sus filas (vistas/ajustes.js). */
 function goToSetting(id) {
-  navigate("ajustes");
-  setTimeout(() => {
-    const el = document.getElementById(id);
-    if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); }
-  }, 60);
-}
-function watchSettingsNav() {
-  if (!("IntersectionObserver" in window)) return;
-  const links = $$("#settings-nav a");
-  const io = new IntersectionObserver((entries) => {
-    entries.forEach((en) => {
-      if (!en.isIntersecting) return;
-      links.forEach((a) => a.classList.toggle("is-current", a.getAttribute("href") === `#${en.target.id}`));
-    });
-  }, { rootMargin: "-90px 0px -60% 0px" });
-  $$(".settings-body > .panel").forEach((p) => io.observe(p));
+  if (state.view !== "ajustes") navigate("ajustes");
+  setTimeout(() => ajuIr(id), 60);
 }
 
 /* ===================================== escaneo ===================================== */
@@ -5390,7 +5135,7 @@ function connectWS() {
       const nuevos = s.new || [];
       // Muchos equipos de golpe (primer escaneo) en un solo aviso, no veinte.
       if (nuevos.length > 3) toast(`${nuevos.length} equipos nuevos en la red`, "warn");
-      else nuevos.forEach((x) => toast(x.random_mac ? `Nueva MAC privada: ${x.label} (${x.ip})` : `Equipo nuevo: ${x.label} (${x.ip})`, x.random_mac ? "" : "warn"));
+      else nuevos.forEach((x) => toast(x.random_mac ? `Equipo nuevo con dirección cambiante: ${x.label} (${x.ip})` : `Equipo nuevo: ${x.label} (${x.ip})`, x.random_mac ? "" : "warn"));
       const bajas = s.disconnected || [];
       if (bajas.length > 3) toast(`${bajas.length} equipos se desconectaron`, "");
       else bajas.forEach((x) => toast(`Se desconectó: ${x.label}`, ""));
@@ -5402,6 +5147,8 @@ function connectWS() {
       ponerInternet(msg.data);
     } else if (msg.type === "devices" || msg.type === "alerts" || msg.type === "rules") {
       scheduleRefresh();
+    } else {
+      emitir(msg.type, msg.data);     // internet_check, speedtest, device_diagnose…: los escucha su vista
     }
   };
 }
@@ -5425,11 +5172,13 @@ function comandosGlobales() {
     { ico: "search", texto: "Identificar toda la red", run: identifyAll },
     { ico: "chart", texto: "Medir la salud de la red", run: refreshHealth },
     { ico: "resumen", texto: "Ir a Resumen", pista: "1", run: () => navigate("resumen") },
-    { ico: "devices", texto: "Ir a Dispositivos", pista: "2", run: () => navigate("dispositivos") },
-    { ico: "bell", texto: "Ir a Alertas", pista: "3", run: () => navigate("alertas") },
-    { ico: "calendar", texto: "Ir a Reglas y horarios", claves: "quitar cortar bloquear internet castigar castigo noche dormir hijos", pista: "4", run: () => navigate("reglas") },
-    { ico: "chart", texto: "Ir a Análisis", pista: "5", run: () => navigate("analisis") },
-    { ico: "sliders", texto: "Ir a Ajustes", pista: "6", run: () => navigate("ajustes") },
+    { ico: "globo", texto: "Ir a Internet", claves: "conexión corte caído lento wifi velocidad", pista: "2", run: () => navigate("internet") },
+    { ico: "bolt", texto: "Comprobar internet: qué falla", claves: "no hay internet caído corte router proveedor", run: () => { navigate("internet"); void acciones["medir-internet"](); } },
+    { ico: "devices", texto: "Ir a Dispositivos", pista: "3", run: () => navigate("dispositivos") },
+    { ico: "bell", texto: "Ir a Alertas", pista: "4", run: () => navigate("alertas") },
+    { ico: "calendar", texto: "Ir a Reglas y horarios", claves: "quitar cortar bloquear internet castigar castigo noche dormir hijos", pista: "5", run: () => navigate("reglas") },
+    { ico: "chart", texto: "Ir a Análisis", pista: "6", run: () => navigate("analisis") },
+    { ico: "sliders", texto: "Ir a Ajustes", pista: "7", run: () => navigate("ajustes") },
     { ico: "check", texto: "Marcar todas las alertas como leídas", run: ackAllAlerts },
     { ico: "table", texto: "Ver la lista como tabla", pista: "V", run: () => { navigate("dispositivos"); setLayout("table"); } },
     { ico: "cards", texto: "Ver la lista como tarjetas", pista: "V", run: () => { navigate("dispositivos"); setLayout("cards"); } },
@@ -5437,16 +5186,19 @@ function comandosGlobales() {
     { ico: "unknown", texto: "Ver los equipos sin identificar", run: () => navigate("dispositivos", { segment: "unknown" }) },
     { ico: "ban", texto: "Ver los equipos bloqueados", run: () => navigate("dispositivos", { segment: "blocked" }) },
     { ico: "plus", texto: "Crear una regla de horario", claves: "quitar cortar bloquear internet castigar noche", run: () => { navigate("reglas"); setTimeout(() => $("#rule-target").focus(), 60); } },
+    { ico: "phone", texto: "Poner avisos en el móvil, paso a paso", claves: "notificaciones telegram ntfy correo email teléfono qr prueba", run: () => navigate("avisos") },
     { ico: "bell", texto: "Ajustes: avisos en el móvil", claves: "notificaciones telegram ntfy correo email teléfono alertas", run: () => goToSetting("aj-avisos") },
     { ico: "router", texto: "Ajustes: conectar con el router", claves: "gateway nombres dhcp integración contraseña", run: () => goToSetting("aj-router") },
     { ico: "route", texto: "Ajustes: redes que se escanean", claves: "subred rango interfaz red adaptador", run: () => goToSetting("aj-red") },
     { ico: "info", texto: "Ajustes: qué no puede hacer la aplicación", claves: "límites ayuda ipv6 consumo", run: () => goToSetting("aj-limites") },
     { ico: "info", texto: "Ajustes: versión y acerca de", claves: "api actualizar", run: () => goToSetting("aj-acerca") },
-    { ico: "shield", texto: "Abrir la defensa ARP", claves: "router suplantación seguridad protección espía", run: () => goToSetting("aj-defensa") },
+    { ico: "shield", texto: "Abrir la defensa de esta PC", claves: "arp router suplantación seguridad protección espía", run: () => goToSetting("aj-defensa") },
     { ico: "bolt", texto: "Prueba de velocidad de internet", claves: "lento mbps megas speedtest", run: () => goToSetting("aj-velocidad") },
     { ico: "download", texto: "Exportar dispositivos (Excel)", run: () => { location.href = "/api/export/devices.csv?excel=1"; } },
     { ico: "upload", texto: "Importar nombres, grupos y notas (CSV)", run: () => goToSetting("aj-datos") },
-    { ico: "storage", texto: "Copias de seguridad de la base", claves: "backup respaldo restaurar datos", run: () => goToSetting("aj-datos") },
+    { ico: "storage", texto: "Copias de seguridad de la base", claves: "backup respaldo restaurar volver recuperar datos", run: () => goToSetting("aj-copias") },
+    { ico: "phone", texto: "Ajustes: ver el panel desde el móvil", claves: "teléfono dirección celular tablet wifi abrir", run: () => goToSetting("aj-general") },
+    { ico: "power", texto: "Ajustes: abrir con Windows y vigilar internet", claves: "arranque inicio automático encender internet general", run: () => goToSetting("aj-general") },
     { ico: "trash", texto: "Olvidar equipos que ya no se ven", run: () => goToSetting("aj-datos") },
     { ico: "logo", texto: "Cambiar el tema", pista: "T", run: cycleTheme },
     { ico: "keyboard", texto: "Ver los atajos de teclado", pista: "?", run: openHelp },
@@ -5560,9 +5312,10 @@ function handleGo(go) {
   else if (kind === "dev") { navigate("dispositivos"); openDrawer(Number(val)); }
   else if (kind === "alert") { state.alertSel = go.slice(6); state.alertState = "unread"; navigate("alertas"); }
   else if (kind === "settings") goToSetting(val);
+  else if (kind === "analisis") segIr(val);      // un apartado de Análisis: analisis:salud, analisis:puertos…
   else if (kind === "que-vio") {
     // Desde el aviso de la tarjeta: a la explicación larga, con el foco en ella.
-    navigate("analisis");
+    segIr("barrido");
     setTimeout(() => {
       const panel = $("#que-vio");
       if (!panel) return;
@@ -5575,12 +5328,30 @@ function handleGo(go) {
     }, 0);
   }
 }
+/* Un doble clic, o Intro mantenido, no contesta también a lo que aparece después en el mismo sitio: la segunda
+   pulsación solo vale si el botón sigue siendo el mismo. Los de `unaVez` pasan al siguiente sin cambiar de botón. */
+const unaVez = new Set(["casa-guardar", "casa-dar", "rev-responder", "rev-saltar", "rev-deshacer", "rev-seguir"]);
+const ultimaPulsacion = { en: 0, firma: "" };
+function repetida(ev, boton) {
+  const ahora = Date.now(), firma = JSON.stringify(boton.dataset), seguida = ahora - ultimaPulsacion.en < 350;
+  const sobra = unaVez.has(boton.dataset.hacer) ? ev.detail > 1 || seguida
+    : firma !== ultimaPulsacion.firma && (ev.detail > 1 || (ev.detail === 0 && seguida));
+  ultimaPulsacion.en = ahora;
+  if (!sobra) ultimaPulsacion.firma = firma;
+  return sobra;
+}
 function onGlobalClick(ev) {
   const t = ev.target;
   const go = t.closest("[data-go]");
   if (go) { ev.preventDefault(); handleGo(go.dataset.go); return; }
   const segLink = t.closest("a[data-seg]");
   if (segLink) { ev.preventDefault(); navigate("dispositivos", { segment: segLink.dataset.seg }); return; }
+  const hacer = t.closest("[data-hacer]");
+  if (hacer) {
+    const fn = acciones[hacer.dataset.hacer];
+    if (fn && hacer.getAttribute("aria-disabled") !== "true") { ev.preventDefault(); if (!repetida(ev, hacer)) void fn(hacer, ev); }
+    return;
+  }
   const run = t.closest("[data-run]");
   if (run) { if (run.dataset.run === "identify") void identifyAll(); return; }
   const copy = t.closest(".copy-btn");
@@ -5695,6 +5466,9 @@ function onKeydown(e) {
   if (!state.shortcutsEnabled) return;
   const tag = (document.activeElement && document.activeElement.tagName) || "";
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) || e.ctrlKey || e.altKey || e.metaKey || topModal()) return;
+  // Las teclas propias de una pantalla mandan sobre las del panel (en Revisar, 1 a 4 contestan).
+  const suya = vistas[state.view] && vistas[state.view].tecla;
+  if (suya && suya(e)) { e.preventDefault(); return; }
   const k = e.key;
   if (k === "/") { e.preventDefault(); navigate("dispositivos"); setTimeout(() => { $("#search").focus(); $("#search").select(); }, 30); }
   else if (k === "r" || k === "R") { e.preventDefault(); void doScan(); }
@@ -5703,7 +5477,7 @@ function onKeydown(e) {
   else if (k === "?") { e.preventDefault(); openHelp(); }
   else if ((k === "j" || k === "J") && state.drawerId != null) { e.preventDefault(); stepDrawer(1); }
   else if ((k === "k" || k === "K") && state.drawerId != null) { e.preventDefault(); stepDrawer(-1); }
-  else if (k >= "1" && k <= "6") { e.preventDefault(); navigate(VIEWS[Number(k) - 1]); }
+  else if (k >= "1" && k <= String(VIEWS.length)) { e.preventDefault(); navigate(VIEWS[Number(k) - 1]); }
 }
 
 /* ===================================== arranque ===================================== */
@@ -5764,7 +5538,7 @@ function bindUI() {
   });
   $$("#device-table thead th[data-sort] .th-sort").forEach((b) => b.addEventListener("click", () => setSort(b.parentElement.dataset.sort)));
   $("#bulk-clear").addEventListener("click", clearSelection);
-  $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk)));
+  $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk, b.dataset.valor)));
   $("#undo-btn").addEventListener("click", ejecutarDeshacer);
   $("#undo-close").addEventListener("click", cerrarDeshacer);
 
@@ -5840,7 +5614,7 @@ function bindUI() {
     avisoNombre();
     $("#edit-name").focus();
   });
-  // Explicaciones breves («MAC privada»): ratón, teclado y toque.
+  // Explicaciones breves («Dirección cambiante»): ratón, teclado y toque.
   const tipDe = (el) => (el && el.closest ? el.closest(".tip-btn") : null);
   document.addEventListener("mouseover", (e) => { const b = tipDe(e.target); if (b && b !== tipAncla) mostrarTip(b); });
   document.addEventListener("mouseout", (e) => {
@@ -5898,8 +5672,6 @@ function bindUI() {
   $("#routed-interface-form").addEventListener("submit", saveRoutedInterface);
   $("#router-integration-form").addEventListener("submit", syncRouterIdentity);
   $("#ri-forget").addEventListener("click", forgetRouterIdentity);
-  $("#speed-btn").addEventListener("click", runSpeedtest);
-  $("#backup-btn").addEventListener("click", backupAhora);
   $("#stale-btn").addEventListener("click", staleBuscar);
   $("#stale-result").addEventListener("click", (ev) => {
     const b = ev.target.closest("[data-stale]");
@@ -5957,12 +5729,11 @@ function init() {
   $("#shortcuts-enabled").checked = state.shortcutsEnabled;
   bindUI();
   restoreFromUrl();
-  watchSettingsNav();
   switchView(viewFromHash() || "resumen");
   onRuleFormChange();
 
   void Promise.all([loadStatus(), loadDevices(), loadAlerts()]).then(() => {
-    void loadOverview();
+    void loadOverview().then(() => setTimeout(() => emitir("abierto"), 500));
     void loadRelated();
     void loadInsights(false).then(renderRouterIntegration);
   });

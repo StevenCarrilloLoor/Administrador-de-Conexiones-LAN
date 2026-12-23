@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from agent import apple_models
 from agent import identity_explain
+from agent.en_palabras import con_tildes, varios
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -30,6 +31,7 @@ from agent.presence_daily import (
     uncovered,
 )
 from agent.presence_history import analyze_presence
+from agent.security_review import por_revisar
 from agent.watch_guard import CAIDA
 from agent.watch_guard import abrir as abrir_incidencia
 from db.repositories import parse_iso
@@ -473,7 +475,7 @@ def display_name(row: dict, profile: dict | None = None) -> str:
     # por barra ("Red (router/AP TP-Link)", "Router / Gateway"). En un titulo que
     # se recorta, la primera palabra ya dice lo que el usuario necesita saber.
     if tipo:
-        tipo = str(tipo).split("(")[0].split("/")[0].strip(" ·")
+        tipo = con_tildes(str(tipo).split("(")[0].split("/")[0].strip(" ·"))
 
     partes = [p for p in (marca, tipo) if p]
     # Marca y tipo repetidos ("TP-Link" + "Red (router/AP TP-Link)") no aportan dos veces.
@@ -577,7 +579,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     out["identity_summary"] = identity_explain.summary(row, profile)
     reason = identity_explain.unknown_reason(row, profile, online=out["online"])
     out["unknown_reason"] = reason
-    out["next_step"] = identity_explain.next_step(reason)
+    out["next_step"] = identity_explain.next_step(reason, out["display_name"])
     out["identity_confidence"] = int(profile.get("confidence") or 0)
     evidence = profile.get("evidence") or []
     # Cada evidencia lleva su fuente en palabras del dueño y su grupo (lo vio en
@@ -625,6 +627,7 @@ def to_device_out(row: dict, ttl: int, profile: dict | None = None,
     # vio el escaner). Sin esta marca, cable y Wi-Fi parecian dos equipos ajenos.
     macs = local_macs if local_macs is not None else local_mac_addresses()
     out["is_self"] = normalize_mac(row.get("mac")) in macs
+    out["needs_review"] = por_revisar(row, datetime.now(timezone.utc), propia=out["is_self"])
     return out
 
 
@@ -975,7 +978,7 @@ def forget_devices(body: ForgetIn, request: Request):
     if not body.apply:
         n = len(se_pueden)
         respuesta.update(applied=False, forgotten=[], message=(
-            f"Se olvidarían {n} equipo(s)." if n else "Ninguno se puede olvidar."))
+            f"Se {'olvidaría' if n == 1 else 'olvidarían'} {varios(n, 'equipo', 'equipos')}." if n else "Ninguno se puede olvidar."))
         return respuesta
     copia = None
     if se_pueden and st.backup.enabled:
@@ -1004,9 +1007,9 @@ def forget_devices(body: ForgetIn, request: Request):
             it.update(forgettable=False,
                       reason="Se volvió a conectar: no se ha olvidado.")
     n = len(olvidados)
-    mensaje = f"{n} equipo(s) olvidado(s)." if n else "No se olvidó ningún equipo."
+    mensaje = f"{varios(n, 'equipo olvidado', 'equipos olvidados')}." if n else "No se olvidó ningún equipo."
     if n and copia is None:
-        mensaje += (" Las copias de seguridad están desactivadas (backup_keep = 0): "
+        mensaje += (" Las copias de seguridad están apagadas: "
                     "no se hizo copia previa y no se puede recuperar.")
     respuesta.update(
         applied=True, forgotten=olvidados, backup=copia,
@@ -1407,7 +1410,9 @@ def watch_device(device_id: int, body: WatchIn, request: Request):
     )
 
 
-_BULK_ACTIONS = {"block", "unblock", "watch", "unwatch", "group"}
+# Acciones que escriben un dato del equipo, con el mismo nombre que en PATCH.
+_BULK_CAMPO = {"group": "device_group", "trust": "trust", "owner": "owner"}
+_BULK_ACTIONS = {"block", "unblock", "watch", "unwatch", *_BULK_CAMPO}
 
 
 def _pending_reasons(report: dict | None) -> dict[int, str]:
@@ -1442,13 +1447,16 @@ def bulk_action(body: BulkActionIn, request: Request):
     if body.action not in _BULK_ACTIONS:
         raise HTTPException(status_code=422,
                             detail=f"accion invalida; use una de {sorted(_BULK_ACTIONS)}")
-    if body.action == "group" and body.device_group is None:
+    campo = _BULK_CAMPO.get(body.action)
+    valor = getattr(body, campo) if campo else None
+    if campo and valor is None:
         raise HTTPException(status_code=422,
-                            detail="La accion 'group' requiere device_group (usa \"\" para quitarlo).")
+                            detail=f"La accion '{body.action}' requiere {campo} (usa \"\" para quitarlo).")
 
     solicitados = list(dict.fromkeys(int(value) for value in body.device_ids))
     ok: list[int] = []
     fallidos: list[dict] = []
+    anteriores: list[dict] = []
 
     for device_id in solicitados:
         row = st.device_repo.get(device_id)
@@ -1471,9 +1479,12 @@ def bulk_action(body: BulkActionIn, request: Request):
                 st.rule_repo.delete_for_device("block", device_id)
             elif body.action in {"watch", "unwatch"}:
                 poner_vigilancia(st, device_id, body.action == "watch")
-            elif body.action == "group":
-                st.device_repo.update_meta(device_id,
-                                           device_group=body.device_group or "")
+                anteriores.append({"device_id": device_id, "watched": bool(row.get("is_watched"))})
+            elif campo:
+                if st.device_repo.update_meta(device_id, **{campo: valor}) is None:
+                    fallidos.append({"device_id": device_id, "reason": "El dispositivo ya no existe."})
+                    continue
+                anteriores.append({"device_id": device_id, campo: row.get(campo) or None})
             ok.append(device_id)
         except Exception as exc:                       # pragma: no cover - defensivo
             fallidos.append({"device_id": device_id, "reason": str(exc)})
@@ -1512,17 +1523,19 @@ def bulk_action(body: BulkActionIn, request: Request):
     # `audit()` ya recibe la accion como primer parametro posicional: reutilizar
     # ese nombre como clave adicional choca con el propio argumento.
     audit("bulk_action", kind=body.action, requested=len(solicitados),
-          succeeded=len(ok), failed=len(fallidos))
+          succeeded=len(ok), failed=len(fallidos), **({campo: valor} if campo else {}))
     mensaje = (
-        f"{len(ok)} de {len(solicitados)} dispositivo(s) procesado(s)."
-        if fallidos else f"{len(ok)} dispositivo(s) procesado(s)."
+        f"Hecho en {len(ok)} de {varios(len(solicitados), 'equipo', 'equipos')}."
+        if fallidos else f"Hecho en {varios(len(ok), 'equipo', 'equipos')}."
     )
     if guardadas:
-        # Sin esto el aviso era "0 de N procesado(s)" y nadie sabia que quedaban
+        # Sin esto el aviso era "0 de N" y nadie sabia que quedaban
         # N reglas guardadas que se aplicaran solas (al abrir como administrador,
         # cuando el equipo vuelva...).
         mensaje += (
-            f" {guardadas} regla(s) de bloqueo quedaron guardadas sin aplicar: "
+            " 1 regla de bloqueo quedó guardada sin aplicar: se aplicará sola cuando sea posible, "
+            "o puedes borrarla en Reglas." if guardadas == 1 else
+            f" {guardadas} reglas de bloqueo quedaron guardadas sin aplicar: "
             "se aplicarán solas cuando sea posible, o puedes borrarlas en Reglas."
         )
     return {
@@ -1530,6 +1543,7 @@ def bulk_action(body: BulkActionIn, request: Request):
         "requested": len(solicitados),
         "succeeded": ok,
         "failed": fallidos,
+        "previous": anteriores,
         "enforcement": enforcement,
         "message": mensaje,
     }

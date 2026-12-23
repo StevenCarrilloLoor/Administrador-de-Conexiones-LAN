@@ -221,7 +221,7 @@ def test_el_panel_solo_envia_campos_que_el_servidor_conoce():
     from pathlib import Path
 
     from api.routers.alerts import AckManyIn
-    js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
+    from panel import APP_JS as js
     cuerpos = re.findall(r'api\("/api/alerts/ack",\s*\{[^}]*?JSON\.stringify\((\{[^}]*\})\)', js)
     assert len(cuerpos) == 2, cuerpos
     campos = {campo for cuerpo in cuerpos for campo in re.findall(r"(\w+)\s*:", cuerpo)}
@@ -453,18 +453,18 @@ async def test_el_mensaje_de_la_vista_previa_sale_de_los_recuentos(client, app):
     desconocidas = "".join(f"AA:00:00:00:99:{i:02X},X\n" for i in range(50))
     assert await mensaje("mac,nombre\n" + desconocidas) == (
         "Ninguna fila coincide con un equipo del inventario: no hay cambios. "
-        "Aparte: 50 fila(s) sin equipo en el inventario.")
+        "Aparte: 50 filas sin equipo en el inventario.")
     assert await mensaje("mac,nombre\n") == (
         "El archivo no tiene filas de datos: no hay nada que importar.")
     largo = "n" * 121
     assert (await mensaje(f"mac,nombre\nAA:00:00:00:67:01,{largo}\nAA:00:00:00:67:01,{largo}\n")
             ).startswith("Ninguna fila se pudo usar: no hay cambios.")
     assert await mensaje("mac,nombre\nAA:00:00:00:67:01,Tele\nAA:00:00:00:99:01,X\n") == (
-        "No hay cambios: 1 fila(s) coinciden con el inventario. "
-        "Aparte: 1 fila(s) sin equipo en el inventario.")
+        "No hay cambios: 1 fila coincide con el inventario. "
+        "Aparte: 1 fila sin equipo en el inventario.")
     assert await mensaje("mac,nombre\nAA:00:00:00:67:01,Tele\n") == (
         "El archivo coincide con el inventario: no hay cambios.")
-    assert await mensaje("mac,nombre\nAA:00:00:00:67:01,Radio\n") == "1 equipo(s) cambiarían."
+    assert await mensaje("mac,nombre\nAA:00:00:00:67:01,Radio\n") == "1 equipo cambiaría."
 
 
 def _archivo_de(tamano: int) -> bytes:
@@ -541,7 +541,7 @@ async def test_olvidar_otro_equipo_el_mismo_dia_no_pisa_la_copia_anterior(
     assert ra["backup"] != rb["backup"], "dos borrados en el mismo segundo: '-2'"
     assert _tiene(carpeta / ra["backup"], a), "antes la segunda copia sustituia a la primera"
     assert _tiene(carpeta / rb["backup"], b) and not _tiene(carpeta / rb["backup"], a)
-    assert ra["message"] == "1 equipo(s) olvidado(s)."
+    assert ra["message"] == "1 equipo olvidado."
     assert app.state.backup.daily_copies() == [], "la copia diaria no se toca"
 
 
@@ -594,8 +594,8 @@ async def test_con_las_copias_desactivadas_el_mensaje_lo_dice(client, app, sin_m
     dev = _viejo(app, "4E:00:00:00:70:03", "10.0.70.3")
     r = (await client.post("/api/devices/forget", json={"device_ids": [dev], "apply": True})).json()
     assert r["forgotten"] == [dev] and r["backup"] is None
-    assert r["message"] == ("1 equipo(s) olvidado(s). Las copias de seguridad están "
-                            "desactivadas (backup_keep = 0): no se hizo copia previa y no se "
+    assert r["message"] == ("1 equipo olvidado. Las copias de seguridad están "
+                            "apagadas: no se hizo copia previa y no se "
                             "puede recuperar.")
     with pytest.raises(BackupDisabled):
         app.state.backup.backup_before_forget()
@@ -612,7 +612,7 @@ _OLVIDABLE = {"id": 7, "name": "Móvil viejo", "mac": "4E:00:00:00:70:07", "forg
 @con_node
 @pytest.mark.parametrize("copias, esperado", [
     ({"body": {"enabled": True, "keep": 7}}, "Antes se guarda una copia de seguridad de la base."),
-    ({"body": {"enabled": False, "keep": 0}}, "Las copias de seguridad están desactivadas"),
+    ({"body": {"enabled": False, "keep": 0}}, "Las copias de seguridad están apagadas"),
     ({"status": 500, "body": {"detail": "x"}}, "No se pudo comprobar si las copias"),
 ])
 def test_el_panel_solo_promete_la_copia_si_las_copias_estan_activas(js, copias, esperado):
