@@ -536,15 +536,17 @@ def test_sugerencias_de_nombre_sin_repetir_y_sin_inventar(js):
 # Lista: «Por revisar», marca de origen del nombre y «MAC privada» explicada
 # --------------------------------------------------------------------------- #
 @con_node
-def test_por_revisar_solo_lo_reciente_sin_marcar_y_nunca_esta_pc(js):
+def test_por_revisar_es_lo_que_dice_el_servidor(js):
+    # Qué cuenta (de esta semana, sin marcar, nunca esta PC) lo decide el servidor en needs_review y lo prueba
+    # test_por_revisar.py. Aquí se comprueba que el panel no lo vuelve a calcular con la fecha ni la marca.
     r = js(f"""
         const hace = (dias) => new Date(Date.now() - dias * 86400e3).toISOString();
         __equipos([
-          {json.dumps(equipo(1, online=True))},
-          {json.dumps(equipo(2, online=True, trust="mio"))},
-          Object.assign({json.dumps(equipo(3, online=False))}, {{ last_seen: hace(40) }}),
-          Object.assign({json.dumps(equipo(4, online=False))}, {{ last_seen: hace(3) }}),
-          {json.dumps(equipo(5, online=True, is_self=True))},
+          Object.assign({json.dumps(equipo(1, online=True, needs_review=True))}, {{ last_seen: hace(40) }}),
+          {json.dumps(equipo(2, online=True, trust="mio", needs_review=False))},
+          Object.assign({json.dumps(equipo(3, online=True, needs_review=False))}, {{ last_seen: hace(0) }}),
+          {json.dumps(equipo(4, online=False, needs_review=True))},
+          {json.dumps(equipo(5, online=True))},
         ]);
         return state.devices.filter(porRevisar).map((d) => d.id);
     """)
