@@ -66,7 +66,7 @@
 /* Sin botón, las instrucciones necesitan su renglón: al lado del título lo partirían todo. */
 .aju-ph:has(.aju-mano){display:block}
 .aju-ph:has(.aju-mano) .aju-pend{flex-wrap:wrap;gap:4px 20px;margin-top:10px}
-.aju-mano{flex:1 1 320px}
+.aju-mano{flex:1 1 320px;max-width:68ch}
 .aju-pend .ico,.aju-espera .ico{color:var(--accent)}
 .aju-grupo{display:grid;grid-template-columns:136px minmax(0,1fr);gap:20px;padding:18px 24px;border-top:1px solid var(--line)}
 .aju-grupo h3{font-family:var(--display);font-size:var(--fs-xl);line-height:24px}
