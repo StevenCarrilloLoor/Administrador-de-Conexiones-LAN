@@ -85,6 +85,27 @@ def test_la_velocidad_se_guarda_con_su_medio_y_se_compara_con_el_plan(db):
     assert h["running"] is False
 
 
+def test_las_pruebas_de_otra_casa_no_se_mezclan_con_las_de_esta(casa):
+    """Con 900 Mbps medidos en otro sitio, «lo habitual aquí» y las barras decían algo que aquí nunca pasó."""
+    otra, sin_mac = "192.168.1.0/24@AA:BB:CC:00:00:99", "192.168.1.0/24"
+    aqui = "192.168.1.0/24@AA:BB:CC:00:00:01"
+    for red, bajada in ((otra, 900.0), (otra, 910.0), (aqui, 50.0), (sin_mac, 55.0), ("", 60.0), ("10.0.0.0/24", 5.0)):
+        casa.svc.speeds.add({"network": red, "download_mbps": bajada}, T0)
+    casa.pasar(15)
+    h = casa.svc.historial_velocidad()
+    assert sorted(t["download_mbps"] for t in h["tests"]) == [50.0, 55.0, 60.0], "sin saber de dónde es, no se descarta"
+    assert h["typical_download_mbps"] == 55.0 and h["elsewhere"] == 3
+    assert h["elsewhere_text"] == "Hay 3 pruebas hechas en otras redes: no se comparan con las de esta."
+    assert len(casa.svc.historial_velocidad(1)["tests"]) == 1 and casa.svc.historial_velocidad(1)["elsewhere"] == 3
+
+
+def test_sin_pruebas_de_fuera_no_se_dice_nada_de_ellas(casa):
+    casa.pasar(15)
+    casa.svc.speeds.add({"network": "192.168.1.0/24@AA:BB:CC:00:00:01", "download_mbps": 50.0}, T0)
+    h = casa.svc.historial_velocidad()
+    assert h["elsewhere"] == 0 and h["elsewhere_text"] is None and len(h["tests"]) == 1
+
+
 def test_una_prueba_fallida_no_entra_en_el_historial(casa):
     r = casa.svc.probar_velocidad(medir=lambda avisar: {"ok": False, "error": "HTTP 429"})
     assert r["ok"] is False and casa.svc.historial_velocidad()["tests"] == []

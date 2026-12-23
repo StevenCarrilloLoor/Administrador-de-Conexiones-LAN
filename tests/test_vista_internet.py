@@ -379,6 +379,17 @@ def test_sin_pruebas_o_sin_plan_no_se_inventa_nada(js, casa):  # noqa: F811
 
 
 @con_node
+def test_las_pruebas_hechas_en_otra_casa_se_cuentan_pero_no_se_pintan(js, casa):  # noqa: F811
+    fuera = {"elsewhere": 2, "elsewhere_text": "Hay 2 pruebas hechas en otras redes: no se comparan con las de esta."}
+    r = js(escena(VACIO, vel=velocidad(**fuera)) + f"""
+      await abrir(); const nada = leer("#inet-vel");
+      pon("/api/internet/speedtests", {J(velocidad(212, **fuera))}); await inetLeer("vel"); return {{ nada, con: leer("#inet-vel") }};
+    """)
+    assert r["nada"].startswith("En esta red todavía no se ha medido") and fuera["elsewhere_text"] in r["nada"]
+    assert fuera["elsewhere_text"] in r["con"] and r["con"].startswith("212 Mbps")
+
+
+@con_node
 def test_lo_contratado_se_comprueba_antes_de_guardarlo(js, casa):  # noqa: F811
     r = js(escena(VACIO, vel=velocidad(212, plan=None)) + """
       await abrir(); pedido();

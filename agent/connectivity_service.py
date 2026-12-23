@@ -19,6 +19,7 @@ from db.repositories import AlertRepository, parse_iso
 
 from . import internet_monitor as im
 from . import speedtest
+from .en_palabras import varios
 
 log = logging.getLogger("lanmanager.connectivity")
 
@@ -30,6 +31,12 @@ PERIODO_AUTO = {"daily": timedelta(hours=24), "6h": timedelta(hours=6)}
 # Las fases de una prueba de velocidad, en orden, y el dato que da cada una.
 FASES = (("latencia", "Respuesta", "latency_ms", "ms"), ("bajada", "Bajada", "download_mbps", "Mbps"),
          ("subida", "Subida", "upload_mbps", "Mbps"))
+
+
+def _misma_red(a: str, b: str) -> bool:
+    """«rango@MAC del router». Donde falta la MAC basta el rango; si no se sabe ni eso, no se descarta."""
+    (ra, _, ma), (rb, _, mb) = a.partition("@"), b.partition("@")
+    return not ra or not rb or (ra == rb and (not ma or not mb or ma == mb))
 
 
 class Ocupado(Exception):
@@ -181,14 +188,21 @@ class ConnectivityService:
         return speedtest.frente_al_plan(resultado, self._pref("plan_down_mbps"),
                                         self._pref("plan_up_mbps"))
 
-    def historial_velocidad(self, limit: int = 60, network: Optional[str] = None) -> dict:
-        filas = self.speeds.recent(limit, network)
+    def historial_velocidad(self, limit: int = 60) -> dict:
+        """Las pruebas de la red en la que está esta PC. Las de otra casa no dicen si llega lo contratado en esta:
+        solo se cuenta cuántas hay (`elsewhere`)."""
+        todas = self.speeds.recent(1000)
+        aqui = (self.monitor.current() or {}).get("network") or self.monitor.repo.last_network() or ""
+        propias = [f for f in todas if _misma_red(f["network"], aqui)]
+        filas, otras = propias[:limit], len(todas) - len(propias)
         for f in filas:
             f["truncated"] = bool(f["truncated"])
             f["plan"] = self.frente_al_plan(f)
             f["bufferbloat"] = speedtest.demora_por_carga(f["latency_ms"], f["loaded_latency_ms"])
         bajadas = sorted(f["download_mbps"] for f in filas if f["download_mbps"] is not None)
-        return {"tests": filas, "running": self._probando.locked(), "phase": self.fase,
+        return {"tests": filas, "running": self._probando.locked(), "phase": self.fase, "elsewhere": otras,
+                "elsewhere_text": f"Hay {varios(otras, 'prueba hecha', 'pruebas hechas')} en otras redes: no se comparan "
+                                  "con las de esta." if otras else None,
                 "typical_download_mbps": bajadas[len(bajadas) // 2] if len(bajadas) >= 3 else None,
                 "plan": {"down_mbps": self._pref("plan_down_mbps"),
                          "up_mbps": self._pref("plan_up_mbps")}}
