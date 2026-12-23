@@ -1,6 +1,7 @@
 """Internet, Wi-Fi y ajustes conectados a la app: avisos, API y preferencias."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -150,8 +151,9 @@ def test_que_falla_reconoce_un_parpadeo(casa):
 # -- preferencias -------------------------------------------------------------------------
 def test_preferencias_validan_todo_antes_de_guardar_nada(db):
     p = Preferencias(SettingsRepository(db))
-    with pytest.raises(ValueError, match="plan_down_mbps"):
+    with pytest.raises(ValueError, match="Bajada contratada") as e:
         p.actualizar({"daily_digest": True, "plan_down_mbps": "mucho"})
+    assert e.value.campo == "plan_down_mbps"
     assert p.get("daily_digest") is False
     assert p.actualizar({"plan_down_mbps": 300, "notify_people": [" Ana ", "Ana", ""]})["notify_people"] == ["Ana"]
     with pytest.raises(ValueError):
@@ -267,7 +269,7 @@ def test_los_limites_del_formulario_son_los_de_la_carga(ini):
             Config.save_values({(a.section, a.key): str(escrito)})
             assert getattr(Config.load(), a.attr) == leido, a.key
             if escrito != leido:
-                with pytest.raises(ValueError, match=str(leido)):
+                with pytest.raises(ValueError, match=re.escape(spec.con_puntos(leido))):
                     spec.validar({a.key: escrito})
         Config.save_values({(a.section, a.key): str(getattr(Config, a.attr))})
 
@@ -299,8 +301,9 @@ def test_un_ajuste_fijado_por_variable_se_dice(ini, monkeypatch):
     from api.config import Config
     monkeypatch.setenv("LANMGR_INTERVAL", "45")
     assert next(f for f in spec.describir(Config.load())["settings"] if f["key"] == "interval")["locked"]
-    with pytest.raises(ValueError, match="LANMGR_INTERVAL"):
+    with pytest.raises(ValueError, match="Lo fija un ajuste de Windows") as e:
         spec.guardar({"interval": 60})
+    assert "LANMGR_INTERVAL" in e.value.tecnico
 
 
 async def test_la_contrasena_del_panel_solo_se_cambia_en_esta_pc(app, ini):
