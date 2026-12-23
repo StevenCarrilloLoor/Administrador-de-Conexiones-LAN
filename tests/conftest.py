@@ -34,6 +34,8 @@ def _sin_red_de_windows(monkeypatch):
     import agent.discovery as discovery
     monkeypatch.setattr(discovery, "windows_neighbor_scan_subnet", lambda *a, **k: [])
     monkeypatch.setattr(discovery, "_sendarp", lambda ip: None)
+    # La tabla de vecinos de esta PC cambia de un minuto a otro y en GitHub es otra.
+    monkeypatch.setattr(discovery, "_tabla_nativa", lambda indice: None)
     # Lo que vio cada barrido vive en el modulo: una prueba no puede dejarle a
     # otra una red "barrida a medias" (el escaner no daria bajas en ella).
     monkeypatch.setattr(discovery, "_ULTIMOS", {})

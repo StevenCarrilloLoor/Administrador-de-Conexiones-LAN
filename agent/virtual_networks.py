@@ -22,7 +22,6 @@ import ipaddress
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -30,7 +29,7 @@ import queue
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Union
 
 log = logging.getLogger("lanmanager.virtual")
 
@@ -52,10 +51,6 @@ CHECK_BUDGET = 6.0
 JOIN_TIMEOUT = 60.0
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-_NEIGHBOR_RE = re.compile(
-    r"^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+"
-    r"([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+(\S+)\s*$")
-
 
 def tipo_de(descripcion: Optional[str]) -> Optional[tuple[str, str]]:
     """("zerotier", "ZeroTier")... para las redes de pares que se muestran."""
@@ -63,32 +58,30 @@ def tipo_de(descripcion: Optional[str]) -> Optional[tuple[str, str]]:
     return next(((clave, nombre) for clave, nombre in _TIPOS if clave in texto), None)
 
 
-def parse_neighbors(salida: str, red: str, *, excluir: set[str]) -> list[dict]:
-    """Vecinos con MAC de `netsh ... show neighbors` dentro de `red`.
+def parse_neighbors(salida: Union[str, list], red: str, *, excluir: set[str]) -> list[dict]:
+    """Vecinos con MAC dentro de `red`. `salida`: las filas de discovery.leer_vecinos, o el
+    texto de `netsh ... show neighbors`.
 
     Se quedan los utiles para saber quien hay: Reachable (activo ahora) y los
     vistos antes (Stale, Delay, Probe). No cuentan Unreachable, Incomplete ni
     Permanent (entradas fijas), ni multidifusion o difusion, ni las direcciones
     de `excluir` (la propia PC y la puerta virtual).
     """
-    from .oui import normalize_mac
+    from .discovery import _filas_de_netsh
     try:
         network = ipaddress.ip_network(red, strict=False)
     except ValueError:
         return []
     filas: dict[str, dict] = {}
-    for linea in salida.splitlines():
-        m = _NEIGHBOR_RE.match(linea)
-        if not m:
-            continue
-        estado = m.group(3).lower()
+    for vecino in _filas_de_netsh(salida) if isinstance(salida, str) else salida:
+        estado = vecino["state"]
         if estado not in {"reachable", "stale", "delay", "probe"}:
             continue
         try:
-            ip = ipaddress.ip_address(m.group(1))
+            ip = ipaddress.ip_address(vecino["ip"])
         except ValueError:
             continue
-        mac = normalize_mac(m.group(2))
+        mac = vecino["mac"]
         if (ip not in network or ip in (network.network_address, network.broadcast_address)
                 or str(ip) in excluir or not mac or int(mac.split(":", 1)[0], 16) & 1):
             continue
@@ -169,7 +162,7 @@ class VirtualNetworks:
         self._tailscale_exe = tailscale_exe
         self._subnets = subnets_provider or _subredes_virtuales
         self._ifindex = ifindex_provider or _indices_por_ip
-        self._neighbors = neighbors_runner or _netsh_neighbors
+        self._neighbors = neighbors_runner or _vecinos
         self._tailscale = tailscale_runner or self._tailscale_status
         self._sendarp = sendarp
 
@@ -425,7 +418,7 @@ def _subredes_virtuales():
 
 
 def _indices_por_ip() -> dict[str, int]:
-    """IP local -> indice de interfaz de Windows (el que espera netsh)."""
+    """IP local -> indice de interfaz de Windows (el que lleva la tabla de vecinos)."""
     if sys.platform != "win32":
         return {}
     from scapy.arch.windows import get_windows_if_list
@@ -437,9 +430,10 @@ def _indices_por_ip() -> dict[str, int]:
     return indices
 
 
-def _netsh_neighbors(indice: int) -> str:
-    resultado = subprocess.run(
-        ["netsh", "interface", "ipv4", "show", "neighbors", f"interface={int(indice)}"],
-        capture_output=True, text=True, errors="replace", timeout=5, check=False,
-        creationflags=_CREATE_NO_WINDOW)
-    return resultado.stdout or ""
+def _vecinos(indice: int) -> list[dict]:
+    from . import discovery
+    filas = discovery.leer_vecinos(indice)
+    if filas is None:
+        # Sin tabla no se sabe con quien hablo esta PC: se dice, no es una lista vacia.
+        raise OSError("Windows no dio la tabla de vecinos")
+    return filas

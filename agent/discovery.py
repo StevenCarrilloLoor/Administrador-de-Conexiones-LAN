@@ -247,11 +247,115 @@ def _parse_windows_arp(output: str, cidr: str) -> list[dict]:
 _ESTADOS_DUDOSOS = ("stale", "delay", "probe")
 
 
+# Estados de un vecino (NL_NEIGHBOR_STATE), por su numero, con el nombre que les da
+# netsh en ingles.
+_ESTADOS_DE_VECINO = ("unreachable", "incomplete", "probe", "delay", "stale", "reachable",
+                      "permanent")
+# MIB_IPNET_ROW2, lo que se usa: familia e IPv4 (en 0 y 4), indice del adaptador (28),
+# MAC (40), su largo (72) y estado (76). La tabla lleva delante la cuenta, en 8 bytes.
+_FILA_DE_VECINO = struct.Struct("<H2x4s20xI8x6s26xIi8x")
+_FILAS_DE_VECINOS_MAX = 1_000_000
+_NETSH_VECINO = re.compile(
+    r"^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+"
+    r"([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+"
+    r"(\S+)\s*$"
+)
+
+
+def _filas_de_vecinos(bufer: bytes, indice: int) -> list[dict]:
+    """[{ip, mac, state}] de un adaptador, desde una MIB_IPNET_TABLE2 en bytes."""
+    if len(bufer) < 8:
+        raise ValueError("tabla de vecinos sin cabecera")
+    fin = 8 + struct.unpack_from("<I", bufer)[0] * _FILA_DE_VECINO.size
+    if len(bufer) < fin:
+        raise ValueError("tabla de vecinos cortada")
+    filas = []
+    for familia, ip, adaptador, mac, largo, estado in _FILA_DE_VECINO.iter_unpack(bufer[8:fin]):
+        if (familia == socket.AF_INET and adaptador == indice and largo == 6
+                and 0 <= estado < len(_ESTADOS_DE_VECINO)):
+            filas.append({"ip": socket.inet_ntoa(ip), "mac": normalize_mac(mac.hex()),
+                          "state": _ESTADOS_DE_VECINO[estado]})
+    return filas
+
+
+def _tabla_nativa(indice: int) -> Optional[list[dict]]:
+    """Los vecinos IPv4 de un adaptador segun GetIpNetTable2 (None si Windows no los da).
+
+    Solo lee la tabla de esta PC: no envia nada a la red.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    tabla = ctypes.c_void_p()
+    try:
+        iphlpapi = ctypes.windll.iphlpapi
+        codigo = iphlpapi.GetIpNetTable2(ctypes.c_ushort(socket.AF_INET), ctypes.byref(tabla))
+        if codigo == 1168:                       # ERROR_NOT_FOUND: no hay ningun vecino
+            return []
+        if codigo != 0:
+            raise OSError(codigo, f"GetIpNetTable2 devolvio el codigo {codigo}")
+        try:
+            cuantas = struct.unpack("<I", ctypes.string_at(tabla, 4))[0]
+            if cuantas > _FILAS_DE_VECINOS_MAX:
+                raise ValueError(f"la tabla dice tener {cuantas} filas")
+            bufer = ctypes.string_at(tabla, 8 + cuantas * _FILA_DE_VECINO.size)
+        finally:
+            iphlpapi.FreeMibTable(tabla)
+        return _filas_de_vecinos(bufer, indice)
+    except Exception as exc:
+        log.debug("No se pudo leer la tabla de vecinos nativa: %s", exc)
+        return None
+
+
+def _filas_de_netsh(output: str) -> list[dict]:
+    """[{ip, mac, state}] del texto de ``netsh ... show neighbors``."""
+    filas = []
+    for line in output.splitlines():
+        match = _NETSH_VECINO.match(line)
+        if match:
+            filas.append({"ip": match.group(1), "mac": normalize_mac(match.group(2)),
+                          "state": match.group(3).lower()})
+    return filas
+
+
+def _tabla_de_netsh(indice: int) -> Optional[list[dict]]:
+    try:
+        result = subprocess.run(
+            ["netsh", "interface", "ipv4", "show", "neighbors", f"interface={int(indice)}"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("netsh no devolvio la tabla de vecinos: %s", exc)
+        return None
+    return _filas_de_netsh(result.stdout or "") if result.returncode == 0 else None
+
+
+def leer_vecinos(indice: int) -> Optional[list[dict]]:
+    """Vecinos IPv4 de un adaptador, [{ip, mac, state}]; None si no se pudieron leer.
+
+    Es el unico lector: la tabla nativa, y netsh solo de respaldo. netsh da los estados
+    con palabras y aqui solo se entienden en ingles: en un Windows en otro idioma puede
+    no salir ninguno confirmado (y entonces discover() pregunta a toda la red).
+    """
+    filas = _tabla_nativa(indice)
+    return filas if filas is not None else _tabla_de_netsh(indice)
+
+
 def _parse_windows_neighbors(output: str, cidr: str,
                              estados: tuple = ("reachable",)) -> list[dict]:
-    """Extrae vecinos IPv4 utilizables de ``netsh ... show neighbors``.
+    """Los vecinos utilizables (ver _vecinos_de) del texto de ``netsh``."""
+    return _vecinos_de(_filas_de_netsh(output), cidr, estados)
 
-    A diferencia de ``arp -a``, ``netsh`` publica el estado NUD de cada entrada.
+
+def _vecinos_de(filas: list[dict], cidr: str, estados: tuple = ("reachable",)) -> list[dict]:
+    """Los vecinos de `filas` (ver leer_vecinos) utilizables en la red `cidr`.
+
+    A diferencia de ``arp -a``, aqui consta el estado NUD de cada entrada.
     Solo cuenta ``Reachable``: Windows lo acaba de confirmar. ``Stale`` es una MAC
     de antes SIN confirmar ahora, y ``Delay``/``Probe`` son comprobaciones a
     medias (un ``Stale`` al que se le envia algo pasa a ``Delay`` 5 s antes de
@@ -261,22 +365,15 @@ def _parse_windows_neighbors(output: str, cidr: str,
     ``Permanent``: una entrada fijada a mano no prueba que el equipo este.
     """
     network = ipaddress.ip_network(cidr, strict=False)
-    pattern = re.compile(
-        r"^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+"
-        r"([0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+"
-        r"(\S+)\s*$"
-    )
-    valid_states = set(estados)
     found: dict[str, dict] = {}
-    for line in output.splitlines():
-        match = pattern.match(line)
-        if not match or match.group(3).lower() not in valid_states:
+    for fila in filas:
+        if fila["state"] not in estados:
             continue
         try:
-            address = ipaddress.ip_address(match.group(1))
+            address = ipaddress.ip_address(fila["ip"])
         except ValueError:
             continue
-        mac = normalize_mac(match.group(2))
+        mac = fila["mac"]
         if (
             address not in network
             or address in (network.network_address, network.broadcast_address)
@@ -290,7 +387,7 @@ def _parse_windows_neighbors(output: str, cidr: str,
 
 
 def _windows_interface_index(iface: Optional[str]) -> Optional[int]:
-    """Convierte el identificador Npcap/Scapy al índice que espera ``netsh``."""
+    """Convierte el identificador Npcap/Scapy al índice de interfaz de Windows."""
     if not iface:
         return None
     try:
@@ -334,7 +431,7 @@ def windows_neighbor_scan_subnet(
 
     Devuelve SOLO los vecinos confirmados ahora (Reachable). Si se pasa la lista
     `dudosos`, se le anaden los que Windows recuerda sin haberlos confirmado
-    (Stale, Delay, Probe; o todo `arp -a` si netsh no contesta, porque `arp -a`
+    (Stale, Delay, Probe; o todo `arp -a` si no hay otra tabla, porque `arp -a`
     no dice el estado): pueden estar o no, y discover() los confirma con SendARP.
     """
     if sys.platform != "win32":
@@ -362,36 +459,17 @@ def windows_neighbor_scan_subnet(
         list(pool.map(touch, network.hosts()))
     time.sleep(max(0.0, min(float(settle_seconds), 2.0)))
 
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     # La tabla que se lee es la del adaptador por el que Windows ha enviado los
     # datagramas de arriba, que no tiene por que ser el que barre Npcap: con el
     # cable y el Wi-Fi en la misma red, los paquetes salian por uno y se leia la
     # tabla del otro (solo quedaban MAC antiguas).
     destino = gateway or next((str(h) for h in network.hosts() if str(h) != local_ip), None)
     interface_index = _best_interface_index(destino) or _windows_interface_index(iface)
-    if interface_index is not None:
-        try:
-            result = subprocess.run(
-                [
-                    "netsh", "interface", "ipv4", "show", "neighbors",
-                    f"interface={interface_index}",
-                ],
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=5,
-                check=False,
-                creationflags=creationflags,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            # netsh colgado o ausente: se sigue con `arp -a`.
-            log.debug("netsh no devolvio la tabla de vecinos de %s: %s", cidr, exc)
-            result = None
-        if result is not None and result.returncode == 0:
-            if dudosos is not None:
-                dudosos.extend(_parse_windows_neighbors(
-                    result.stdout, str(network), estados=_ESTADOS_DUDOSOS))
-            return _parse_windows_neighbors(result.stdout, str(network))
+    filas = leer_vecinos(interface_index) if interface_index is not None else None
+    if filas is not None:
+        if dudosos is not None:
+            dudosos.extend(_vecinos_de(filas, str(network), _ESTADOS_DUDOSOS))
+        return _vecinos_de(filas, str(network))
 
     try:
         result = subprocess.run(
@@ -401,7 +479,7 @@ def windows_neighbor_scan_subnet(
             errors="replace",
             timeout=5,
             check=False,
-            creationflags=creationflags,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("arp -a no devolvio la tabla de vecinos de %s: %s", cidr, exc)
