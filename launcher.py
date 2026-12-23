@@ -9,7 +9,8 @@ Flujo al iniciar (el .exe pide elevacion via manifiesto requireAdministrator):
   5. Mostrar un icono en la bandeja del sistema con 'Abrir el panel', 'Olvidé la contraseña…' y 'Salir'.
 
 «Cerrar y abrir ahora» lanza AdministradorLAN.exe --relevo=<turno>: espera a que la que
-habia termine de cerrarse y sigue desde el paso 1, sin abrir otra pestaña (agent/relaunch.py).
+habia termine de cerrarse y sigue desde el paso 1. Solo abre otra pestaña si la direccion
+cambia, con --abrir-panel (agent/relaunch.py).
 
 Modo de prueba no interactivo:  AdministradorLAN.exe --selftest
   (o python launcher.py --selftest): arranca el servidor, comprueba /api/auth/status y
@@ -410,12 +411,13 @@ class Relevo:
         self.icono = None                       # lo pone run_tray
         self.bandeja_cerrada = threading.Event()
 
-    def abrir(self) -> None:
-        """Deja la nueva lista y en espera. NoSePudoAbrir: aqui no ha pasado nada."""
+    def abrir(self, abrir_panel: bool = False) -> None:
+        """Deja la nueva lista y en espera. NoSePudoAbrir: aqui no ha pasado nada.
+        `abrir_panel`: la direccion cambia y la pestaña de ahora no podra seguirla."""
         from agent import relaunch
         with self._candado:                     # dos pulsaciones: una sola nueva
             if not self._abierta:
-                relaunch.lanzar(self._exe)
+                relaunch.lanzar(self._exe, abrir_panel=abrir_panel)
                 self._abierta = True
 
     def cerrar(self) -> None:
@@ -464,7 +466,6 @@ def esperar_relevo(turno: str) -> bool:
     if not relaunch.esperar_turno(turno):
         log.warning("No se toma el relevo: la aplicacion anterior ya no lo espera.")
         return False
-    log.info("La aplicacion anterior ha terminado: se sigue con el arranque.")
     return True
 
 
@@ -638,6 +639,8 @@ def main() -> int:
         return selftest()
     from agent import relaunch, startup
     turno = relaunch.turno_de(sys.argv)
+    # En un relevo la pestaña que hay se recarga sola, salvo que cambie la direccion.
+    con_navegador = turno is None or relaunch.ABRIR_PANEL in sys.argv
     if turno is not None and not esperar_relevo(turno):
         return 1
 
@@ -650,7 +653,7 @@ def main() -> int:
             esperar_puerto_libre(cfg)
         if existing_instance(cfg):
             log.info("Ya existe una instancia en el puerto %s; abriendo su dashboard.", cfg.port)
-            if turno is None:       # en un relevo, la pestaña que hay se recarga sola
+            if con_navegador:
                 webbrowser.open(dashboard_url(cfg))
             return 0
         if loopback_port_in_use(cfg):
@@ -680,8 +683,8 @@ def main() -> int:
         if exe is not None:         # sin .exe (desarrollo) no hay nada que volver a abrir
             server.config.app.state.relevo = Relevo(server, thread, exe)
         if wait_until_ready(cfg):
-            log.info("Servidor listo%s.", "; abriendo navegador" if turno is None else "")
-            if turno is None:
+            log.info("Servidor listo%s.", "; abriendo navegador" if con_navegador else "")
+            if con_navegador:
                 webbrowser.open(dashboard_url(cfg))
         else:
             shutdown_server(server, thread, timeout=5.0)

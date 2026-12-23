@@ -33,3 +33,4 @@ async def test_si_no_llego_a_ningun_sitio_no_hay_hora_de_envio(client, enviados)
     enviados.sale = False
     r = (await client.post("/api/notifications/test")).json()
     assert r["results"][0]["ok"] is False and r["sent_at"] is None
+    assert datetime.fromisoformat(r["tried_at"]).tzinfo is not None, "cuándo se intentó sí se sabe"
