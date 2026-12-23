@@ -3,7 +3,7 @@ minúsculas en mitad de una frase.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Optional, Union
 
 from db.repositories import parse_iso
@@ -11,19 +11,21 @@ from db.repositories import parse_iso
 MESES = "ene feb mar abr may jun jul ago sep oct nov dic".split()
 
 
+def dia_y_hora(t: datetime, ahora: datetime, tz: Optional[tzinfo] = None, *, hoy: str = "hoy a las ") -> str:
+    """«hoy a las 14:20», «ayer a las 23:10» o «el 16 dic a las 08:00», en la hora de esta PC (o la de `tz`)."""
+    local, dia = t.astimezone(tz), ahora.astimezone(tz).date()
+    if local.date() == dia:
+        return f"{hoy}{local:%H:%M}"
+    if local.date() == dia - timedelta(days=1):
+        return f"ayer a las {local:%H:%M}"
+    anio = f" de {local.year}" if local.year != dia.year else ""
+    return f"el {local.day} {MESES[local.month - 1]}{anio} a las {local:%H:%M}"
+
+
 def cuando(marca: Union[datetime, str, None], ahora: datetime) -> Optional[str]:
-    """«hoy a las 19:20», «ayer a las 19:20» o «el 19 dic a las 18:05», en la hora de esta PC. None si no se sabe."""
+    """Lo mismo a partir de lo que guarda la base. None si no se sabe."""
     t = parse_iso(marca) if isinstance(marca, str) else marca
-    if t is None:
-        return None
-    t, hoy = t.astimezone(), ahora.astimezone().date()
-    if t.date() == hoy:
-        dia = "hoy"
-    elif t.date() == hoy - timedelta(days=1):
-        dia = "ayer"
-    else:
-        dia = f"el {t.day} {MESES[t.month - 1]}" + ("" if t.year == hoy.year else f" de {t.year}")
-    return f"{dia} a las {t:%H:%M}"
+    return None if t is None else dia_y_hora(t, ahora)
 
 
 def minuscula(texto: str) -> str:

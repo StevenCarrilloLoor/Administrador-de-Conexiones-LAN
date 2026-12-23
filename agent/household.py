@@ -15,7 +15,8 @@ from typing import Callable, Optional
 
 from db.repositories import DailyPresenceRepository, iso, parse_iso
 
-from .internet_monitor import dia_y_hora, duracion
+from .en_palabras import dia_y_hora
+from .internet_monitor import duracion
 
 log = logging.getLogger("lanmanager.household")
 

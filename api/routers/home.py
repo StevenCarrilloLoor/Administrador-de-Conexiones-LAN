@@ -16,7 +16,6 @@ from agent.household import NOTA_MOVIL, de_mas_a_menos, es_personal, resumen_del
 from agent.internet_monitor import SIN_RED, resumir
 from agent.network_insights import known_tcp_ports
 from agent.port_review import CERRADO, abiertos, evaluar
-from agent.router_upnp import _COMUN as SERVICIO_DE_CONSUMO
 from agent.security_review import AceptadosRepository, comprobar_regla, partes_de_regla
 from db.repositories import iso
 
@@ -238,9 +237,8 @@ def traffic(request: Request, hours: int = Query(default=24, ge=1, le=168),
 def _da_consumo(servicio: Any, datos: dict) -> bool | None:
     if datos["down_bytes"] is not None or datos["now"]:
         return True
-    # Lo que el router anunció la última vez que se le buscó; sin entrada, nadie le ha preguntado.
-    anunciado = servicio.upnp._servicios.get(servicio.router_ip()) if datos["enabled"] else None
-    return False if anunciado is not None and SERVICIO_DE_CONSUMO not in anunciado else None
+    # Lo que el router anunció la última vez que se le buscó; anunciarlo no es haberlo contado.
+    return False if datos["enabled"] and servicio.upnp.anuncia_consumo(servicio.router_ip()) is False else None
 
 
 @router.get("/api/devices/{device_id}/changes")
