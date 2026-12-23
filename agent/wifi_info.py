@@ -17,9 +17,13 @@ import re
 import struct
 import sys
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import Iterable, Optional
+
+from db.repositories import iso
 
 log = logging.getLogger("lanmanager.wifi")
 
@@ -237,16 +241,27 @@ def _solape(a_centro: float, a_ancho: float, b_centro: float, b_ancho: float) ->
     return max(0.0, derecha - izquierda) / a_ancho
 
 
-def carga_de_canal(centro: int, ancho: int, vecinas: Iterable[Red]) -> tuple[float, int]:
-    """(estorbo, cuantas redes ajenas pisan ese canal con fuerza suficiente)."""
-    total, cuantas = 0.0, 0
+def _en_canal(centro: int, ancho: int, vecinas: Iterable[Red]) -> tuple[float, list[Red]]:
+    """(estorbo, las redes ajenas que pisan ese canal con fuerza suficiente, de mas fuerte a menos)."""
+    total, pisan = 0.0, []
     for red in vecinas:
         parte = _solape(centro, ancho, red.center_mhz or red.freq_mhz, max(20, red.width_mhz))
         estorbo = parte * _peso(red.rssi_dbm)
         total += estorbo
         if estorbo > 0.05:
-            cuantas += 1
-    return round(total, 2), cuantas
+            pisan.append(red)
+    return round(total, 2), sorted(pisan, key=lambda r: -r.rssi_dbm)
+
+
+def carga_de_canal(centro: int, ancho: int, vecinas: Iterable[Red]) -> tuple[float, int]:
+    """(estorbo, cuantas redes ajenas pisan ese canal)."""
+    total, pisan = _en_canal(centro, ancho, vecinas)
+    return total, len(pisan)
+
+
+def _nombres(redes: list[Red]) -> list[Optional[str]]:
+    """None = esa red oculta su nombre."""
+    return [r.ssid or None for r in redes]
 
 
 def analizar(actual: Optional[dict], redes: list[Red]) -> dict:
@@ -267,7 +282,8 @@ def analizar(actual: Optional[dict], redes: list[Red]) -> dict:
     if mia is None or mia.band is None:
         return {**vacio, "nearby": len(ajenas), "warnings": avisos}
     misma = [r for r in ajenas if r.band == mia.band]
-    estorbo, cuantas = carga_de_canal(mia.center_mhz or mia.freq_mhz, mia.width_mhz, misma)
+    estorbo, pisan = _en_canal(mia.center_mhz or mia.freq_mhz, mia.width_mhz, misma)
+    cuantas = len(pisan)
     # (canal que se elige en el router, centro real del bloque que ocuparia)
     if mia.band == "2.4":
         candidatos, ancho = [(c, c) for c in CANALES_24], 20
@@ -277,8 +293,9 @@ def analizar(actual: Optional[dict], redes: list[Red]) -> dict:
             if mia.band == "5" else []
     canales = []
     for c, centro in candidatos:
-        e, n = carga_de_canal(frecuencia(centro, mia.band), ancho, misma)
-        canales.append({"channel": c, "load": e, "networks": n, "current": c == mia.channel})
+        e, suyas = _en_canal(frecuencia(centro, mia.band), ancho, misma)
+        canales.append({"channel": c, "load": e, "networks": len(suyas), "names": _nombres(suyas),
+                        "current": c == mia.channel})
     recomendacion = None
     if canales:
         propio = carga_de_canal(frecuencia(mia.channel, "2.4"), 20, misma)[0] \
@@ -293,7 +310,7 @@ def analizar(actual: Optional[dict], redes: list[Red]) -> dict:
                          f"En el canal {mejor['channel']} hay {mejor['networks']}. Cámbialo en la "
                          "configuración inalámbrica del router.")}
     return {"current_channel": {"channel": mia.channel, "band": mia.band, "width_mhz": mia.width_mhz,
-                                "load": estorbo, "networks": cuantas, "busy_pct": mia.busy_pct,
+                                "load": estorbo, "networks": cuantas, "names": _nombres(pisan), "busy_pct": mia.busy_pct,
                                 "stations": mia.stations},
             "channels": canales, "recommendation": recomendacion, "warnings": avisos,
             "nearby": len(ajenas)}
@@ -303,26 +320,26 @@ _CLAVE_FUERTE = re.compile(r"wpa2|wpa3|empresa")
 
 
 def _gemelas(ssid: str, mia: Optional[Red], redes: list[Red]) -> list[dict]:
-    """Otra red con TU nombre y sin contraseña, y una seguridad propia floja."""
+    """Otra red con TU nombre y sin contraseña, y una seguridad propia floja. `seen_at` lo pone leer()."""
     avisos = []
     if mia is not None and ssid:
         falsas = [r for r in redes if r.ssid == ssid and r.bssid != mia.bssid
                   and r.security in ("abierta", "wep")]
         if falsas and _CLAVE_FUERTE.search(mia.security):
             avisos.append({
-                "key": "red_gemela", "severity": "alta", "bssid": falsas[0].bssid,
+                "key": "red_gemela", "severity": "alta", "bssid": falsas[0].bssid, "seen_at": None,
                 "title": f"Hay otra red llamada «{ssid}» y sin contraseña",
-                "text": "Tu red pide contraseña y esta no: puede ser un punto de acceso puesto para que te "
-                        "conectes por error. Si no es tuya, no entres y borra las redes guardadas con ese "
-                        "nombre en los equipos que la hayan usado."})
+                "text": "Tu red pide contraseña y esta no: puede que la hayan puesto para que te conectes por error.",
+                "action": f"Si no es tuya, no entres. En los equipos que la hayan usado, borra «{ssid}» de las redes "
+                          "guardadas. También se borrará la tuya: ten a mano la contraseña de tu Wi‑Fi."})
     if mia is not None and mia.security in ("abierta", "wep", "wpa"):
         como = {"abierta": "no pide contraseña", "wep": "usa WEP, que se rompe en minutos",
                 "wpa": "usa WPA, una protección retirada"}[mia.security]
         avisos.append({
-            "key": "wifi_debil", "severity": "alta", "bssid": mia.bssid,
+            "key": "wifi_debil", "severity": "alta", "bssid": mia.bssid, "seen_at": None,
             "title": f"La red «{ssid}» {como}",
-            "text": "Cualquiera cerca puede entrar o leer lo que pasa por ella. Pon WPA2 o WPA3 con una "
-                    "contraseña larga en la configuración inalámbrica del router."})
+            "text": "Cualquiera cerca puede entrar o leer lo que pasa por ella.",
+            "action": "Pon WPA2 o WPA3 con una contraseña larga en la configuración inalámbrica del router."})
     return avisos
 
 
@@ -491,9 +508,11 @@ MOTIVOS = {
         "para nada más.",
         "Abre Configuración → Privacidad y seguridad → Ubicación y activa «Servicios de ubicación» y "
         "«Permitir que las aplicaciones de escritorio accedan a la ubicación»."),
-    "sin_adaptador": ("Esta PC no tiene Wi‑Fi", "No se encontró ninguna tarjeta inalámbrica.", ""),
+    "sin_adaptador": ("Esta PC no tiene Wi‑Fi",
+                      "Aquí no se puede medir la señal. Todo lo demás funciona igual. Para medirla, abre la aplicación "
+                      "en un portátil.", ""),
     "desconectado": ("El Wi‑Fi de esta PC no está conectado",
-                     "Esta PC va por cable o no está conectada a ninguna red inalámbrica.",
+                     "Puede que vaya por cable o que no tenga ninguna conexión.",
                      "Conéctate a tu Wi‑Fi para medir su señal."),
     "apagado": ("El Wi‑Fi de esta PC está apagado", "", "Enciéndelo desde la barra de tareas."),
     "sin_servicio": ("El servicio Wi‑Fi de Windows no está en marcha", "",
@@ -535,6 +554,32 @@ def senal() -> dict:
         return _fallo("error")
 
 
+# Cuando se buscaron las redes: (reloj, hora). Solo se sabe si lo pidio la app: Windows
+# tambien busca por su cuenta y no dice cuando.
+TARDA_EN_BUSCAR = 4.0             # lo que Windows da de plazo a la tarjeta
+BUSQUEDA_VALE = 15 * 60.0         # pasado esto, lo que ensena Windows ya es de otra busqueda
+_busqueda: dict[str, Optional[tuple[float, str]]] = {"en_marcha": None, "hecha": None}
+_reloj = time.monotonic
+
+
+def _hora() -> str:
+    return iso(datetime.now(timezone.utc))
+
+
+def _cuando_se_busco(ahora: float) -> dict:
+    """{searched_at, searching}. searched_at None = no se sabe; nunca la hora de la lectura."""
+    marcha = _busqueda["en_marcha"]
+    if marcha and ahora - marcha[0] >= TARDA_EN_BUSCAR:
+        _busqueda.update(hecha=marcha, en_marcha=None)
+    hecha = _busqueda["hecha"]
+    return {"searched_at": hecha[1] if hecha and ahora - hecha[0] <= BUSQUEDA_VALE else None,
+            "searching": _busqueda["en_marcha"] is not None}
+
+
+def _sin_leer(code: str) -> dict:
+    return {**_fallo(code), "networks": [], "analysis": analizar(None, []), "searched_at": None, "searching": False}
+
+
 def leer(*, scan: bool = False) -> dict:
     """Conexion propia, redes vecinas y analisis de canales.
 
@@ -545,20 +590,26 @@ def leer(*, scan: bool = False) -> dict:
         with _lectura, _Wlan() as wlan:
             interfaz = _elegir(wlan.interfaces())
             if interfaz is None:
-                return {**_fallo("sin_adaptador"), "networks": [], "analysis": analizar(None, [])}
+                return _sin_leer("sin_adaptador")
             if scan:
                 wlan.barrer(interfaz.guid)
+                _cuando_se_busco(_reloj())             # la anterior, si ya termino, cuenta
+                # Pedida otra a medias, la que corre sigue siendo la primera.
+                _busqueda["en_marcha"] = _busqueda["en_marcha"] or (_reloj(), _hora())
             conexion = _conexion(wlan, interfaz) if interfaz.estado == _CONECTADA else None
+            buscado = _cuando_se_busco(_reloj())       # antes de leer la lista: que no presuma de lo que no trae
             redes = wlan.redes(interfaz.guid)
     except WifiError as exc:
-        return {**_fallo(exc.code), "networks": [], "analysis": analizar(None, [])}
+        return _sin_leer(exc.code)
     except Exception:
         log.exception("Fallo la lectura del Wi-Fi")
-        return {**_fallo("error"), "networks": [], "analysis": analizar(None, [])}
+        return _sin_leer("error")
     redes.sort(key=lambda r: -r.rssi_dbm)
     base = {"available": True, "reason": None, "adapter": interfaz.descripcion,
             "connection": conexion, "networks": [r.como_dict() for r in redes],
-            "analysis": analizar(conexion, redes)}
+            "analysis": analizar(conexion, redes), **buscado}
+    for aviso in base["analysis"]["warnings"]:
+        aviso["seen_at"] = buscado["searched_at"]
     if conexion is None:
         base.update({k: v for k, v in _fallo("desconectado").items()
                      if k in ("reason", "title", "explanation", "action")})
