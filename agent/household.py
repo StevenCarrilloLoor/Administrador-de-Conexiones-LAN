@@ -253,29 +253,20 @@ def es_de_esta_pc(alerta: dict, propias: set[str] | frozenset[str]) -> bool:
     return bool(m) and m.group(1).upper() in propias
 
 
-def _ratos_mirando(c, desde: datetime) -> list[tuple[datetime, datetime]]:
-    """Los ratos en que se miro alguna red, del ultimo hacia atras hasta pasar `desde`. Los tramos pegados son uno."""
-    ratos: list[tuple[datetime, datetime]] = []
-    for empieza, acaba, _ in _hacia_atras(c):
-        if ratos and ratos[-1][0] - acaba <= PEGADOS:
-            ratos[-1] = (min(empieza, ratos[-1][0]), ratos[-1][1])
-            continue
-        if ratos and ratos[-1][1] <= desde:
-            break
-        ratos.append((empieza, acaba))
-    return ratos
-
-
 def rato_sin_mirar(c, desde: datetime, hasta: datetime, *, mirada: dict, ahora: datetime, tz=None) -> Optional[str]:
     """El ultimo rato del que no se sabe nada, si toca este periodo y dura mas del margen.
 
     `mirada`: ver PeopleService.mirada(). Que la app se abriera dentro del hueco es lo que
     distingue «estuvo cerrada» de «la PC dormia»."""
-    ratos, abierta = _ratos_mirando(c, desde), parse_iso(mirada.get("opened_at"))
-    if not ratos:
+    tramos, abierta = [], parse_iso(mirada.get("opened_at"))
+    for empieza, acaba, _ in _hacia_atras(c):
+        tramos.append((empieza, acaba))
+        if acaba <= desde:
+            break
+    if not tramos:
         return None
-    ultima = ratos[0][1]
-    huecos = [(antes[1], luego[0]) for luego, antes in zip(ratos, ratos[1:])]
+    ultima = tramos[0][1]
+    huecos = [(antes[1], luego[0]) for luego, antes in zip(tramos, tramos[1:])]
     if mirada.get("since") is None:
         if abierta is None or abierta <= ultima:
             if ultima >= hasta or ahora - ultima <= MARGEN:

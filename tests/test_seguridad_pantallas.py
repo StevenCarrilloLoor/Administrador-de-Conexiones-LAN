@@ -340,12 +340,20 @@ def test_lo_que_el_router_ya_no_contesta_se_dice_en_pasado_y_con_su_hora(db):
     assert cuando(AHORA, AHORA) in h["text"] and mayuscula(cuando(reloj[0], AHORA)) in h["text"]
     assert h["buttons"] == {"check": "Pregunta otra vez al router", "accept": "Lo miré y ya no está"}
     assert r["groups"][0]["failed_at"] == h["failed_at"] == iso(reloj[0]) and h["seen_at"] == iso(AHORA)
+    casa = hacer(camaras(2), {2: {"open_ports": [23]}}, igd=s.ultima)["findings"]
+    assert next(x for x in casa if x["device_id"] == 2)["internet"] is None, "de los demás tampoco se sabe"
     assert s.olvidar("abierto:TCP:80:192.168.1.20:80") is False
     assert s.olvidar(REGLA) is True and hacer(igd=s.ultima)["findings"] == [], (
         "ni «tiene UPnP encendido», que ya no se sabe")
     falso.caido = False
     s.leer()
     assert REGLA in {h["key"] for h in hacer(igd=s.ultima)["findings"]}, "si vuelve a contarla, vuelve a avisar"
+
+
+@pytest.mark.parametrize("completa, se_sabe", [(True, False), (False, None)])
+def test_que_no_da_a_la_calle_solo_se_dice_con_la_lista_entera(completa, se_sabe):
+    (h,) = [x for x in hacer(camaras(1), {1: {"open_ports": [23]}}, igd={**igd(), "complete": completa})["findings"] if x["port"]]
+    assert h["internet"] is se_sabe
 
 
 def test_lo_que_se_quedo_sin_contar_dos_veces_seguidas_conserva_su_hora(db):
@@ -428,6 +436,9 @@ async def test_un_router_que_se_cae_entre_dos_preguntas(client, app, red, con_ro
     r = (await client.get("/api/security")).json()
     assert clave not in {f["key"] for f in r["findings"] + r["accepted"]}, "se olvida, no se da por buena"
     assert (await client.post("/api/security/accept", json={"key": "upnp"})).json() == {"ok": True, "forgotten": False}
+    con_router_de_verdad.caido = False
+    r = (await client.post("/api/security/check")).json()
+    assert clave in {f["key"] for f in r["findings"]}, "no quedó dada por buena: si vuelve, avisa"
 
 
 async def test_un_equipo_que_da_a_la_calle_no_se_junta_con_los_que_no(  # noqa: F811

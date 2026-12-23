@@ -73,6 +73,8 @@ def test_telnet_paso_a_paso_con_y_sin_pagina():
     assert explicar(23, varias(2, page_url=None))["steps"][0] == "Entra en la configuración de cada una."
     mezcla = explicar(23, [*varias(1), {**PATIO, "page_url": None}])["steps"][0]
     assert mezcla.endswith("Si no tiene botón, entra en su configuración.")
+    sin_pagina = explicar(23, [*varias(1), {**PATIO, "page_url": None}])["action"]
+    assert "«Telnet» en su configuración" in sin_pagina, "basta uno sin página para no mandar a ella"
 
 
 def test_el_consejo_nombra_al_equipo_y_con_varios_no_repite_uno_solo():
