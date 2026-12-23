@@ -174,6 +174,7 @@
           <button id="scan-btn" class="btn" type="button" aria-label="Escanear ahora" aria-keyshortcuts="R">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg><span class="scan-text">Escanear ahora</span>
           </button>
+          <button type="button" class="btn solo-ancho" data-view-only="casa" data-go="view:resumen">Volver al Resumen</button>
         </div>
       </header>
 
@@ -218,7 +219,7 @@
             <section class="panel p-hoy" aria-labelledby="hoy-title">
               <header class="panel-head">
                 <h2 id="hoy-title">Resumen de hoy</h2>
-                <a href="#ajustes" class="panel-link" data-go="settings:aj-avisos">Recibirlo cada noche</a>
+                <a href="#casa" class="panel-link" id="hoy-noche" data-go="view:casa">Recibirlo cada noche</a>
               </header>
               <ul class="hoy" id="hoy"></ul>
             </section>
@@ -249,7 +250,13 @@
         </section>
 
         <!-- =============================== EN CASA =============================== -->
-        <section class="view" id="view-casa" data-title="En casa" aria-labelledby="page-title" hidden></section>
+        <section class="view" id="view-casa" data-title="En casa" aria-labelledby="page-title" hidden>
+          <section class="casa-escena vacia" id="casa-escena" aria-label="Quién está en casa"></section>
+          <div class="fila f11" id="casa-fila">
+            <section class="panel" id="casa-avisos" aria-labelledby="casa-av-t"></section>
+            <section class="panel" id="casa-hoy" aria-labelledby="casa-hoy-t"></section>
+          </div>
+        </section>
 
         <!-- =============================== REVISAR UNO TRAS OTRO =============================== -->
         <section class="view" id="view-revisar" data-title="Equipos de esta semana por revisar" aria-labelledby="page-title" hidden></section>
