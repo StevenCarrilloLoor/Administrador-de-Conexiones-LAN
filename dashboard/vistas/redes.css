@@ -3,6 +3,7 @@
 .alcance[hidden]{display:none}
 .alcance .ico{flex:none;margin-top:2px;color:var(--muted-2)}
 #dev-alcance{padding:0 4px;max-width:none}
+.alcance .inline-link,.red-t p .inline-link,.red-dice .inline-link{text-decoration:underline;text-underline-offset:2px}
 .alc-l{display:block}
 .alc-l+.alc-l{margin-top:2px}
 #red-panel{container:routers / inline-size}
@@ -16,16 +17,24 @@
 .red-dib .h-rot{display:none}      /* «Suelto» en rojo sería una avería: este router va bien, solo que lo suyo no se ve */
 .red-dib.nd .h-tramo path{stroke:var(--muted-2)}
 .red-dib.nd .clavija{fill:var(--muted-2)}
+.red-dib.tapa .h-tramo path{stroke:var(--warn)}
+.red-dib.tapa .clavija{fill:var(--warn)}
+.red-dib.lejos{opacity:.5}         /* fuera de línea: como el resto del panel, apagado */
 .red-t{display:flex;flex-direction:column;gap:4px;min-width:0}
 .red-n{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:var(--fs-md)}
 .red-n b{font-weight:var(--fw-semi)}
+.red-n .act-link{min-width:0;overflow-wrap:anywhere}
+.red-n .act-link b{text-decoration:underline;text-decoration-color:var(--line-2,var(--line));text-underline-offset:3px}
+.red-n .act-link:hover b{text-decoration-color:currentColor}
 .red-n .muted{font-size:var(--fs-sm)}
 .red-t p{font-size:var(--fs-sm);color:var(--muted);max-width:78ch;text-wrap:pretty}
 .red-hora{white-space:nowrap}
-.red-dice{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.red-dice{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+.red-q{flex:1 0 100%;font-size:var(--fs-sm);font-weight:var(--fw-semi)}
+.red-dice .inline-link{font-size:var(--fs-sm)}
 .red-puesto{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .red-como{padding:16px 18px 18px;border-top:1px solid var(--line)}
-.red-como h3{font-size:var(--fs-md);font-weight:var(--fw-semi)}
+.red-como h3{font-size:var(--fs-md);font-weight:var(--fw-semi);scroll-margin:80px}
 .red-como ul{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 28px}
 .red-como b{font-weight:var(--fw-semi);font-size:var(--fs-sm)}
 .red-como p{margin-top:2px;font-size:var(--fs-sm);color:var(--muted);text-wrap:pretty}

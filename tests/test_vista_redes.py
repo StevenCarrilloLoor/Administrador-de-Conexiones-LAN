@@ -35,6 +35,11 @@ def test_cada_router_dice_y_dibuja_si_lo_suyo_se_ve(js):  # noqa: F811
     assert "no se ve desde aquí" in fila(html, 3) and "clavija" in fila(html, 3), "el que reparte su red cuelga suelto"
     assert 'aria-pressed="true"' in fila(html, 4) and 'class="h-tramo"' in fila(html, 4)
     assert "10.20.30.5" in fila(html, "delante") and "Cómo ver lo que falta" in html
+    for quien, tapa in ((1, False), (2, True), (3, True), (4, False), ("delante", True)):
+        assert ("Cómo ver lo suyo" in fila(html, quien)) is tapa
+    assert [q for q in (1, 2, 3, 4, "delante") if " tapa" in fila(html, quien=q)] == [3, "delante"], "en ámbar, lo que consta que no se ve"
+    lejos = js(VER.format(J(casa(filas=[PRINCIPAL, {**PASILLO, "online": False}]))) + "return caja();")
+    assert " lejos" in fila(lejos, 2) and " lejos" not in fila(lejos, 1)
 
 
 @con_node
@@ -49,6 +54,48 @@ def test_decir_que_hace_un_router_lo_apunta_y_quita_la_linea(js):  # noqa: F811
     assert "Lo que se conecte a cualquiera de estos routers sale en la lista." in puesto and voz == "Apuntado."
     assert pedido == {"metodo": "PUT", "ruta": "/api/topology/role", "cuerpo": {"device_id": 2, "role": "extends"}}
     assert linea == [True, ""]
+
+
+@con_node
+def test_apuntar_dice_que_no_cambia_el_router_y_se_puede_quitar(js):  # noqa: F811
+    """«Reparte su propia red» a secas parecía un botón que cambiaba el router, y no se veía cómo deshacerlo."""
+    html = js(VER.format(J(casa())) + "return caja();")
+    sin, con = fila(html, 2), fila(html, 4)
+    assert "¿Lo sabes? Apúntalo, no cambia nada en el router:" in sin and "Quitar" not in sin
+    assert "Lo apuntaste tú:" in con and re.search(r'data-equipo="4" data-papel="">Quitar</button>', con)
+    assert 'aria-labelledby="red-n-4 red-q-4"' in con and 'id="red-n-4"' in con and 'id="red-q-4"' in con
+    # El botón no cambia de recado al pulsarlo: el que está puesto se quita, y el foco vuelve a esa fila.
+    pedidos, foco = js(VER.format(J(casa())) + f"""
+        __respuestas["PUT /api/topology/role"] = {{ body: {J(casa())} }}; const salida = []; let foco = "";
+        __el("#red-routers").querySelector = (s) => ({{ focus: () => {{ foco = s; }} }});
+        for (const [equipo, papel] of [["4", "extends"], ["4", "own"], ["2", "own"], ["", "nobody"], ["4", ""]]) {{
+          foco = ""; await acciones["red-papel"]({{ dataset: {{ equipo, papel }} }}); salida.push(__peticiones.at(-1).cuerpo.role);
+        }}
+        return [salida, foco];""")
+    assert pedidos == [None, "own", "own", "nobody", None]
+    assert foco == '[data-hacer="red-papel"][data-equipo="4"]'
+
+
+@con_node
+def test_lo_recien_apuntado_no_salta_de_sitio(js):  # noqa: F811
+    """El servidor pone primero lo que falta por saber; al apuntarlo, la fila se iba al final bajo el dedo."""
+    antes, luego = casa(papeles={}, salida=None, filas=[PRINCIPAL, PASILLO, SALA]), casa(
+        papeles={PASILLO["mac"]: "extends"}, salida=None, filas=[PRINCIPAL, PASILLO, SALA])
+    assert [x["device_id"] for x in luego["routers"]] == [1, 3, 2]
+    orden = js(VER.format(J(antes)) + f"""
+        __respuestas["PUT /api/topology/role"] = {{ body: {J(luego)} }};
+        await acciones["red-papel"]({{ dataset: {{ equipo: "2", papel: "extends" }} }}); const recien = caja();
+        __respuestas["GET /api/topology"] = {{ body: {J(luego)} }}; await cargarRouters(); return [recien, caja()];""")
+    assert [re.findall(r'data-sitio="r:(\w+)"', h) for h in orden] == [["delante", "1", "2", "3"], ["delante", "1", "3", "2"]]
+
+
+@con_node
+def test_sin_saber_si_hay_otro_por_delante_no_se_dice_que_esta_todo(js):  # noqa: F811
+    todo = casa(salida=None, papeles={PASILLO["mac"]: "extends"}, filas=[PRINCIPAL, PASILLO])
+    html = js(VER.format(J(todo)) + "return caja();")
+    assert "sale en la lista. No se sabe si hay otro por delante." in html and "#i-unknown" in html.split("</p>")[0]
+    claro = js(VER.format(J({**todo, "upstream": {**todo["upstream"], "state": "none"}})) + "return caja();")
+    assert "No se sabe" not in claro.split("</p>")[0] and "#i-check" in claro.split("</p>")[0]
 
 
 @con_node
@@ -76,6 +123,11 @@ def test_si_no_se_pudo_leer_o_no_hay_red_se_dice(js):  # noqa: F811
         const sinRed = caja(); casaRed.datos = null; __respuestas["GET /api/topology"] = { status: 500, body: { detail: "Falló la base" } };
         await cargarRouters(); return [caja(), sinRed];""")
     assert "No se pudo leer" in mal and "Falló la base" in mal and 'data-hacer="red-leer"' in mal
+    assert re.search(r"Último intento: hoy a las \d+:\d\d", mal) and "Volver a leer" in mal
+    leyendo = js(VER.format(J(casa())) + """
+        casaRed.datos = null; casaRed.fallo = "Falló"; casaRed.intento = new Date().toISOString(); fetch = () => new Promise(() => {});
+        void cargarRouters(); return caja();""")
+    assert "Leyendo…" in leyendo and 'aria-disabled="true"' in leyendo
     assert "no está conectada a ningún router" in sin_red
 
 

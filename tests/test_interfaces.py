@@ -90,3 +90,19 @@ def test_same_cidr_prefers_active_route_with_lower_metric(monkeypatch):
     assert subs[0].iface == "ethernet"
     assert subs[0].local_ip == "192.168.100.115"
     assert subs[0].gateway == "192.168.100.1"
+
+
+def test_la_primera_red_es_por_la_que_se_sale_a_internet(monkeypatch):
+    """Con cable y Wi-Fi a redes distintas, el orden de la tabla de rutas no dice cual es el router principal."""
+    mascara = _ip_int("255.255.255.0")
+    routes = [
+        (_ip_int("10.9.0.0"), mascara, "0.0.0.0", "suelta", "10.9.0.4", 5),          # sin ruta por defecto: la ultima
+        (_ip_int("192.168.1.0"), mascara, "0.0.0.0", "wifi", "192.168.1.6", 40),
+        (0, 0, "192.168.1.1", "wifi", "192.168.1.6", 40),
+        (_ip_int("192.168.100.0"), mascara, "0.0.0.0", "cable", "192.168.100.5", 25),
+        (0, 0, "192.168.100.1", "cable", "192.168.100.5", 25),
+    ]
+    conf = types.SimpleNamespace(route=types.SimpleNamespace(routes=routes))
+    monkeypatch.setitem(sys.modules, "scapy.all", types.SimpleNamespace(conf=conf))
+    monkeypatch.setattr(intf, "ip_to_description", lambda: {})
+    assert [s.cidr for s in list_active_subnets()] == ["192.168.100.0/24", "192.168.1.0/24", "10.9.0.0/24"]

@@ -216,8 +216,11 @@ def list_active_subnets(max_prefixlen_hosts: int = 4096,
             continue
 
     results = []
-    for same in candidates.values():
-        best, *rest = [sub for _, sub in sorted(same, key=lambda item: item[0])]
+    # Primero la red por la que se sale a internet (la de menor metrica): quien pregunta «cual es el router» mira la
+    # primera, y con cable y Wi-Fi a la vez el orden de la tabla de rutas no lo dice.
+    en_orden = [sorted(same, key=lambda item: item[0]) for same in candidates.values()]
+    for same in sorted(en_orden, key=lambda same: same[0][0][:2]):
+        best, *rest = [sub for _, sub in same]
         # Sin ruta por defecto es la que Windows conserva de un adaptador apagado.
         best.same_range = tuple(sub for sub in rest
                                 if sub.gateway and sub.local_ip != best.local_ip)

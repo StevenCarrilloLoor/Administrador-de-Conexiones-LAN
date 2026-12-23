@@ -149,6 +149,84 @@ def test_distancia_entre_dos_mac(a, b, d):
     assert tp.distancia(a, b) == d
 
 
+# -- esta PC en dos redes a la vez, que es lo que aconseja la propia pantalla ----------- #
+DOS = [*RED, {"cidr": "10.20.30.0/24", "gateway": "10.20.30.1"}]
+DE_FUERA = equipo(6, "C4:00:00:00:00:01", "10.20.30.1", "El del proveedor")
+OTRA_CARA = equipo(7, "A4:00:00:00:00:02", "10.20.30.5", "Principal (otra cara)")
+
+
+def test_conectada_a_los_dos_no_falta_nada_por_ver():
+    r = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=DOS, salida=PRIVADA)
+    assert [(x["device_id"], x["role"]) for x in r["routers"]] == [(1, "main"), (6, "watched")], "su otra cara no es otro router"
+    assert r["line"] is None and r["how"] == []
+    assert r["upstream"]["state"] == "watched" and "cuelga de El del proveedor, y esta PC también" in r["upstream"]["text"]
+    assert "por él sale" in papel(r, 1)["text"] and "por él sale" not in papel(r, 6)["text"]
+    # Reconocida por la dirección que contó el router, aunque su MAC no se parezca.
+    clonada = {**OTRA_CARA, "mac": "00:11:22:33:44:55"}
+    assert [x["device_id"] for x in ver(PRINCIPAL, clonada, DE_FUERA, redes=DOS, salida=PRIVADA)["routers"]] == [1, 6]
+    sin_fila = ver(PRINCIPAL, redes=DOS, salida=PRIVADA)
+    assert sin_fila["upstream"]["state"] == "watched" and "cuelga de otro, y esta PC" in sin_fila["upstream"]["text"]
+
+
+def test_conectada_a_los_dos_saliendo_por_el_de_fuera():
+    r = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=DOS[::-1], salida={"tipo": "publica", "at": AHORA.isoformat()})
+    assert [(x["device_id"], x["role"]) for x in r["routers"]] == [(6, "main"), (1, "watched")] and r["line"] is None
+    assert r["network"] == "10.20.30.x"
+
+
+def test_con_dos_redes_la_linea_nombra_las_dos_y_cada_router_la_suya():
+    alla = equipo(8, "A8:00:00:00:99:20", "10.20.30.40", "Patio")
+    r = ver(PRINCIPAL, DE_FUERA, PASILLO, alla, redes=DOS, salida=PRIVADA)
+    assert r["line"] == ("La lista de equipos es la de los routers a los que está conectada esta PC (192.168.1.x y 10.20.30.x). "
+                         "Hay otros 2 routers en casa: lo que se conecte a ellos puede no salir.")
+    assert "del tipo 192.168.1.x" in papel(r, 2)["text"] and "del tipo 10.20.30.x" in papel(r, 8)["text"]
+
+
+def test_un_router_por_delante_con_el_mismo_rango_no_es_la_red_de_esta_pc():
+    r = ver(PRINCIPAL, salida={"tipo": "privada", "ip": "192.168.1.5", "at": AHORA.isoformat()})
+    assert r["upstream"]["state"] == "yes" and r["line"].endswith("lo que se conecte a él no sale.")
+
+
+def test_el_satelite_no_hereda_lo_que_repartia_el_principal():
+    satelite = equipo(2, "A4:00:00:00:00:05", "192.168.1.50", "Satélite")
+    r = ver(PRINCIPAL, satelite, antiguas=[("10.9.9.1", PRINCIPAL["mac"])])
+    assert papel(r, 2)["role"] == "unknown"
+    # Pero si la MAC es exactamente la suya, no hay duda aunque el principal esté al lado.
+    pegado = {**satelite, "mac": "A4:00:00:00:00:02"}
+    assert papel(ver(PRINCIPAL, pegado, antiguas=[("10.9.9.1", pegado["mac"])]), 2)["role"] == "was_own"
+
+
+def test_de_dos_redes_detras_se_dice_cual_no_se_puede_mirar():
+    una, otra = ({"cidr": f"10.9.{n}.0/24", "gateway": "192.168.1.50", "routed": True} for n in (9, 8))
+    x = papel(ver(PRINCIPAL, PASILLO, redes=[*RED, una, {**otra, "blind": "no está puesta la ruta"}]), 2)
+    assert x["role"] == "own" and x["text"] == ("También se mira la red que hay detrás de él (10.9.9.x), pero ahora otra no se "
+                                                "puede mirar (10.9.8.x: no está puesta la ruta).")
+    x = papel(ver(PRINCIPAL, PASILLO, redes=[*RED, {**una, "blind": "a"}, {**otra, "blind": "b"}]), 2)
+    assert x["text"] == "Reparte varias redes, pero ahora no se pueden mirar (10.9.9.x: a; 10.9.8.x: b)."
+
+
+@pytest.mark.parametrize("tipo, titulo", [("privada", "Había otro router por delante"), ("publica", "No se veía otro router por delante")])
+def test_lo_que_conto_hace_meses_se_dice_con_su_fecha(tipo, titulo):
+    r = ver(PRINCIPAL, salida={"tipo": tipo, "ip": "10.20.30.5", "at": HACE_MUCHO.isoformat()})
+    d = r["upstream"]
+    assert d["title"] == titulo and d["since"] == "3 feb" and d["checked_at"] is None
+    assert "Lo contó el router el 3 feb; desde entonces no ha vuelto a decirlo" in d["text"]
+    if tipo == "privada":
+        assert r["line"].endswith("El 3 feb había otro router por delante: lo que se conecte a él puede no salir.")
+        r = ver(PRINCIPAL, PASILLO, papeles={PASILLO["mac"]: tp.PROPIA}, salida={**PRIVADA, "at": HACE_MUCHO.isoformat()})
+        assert r["line"].endswith("había otro router por delante, y hay otro más en casa: lo que se conecte a ellos puede no salir.")
+    reciente = tp.por_delante({**PRIVADA, "at": (AHORA - timedelta(days=30)).isoformat()}, ahora=AHORA)
+    assert reciente["since"] is None and reciente["title"].startswith("Hay ") and reciente["checked_at"]
+
+
+def test_primero_salen_los_que_tapan_algo():
+    filas = [equipo(n, f"A8:00:00:{n:02X}:00:00", f"192.168.1.{n}", nombre, online=n != 14)
+             for n, nombre in ((11, "A"), (12, "B"), (13, "C"), (14, "0"), (15, "D"))]
+    papeles = {filas[0]["mac"]: tp.AMPLIA, filas[4]["mac"]: tp.PROPIA}
+    r = ver(PRINCIPAL, *filas, papeles=papeles)
+    assert [x["name"] for x in r["routers"]] == ["Principal", "D", "B", "C", "0", "A"]
+
+
 # -- el servicio --------------------------------------------------------------------- #
 def servicio(repos, dice="10.20.30.5"):
     s = type("S", (), {"red": "192.168.1.0/24@A4:00:00:00:00:01", "hora": AHORA, "pedidos": [], "dice": dice})()

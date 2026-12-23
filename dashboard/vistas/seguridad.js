@@ -178,6 +178,7 @@ function segMostrar() {
   $("#health-all-btn").hidden = e.apartado !== "salud";
   if (e.apartado === "seguridad" && Date.now() - e.leido > 5000) void segCargar();
   if (e.apartado === "redes") void cargarRouters();
+  renderSubtitle();                 // al cambiar de pestaña seguía el texto de la anterior
   segPintarTodo();
   syncUrl();
 }
