@@ -1,15 +1,14 @@
 # Pendientes: Administrador de Conexiones LAN
 
 **Qué es:** dónde está el trabajo y qué sigue. **Cuándo leerlo:** al retomar el proyecto, antes de tocar código.
-**Estado:** VIVO, 23-dic-2026. Las pantallas del lienzo aprobado («El hilo») están en `main` y en la versión **2.2.0** de
-Releases, publicada con el sí del dueño.
+**Estado:** VIVO, 23-dic-2026. La última versión en Releases es la **2.3.0** (varios routers, barrido e identificación:
+§6.septendecies de la bitácora), publicada con el sí del dueño. `main` y `auditoria-integral` llevan lo mismo.
 
 ## Lo siguiente
 
 | Qué | Quién | Con qué |
 |---|---|---|
-| **Subir lo del 23-dic-2026 y publicar versión** | Dueño dice sí; lo hace la IA | Todo está en commits locales de `auditoria-integral`, sin subir (`git log origin/main..HEAD --oneline`). Antes del push: secretos y datos de la casa por código de salida; después, CI y SonarCloud |
-| Cambiar el `.exe` de `dist\` | IA, con la app cerrada | `build.bat`. El que hay lleva las pantallas de la 2.2.0, pero nada de §6.septendecies |
+| Cambiar el `.exe` de `dist\` por el de la 2.3.0 | IA, con la app cerrada | Copiar el de Releases o `build.bat`. El que hay no lleva nada de §6.septendecies |
 | «Cerrar y abrir ahora» con permisos de administrador | Dueño | Ajustes, General: el aviso de Windows solo lo acepta la persona. Sin permisos ya está medido (§6.sexdecies) |
 | Probar en un móvil de verdad: el código QR de los avisos, la portada y «Ver desde el móvil» | Dueño | Avisos en el móvil, y la dirección que da Ajustes |
 | Mirar los registros tras los primeros días de uso real | IA | `dist\logs\app.log`: cortes de internet, avisos de vigilados y repaso de puertos |

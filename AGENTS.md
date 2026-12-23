@@ -224,7 +224,8 @@ sube: se clona de nuevo. Las referencias `refs/respaldo/` de esta PC son locales
 
 - **El repositorio es público y `revisar_secretos.py` no ve los datos de la casa.** El 22-dic-2026 había 25 MAC, nombres
   de equipos y un número de serie reales en pruebas y bitácora. Los ejemplos se inventan (mismo fabricante, resto
-  cualquiera); lo copiado de la base real no se pega en una prueba, un comentario ni un commit.
+  cualquiera); lo copiado de la base real no se pega en una prueba, un comentario ni un commit. Antes de un `push` se mira lo que
+  añade **cada** commit sin publicar, y su mensaje, no solo la versión final.
 
 - **Mutación: el control se corre con las MISMAS pruebas que se van a mutar.** Una prueba que ya fallaba «mató» dos
   mutantes que en realidad seguían vivos.

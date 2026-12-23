@@ -1830,6 +1830,13 @@ en 30 fichas: el contador «Confianza alta» de Análisis bajará al actualizar,
 - **No hecho:** el ancla en `device_anchors`. `find_related` solo recibe filas y perfiles, así que nadie la leería. Consecuencia: si un
   iPhone deja de anunciar su dirección de fábrica, la unión de sus registros se pierde a los 30 días.
 
+### 2.3.0 (23-dic-2026)
+Todo §6.septendecies, publicado con el sí del dueño. La base sigue en la v9: actualizar es cambiar el `.exe`. Como la 2.2.0, se
+compiló aparte con la aplicación abierta.
+
+- **Antes de subir se miran también los commits intermedios.** Se compara lo que añade cada uno, y su
+  mensaje, contra una copia de la base.
+
 ---
 
 ## 7. Cómo se verificó
