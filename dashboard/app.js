@@ -1923,7 +1923,6 @@ async function deshacerLote(partes) {
     let fallos;
     try { fallos = (await api("/api/devices/bulk", { method: "POST", body: JSON.stringify(p) })).failed || []; }
     catch (e) { fallos = p.device_ids.map((id) => ({ device_id: id, reason: e.message })); }
-    fallos = fallos.filter((f) => p.device_ids.includes(f.device_id));
     hechos += p.device_ids.length - fallos.length;
     if (fallos.length) { faltan.push({ ...p, device_ids: fallos.map((f) => f.device_id) }); motivo = motivo || fallos[0].reason; }
   }
@@ -5331,7 +5330,8 @@ function handleGo(go) {
 }
 /* Un doble clic, o Intro mantenido, no contesta también a lo que aparece después en el mismo sitio: la segunda
    pulsación solo vale si el botón sigue siendo el mismo. Los de `unaVez` pasan al siguiente sin cambiar de botón. */
-const unaVez = new Set(), ultimaPulsacion = { en: 0, firma: "" };
+const unaVez = new Set(["casa-guardar", "casa-dar", "rev-responder", "rev-saltar", "rev-deshacer", "rev-seguir"]);
+const ultimaPulsacion = { en: 0, firma: "" };
 function repetida(ev, boton) {
   const ahora = Date.now(), firma = JSON.stringify(boton.dataset), seguida = ahora - ultimaPulsacion.en < 350;
   const sobra = unaVez.has(boton.dataset.hacer) ? ev.detail > 1 || seguida

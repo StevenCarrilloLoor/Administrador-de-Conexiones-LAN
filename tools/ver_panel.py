@@ -86,7 +86,8 @@ def main() -> int:
             pedir(f"{base}/muestra/enlinea/{a.enlinea}", {})
             pedir(f"{base}/muestra/internet/{a.internet}", {})
             pedir(f"{base}/api/internet/check", {})
-            for r in json.loads(Path(a.respuestas).read_text(encoding="utf-8")) if a.respuestas else []:
+            # Herramienta de desarrollo: las rutas y opciones las escribe quien la lanza en su propia PC.
+            for r in json.loads(Path(a.respuestas).read_text(encoding="utf-8")) if a.respuestas else []:  # NOSONAR(S8707)
                 pedir(f"{base}/muestra/respuesta", r)
             orden = [node, a.web, "recorte" if a.recorte else "medir", f"{base}/{a.ver}", "--salida", a.salida, "--espera", a.espera, "--alto", a.alto]
             if a.recorte:
@@ -95,9 +96,9 @@ def main() -> int:
                 orden += ["--anchos", a.anchos, "--temas", a.temas]
             if a.pasos:
                 orden += ["--pasos", a.pasos]
-            r = subprocess.run(orden, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+            r = subprocess.run(orden, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)  # NOSONAR(S8705)
             resumen = Path(a.salida) / "resumen.txt"
-            print(resumen.read_text(encoding="utf-8") if resumen.is_file() else r.stdout)
+            print(resumen.read_text(encoding="utf-8") if resumen.is_file() else r.stdout)  # NOSONAR(S8707)
             if r.returncode:
                 print(r.stderr, file=sys.stderr)
             return r.returncode

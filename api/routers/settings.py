@@ -136,10 +136,11 @@ def _direcciones_en_casa(cfg: Config, redes: list) -> list[str]:
     vacia si no hay ninguna de fiar. Delante, las que tienen router.
     """
     if cfg.host not in ("0.0.0.0", "::"):       # escucha en una sola: en las demas no contesta
-        return [f"http://{url_host(cfg.host)}:{cfg.port}"]
+        return [f"http://{url_host(cfg.host)}:{cfg.port}"]  # NOSONAR(S5332) la app se sirve en casa, sin certificado
     validas = [r for r in redes if r.local_ip and not str(r.iface).startswith("routed:")
                and not ipaddress.ip_address(r.local_ip).is_link_local]
-    return [f"http://{url_host(r.local_ip)}:{cfg.port}" for r in sorted(validas, key=lambda r: not r.gateway)]
+    validas.sort(key=lambda r: not r.gateway)
+    return [f"http://{url_host(r.local_ip)}:{cfg.port}" for r in validas]  # NOSONAR(S5332) ver arriba
 
 
 @router.get("/access")
