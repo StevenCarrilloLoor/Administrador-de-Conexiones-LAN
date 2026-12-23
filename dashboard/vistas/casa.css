@@ -80,6 +80,7 @@
 
 /* ---- Sin nadie apuntado: el móvil enchufado, la persona por poner y el campo ---- */
 .casa-escena.vacia{--piso:88px}
+.casa-escena.vacia.nombres-largos{--piso:124px}
 .casa-escena.vacia .casa-p{flex:1 1 0}
 .casa-form{justify-content:flex-start;gap:14px;padding-bottom:22px}
 .casa-form:has(.casa-cab)::after,.casa-form:has(.casa-cab) .casa-tejados{display:none}

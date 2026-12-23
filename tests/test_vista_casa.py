@@ -143,6 +143,15 @@ def test_no_lo_se_pasa_al_siguiente_movil_y_vuelve_al_primero(js):  # noqa: F811
 
 
 @con_node
+def test_un_movil_de_nombre_largo_tiene_sitio_bajo_el_dibujo(js):  # noqa: F811
+    r = js(f"""
+        portada.gente = {J(casa([], candidates=[1]))};
+        return ["Teléfono · .58", "Cámara de la entrada · .74"].map((n) => {{ __equipos([{{ ...{J(movil(1))}, display_name: n }}]); casaPintarEscena(); return __el("#casa-escena").className; }});
+    """)
+    assert "nombres-largos" not in r[0] and "nombres-largos" in r[1], "en dos líneas, el estado se salía por abajo"
+
+
+@con_node
 def test_sin_ningun_movil_visto_se_dice_y_no_se_pregunta(js):  # noqa: F811
     r = js(f'__equipos([{J(equipo(1))}]); portada.gente = {J(casa([]))}; casaPintar(); return __el("#casa-escena").innerHTML;')
     assert "Todavía no se ha visto ningún móvil sin dueño." in r and "<form" not in r
