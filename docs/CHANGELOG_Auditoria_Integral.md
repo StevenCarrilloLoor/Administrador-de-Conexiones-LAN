@@ -997,7 +997,7 @@ propósito.
   lo que decía). Todos están corregidos y cada uno tiene su prueba. Cada corrección se barrió en
   su familia: el fallo «una pregunta que falla cuenta como comprobada», visto en las redes
   virtuales, estaba también en el SendARP del descubrimiento, y allí acababa en baja.
-- **Verificación final del frente entero** (`d9363a0^..901179c`) con un Workflow de cuatro
+- **Verificación final del frente entero** (`b0f1bba^..8a54629`) con un Workflow de cuatro
   lentes, cada una con su refutador en contexto limpio:
   - Presencia de extremo a extremo y concurrencia, con Opus.
   - Coherencia de los documentos con el código y solidez de las pruebas, con Sonnet.
@@ -1084,7 +1084,7 @@ propósito.
 
 ## 6.undecies Undécima entrega: el panel de redes virtuales y de visibilidad
 
-**Fecha:** 2026-10-16. Rama `auditoria-integral`, commit `a3c7790`. Suite: **1439 pruebas
+**Fecha:** 2026-10-16. Rama `auditoria-integral`, commit `13d8b71`. Suite: **1439 pruebas
 en verde** (1401 al empezar esta entrega).
 
 **Qué es.** La interfaz de §6.decies. Se diseñó con `/design` (lienzo «Redes virtuales y
@@ -1168,8 +1168,8 @@ errores y vacíos, caso denso, avisos y móvil) y se implementó en `dashboard/`
 
 ## 6.duodecies Duodécima entrega: contraste de «fuera de línea» y hallazgos del uso real
 
-**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `90d7dc6` (medida y encargo) y
-`061e7a7` (valor aplicado). Suite: **1446 pruebas en verde** (1439 al empezar esta entrega).
+**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `0e85169` (medida y encargo) y
+`59444b0` (valor aplicado). Suite: **1446 pruebas en verde** (1439 al empezar esta entrega).
 
 ### Contraste de «fuera de línea» (`--off`)
 - **Problema, MEDIDO el 16-oct en el navegador real:** el punto hueco de «fuera de línea», el
@@ -1252,7 +1252,7 @@ de una copia de la base, ambos solo leídos.
 
 ## 6.terdecies Decimotercera entrega: H1/H2 corregidos y la identificación a fondo
 
-**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `ba17263` (H1/H2) …`f10f7ad`.
+**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `b237ce1` (H1/H2) …`aa14f5d`.
 Suite: **1551 pruebas en verde** (1446 → 1551). Guía: el plan en
 `scratchpad/ident/informes/05-plan.md` (entendimiento, medida e investigación por agentes).
 
@@ -1261,23 +1261,23 @@ identificación y su utilidad». Se arreglaron los dos hallazgos del uso real (�
 rehízo la identificación de equipos función por función, midiendo sobre una copia de la base real.
 
 ### Arreglos
-- **H1 (alto) · los ecos del propio bloqueo (`ba17263`).** Mientras un bloqueo está activo, esta
+- **H1 (alto) · los ecos del propio bloqueo (`b237ce1`).** Mientras un bloqueo está activo, esta
   PC envía paquetes con la IP del router y la del equipo bloqueado, firmados con su MAC; el barrido
   los leía como respuestas. Uso real del 17-oct: la red quedó 98 veces «sin observar» y el bloqueo
   de los cuatro móviles se quitó y puso ~165 veces en 6,2 h. `discovery.macs_propias()` une las
   MAC de los adaptadores y las de un bloqueo activo; `_sin_ecos_propios()` las descarta del barrido
   (directo y vecinos) salvo en la propia IP; el escáner nunca toma a esta PC como gateway ni como
   canario, y una red anotada con una MAC propia se lee como «sin anotar».
-- **H2 (bajo) · ruido de registro (`ba17263`).** Al irse la Wi-Fi, negarse a bloquear fuera de la
+- **H2 (bajo) · ruido de registro (`b237ce1`).** Al irse la Wi-Fi, negarse a bloquear fuera de la
   LAN se registraba como `ERROR` con traza. `_red_presente()` distingue «la red se fue» (INFO sin
   traza) de un fallo real (sigue `ERROR`).
 
 ### Identificación (plan de 17 mejoras; aquí lo offline y probado)
-- **Fabricante por prefijo de longitud variable (`0ae96f2`).** `oui.py` busca 36→28→24 bits con la
+- **Fabricante por prefijo de longitud variable (`4610382`).** `oui.py` busca 36→28→24 bits con la
   base que ya trae scapy (sin descargar nada); la etiqueta genérica «IEEE Registration Authority»
   deja de mostrarse como fabricante. MEDIDO: en esta base real gana 0 equipos (los 10 OUI que
   faltan tampoco están en scapy); queda listo para cuando aparezca un bloque MA-M/MA-S.
-- **Reglas de tipo honestas y más amplias (`8820eca`).** D1: «epson»/«brother» como palabra
+- **Reglas de tipo honestas y más amplias (`d73f4d4`).** D1: «epson»/«brother» como palabra
   («Brothers-Laptop» ya no es impresora). D6: etiquetas de fabricante que no afirman un tipo
   («Google (móvil/Chromecast/Nest)», «Amazon…», «Microsoft…», Intel/Realtek = «tarjeta de red»).
   Reglas nuevas: móviles por modelo, TV por marca, Mac mini/Studio, Chromebook, Linux, consolas,
@@ -1285,21 +1285,21 @@ rehízo la identificación de equipos función por función, midiendo sobre una 
   sondeaba (rama muerta); ahora 8000 (SDK de cámaras Hikvision) está entre los puertos que se
   sondean, así que RTSP 554 + 8000 ya identifica una cámara. Lo encontró el revisor en contexto
   limpio: la primera versión quitaba el 8000 de la regla, que perdía ese caso.
-- **Motor: «Esta PC» y el router (`27cd0d5`).** Una MAC propia (o su variante de bit local) se
+- **Motor: «Esta PC» y el router (`5f2d027`).** Una MAC propia (o su variante de bit local) se
   reconoce como «Esta PC» (99) y no se sondea; el router aporta «Puerta de enlace de la red» (80),
   que gana al fabricante de su web (60). MEDIDO en la copia: ids 20/39/135 → «Esta PC» (antes «PC /
   Servidor Windows»; id 39 cargaba el Huawei V175 del router por compartir IP), id 101 → «Router /
   Gateway».
-- **Esquema v7 (`4f9cbcd`):** `devices.custom_type/owner/trust` y la tabla `device_anchors`.
+- **Esquema v7 (`7c85c18`):** `devices.custom_type/owner/trust` y la tabla `device_anchors`.
   Aditivo, idempotente, con copia previa.
-- **API que explica, corrige y adopta (`d1cbd5f`).** `PATCH` acepta tipo, dueño y confianza;
+- **API que explica, corrige y adopta (`5fdfde8`).** `PATCH` acepta tipo, dueño y confianza;
   `DeviceOut` trae `effective_type`, `name_source`, `identity_summary`, `unknown_reason` y
   `next_step`; `agent/identity_explain.py` los calcula en lenguaje llano. `POST …/adopt?from_id=`
   copia la etiqueta de otro registro solo si «mismo equipo» los une con confianza ≥ 85 (si no,
   409): resuelve el dolor medido de reescribir «IPHONE \<persona\>» en cada rotación de MAC.
-- **Avisos con nombre entendible (`b7abb6b`).** El aviso de equipo nuevo usa marca corta y tipo, no
+- **Avisos con nombre entendible (`39cd404`).** El aviso de equipo nuevo usa marca corta y tipo, no
   la razón social entera ni «MAC aleatoria / localmente administrada».
-- **mDNS ampliado y escucha pasiva de DHCP (`f10f7ad`).** 11 tipos mDNS nuevos y claves TXT en
+- **mDNS ampliado y escucha pasiva de DHCP (`aa14f5d`).** 11 tipos mDNS nuevos y claves TXT en
   minúsculas (misma pregunta multicast). `agent/passive_listener.py`: oye sin enviar nada lo que
   cada equipo dice al pedir IP (nombre de Windows, versión de Android, Xbox); **nace apagada**
   (`scan.passive_dhcp`) y guarda anclas por MAC. Es lo que más puede recuperar en móviles de MAC
@@ -1333,8 +1333,8 @@ rehízo la identificación de equipos función por función, midiendo sobre una 
 
 ## 6.quaterdecies Decimocuarta entrega: el panel enseña y deja corregir la identidad
 
-**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `cbdf98f` (servidor de identidad),
-`0627b90` (caché del panel), `dd90a67` (panel) y el de esta bitácora. El dueño aprobó el lienzo de `/design`
+**Fecha:** 2026-10-20. Rama `auditoria-integral`, commits `4efd9f2` (servidor de identidad),
+`14e54de` (caché del panel), `2ca3fbb` (panel) y el de esta bitácora. El dueño aprobó el lienzo de `/design`
 («Identidad de cada equipo», 11 tableros, https://claude.ai/artifact/A3WWZZGBdwJ9MqtpsgvNcr) y
 pidió «dale con lo que falta y compila el exe». Encargo: `docs/ENCARGO_DISENO_identificacion.md`.
 
@@ -1450,31 +1450,31 @@ lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). El porqué completo de cada 
 
 | Commit | Qué |
 |---|---|
-| `7ba32e4` | Vigilancia de internet por capas (PC, router, internet, nombres) y lectura del Wi‑Fi. Esquema v8 |
+| `9cbc8e8` | Vigilancia de internet por capas (PC, router, internet, nombres) y lectura del Wi‑Fi. Esquema v8 |
 | `4691954` | Montadas en la app: cortes con causa, velocidad con historial, ajustes desde la API, abrir con Windows |
-| `4d22283` | Vigilados por estado y no por transición; «no se sabe» frente a «sin conexión»; pausar y editar reglas |
-| `553728d` | Identificación: aparatos de Apple por su identificador, NAS, 475 fabricantes más |
-| `3d25efa` | Quién está en casa, revisión de seguridad, resumen del día, «¿qué le pasa?», router por UPnP |
-| `612e442` | Panel: tercer estado, ausencias con duración, reglas que se pausan |
-| `d9f4ce4` | Pruebas para los 13 mutantes que sobrevivían |
-| `0afe2f7` | Reglas imposibles, eventos legibles y textos claros |
-| `87333c9` | Mediciones viejas y huecos antiguos, vistos en el navegador |
-| `c26a52a` | 15 fallos del motor (revisión en contexto limpio) |
-| `3b3d9c8` | 14 fallos del panel y la API (otra revisión en contexto limpio) |
-| `aeb2ecd` | La clave que firma las sesiones deja de estar en claro |
-| `7e49b17` | Revisión visual: 21 hallazgos, arreglados los que no piden rediseño |
-| `58f8cab` | El resumen del día ya no cuenta como crítica la confusión con esta PC |
-| `f32b5c8` | Volver a una copia y salir de una contraseña olvidada |
-| `c73706a` | Revisión de puertos |
-| `c59ddf1`, `1f24271` | Botón para revisar un equipo a mano en su ficha, y lo que salió al verlo en el navegador |
-| `fd88890` | El autotest del `.exe` ya no sale a internet |
-| `6cc18a5`, `837653b` | Copias: volver con la base dañada, a medias, vacía u ocupada, sin perder la copia elegida |
-| `aa6e4ad`, `372c22d` | Puertos: lo automático no sale de las redes ni de los equipos revisados; cada comprobación en su ficha. Esquema v9 |
-| `2e2076b` | Fabricantes: las tres listas oficiales de la IEEE del 22-dic, con los bloques de 28 y 36 bits |
-| `375f530` | Datos inventados donde había equipos reales de la casa, en pruebas y documentos |
-| `4a20323` | Los motivos de «no se pudo mirar esa red», sin jerga |
-| `61e3b26` | Puertos: 19 fallos de la segunda revisión en contexto limpio |
-| `7e2ebef` | El CI pasa a Windows |
+| `5b594eb` | Vigilados por estado y no por transición; «no se sabe» frente a «sin conexión»; pausar y editar reglas |
+| `fdd2b2e` | Identificación: aparatos de Apple por su identificador, NAS, 475 fabricantes más |
+| `38161fb` | Quién está en casa, revisión de seguridad, resumen del día, «¿qué le pasa?», router por UPnP |
+| `b67c67d` | Panel: tercer estado, ausencias con duración, reglas que se pausan |
+| `bcb38b7` | Pruebas para los 13 mutantes que sobrevivían |
+| `c8e12a5` | Reglas imposibles, eventos legibles y textos claros |
+| `965ef1f` | Mediciones viejas y huecos antiguos, vistos en el navegador |
+| `68b5e2d` | 15 fallos del motor (revisión en contexto limpio) |
+| `398dbe1` | 14 fallos del panel y la API (otra revisión en contexto limpio) |
+| `a093497` | La clave que firma las sesiones deja de estar en claro |
+| `44381b3` | Revisión visual: 21 hallazgos, arreglados los que no piden rediseño |
+| `93f53a0` | El resumen del día ya no cuenta como crítica la confusión con esta PC |
+| `a022255` | Volver a una copia y salir de una contraseña olvidada |
+| `9e8779b` | Revisión de puertos |
+| `b579b90`, `81fb533` | Botón para revisar un equipo a mano en su ficha, y lo que salió al verlo en el navegador |
+| `c4a7dc9` | El autotest del `.exe` ya no sale a internet |
+| `06a18ea`, `181c59a` | Copias: volver con la base dañada, a medias, vacía u ocupada, sin perder la copia elegida |
+| `fd9600d`, `ae1e3d8` | Puertos: lo automático no sale de las redes ni de los equipos revisados; cada comprobación en su ficha. Esquema v9 |
+| `f5f57f1` | Fabricantes: las tres listas oficiales de la IEEE del 22-dic, con los bloques de 28 y 36 bits |
+| `d2ce34d` | Datos inventados donde había equipos reales de la casa, en pruebas y documentos |
+| `73d910c` | Los motivos de «no se pudo mirar esa red», sin jerga |
+| `3334999` | Puertos: 19 fallos de la segunda revisión en contexto limpio |
+| `76fc51f` | El CI pasa a Windows |
 
 ### Revisión de puertos: decisiones que no se ven en el código
 - **Qué hace y qué no:** abre y cierra la conexión y lee el saludo que llega solo. No prueba contraseñas ni busca
@@ -1493,7 +1493,7 @@ lienzo (`docs/ENCARGO_DISENO_pantallas_nuevas.md`). El porqué completo de cada 
 - La espera para dar a alguien por ido no puede ser menor que el intervalo de búsqueda más 30 s.
 
 ### Verificación
-- **Suite completa:** 2175 pruebas en verde sobre `fd88890` (1602 → 2175).
+- **Suite completa:** 2175 pruebas en verde sobre `c4a7dc9` (1602 → 2175).
 - **Suite completa al cerrar:** 2349 pruebas en verde.
 - **Navegador, sobre una copia de la base real:** revisar, parar, resultado, «Ya lo cerré», equipo callado y apagado;
   a 1280 px en oscuro y a 375 px en claro, sin desbordes.
@@ -1533,9 +1533,9 @@ Al subir la 2.1.0 fallaron las pruebas en Windows y el «Quality Gate» de Sonar
 - **Ocho líneas con `NOSONAR(regla) motivo`**: ahí la regla no aplica. Con dos puntos detrás, que es como se escribió
   primero, el analizador no lo respeta.
 - Verificación: 2415 pruebas en verde, también con el reloj de 50 ms, y 4 mutantes, ninguno vivo. SonarCloud sobre
-  `3d87657`: puerta en verde, 0 fallos y 0 vulnerabilidades.
+  `447fcfe`: puerta en verde, 0 fallos y 0 vulnerabilidades.
 - **Ejecutable publicado** (`AdministradorLAN.exe`, 37.910.055 bytes, 22-dic 16:10, SHA-256 `ff258b6a2519b7a1…`, Release
-  `v2.1.1`): sus 70 módulos son iguales a los de `3d87657`, panel idéntico, autotest y Defender sin avisos, y ningún dato
+  `v2.1.1`): sus 70 módulos son iguales a los de `447fcfe`, panel idéntico, autotest y Defender sin avisos, y ningún dato
   personal dentro. El de prueba abrió una copia de la base real: esquema 6 → 9 e integridad correcta.
 
 ---
@@ -1550,14 +1550,14 @@ casi no lo enseñaba. **Pedido del dueño:** aprobó el lienzo (dirección A, «
 
 | Commit | Qué |
 |---|---|
-| `41ef437` | Ajustes con sus límites a la vista, «Cerrar y abrir ahora», «Ver desde el móvil», copias que dicen qué les pasa, lote con confianza y dueño (y lo de antes, para deshacer), identidad en llano |
-| `4cee4fb` | Internet: «va lento o a ratos», tramos, siete días, velocidad por pasos; En casa con horas y motivos; «¿Qué le pasa?» paso a paso |
-| `d6ca1bd` | Puertos y seguridad en palabras, riesgos iguales juntos, una sola cuenta de «por revisar», «Qué cambió» con su riesgo de ahora |
+| `d1bfe0b` | Ajustes con sus límites a la vista, «Cerrar y abrir ahora», «Ver desde el móvil», copias que dicen qué les pasa, lote con confianza y dueño (y lo de antes, para deshacer), identidad en llano |
+| `25ca0c6` | Internet: «va lento o a ratos», tramos, siete días, velocidad por pasos; En casa con horas y motivos; «¿Qué le pasa?» paso a paso |
+| `3394e3c` | Puertos y seguridad en palabras, riesgos iguales juntos, una sola cuenta de «por revisar», «Qué cambió» con su riesgo de ahora |
 | `2802482` | Una sola forma de decir la hora con palabras |
-| `727a4eb` | Copias: una bloqueada por el antivirus ya no sale «dañada»; una rota por dentro ya no sale buena; lo dañado que se apartó no se ofrece para deshacer |
-| `4a2cd49` | Identidad: una conjetura dice en qué se apoya |
-| `9a35878` | «Cerrar y abrir»: si cambia la dirección, el navegador lo abre la nueva; no se cierra si no podría volver |
-| `63297c1` | Seguridad: lo que el router ya no contesta se dice en pasado; lo que da a la calle va aparte, con su regla |
+| `38fded5` | Copias: una bloqueada por el antivirus ya no sale «dañada»; una rota por dentro ya no sale buena; lo dañado que se apartó no se ofrece para deshacer |
+| `41c2f64` | Identidad: una conjetura dice en qué se apoya |
+| `e72739d` | «Cerrar y abrir»: si cambia la dirección, el navegador lo abre la nueva; no se cierra si no podría volver |
+| `4c77c35` | Seguridad: lo que el router ya no contesta se dice en pasado; lo que da a la calle va aparte, con su regla |
 | `7694696` | Internet, En casa y «¿Qué le pasa?»: lo no medido no pasa por medido |
 
 Tres revisores en contexto limpio, uno por parte, encontraron los fallos de los cuatro últimos commits; cada uno se reprodujo
@@ -1602,7 +1602,7 @@ Lo que se aprende al juntarlas:
 vuelve en 9-16 s en la misma dirección, el proceso viejo termina, no queda su carpeta temporal y no se abre otra pestaña.
 Sin probar: con permisos de administrador, que es como se usa (el aviso de Windows solo lo acepta el dueño).
 
-### Los dos revisores del final (`de0d261`)
+### Los dos revisores del final (`18cfe0d`)
 
 Uno leyó el código del panel y otro miró las pantallas, los dos en contexto limpio. Ningún fallo impedía usar la app; estos
 sí engañaban. Cada uno se reprodujo antes de arreglarlo y tiene su prueba (`tests/test_panel_a_destiempo.py` y
