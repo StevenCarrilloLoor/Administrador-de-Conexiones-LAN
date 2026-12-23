@@ -16,9 +16,10 @@ const HILO_POSTE = `<path class="cuerpo" d="M43 2h10v128H43z"/><path class="cuer
 function hiloPoste(punto, izq, der) {
   return `<svg viewBox="0 0 96 132" aria-hidden="true"><path class="hebra${izq === "nd" ? " nd" : ""}" d="M0 72H48"/><path class="hebra${der === "nd" ? " nd" : ""}" d="M48 72H96"/>${HILO_POSTE}<path class="cuerpo${punto === "abierto" ? " a-trozos" : ""}" d="M48 63a9 9 0 1 1 0 18a9 9 0 1 1 0-18z"/>${punto === "cerrado" ? '<path class="lleno" d="M48 67a5 5 0 1 1 0 10a5 5 0 1 1 0-10z"/>' : ""}</svg>`;
 }
-/** Una página web. e: ok · mal · nd. */
+/** Una página web. e: ok · mal · nd · viva (lleva los renglones y la duda: hilo.css enseña una de las dos). */
 function hiloPagina(e) {
-  const dentro = e === "nd" ? '<path class="raya duda" d="M46 70a10 10 0 1 1 15 9c-4 2-5 4-5 8 M56 97h.01"/>'
+  const dentro = e === "viva" ? '<path class="raya tenue p-lee" d="M20 62h42 M20 76h64 M20 90h30"/><path class="raya duda p-nose" d="M46 70a10 10 0 1 1 15 9c-4 2-5 4-5 8 M56 97h.01"/>'
+    : e === "nd" ? '<path class="raya duda" d="M46 70a10 10 0 1 1 15 9c-4 2-5 4-5 8 M56 97h.01"/>'
     : e === "mal" ? '<path class="raya" d="M44 66l24 24 M68 66l-24 24"/>' : '<path class="raya tenue" d="M20 62h42 M20 76h64 M20 90h30"/>';
   return `<svg viewBox="0 0 116 132" aria-hidden="true"><path class="cuerpo" d="M12 28h88a6 6 0 0 1 6 6v70a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6V34a6 6 0 0 1 6-6z"/><path class="raya" d="M6 46h100"/><path class="lleno" d="M18 34a3.4 3.4 0 1 1 0 6.8a3.4 3.4 0 1 1 0-6.8z M30 34a3.4 3.4 0 1 1 0 6.8a3.4 3.4 0 1 1 0-6.8z"/>${dentro}</svg>`;
 }
@@ -48,12 +49,14 @@ function hiloTramo(t, rotulo = HILO_CORTE, duda) {
   if (t === "puerta") return `<div class="h-tramo">${HILO_RECTA}<svg viewBox="0 0 64 132" aria-hidden="true"><path class="hoja" d="M8 22h48v96H8z"/><path class="hoja" d="M18 34h28v26H18z"/><path class="pomo" d="M44 78h.01"/></svg><span class="h-resto"></span></div>`;
   return `<div class="h-tramo${t === "nd" ? " nd" : ""}">${HILO_RECTA}${duda ? hiloRotulo(duda, true) : ""}</div>`;
 }
+/** «Responde en 230 ms, se pierde el 15 %»: en una ventana mediana se queda en su forma corta (.pie-largo). */
+const hiloLargo = (t) => Array.isArray(t) && t[0].length > 26;
 const HILO_MARCA = { ok: "check", mal: "x", nd: "unknown", aviso: "alert" };
 const HILO_CLASE = { ok: "bien", mal: "mal", nd: "nose", aviso: "avi" };
 function hiloPie(n, der) {
   if (!n.nombre) return "";
   const marca = n.estado ? `<span class="${HILO_CLASE[n.estado]}">${icon(HILO_MARCA[n.estado])}</span>` : "";
-  return `<div class="h-pie${der ? " der" : ""}"><b>${marca}${hiloDos(n.nombre)}</b>${n.detalle ? `<span>${hiloDos(n.detalle)}</span>` : ""}</div>`;
+  return `<div class="h-pie${der ? " der" : ""}"><b>${marca}${hiloDos(n.nombre)}</b>${n.detalle ? `<span${hiloLargo(n.detalle) ? ' class="pie-largo"' : ""}>${hiloDos(n.detalle)}</span>` : ""}</div>`;
 }
 const hiloNd = (n) => (n.estado === "nd" ? " nd" : "");
 /** El hilo quieto. pc, router, calle y pagina (opcional): {nombre, detalle, estado}. a, b y c: los tramos, de la PC hacia fuera. */
@@ -88,7 +91,7 @@ function htmlHiloVivo({ paginas = false } = {}) {
     <div class="h-obj n1">${HILO_OBJ.router}${hiloPieV("router", "Router")}</div>${HILO_TRAMO_V("t2")}
     <div class="h-fuera"><div class="t2b">${HILO_TRAMO_V("t2")}${HILO_CORTE_V("ct2")}</div>
       <div class="h-obj n2"><svg viewBox="0 0 96 132" data-tramo="96" aria-hidden="true"><path class="hebra hb" data-de="0" data-a="48" d="M0 72H48"/><path class="hebra hb" data-de="48" data-a="96" d="M48 72H96"/>${HILO_POSTE}<path class="cuerpo nudo" d="M48 63a9 9 0 1 1 0 18a9 9 0 1 1 0-18z"/><path class="lleno nucleo" d="M48 67a5 5 0 1 1 0 10a5 5 0 1 1 0-10z"/></svg>${hiloPieV("internet", "Internet")}</div>
-      ${paginas ? `${HILO_TRAMO_V("t3")}<div class="h-obj n3">${hiloPagina("ok")}${hiloPieV("paginas", "Las páginas", true)}</div><span class="h-fin"></span>` : HILO_TRAMO_V("t3 h-cola")}
+      ${paginas ? `${HILO_TRAMO_V("t3")}<div class="h-obj n3">${hiloPagina("viva")}${hiloPieV("paginas", "Las páginas", true)}</div><span class="h-fin"></span>` : HILO_TRAMO_V("t3 h-cola")}
     </div></div>`;
 }
 /** ¿Se mira desde la propia PC donde corre la app? Desde un móvil, «esta PC» no es lo que se tiene en la mano. */

@@ -130,6 +130,14 @@
 .quieto,.quieto *{transition:none !important}
 @media (prefers-reduced-motion:reduce){.viva *,.cara .dentro,.fichas li{transition:none !important}}
 .inet-hora:empty{display:none}
+/* La página enseña sus renglones cuando se sabe que se encuentra, y una duda mientras no. */
+.viva .n3 .p-lee,.viva.r3 .n3 .p-nose{display:none}.viva.r3 .n3 .p-lee{display:inline}
+@media (min-width:861px){
+  .con-paginas.viva.corte .t3 .lleg{clip-path:inset(0 100% 0 0)}                 /* cortada la calle, de ahí a las páginas no se sabe */
+  .con-paginas.viva.corte .n2 .hebra:nth-child(2){stroke:var(--muted-2);stroke-dasharray:.1 13}
+  .h-fuera .h-pie:has(.pie-largo){max-width:260px}
+}
+@media (max-width:1239px){.h-fuera .pie-largo .largo{display:none}.h-fuera .pie-largo .corto{display:inline}}
 @media (max-width:960px){.h-pie>span .largo{display:none}.h-pie>span .corto{display:inline}}   /* ventana estrecha: los rótulos cortos no se montan */
 
 @media (max-width:860px){
