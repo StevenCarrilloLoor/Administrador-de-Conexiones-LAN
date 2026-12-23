@@ -22,7 +22,11 @@ def internet(request: Request,
 
     current.status: 'ok' | 'sin_red' | 'router' | 'proveedor' | 'sin_distinguir' |
     'dns' | 'portal' | 'vpn', o null si no hay una medición reciente. Todo null
-    significa «no se sabe», nunca «falló».
+    significa «no se sabe», nunca «falló». Sin medición reciente, `current.last` dice de
+    cuándo es la última y si entonces funcionaba.
+
+    `segments` y `period_outages` son los de `hours`; `outages`, los de `days`. Con más de
+    24 horas viene `week`: los últimos siete días del calendario, uno por fila.
     """
     servicio = request.app.state.connectivity
     informe = servicio.monitor.report(hours=hours, days=days, buckets=buckets)
@@ -34,7 +38,8 @@ async def check(request: Request):
     """«¿Qué falla?»: mide ahora capa por capa y dice cuál es la primera que falla.
 
     Cada capa se difunde por el WebSocket ({"type": "internet_check"}) en cuanto
-    se sabe, para que el panel la vaya pintando.
+    se sabe, ya con su frase, para que el panel la vaya pintando. Si algo falla se mide
+    otra vez y las capas se repiten: la respuesta final manda.
     """
     st = request.app.state
 
@@ -53,7 +58,10 @@ def speedtests(request: Request, limit: int = Query(default=60, ge=1, le=500)):
 
 @router.post("/speedtest")
 async def speedtest(request: Request):
-    """Prueba de velocidad con progreso por el WebSocket ({"type": "speedtest"})."""
+    """Prueba de velocidad con progreso por el WebSocket ({"type": "speedtest"}).
+
+    `phase` es la última fase acabada; `steps`, las tres con su estado y lo medido hasta ahora.
+    """
     try:
         r = await run_in_threadpool(request.app.state.connectivity.probar_velocidad)
     except Ocupado as exc:

@@ -115,10 +115,10 @@ def test_no_dice_que_los_nombres_funcionan_si_no_se_comprobaron(casa):
     casa.m.sondas.dns = lambda s: (None, None)
     casa.pasar(30)
     e = casa.m.current()
-    assert e["status"] == im.OK and "no se pudo comprobar" in e["explanation"]
+    assert e["status"] == im.OK and "Falta comprobar" in e["explanation"]
     casa.m.sondas.dns = lambda s: (True, 9.0)
     casa.pasar(15)
-    assert "no se pudo" not in casa.m.current()["explanation"]
+    assert "Falta" not in casa.m.current()["explanation"]
 
 
 # -- 2. la clave de la red no cambia porque el router calle ------------------------------ #

@@ -49,7 +49,7 @@ def test_un_corte_deja_una_sola_alerta_y_avisa_al_volver(casa):
     casa.pasar(600)
     alertas = casa.svc.alerts.query()
     assert [a["alert_type"] for a in alertas] == ["internet_down"]
-    assert alertas[0]["message"].startswith("Sin internet. Desde las 21:01, y sigue: el router funcionaba")
+    assert alertas[0]["message"].startswith("Sin internet. Desde las 21:01, y sigue. El router funciona")
     assert casa.avisos == []                 # sin internet no hay por donde avisar
     casa.internet = True
     casa.pasar(30)
@@ -207,7 +207,7 @@ async def test_informe_para_el_proveedor(app, client):
     app.state.connectivity.speeds.add({"download_mbps": 40.0, "medium": "cable", "latency_ms": 12.0})
     texto = (await client.get("/api/internet/report.txt")).text
     assert "- Cortes: 1; de ellos 1 con el fallo fuera de casa" in texto
-    assert "5 min: el router funcionaba" in texto and "bajada 40 Mbps, subida sin dato" in texto
+    assert "5 min. El router funcionaba" in texto and "bajada 40 Mbps, subida sin dato" in texto
 
 
 async def test_api_preferencias_y_motivo_del_error(app, client):
