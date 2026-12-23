@@ -57,6 +57,39 @@ def test_un_tipo_flojo_sin_marca_no_inventa_de_donde_sale():
     assert summary({}, perfil) == "Podría ser una tele: no hay nada que lo confirme."
 
 
+@pytest.mark.parametrize("fila, evidencia, porque", [
+    # El tipo sale del nombre con el que se presenta: es una pista floja, pero no es «nada».
+    ({"hostname": "android-abc123"}, [], "solo lo dice el nombre que tiene en la red."),
+    ({"hostname": "Pixel-7"}, [_ev("manufacturer", "OUI MAC", "Google, Inc.", 52)],
+     "lo dice el nombre que tiene en la red, y su fabricante es Google."),
+    # El nombre no dice qué es: no se pone de razón.
+    ({"hostname": "patio"}, [_ev("manufacturer", "OUI MAC", "Google, Inc.", 52)],
+     "solo se sabe que su fabricante es Google."),
+    ({}, [_ev("manufacturer", "OUI MAC", "HP Inc.", 52), _ev("model", "SNMP sysDescr", "M404dn", 80)],
+     "solo se sabe que su fabricante es HP y su modelo, M404dn."),
+    ({}, [_ev("model", "SNMP sysDescr", "M404dn", 80)], "solo se sabe que su modelo es M404dn.")])
+def test_una_conjetura_dice_en_que_se_apoya(fila, evidencia, porque):
+    perfil = _perfil(detected_type=ANDROID, evidence=[_ev("type", "Heuristica OUI", ANDROID, 50), *evidencia])
+    assert summary(fila, perfil) == f"Podría ser un móvil Android: {porque}"
+
+
+def test_una_conjetura_por_el_nombre_con_el_motor_de_verdad():
+    from agent.identity_service import reclassify_profile
+    fila = {"mac": "7A:00:00:00:00:01", "hostname": "android-abc123", "vendor": "MAC aleatoria / localmente administrada"}
+    perfil = reclassify_profile(fila, {"evidence": []})
+    assert summary(fila, perfil) == "Podría ser un móvil Android: solo lo dice el nombre que tiene en la red."
+
+
+@pytest.mark.parametrize("fila, evidencia, razon", [
+    ({"hostname": "DESKTOP-AB12CD"}, [], "lo dice su nombre"),
+    ({}, [_ev("model", "SSDP/UPnP", "NVR-104", 80)], "lo dice su modelo"),
+    ({}, [_ev("name", "mDNS/Bonjour", "Grabador", 80), _ev("model", "SSDP/UPnP", "NVR-104", 80)],
+     "lo dicen su nombre y su modelo, y su modelo es NVR-104")])
+def test_no_se_cita_un_modelo_que_no_se_conoce(fila, evidencia, razon):
+    perfil = _perfil(detected_type="PC (Windows)", evidence=[_ev("type", "Nombre/modelo", "PC (Windows)", 86), *evidencia])
+    assert summary(fila, perfil) == f"Creemos que es una PC con Windows: {razon}."
+
+
 @pytest.mark.parametrize("tipo, llano", [
     ("Movil (Android)", "un móvil Android"), ("Apple (iPhone/iPad probable)", "un iPhone o un iPad"),
     ("Apple (iPhone/iPad/Mac)", "un iPhone, un iPad o un Mac"),
