@@ -1540,6 +1540,30 @@ Al subir la 2.1.0 fallaron las pruebas en Windows y el «Quality Gate» de Sonar
 
 ---
 
+## 6.sexdecies Decimosexta entrega: las pantallas del lienzo «El hilo» (22-dic-2026)
+
+**Qué es:** la decimoquinta entrega dejó el servidor sabiendo si internet va, quién está y qué está abierto; el panel
+casi no lo enseñaba. **Pedido del dueño:** aprobó el lienzo (dirección A, «El hilo») y que la portada nazca animada.
+**Estado:** ver la tabla. El porqué completo de cada punto está en su commit.
+
+### El servidor
+
+| Commit | Qué |
+|---|---|
+| `41ef437` | Ajustes con sus límites a la vista, «Cerrar y abrir ahora», «Ver desde el móvil», copias que dicen qué les pasa, lote con confianza y dueño (y lo de antes, para deshacer), identidad en llano |
+| `4cee4fb` | Internet: «va lento o a ratos», tramos, siete días, velocidad por pasos; En casa con horas y motivos; «¿Qué le pasa?» paso a paso |
+| `d6ca1bd` | Puertos y seguridad en palabras, riesgos iguales juntos, una sola cuenta de «por revisar», «Qué cambió» con su riesgo de ahora |
+| `2802482` | Una sola forma de decir la hora con palabras |
+| `727a4eb` | Copias: una bloqueada por el antivirus ya no sale «dañada»; una rota por dentro ya no sale buena; lo dañado que se apartó no se ofrece para deshacer |
+| `4a2cd49` | Identidad: una conjetura dice en qué se apoya |
+| `9a35878` | «Cerrar y abrir»: si cambia la dirección, el navegador lo abre la nueva; no se cierra si no podría volver |
+
+**«Cerrar y abrir ahora», probado con el `.exe`** (`tools/probar_cerrar_y_abrir.py`, dos vueltas seguidas): contesta en 3-5 s,
+vuelve en 9-16 s en la misma dirección, el proceso viejo termina, no queda su carpeta temporal y no se abre otra pestaña.
+Sin probar: con permisos de administrador, que es como se usa (el aviso de Windows solo lo acepta el dueño).
+
+---
+
 ## 7. Cómo se verificó
 
 1. **Suite completa**: 1551 pruebas en verde con `pytest` (212 al cerrar la auditoría inicial).
