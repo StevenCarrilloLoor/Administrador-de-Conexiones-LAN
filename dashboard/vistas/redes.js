@@ -32,9 +32,10 @@ function redFila(r) {
       <p>${esc(segunQuienMira(r.text))} ${redComo(RED_TAPA.has(r.role), r.device_id)}</p>${botones}</div></li>`;
 }
 function redDelante(d) {
-  // Lo que contó hace meses no se pinta como cierto: «Ninguno a la vista» en verde encima de «no se sabe si sigue igual».
+  // Lo que contó hace meses, o puede ser una red que ya se mira, no se pinta como cierto: «Ninguno a la vista» en verde encima
+  // de «no se sabe si sigue igual».
   const viejo = d.since && d.state !== "nobody", puesto = d.state === "nobody";
-  const [tramo, etiqueta, color] = viejo ? (d.state === "yes" ? RED_PAPEL.was_own : RED_DELANTE.unknown) : RED_DELANTE[d.state] || RED_DELANTE.unknown;
+  const [tramo, etiqueta, color] = viejo || d.maybe ? (d.state === "yes" ? RED_PAPEL.was_own : RED_DELANTE.unknown) : RED_DELANTE[d.state] || RED_DELANTE.unknown;
   const boton = d.state === "yes" || puesto ? redApuntar("delante", [["No tiene nada más conectado", "nobody", puesto]]) : "";
   const hay = ["yes", "blind", "watched", "nobody"].includes(d.state);
   return `<li class="red-r red-delante" data-sitio="r:delante">${redDibujo(tramo, hay ? HILO_OBJ.router : hiloPoste(tramo === "ok" ? "cerrado" : "abierto", tramo, tramo), color === "warn" ? " tapa" : "")}

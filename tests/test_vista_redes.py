@@ -43,6 +43,16 @@ def test_cada_router_dice_y_dibuja_si_lo_suyo_se_ve(js):  # noqa: F811
 
 
 @con_node
+def test_si_puede_ser_una_red_que_ya_se_mira_no_se_pinta_como_que_no_se_ve(js):  # noqa: F811
+    html = js(VER.format(J(casa(redes=DOS, filas=[PRINCIPAL, DE_FUERA], papeles={}))) + "return caja();")
+    f = fila(html, "delante")
+    assert "Puede que no se vea lo suyo" in f and "Lo suyo no se ve desde aquí" not in f and "puede no salir" in html
+    assert 'class="h-tramo nd"' in f and "Conectar esta PC a los dos" not in html
+    seguro = fila(js(VER.format(J(casa(filas=[PRINCIPAL], papeles={}))) + "return caja();"), "delante")
+    assert "Lo suyo no se ve desde aquí" in seguro
+
+
+@con_node
 def test_decir_que_hace_un_router_lo_apunta_y_quita_la_linea(js):  # noqa: F811
     listo = casa(salida=None, papeles={PASILLO["mac"]: "extends"}, filas=[PRINCIPAL, PASILLO])
     antes, puesto, voz, pedido, linea = js(VER.format(J(casa(salida=None, papeles={}, filas=[PRINCIPAL, PASILLO]))) + f"""

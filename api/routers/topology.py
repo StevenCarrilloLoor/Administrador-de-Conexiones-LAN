@@ -6,6 +6,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from agent.oui import short_vendor
 from agent.topology import describir
 
 from ..logging_setup import audit
@@ -29,10 +30,12 @@ def topologia(st: Any, filas: Optional[list[dict]] = None, perfiles: Optional[di
         equipos.append({
             "id": int(f["id"]), "mac": normalize_mac(f["mac"]), "ip": f.get("ip"), "last_seen": f.get("last_seen"),
             "name": visible_name(f, perfil), "online": compute_online(f.get("last_seen"), st.config.online_ttl),
-            "type": f.get("custom_type") or perfil.get("detected_type") or f.get("device_type")})
+            "type": f.get("custom_type") or perfil.get("detected_type") or f.get("device_type"),
+            "brand": marca if (marca := short_vendor(perfil.get("manufacturer") or f.get("vendor"))) != "MAC aleatoria" else None})
     vista = presence_gaps(st)
     redes = [{"cidr": str(s.cidr), "gateway": s.gateway and str(s.gateway), "routed": str(s.iface).startswith("routed:"),
-              "blind": s.down or red_ciega(vista, str(s.cidr))} for s in current_networks(None, state=st)]
+              "blind": s.down or red_ciega(vista, str(s.cidr)),
+              "silent": not s.down and str(s.cidr) in (vista or {}).get("silent", ())} for s in current_networks(None, state=st)]
     return describir(
         filas=equipos, redes=redes, salida=st.topology.salida(), papeles=st.topology.papeles(),
         nadie=st.topology.nadie_delante(), propias={normalize_mac(m) for m in local_mac_addresses()},

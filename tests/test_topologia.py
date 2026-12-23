@@ -1,6 +1,7 @@
 """Qué routers hay en la casa y qué parte no se ve desde esta PC (agent/topology.py). Todo inventado y sin red."""
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -258,6 +259,62 @@ def test_un_movil_con_la_direccion_que_conto_el_router_no_es_su_otra_cara():
     assert r["upstream"]["state"] == "yes" and "Patio" not in r["upstream"]["text"] and "por delante" in r["line"]
 
 
+@pytest.mark.parametrize("tipo", ["Huawei (movil/red)", "PC / router ASUS", "Red / Movil (ZTE)", "Xiaomi (movil/IoT)", None])
+def test_la_otra_cara_vale_si_es_de_la_marca_del_principal(tipo):
+    """Por el lado de internet un router no dice que lo es: su tipo sale solo de la marca, y su MAC puede no parecerse."""
+    marca = {**PRINCIPAL, "brand": "Acme"}
+    cara = {**equipo(7, "00:11:22:33:44:55", "10.20.30.5", tipo=tipo), "brand": "Acme"}
+    r = ver(marca, cara, DE_FUERA, redes=DOS, salida=PRIVADA)
+    assert r["upstream"]["state"] == "watched" and r["line"] is None and r["how"] == [] and not r["upstream"]["maybe"]
+    assert [x["device_id"] for x in r["routers"]] == [1, 6]
+    # De otra marca, o sin saber la del principal, no se asegura nada.
+    for principal, otra in ((marca, {**cara, "brand": "Otra"}), ({**PRINCIPAL, "brand": None}, {**cara, "brand": None})):
+        u = ver(principal, otra, DE_FUERA, redes=DOS, salida=PRIVADA)["upstream"]
+        assert u["state"] == "yes" and u["maybe"]
+
+
+def test_si_puede_ser_una_red_que_ya_se_mira_no_se_dice_que_no_sale():
+    """La lista va por MAC: si el principal usa la misma en sus dos lados, la dirección que contó no la tiene nadie."""
+    r = ver(PRINCIPAL, DE_FUERA, redes=DOS, salida=PRIVADA)
+    assert r["upstream"]["maybe"] and r["line"].endswith("Hay otro router por delante: lo que se conecte a él puede no salir.")
+    assert "en una red con esas direcciones (10.20.30.x)" in r["upstream"]["text"] and "Lo que esté conectado" not in r["upstream"]["text"]
+    assert [c["title"] for c in r["how"]] == ["Cambiarlo a punto de acceso", "Mirarlo en su página"], "ya está conectada a dos"
+    # Sin ninguna red con esas direcciones, o si es la de un router que cuelga del principal, no hay duda.
+    redes, filas, salida = _proveedor_y_patio()
+    for r in (ver(PRINCIPAL, salida=PRIVADA), ver(*filas, redes=redes, salida=salida),
+              ver(PRINCIPAL, salida={**PRIVADA, "ip": "192.168.1.5"})):
+        assert r["upstream"]["state"] == "yes" and not r["upstream"]["maybe"] and "no sale en la lista" in r["upstream"]["text"]
+
+
+def test_la_red_de_delante_puesta_como_ruta_tambien_se_mira():
+    ruta = {"cidr": "10.20.30.0/24", "gateway": "192.168.1.1", "routed": True}
+    r = ver(PRINCIPAL, redes=[*RED, ruta], salida=PRIVADA)
+    assert r["upstream"]["state"] == "watched" and "a través del principal: lo suyo sale" in r["upstream"]["text"] and r["line"] is None
+    ciega = ver(PRINCIPAL, redes=[*RED, {**ruta, "blind": "nadie contestó"}], salida=PRIVADA)
+    assert ciega["upstream"]["state"] == "blind" and ciega["upstream"]["text"].endswith("pero ahora no se puede: nadie contestó.")
+    assert "ahora no se puede mirar lo que se conecte a él" in ciega["line"] and ciega["how"] == []
+    # Una ruta a otra red, o por otro router, no dice nada del de delante.
+    for otra in ({**ruta, "cidr": "10.9.9.0/24"}, {**ruta, "gateway": "192.168.1.50"}):
+        assert ver(PRINCIPAL, redes=[*RED, otra], salida=PRIVADA)["upstream"]["state"] == "yes"
+
+
+def test_que_calle_el_router_que_lleva_a_una_red_no_la_deja_a_ciegas_si_sigue_en_linea():
+    ruta = {"cidr": "10.9.9.0/24", "gateway": "192.168.1.50", "routed": True, "blind": "no contestó", "silent": True}
+    assert papel(ver(PRINCIPAL, PASILLO, redes=[*RED, ruta]), 2)["role"] == "watched"
+    # Apagado, o a ciegas por otra razón (la ruta caída, nadie detrás), sí.
+    for pasillo, red in (({**PASILLO, "online": False}, ruta), (PASILLO, {**ruta, "silent": False})):
+        assert papel(ver(PRINCIPAL, pasillo, redes=[*RED, red]), 2)["role"] == "own"
+
+
+def test_un_router_visto_en_otra_casa_con_el_mismo_rango_no_es_de_esta():
+    anteayer = {**PASILLO, "online": False, "last_seen": (AHORA - timedelta(days=2)).isoformat()}
+    alla, aqui = {2: "F0:00:00:00:00:01", 1: PRINCIPAL["mac"]}, {2: PRINCIPAL["mac"], 1: PRINCIPAL["mac"]}
+    assert [x["device_id"] for x in ver(PRINCIPAL, anteayer, anotadas=alla)["routers"]] == [1]
+    # Con el router de esta casa, sin saber con cuál se vio, si contesta ahora mismo o si no se sabe cuál es el de aquí: sí.
+    for filas, con in (([PRINCIPAL, anteayer], aqui), ([PRINCIPAL, anteayer], {}), ([PRINCIPAL, PASILLO], alla), ([anteayer], alla)):
+        assert 2 in [x["device_id"] for x in ver(*filas, anotadas=con)["routers"]]
+
+
 def test_lo_que_se_ve_hoy_manda_sobre_lo_que_conto_hace_meses():
     hoy = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=DOS, salida={"tipo": "publica", "at": HACE_MUCHO.isoformat()})["upstream"]
     assert hoy["state"] == "watched" and hoy["since"] is None
@@ -454,6 +511,55 @@ async def test_que_el_router_calle_un_escaneo_no_hace_ir_y_venir_la_linea(client
                                       "escaneado desde que esta PC se conectó a ella.")
     de_ana = next(d for d in (await client.get("/api/devices")).json() if d["id"] == ana)
     assert "todavía no se ha escaneado" in de_ana["presence_unknown"]
+
+
+async def test_la_marca_llega_a_la_otra_cara_del_principal(client, casa, seed, app, monkeypatch):
+    from agent.interfaces import ActiveSubnet
+    from api.routers import devices, overview, topology
+    dos = [ActiveSubnet("eth0", "192.168.1.2", "192.168.1.0/24", "192.168.1.1", 254, "Ethernet"),
+           ActiveSubnet("wlan0", "10.20.30.7", "10.20.30.0/24", "10.20.30.1", 254, "Wi-Fi")]
+    for m in (devices, overview, topology):
+        monkeypatch.setattr(m, "current_networks", lambda *a, **k: dos)
+    seed(app, mac="A4:00:00:55:00:02", ip="10.20.30.5", vendor="Huawei Device Co., Ltd.", dtype="Huawei (movil/red)")
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET vendor = 'HUAWEI TECHNOLOGIES CO.,LTD' WHERE ip = '192.168.1.1'")
+    casa.topology.anotar("10.20.30.5")
+    assert (await client.get("/api/topology")).json()["upstream"]["state"] == "watched"
+    # Dos MAC al azar no son una marca en común.
+    with app.state.db.connect() as c:
+        c.execute("UPDATE devices SET vendor = 'MAC aleatoria / localmente administrada'")
+    assert (await client.get("/api/topology")).json()["upstream"]["state"] == "yes"
+
+
+async def test_que_calle_el_router_que_lleva_a_otra_red_tampoco_hace_ir_y_venir_la_linea(client, casa, monkeypatch):
+    """De noche, sin nadie en línea detrás del Pasillo: su red parecía a ciegas un escaneo sí y otro no."""
+    from agent.interfaces import ActiveSubnet
+    from api.routers import devices, overview, topology
+    cable = ActiveSubnet("eth0", "192.168.1.2", "192.168.1.0/24", "192.168.1.1", 254, "Ethernet")
+    ruta = ActiveSubnet("routed:10.9.9.0/24", "", "10.9.9.0/24", "192.168.1.50", 254, "Red enrutada")
+    for m in (devices, overview, topology):
+        monkeypatch.setattr(m, "current_networks", lambda *a, **k: [cable, ruta])
+    escaner, estado = casa.scanner, {"cidr": "10.9.9.0/24", "gateway": "192.168.1.50", "installed": True, "answers": True}
+    escaner._scheduler, escaner._last_scan_at = object(), datetime.now(timezone.utc)
+    monkeypatch.setattr(escaner, "routed_presence", type("Rutas", (), {"status": {"routes": [estado]}, "stop": lambda self: None})())
+    lineas = []
+    for vistos in ({"192.168.1.1", "192.168.1.50"}, {"192.168.1.1"}, {"192.168.1.1", "192.168.1.50"}):
+        escaner._observability([cable], vistos, True)
+        lineas.append((await client.get("/api/overview")).json()["scope_line"])
+    assert lineas == [None] * 3
+    escaner._observability([cable], {"192.168.1.1"}, True)
+    assert "10.9.9.0/24" in escaner.presence_gaps()["silent"], "y el escáner sigue sin confirmar bajas"
+    # Callado y además sin ruta: eso no lo arregla que el router esté en línea.
+    caida = dataclasses.replace(ruta, down="Windows quitó la ruta")
+    monkeypatch.setattr(topology, "current_networks", lambda *a, **k: [cable, caida])
+    assert "Windows quitó la ruta" in next(x for x in (await client.get("/api/topology")).json()["routers"] if x["ip"] == "192.168.1.50")["text"]
+    monkeypatch.setattr(topology, "current_networks", lambda *a, **k: [cable, ruta])
+    # Si falla la consulta, o si nadie ha contestado nunca detrás, no es que callara el router.
+    for rutas_bien, contesta in ((False, True), (True, False)):
+        estado["answers"] = contesta
+        escaner._observability([cable], {"192.168.1.1", "192.168.1.50"}, rutas_bien)
+        assert "10.9.9.0/24" in (vista := escaner.presence_gaps())["blind"] and not vista["silent"]
+        assert (await client.get("/api/overview")).json()["scope_line"]
 
 
 async def test_decir_que_hace_un_router_y_arrepentirse(client, casa):

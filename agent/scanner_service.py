@@ -846,21 +846,23 @@ class ScannerService:
 
     def presence_gaps(self) -> Optional[dict]:
         """De que NO puede responder la app ahora: {"stale": motivo o None,
-        "blind": {cidr: motivo}}. None si el escaner no se ha puesto en marcha.
+        "blind": {cidr: motivo}, "silent": las de `blind` en que solo callo el router}.
+        None si el escaner no se ha puesto en marcha.
 
         Sin esto, un equipo que la app no podia ver salia «sin conexion» igual que
         uno apagado: «no lo se» y «no» no son lo mismo.
         """
         if self._scheduler is None:
             return None
-        ciegas = {cidr: str(item.get("reason") or "") for cidr, item in list(self._blind.items())}
+        blind = dict(self._blind)
+        ciegas = {cidr: str(item.get("reason") or "") for cidr, item in blind.items()}
         ultimo = self._last_scan_at
         motivo = None
         if ultimo is None:
             motivo = "la app aún no ha terminado el primer escaneo"
         elif (datetime.now(timezone.utc) - ultimo).total_seconds() > self.online_ttl + 2 * self.interval:
             motivo = f"la app no escanea la red desde las {ultimo.astimezone(self.local_tz):%H:%M}"
-        return {"stale": motivo, "blind": ciegas}
+        return {"stale": motivo, "blind": ciegas, "silent": [cidr for cidr, item in blind.items() if item.get("silent")]}
 
     @property
     def current_gateways(self) -> dict[str, str]:
@@ -1564,7 +1566,7 @@ class ScannerService:
                 blind[cidr] = {"cidr": cidr, "reason": motivo_incompleto(cidr) or (
                     "no dio tiempo a preguntar a todas las direcciones del barrido")}
             else:
-                blind[cidr] = {"cidr": cidr,
+                blind[cidr] = {"cidr": cidr, "silent": True,
                                "reason": f"el router ({gateway}) no contestó al último escaneo"}
         if self.routed_presence is not None:
             try:
@@ -1590,7 +1592,7 @@ class ScannerService:
                 elif routed_ok and (not next_hop or str(next_hop) in local_ips):
                     observed.append(network)
                 else:
-                    blind[cidr] = {"cidr": cidr, "reason": (
+                    blind[cidr] = {"cidr": cidr, **({"silent": True} if routed_ok else {}), "reason": (
                         "falló la consulta a la red que está detrás del otro router" if not routed_ok
                         else f"el router que lleva a esa red ({next_hop}) no contestó"
                     )}

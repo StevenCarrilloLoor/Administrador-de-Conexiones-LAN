@@ -157,7 +157,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
 - **Dos MAC a 8 o menos son el mismo aparato por sus dos caras** (`topology.distancia`), aunque la identificación lo llame otra cosa.
 - **La dirección pública no se guarda:** basta con saber si es pública, privada o del proveedor.
 - **La primera de `list_active_subnets` es la red por la que se sale a internet.** «El principal» sale de ahí.
-- **El mismo rango no prueba que sean la misma red:** dos routers repiten 192.168.0.x de fábrica. Lo prueba la MAC de su otra cara.
+- **El mismo rango no prueba que sean la misma red:** dos routers repiten 192.168.0.x de fábrica. Lo prueba la MAC de su otra cara;
+  la dirección que contó el router, solo si la tiene un router o uno de su marca. Si queda en duda, `maybe`: «puede no salir».
 - **`blind` del escáner no es «no se ve nada»:** es «no se pueden confirmar bajas», y basta un silencio del router para ponerlo.
 - **Lo que se da por bueno en Seguridad caduca si cambian sus condiciones:** la tabla se lee con `security_review.vigentes`.
 - **`presence_unknown` y `maybe_asleep` son para pintar.** Reglas, vigilados, historial y a quién se llama siguen con `online`.

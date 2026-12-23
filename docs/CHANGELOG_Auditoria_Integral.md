@@ -1702,11 +1702,18 @@ ninguno: se junta lo que ya se sabía.
   delante sale «Se mira también» y no falta nada. Antes seguía diciendo que faltaba lo que ya se veía. El principal es el de la ruta
   de menor métrica (`list_active_subnets` ya viene en ese orden; antes, en el de la tabla de rutas).
 - **Dos redes con el mismo rango no son la misma red.** De qué router cuelga el principal lo dice su otra cara (la MAC), y si no,
-  quien tenga hoy la dirección que contó. El rango solo no vale: un proveedor y un segundo router repiten 192.168.0.x, y se
+  quien tenga hoy la dirección que contó, si es un router o de la marca del principal: por su lado de internet, un Huawei o un ASUS
+  no dice que lo es. El rango solo no vale: un proveedor y un segundo router repiten 192.168.0.x, y se
   escondía el aviso del que de verdad está delante.
+- **Si no se sabe cuál es, se dice** (`maybe`): la PC está en una red con las direcciones que contó el router, pero ningún equipo de la
+  lista tiene esa (la misma MAC por sus dos lados sale una sola vez) o la tiene uno que no parece un router. «Puede no salir», no «no sale».
+- **La red de delante puesta como ruta a través del principal** cuenta como mirada: `10.20.30.0/24@<principal>` en Ajustes.
+- **Un repetidor visto en otra casa con el mismo rango** no cuenta como de esta: se compara el router con el que se vio
+  (`anotadas`), igual que hace Dispositivos con «Red anterior».
 - **Una red que ahora no se puede mirar** no se da por vista aunque la PC esté conectada a ella: se dice por qué, en ella y en sus
   routers. Ojo: el `blind` del escáner significa «no se pueden confirmar bajas», y se pone con que el router calle un escaneo. Aquí
-  solo cuenta si nadie de esa red está en línea; si no, la frase de la portada iba y venía con cada escaneo.
+  solo cuenta si nadie de esa red está en línea; si no, la frase de la portada iba y venía con cada escaneo. El router que lleva a una
+  red con ruta está en otra, así que se mira aparte: si solo calló él (`silent`) y sigue en línea, tampoco es estar a ciegas.
 - **Tras cambiar de router** quedan dos filas con su dirección: el principal es el que se vio el último, no los dos.
 - **Un satélite no hereda lo del principal:** en una malla las MAC van casi seguidas, así que el principal también compite por la
   suya. La misma MAC exacta no deja duda.
@@ -1812,7 +1819,7 @@ en 30 fichas: el contador «Confianza alta» de Análisis bajará al actualizar,
 - El nombre de fábrica de un Dahua puede ser su número de serie o su clase («VTH»): se descarta aunque la serie no venga en su campo.
 - «TV» escrito por la persona (en la ficha o como alias en el router) es un nombre; dicho por el aparato, no (`de_persona`).
 - Lo que un revisor rompió en la primera versión está en `tests/test_identidad_sin_pasarse.py`: una regla nueva se prueba también con
-  lo que ya se sabía bien. Los de los tres revisores siguientes (nueve, diez y ocho), en `tests/test_sigue_valiendo.py`,
+  lo que ya se sabía bien. Los de los revisores siguientes, en `tests/test_sigue_valiendo.py`,
   `test_topologia.py`, `test_vista_redes.py` y `test_nombres.py`.
 - `_probe_one` recibe solo la IP y tiene muchos dobles. Lo que depende de la marca va en `_sondear`, que `tests/conftest.py` dobla.
 - La evidencia secundaria no caduca sola: la frase de la malla se quita al caducar su anuncio.
