@@ -380,6 +380,7 @@ function dialogo({ titulo, texto, confirmar = "Aceptar", peligro = false, entrad
   if (entrada) {
     $("#dlg-input-label").textContent = entrada.etiqueta || "";
     $("#dlg-input").value = entrada.valor || "";
+    $("#dlg-input").setAttribute("list", entrada.lista || "group-suggestions");
   }
   openModal("#dialog-modal", entrada ? "#dlg-input" : (peligro ? "#dlg-cancel" : "#dlg-ok"));
   return new Promise((resolve) => {
@@ -1534,17 +1535,10 @@ function networkGroups() {
 }
 
 /* =================================== DISPOSITIVOS =================================== */
-const REVISAR_DIAS = 7;
-/* «Por revisar»: equipos vistos esta semana a los que el dueño aún no ha dicho si son
-   suyos, de casa o una visita. Los de hace meses no piden nada, y esta PC tampoco. La
-   cuenta es la del servidor (needs_review), para que portada, lista y Seguridad digan
-   lo mismo; con uno anterior que no la manda, se hace aquí igual. */
-function porRevisar(d) {
-  if ("needs_review" in d) return !!d.needs_review;
-  if (d.trust || isSelf(d)) return false;
-  const visto = toDate(d.last_seen);
-  return !!d.online || (!!visto && Date.now() - visto.getTime() <= REVISAR_DIAS * 86400e3);
-}
+/* «Por revisar»: equipos vistos esta semana de los que el dueño aún no ha dicho si son
+   suyos, de casa o una visita. Lo decide el servidor (needs_review) y nadie más: así la
+   portada, la lista, Revisar y Seguridad cuentan los mismos. */
+function porRevisar(d) { return !!d.needs_review; }
 const SEGMENTS = {
   all: () => true,
   online: (d) => !!d.online,
@@ -1850,9 +1844,13 @@ function onRowCheck(ev, id) {
   renderDevices();
 }
 function updateBulkBar() {
-  const n = state.selection.size;
+  const n = state.selection.size, marcados = [...state.selection].map((id) => state.byId.get(id)).filter(Boolean);
   $("#bulk-bar").hidden = n === 0;
-  $("#bulk-count").textContent = plural(n, "seleccionado", "seleccionados");
+  $("#bulk-bar").classList.toggle("uno", n === 1);
+  $("#bulk-count").innerHTML = `<b>${n}</b> ${n === 1 ? "seleccionado" : "seleccionados"}`;
+  // Quitar algo solo se ofrece si alguno de los marcados lo tiene.
+  $("#bulk-unwatch").hidden = !marcados.some((d) => d.is_watched);
+  $("#bulk-unblock").hidden = !marcados.some((d) => d.is_blocked);
   syncFloatbars();
 }
 function syncFloatbars() {
@@ -1864,8 +1862,21 @@ function clearSelection() {
   renderDevices();
 }
 
-const BULK_LABEL = { block: "bloquear el internet de", unblock: "desbloquear", watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar" };
+/* En el teléfono, lo que no es decir de quién son va detrás de «Más». */
+acciones["lote-mas"] = (el) => {
+  const abre = el.getAttribute("aria-expanded") !== "true";
+  el.setAttribute("aria-expanded", String(abre));
+  $("#bulk-bar").classList.toggle("abierta", abre);
+};
+
+const BULK_LABEL = { block: "bloquear el internet de", unblock: "desbloquear", watch: "vigilar", unwatch: "dejar de vigilar", group: "reagrupar", trust: "marcar", owner: "poner dueño a" };
 const BULK_DONE = { block: "bloqueados", unblock: "desbloqueados", watch: "vigilados", unwatch: "sin vigilar", group: "reagrupados" };
+/* Las que ponen un valor: en qué campo va y cómo se cuenta lo hecho. Se deshacen devolviendo a cada equipo el suyo. */
+const BULK_VALOR = {
+  group: { campo: "device_group", hecho: (n, v) => `${plural(n, "equipo movido", "equipos movidos")} a “${v || "sin grupo"}”` },
+  owner: { campo: "owner", hecho: (n, v) => (v ? `${plural(n, "equipo", "equipos")} de ${v}` : `${plural(n, "equipo", "equipos")} sin dueño`) },
+  trust: { campo: "trust", hecho: (n, v) => `${plural(n, "equipo", "equipos")}: ${{ mio: n === 1 ? "tuyo" : "tuyos", casa: "de casa", visita: "de visita", desconocido: "que no conoces" }[v]}` },
+};
 const BULK_INVERSA = { block: "unblock", unblock: "block", watch: "unwatch", unwatch: "watch" };
 
 /* Una acción en lote puede tocar decenas de equipos: durante 20 s se puede
@@ -1900,23 +1911,27 @@ async function ejecutarDeshacer() {
   }
 }
 
-async function runBulk(action) {
+async function runBulk(action, valor) {
   const ids = [...state.selection];
   if (!ids.length) return;
-  const gruposPrevios = new Map(ids.map((id) => [id, (state.byId.get(id) || {}).device_group || ""]));
+  const suyo = BULK_VALOR[action];
+  const previos = new Map(ids.map((id) => [id, (suyo && (state.byId.get(id) || {})[suyo.campo]) || ""]));
   const estadoPrevio = new Map(ids.map((id) => {
     const d = state.byId.get(id) || {};
     return [id, { is_watched: !!d.is_watched, is_blocked: !!d.is_blocked }];
   }));
-  let grupo;
-  if (action === "group") {
-    grupo = await dialogo({
+  if (action === "group" || action === "owner") {
+    valor = await dialogo(action === "group" ? {
       titulo: `Asignar grupo a ${plural(ids.length, "equipo", "equipos")}`,
       texto: "Escribe un grupo existente o uno nuevo. Déjalo vacío para quitar el grupo.",
       confirmar: "Asignar", entrada: { etiqueta: "Grupo", valor: "" },
+    } : {
+      titulo: ids.length === 1 ? "¿De quién es este equipo?" : `¿De quién son estos ${ids.length} equipos?`,
+      texto: "Escribe un nombre, como Ana. Déjalo vacío para quitar el dueño.",
+      confirmar: "Guardar", entrada: { etiqueta: ids.length === 1 ? "De quién es" : "De quién son", valor: "", lista: "owner-suggestions" },
     });
-    if (grupo === null) return;
-    grupo = String(grupo).trim();
+    if (valor === null) return;
+    valor = String(valor).trim();
   } else if (action === "block") {
     const nombres = ids.slice(0, 6).map((id) => (state.byId.get(id) || {}).display_name).filter(Boolean).join(", ");
     const ok = await dialogo({
@@ -1929,7 +1944,7 @@ async function runBulk(action) {
   try {
     const r = await api("/api/devices/bulk", {
       method: "POST",
-      body: JSON.stringify({ action, device_ids: ids, device_group: grupo ?? null }),
+      body: JSON.stringify({ action, device_ids: ids, ...(suyo ? { [suyo.campo]: valor } : {}) }),
     });
     const fallos = r.failed || [];
     // Si el mensaje del servidor ya habla de las reglas guardadas sin aplicar, no
@@ -1947,19 +1962,21 @@ async function runBulk(action) {
       if (action === "unblock") return previo.is_blocked;
       return true;
     });
-    if (aplicados.length && action === "group") {
-      const porGrupo = new Map();
+    if (aplicados.length && suyo) {
+      // Lo que tenía cada uno lo dice el servidor; lo que se veía aquí pudo cambiar en otro panel.
+      (r.previous || []).forEach((x) => previos.set(x.device_id, x[suyo.campo] || ""));
+      const porValor = new Map();
       aplicados.forEach((id) => {
-        const previo = gruposPrevios.get(id) ?? "";
-        if (previo === (grupo || "")) return;
-        if (!porGrupo.has(previo)) porGrupo.set(previo, []);
-        porGrupo.get(previo).push(id);
+        const previo = previos.get(id) ?? "";
+        if (previo === (valor || "")) return;
+        if (!porValor.has(previo)) porValor.set(previo, []);
+        porValor.get(previo).push(id);
       });
-      const movidos = [...porGrupo.values()].reduce((n, l) => n + l.length, 0);
+      const movidos = [...porValor.values()].reduce((n, l) => n + l.length, 0);
       if (movidos) {
-        ofrecerDeshacer(`${plural(movidos, "equipo movido", "equipos movidos")} a “${grupo || "sin grupo"}”`, async () => {
-          for (const [previo, lista] of porGrupo) {
-            await api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action: "group", device_ids: lista, device_group: previo }) });
+        ofrecerDeshacer(suyo.hecho(movidos, valor), async () => {
+          for (const [previo, lista] of porValor) {
+            await api("/api/devices/bulk", { method: "POST", body: JSON.stringify({ action, device_ids: lista, [suyo.campo]: previo }) });
           }
         });
       }
@@ -5534,7 +5551,7 @@ function bindUI() {
   });
   $$("#device-table thead th[data-sort] .th-sort").forEach((b) => b.addEventListener("click", () => setSort(b.parentElement.dataset.sort)));
   $("#bulk-clear").addEventListener("click", clearSelection);
-  $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk)));
+  $$("[data-bulk]").forEach((b) => b.addEventListener("click", () => runBulk(b.dataset.bulk, b.dataset.valor)));
   $("#undo-btn").addEventListener("click", ejecutarDeshacer);
   $("#undo-close").addEventListener("click", cerrarDeshacer);
 
