@@ -1625,6 +1625,10 @@ sí engañaban. Cada uno se reprodujo antes de arreglarlo y tiene su prueba (`te
 - **Lo que pasa en esta PC puede no abrir en otra.** Una f-string que Python 3.11 no lee dejó en rojo las pruebas de GitHub;
   con 3.13 no se notaba. El `.exe` lleva su propio Python y no le afectaba.
 
+### 2.2.0 (23-dic-2026)
+Las pantallas de «El hilo» y todo §6.sexdecies, publicados. El ejecutable de Releases es la compilación hecha aparte, con la
+aplicación abierta: autotest bien, panel idéntico al del código y Defender sin avisos.
+
 ---
 
 ## 7. Cómo se verificó
