@@ -182,6 +182,8 @@ class DeviceRepository:
             conocido = existing["vendor"] if (existing["vendor"] or "").casefold() != "private" else None
             new_vendor = conocido or vendor
             new_type = device_type or existing["device_type"]
+            if ip_changed and not device_type and new_type == "Router / Gateway":
+                new_type = None         # lo era en la red donde tenia la otra direccion
             c.execute(
                 """
                 UPDATE devices

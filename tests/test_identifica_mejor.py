@@ -303,7 +303,7 @@ PC = "Computadora / Servidor"
 
 
 @pytest.mark.parametrize("vendor", ["Intel Corporate", None, "MAC aleatoria / localmente administrada", "Dell Inc.",
-                                    "ASUSTek COMPUTER INC.", "Apple, Inc."])
+                                    "Apple, Inc."])
 def test_quien_contesta_por_netbios_es_una_computadora(db, vendor):
     from agent.identity_explain import summary
     fila = _fila(vendor=vendor)
@@ -516,13 +516,13 @@ def _vinculo(dentro=POR_DENTRO, fuera=POR_FUERA, perfiles=None):
 
 def test_el_otro_lado_de_un_router_lo_dice_con_su_modelo_su_red_y_la_fecha():
     grupo = _vinculo()
-    assert (grupo["device_ids"], grupo["confidence"], grupo["links"][0]["kind"]) == ([1, 2], 80, "mac-contigua")
+    assert (grupo["device_ids"], grupo["confidence"], grupo["links"][0]["kind"]) == ([1, 2], 78, "mac-contigua")
     assert ("parece el router Cudy WR1300 que repartía la red 192.168.51.x, visto por fuera; lo repartía la última "
             "vez que se vio ahí, el 1 ago de 2026") in grupo["reason"]
     assert "reparte " not in grupo["reason"], "hoy no se sabe si lo sigue haciendo"
     # Cuál de las dos filas es la de dentro no depende de su número.
     al_reves = _vinculo({**POR_DENTRO, "id": 2}, {**POR_FUERA, "id": 1}, {2: CUDY})
-    assert al_reves["reason"] == grupo["reason"] and al_reves["confidence"] == 80
+    assert al_reves["reason"] == grupo["reason"] and al_reves["confidence"] == 78
 
 
 def test_sin_modelo_se_dice_solo_lo_que_se_sabe():

@@ -35,6 +35,11 @@ _POR_CLASE = {
     "NVR": "Grabador NVR", "XVR": "Grabador DVR/XVR", "HCVR": "Grabador DVR/XVR", "DVR": "Grabador DVR/XVR",
     "SD": "Camara IP PTZ", "IPC": "Camara IP",
 }
+_NO_SON_NOMBRES = {clase.lower() for clase in _POR_CLASE} | {
+    "ptz", "general", "virtual", "device", "camera", "ip camera", "intercom", "dahua"}
+# Un tramo largo con cifras a los dos lados de una letra: la serie, aunque no venga en su
+# campo. «Cocina2024» no lo es.
+_PARECE_SERIE = re.compile(r"(?<![a-z0-9])(?=[a-z]*\d+[a-z]+\d)[a-z0-9]{10,}(?![a-z0-9])", re.I)
 
 
 def _limpio(valor: object) -> str:
@@ -65,9 +70,11 @@ def leer(datos: bytes) -> dict:
         if not isinstance(campos, dict) or mensaje.get("method") != _RESPUESTA:
             return {}
     leido = {campo: valor for campo in _CAMPOS if (valor := _limpio(campos.get(campo)))}
-    # De fabrica, el nombre del aparato es muchas veces su numero de serie.
+    # De fabrica, el nombre del aparato es muchas veces su numero de serie o su clase.
     serie, nombre = _limpio(campos.get("SerialNo")).lower(), leido.get("MachineName", "").lower()
-    if serie and nombre and (serie in nombre or nombre in serie):
+    de_clase = {leido.get(campo, "").lower() for campo in ("DeviceType", "DeviceClass", "Vendor")} | _NO_SON_NOMBRES
+    if nombre and (nombre in de_clase or _PARECE_SERIE.search(nombre) or (
+            serie and (serie in nombre or nombre in serie))):
         del leido["MachineName"]
     return leido
 

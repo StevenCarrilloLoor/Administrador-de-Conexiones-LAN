@@ -181,6 +181,7 @@ _TIPO_LLANO = tuple((re.compile(patron, re.I), frase) for patron, frase in (
     (r"^pc (?:\(windows\)|/ servidor windows)$", "una PC con Windows"),
     (r"^pc / servidor \(linux\)$", "una PC con Linux"),
     (r"^(?:pc|computadora)(?: |$)", "una PC"),
+    (r"^reloj", "un reloj conectado"),
     (r"^iot \(puente (.+)\)$", r"el puente de unas luces \1"),
     (r"^iot(?: |$)", "un aparato de casa conectado"),
     (r"^(apple|samsung|huawei|xiaomi|google|amazon|hisense)(?: /.*)?$", r"un equipo de \1"),

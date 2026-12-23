@@ -72,8 +72,8 @@ ROUTER = ("Router / Access Point", 90)
 
 
 @pytest.mark.parametrize("pagina, es_cudy, esperado", [
-    ((200, ENTRADA_CUDY), True, {"model": ("WR1300 1.0", 95), "manufacturer": ("Cudy", 92), "type": ROUTER}),
-    ((403, ENTRADA_CUDY), True, {"model": ("WR1300 1.0", 95), "manufacturer": ("Cudy", 92), "type": ROUTER}),
+    ((200, ENTRADA_CUDY), True, {"model": ("WR1300", 95), "manufacturer": ("Cudy", 92), "type": ROUTER}),
+    ((403, ENTRADA_CUDY), True, {"model": ("WR1300", 95), "manufacturer": ("Cudy", 92), "type": ROUTER}),
     # No hace falta el campo de la clave: el que gobierna otro Cudy la quita.
     ((200, b"<span> HW:  WR3000S </span>"), True,
      {"model": ("WR3000S", 95), "manufacturer": ("Cudy", 92), "type": ROUTER}),
@@ -113,7 +113,7 @@ def test_solo_dentro_de_casa_y_un_fallo_no_rompe_nada(aparato, monkeypatch):
 def test_se_lee_hasta_64_kb_porque_el_modelo_va_al_final(aparato):
     paginas, _ = aparato
     paginas[RUTA_LUCI] = (200, b" " * (MAX_BODY + 5000) + ENTRADA_CUDY)
-    assert _dichas(router_luci(IP, 80, True))["model"] == ("WR1300 1.0", 95)
+    assert _dichas(router_luci(IP, 80, True))["model"] == ("WR1300", 95)
     paginas[RUTA_LUCI] = (200, b" " * MAX_LUCI + ENTRADA_CUDY)
     assert router_luci(IP, 80, True) == [] and MAX_LUCI == 64 * 1024
 
@@ -168,7 +168,7 @@ def test_un_cudy_que_ensena_su_modelo_sale_con_el(db, monkeypatch, aparato):
     from agent.identity_explain import summary
     aparato[0].update({"/": (200, REDIRIGE), RUTA_LUCI: (403, ENTRADA_CUDY)})
     _, perfil = _ronda(db, monkeypatch, aparato, vendor=CUDY, puertos=[80])
-    assert (perfil["detected_type"], perfil["model"], perfil["manufacturer"]) == (*ROUTER[:1], "WR1300 1.0", "Cudy")
+    assert (perfil["detected_type"], perfil["model"], perfil["manufacturer"]) == (*ROUTER[:1], "WR1300", "Cudy")
     assert summary({"vendor": CUDY}, perfil).startswith("Creemos que es un router")
     assert "luci" not in json.dumps(perfil).lower(), "de la página no se guarda nada más"
 

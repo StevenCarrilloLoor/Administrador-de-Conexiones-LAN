@@ -1751,7 +1751,8 @@ salía como equipo de Apple, un teléfono que contaba como varios y un router qu
 - **Lo de fábrica no es un dato.** País, ciudad del fabricante, «Windows Media Player», «Smart TV» y «cmcc.wifi» dejan de enseñarse,
   también en lo ya guardado; «cmcc.wifi» tampoco sale ya como título.
 - **Tipo.** 8008 y 8009 juntos son Google Cast y van antes que AirPlay. AirPlay de otra marca no es Apple. NetBIOS dice
-  «computadora», nunca Windows, y calla ante cualquier señal de impresora o disco de red.
+  «computadora», nunca Windows, y calla si algo dice otra cosa: una impresora, un disco de red, una marca que hace PC y routers, o el
+  nombre que le puso la persona. Un Apple con AirPlay que comparte archivos, pantalla o consola es un Mac.
 - **Router de marca.** Marca de red + 53 + su página, sin escritorio remoto, es un router aunque comparta archivos. El modelo de un
   Cudy (series M, WR, RE, TR, AP y LT) dice qué es; los WU y WE son adaptadores. Ninguna de las dos cosas le quita el nombre a la
   puerta de enlace. En el título pone «Router» o «Equipo de red», no «Red».
@@ -1759,7 +1760,8 @@ salía como equipo de Apple, un teléfono que contaba como varios y un router qu
   dirección es un dato personal: no va en frases ni claves. La ficha ofrece poner el nombre que dijo el otro registro.
 - **«android-3» no es un nombre:** es el que trae puesto Android. Dice qué es (72) y el título pasa a ser la marca y el modelo.
 - **El motivo de un vínculo se dice en palabras:** «los dos dicen llamarse «X»», sin nombrar el protocolo que lo dijo.
-- **Router por sus dos lados** (80): dice qué red «repartía» y hasta cuándo se vio. Nunca «reparte».
+- **Router por sus dos lados** (78): dice qué red «repartía» y hasta cuándo se vio. Nunca «reparte». No llega a 80 a propósito: ahí
+  empieza el aviso «un equipo bloqueado ha vuelto», que aconsejaría bloquear el propio router.
 - **Confianza.** La de la ficha es la de qué es el equipo; sin tipo, 64 como mucho. Antes decía «alta» si solo se sabía bien el nombre.
 - **Dahua** (`agent/dahua_discovery.py`): una pregunta fija de 90 bytes por ronda, directa al equipo, y solo si es de la marca o tiene
   abierto el 37777. **LuCI y Cudy:** una lectura más como mucho, a una ruta constante, sin clave ni redirecciones. Se pregunta también
@@ -1773,11 +1775,15 @@ en 30 fichas: el contador «Confianza alta» de Análisis bajará al actualizar,
 
 **Trampas para no volver a pisar**
 - Por el puerto de Dahua (UDP 37810) también se cambia la configuración: la pregunta es una constante y una prueba compara sus bytes.
-- El nombre de fábrica de un Dahua puede ser su número de serie: se descarta si coinciden.
+- El nombre de fábrica de un Dahua puede ser su número de serie o su clase («VTH»): se descarta aunque la serie no venga en su campo.
+- «TV» escrito por la persona (en la ficha o como alias en el router) es un nombre; dicho por el aparato, no (`de_persona`).
+- Lo que un revisor rompió en la primera versión está en `tests/test_identidad_sin_pasarse.py`: una regla nueva se prueba también con
+  lo que ya se sabía bien.
 - `_probe_one` recibe solo la IP y tiene muchos dobles. Lo que depende de la marca va en `_sondear`, que `tests/conftest.py` dobla.
 - La evidencia secundaria no caduca sola: la frase de la malla se quita al caducar su anuncio.
 - Un comentario en `agent/` con forma de «Xxx (yyy)» lo recoge la prueba de etiquetas como si fuera un tipo.
-- **No hecho:** el ancla en `device_anchors`. `find_related` solo recibe filas y perfiles, así que nadie la leería.
+- **No hecho:** el ancla en `device_anchors`. `find_related` solo recibe filas y perfiles, así que nadie la leería. Consecuencia: si un
+  iPhone deja de anunciar su dirección de fábrica, la unión de sus registros se pierde a los 30 días.
 
 ---
 

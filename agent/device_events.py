@@ -237,6 +237,8 @@ class BlockedReturns:
                 continue
             ids = {int(i) for i in grupo.get("device_ids") or []}
             for nuevo in sorted(ids & nuevos):
+                if filas[nuevo].get("device_type") == "Router / Gateway":
+                    continue        # aconsejar que se bloquee dejaria la casa sin internet
                 antiguo = next(iter(sorted(ids & bloqueados)), None)
                 if antiguo is None or self.alerts.query(
                         limit=1, alert_types=["blocked_returned"], device_id=nuevo):

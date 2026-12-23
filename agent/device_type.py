@@ -142,6 +142,9 @@ _HOSTNAME_HINTS: list[tuple[str, str]] = [
     ("macstudio", "Apple (Mac)"),
     ("imac", "Apple (Mac)"),
     ("android", "Movil (Android)"),
+    ("galaxy-book", "PC (Windows)"),     # «Galaxy» tambien son portatiles, tabletas y relojes
+    ("galaxy-tab", "Tablet"),
+    ("galaxy-watch", "Reloj (Samsung)"),
     ("galaxy", "Samsung (movil)"),
     ("sm-", "Samsung (movil)"),          # modelos Samsung: SM-G991B, SM-A546E
     ("pixel", "Movil (Android)"),
@@ -229,7 +232,7 @@ def infer_device_type(
 ) -> Optional[str]:
     if is_gateway:
         return "Router / Gateway"
-    host = (hostname or "").lower()
+    host = (hostname or "").lower().replace("galaxy ", "galaxy-")
     for needle, label in _HOSTNAME_HINTS:
         if _host_hint(host, needle):
             return label

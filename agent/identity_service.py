@@ -159,9 +159,13 @@ _TELE_SIN_NOMBRE = re.compile(r"^(?:(?:smart|android|google)[ -]?)?tv$", re.I)
 _ANDROID_DE_FABRICA = re.compile(r"^android(?:[-_ ]?(?:\d{1,3}|[0-9a-f]{8,}))?$", re.I)
 
 
-def _generic_name(value: str | None) -> bool:
+# Ese nombre lo escribio alguien en el router: «TV» es como llama a su tele.
+_ALIAS_DEL_ROUTER = "Alias del router (MAC exacta)"
+
+
+def _generic_name(value: str | None, de_persona: bool = False) -> bool:
     text = (value or "").lower().rstrip(".")
-    if _TELE_SIN_NOMBRE.match(text) or _ANDROID_DE_FABRICA.match(text):
+    if not de_persona and (_TELE_SIN_NOMBRE.match(text) or _ANDROID_DE_FABRICA.match(text)):
         return True
     return not text or text in NOMBRES_DE_NADIE or text in {
         "router", "unknown", "desconocido",
@@ -1232,6 +1236,10 @@ def _type_from_services(services: list[dict], ports: list[int],
     # Quien abre el 7000 siendo de Apple recibe AirPlay: un Apple TV, un HomePod o un
     # Mac. Con el 62078 podria ser un iPhone.
     receptor_de_apple = brand_of(str(fabricante or "")) == "Apple" and 62078 not in port_set
+    # De los tres, solo el Mac comparte archivos, pantalla o consola.
+    if receptor_de_apple and (7000 in port_set or "_airplay." in names or "_raop." in names) and (
+            port_set & {22, 445, 3283, 5900} or any(n in names for n in ("_smb.", "_rfb.", "_ssh.", "_sftp-ssh."))):
+        return "Apple (Mac)", 82
     if "_airplay." in names or "_raop." in names:
         marca = _txt(services, ("_airplay.", "_raop."), "manufacturer")
         if marca and "apple" not in marca:
@@ -1285,24 +1293,33 @@ def _type_from_services(services: list[dict], ports: list[int],
 _PC_POR_NETBIOS = "Computadora / Servidor"
 
 
-def _tipo_por_netbios(nombre: object, fabricante: object, services: list[dict],
-                      ports: Iterable[int]) -> tuple[Optional[str], int]:
+def _no_es_pc(tipo: Optional[str]) -> bool:
+    """Que un texto nombra otra cosa. Un disco de red es de la familia de las PC, pero no lo es."""
+    return bool(tipo) and (tipo == "NAS / Servidor" or familia_de_tipo(tipo) != "computadora")
+
+
+def _tipo_por_netbios(nombre: object, fabricante: object, services: list[dict], ports: Iterable[int],
+                      otros_nombres: Iterable[object] = ()) -> tuple[Optional[str], int]:
     """Contestar por NetBIOS es de computadoras; de cual, no se sabe (Linux tambien lo hace).
 
-    Hablan igual una impresora y un disco de red: con cualquier senal de que sea
-    otra cosa, incluida la marca de la tarjeta, no se dice nada.
+    Hablan igual una impresora, un disco de red y un router que comparte uno: con
+    cualquier senal de que sea otra cosa no se dice nada. ``otros_nombres``: el que
+    le puso la persona, el del DNS y el modelo; si dicen que es una tele, lo es.
     """
     if set(ports) & {515, 631, 9100, 5000, 5001}:
         return None, 0
-    de_marca = (infer_device_type(_clean(fabricante), _clean(nombre)) or "").lower()
-    if de_marca and not (de_marca.startswith("equipo con") or re.search(r"\b(?:pc|mac)\b", de_marca)):
+    de_marca = (infer_device_type(_clean(fabricante)) or "").lower()
+    # «PC / impresora HP» o «PC / router ASUS» se quedan en la duda, que es lo cierto.
+    if de_marca and not de_marca.startswith("equipo con") and (
+            not re.search(r"\b(?:pc|mac)\b", de_marca) or re.search(r"impresora|router", de_marca)):
         return None, 0
-    textos = [str(nombre or "")]
+    for texto in map(_clean, (nombre, *otros_nombres)):
+        if _no_es_pc(_type_from_text(texto)[0]) or _no_es_pc(infer_device_type(None, texto)):
+            return None, 0
     for item in services:
-        textos.append(str(item.get("instance") or ""))
-        textos.extend(str(valor) for valor in (item.get("details") or {}).values() if isinstance(valor, str))
-    if _type_from_text(" ".join(textos))[0] == "NAS / Servidor":
-        return None, 0
+        for texto in (item.get("instance"), *(item.get("details") or {}).values()):
+            if isinstance(texto, str) and _no_es_pc(_type_from_text(texto)[0]):
+                return None, 0
     return _PC_POR_NETBIOS, 72
 
 
@@ -1381,7 +1398,7 @@ def _mdns_identity_candidates(mdns: dict) -> tuple[list[tuple[int, str, str]],
         source = f"DNS-SD TXT ({service.get('name', 'mDNS')})"
         for key in ("fn", "name", "hostname", "friendly_name", "dn"):
             value = _clean(properties.get(key))
-            if value and not _generic_name(value):
+            if value:       # el de fabrica no se quita aqui: aun dice que es
                 names.append((90, value, source))
         for key in ("manufacturer", "mfg", "usb_mfg"):
             value = _clean(properties.get(key))
@@ -1467,12 +1484,12 @@ def _strip_local_suffix(name: str) -> str:
     return name
 
 
-def _name_value(value: object) -> Optional[str]:
+def _name_value(value: object, de_persona: bool = False) -> Optional[str]:
     cleaned = _clean(value)
     # Lo generico se descarta ANTES de quitar el dominio: "host.docker.internal"
     # no debe convertirse en un nombre "host.docker".
     cleaned = _IP_AL_FINAL.sub("", cleaned or "")
-    if not cleaned or _generic_name(cleaned):
+    if not cleaned or _generic_name(cleaned, de_persona):
         return None
     return _clean(_strip_local_suffix(cleaned))
 
@@ -1500,10 +1517,13 @@ def _serial_like(text: str) -> bool:
 
 
 def informative_name(name: object, *, manufacturers: Iterable[object] = (),
-                     model: object = None) -> bool:
-    """True si ``name`` identifica al equipo y no es marca, modelo ni serie."""
-    value = _name_value(name)
-    if not value or _generic_name(value):
+                     model: object = None, de_persona: bool = False) -> bool:
+    """True si ``name`` identifica al equipo y no es marca, modelo ni serie.
+
+    ``de_persona``: lo escribio alguien, asi que «TV» no es el nombre de fabrica.
+    """
+    value = _name_value(name, de_persona)
+    if not value or _generic_name(value, de_persona):
         return False
     key = _norm_key(value)
     if len(key) < 2:
@@ -1756,7 +1776,8 @@ def _sin_lo_de_fabrica(evidencia: Iterable[dict]) -> list[dict]:
             if not item["value"]:
                 era_reproductor = era_reproductor or kind == "model"
                 continue
-        elif kind == "name" and (tipo := _tipo_de_nombre_de_fabrica(value))[0]:
+        elif (kind == "name" and item.get("source") != _ALIAS_DEL_ROUTER
+              and (tipo := _tipo_de_nombre_de_fabrica(value))[0]):
             item.update(kind="type", value=tipo[0], confidence=tipo[1])
         salida.append(item)
     if era_reproductor and not es_microsoft:
@@ -1829,7 +1850,8 @@ def _tipo_final(device: dict, perfil: dict, guardados: list[dict], ahora: dateti
     # y solo mientras nada diga que es una impresora o un disco de red.
     nombre = uno["name"] if (uno["name"] or {}).get("source") == "NetBIOS" else None
     pc, puntos_pc = _tipo_por_netbios((nombre or {}).get("value"), perfil.get("manufacturer") or device.get("vendor"),
-                                      perfil.get("services") or [], puertos)
+                                      perfil.get("services") or [], puertos,
+                                      (device.get("custom_name"), device.get("hostname"), perfil.get("model")))
     if not pc:
         propios = [i for i in propios if (i.get("source"), i.get("value")) != ("NetBIOS", _PC_POR_NETBIOS)]
     contexto = " ".join(str(item.get("value") or "") for item in propios)
@@ -1889,9 +1911,10 @@ def merge_profiles(previous: dict | None, fresh: dict, device: Optional[dict] = 
         if kind == "name":
             valid = []
             for item in old_items:
-                value = _name_value(item.get("value"))
+                de_persona = item.get("source") == _ALIAS_DEL_ROUTER
+                value = _name_value(item.get("value"), de_persona)
                 if informative_name(value, manufacturers=(output.get("manufacturer"),),
-                                    model=output.get("model")):
+                                    model=output.get("model"), de_persona=de_persona):
                     valid.append(dict(item, value=value))
             old_items = valid
         if _gana_lo_guardado(kind, old_items, new_items, ahora):
@@ -2063,9 +2086,10 @@ def reclassify_profile(device: dict, profile: dict,
     for item in evidence:
         if item.get("kind") != "name":
             continue
-        value = _name_value(item.get("value"))
+        de_persona = item.get("source") == _ALIAS_DEL_ROUTER
+        value = _name_value(item.get("value"), de_persona)
         if informative_name(value, manufacturers=(manufacturer, device.get("vendor")),
-                            model=model):
+                            model=model, de_persona=de_persona):
             names.append(dict(item, value=value))
     hostname = _name_value(device.get("hostname"))
     if hostname and informative_name(hostname, manufacturers=(manufacturer, device.get("vendor")),
@@ -2317,7 +2341,7 @@ class IdentityService:
             names.append((92, item.get("name"), "WS-Discovery/ONVIF"))
         names.append((82, snmp.get("name"), "SNMP sysName"))
         names.append((88, nb_name, "NetBIOS"))
-        names.append((95, router_client.get("user_alias"), "Alias del router (MAC exacta)"))
+        names.append((95, router_client.get("user_alias"), _ALIAS_DEL_ROUTER))
         names.append((88, router_client.get("hostname"), "DHCP del router (MAC exacta)"))
         # Escucha pasiva (frente P): el nombre que el propio equipo da al pedir IP.
         # Un generico ("iPhone", "android-...") no es un nombre, pero dice que es.
@@ -2347,9 +2371,10 @@ class IdentityService:
         names = [
             (score, value, source)
             for score, value, source in (
-                (score, _name_value(raw), source) for score, raw, source in names
+                (score, _name_value(raw, source == _ALIAS_DEL_ROUTER), source) for score, raw, source in names
             )
-            if value and informative_name(value, manufacturers=brand_context, model=model)
+            if value and informative_name(value, manufacturers=brand_context, model=model,
+                                          de_persona=source == _ALIAS_DEL_ROUTER)
         ]
         names.sort(reverse=True)
         detected_name = names[0][1] if names else None
@@ -2383,7 +2408,8 @@ class IdentityService:
         if value:
             type_candidates.append((min(score, 88), value, "SNMP sysDescr"))
         if nb_name:
-            value, score = _tipo_por_netbios(nb_name, manufacturer, services, ports)
+            value, score = _tipo_por_netbios(nb_name, manufacturer, services, ports,
+                                             (device.get("custom_name"), device.get("hostname"), model))
             if value:
                 type_candidates.append((score, value, "NetBIOS"))
         router_type = _clean(

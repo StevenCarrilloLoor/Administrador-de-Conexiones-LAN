@@ -30,6 +30,7 @@ from .device_type import familia_de_tipo
 # identificacion no considera informativo tampoco sirve para vincular.
 from .en_palabras import MESES
 from .identity_service import (
+    _ALIAS_DEL_ROUTER,
     _modelo,
     _name_value,
     _norm_key,
@@ -50,8 +51,9 @@ MAX_HOLDERS_PER_NAME = 8
 # (WAN/LAN de un router, cable/Wi-Fi de un portatil: +1..+4 habitualmente).
 MAX_MAC_DELTA = 4
 # Con una de las dos siendo la puerta de enlace de su red: es como se ve un
-# router por dentro y por fuera. No llega a los 85 de «usar su nombre».
-BASE_ROUTER_POR_FUERA = 80
+# router por dentro y por fuera. No llega a los 85 de «usar su nombre» ni a los 80 de
+# «un bloqueado ha vuelto»: ese aviso aconseja bloquear, y aqui seria el propio router.
+BASE_ROUTER_POR_FUERA = 78
 
 # Fuerza base de cada senal positiva.
 _BASE = {"serie": 97, "direccion-real": 97, "misma-tarjeta": 90, "unico": 88,
@@ -109,9 +111,9 @@ class _Candidate:
     token: str  # valor de la senal mas fuerte, para la clave estable del grupo
 
 
-def _link_key(value: object) -> Optional[str]:
+def _link_key(value: object, de_persona: bool = False) -> Optional[str]:
     """Clave de comparacion: sin acentos, sin dominio local, separadores unificados."""
-    text = _name_value(value)
+    text = _name_value(value, de_persona)
     if not text:
         return None
     ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
@@ -219,15 +221,16 @@ def _build_node(device: dict, raw_profile: Optional[dict]) -> _Node:
     manufacturers = (profile.get("manufacturer"), device.get("vendor"))
 
     def add_name(value: object, source: str) -> None:
-        if not informative_name(value, manufacturers=manufacturers, model=model):
+        de_persona = source == _ALIAS_DEL_ROUTER
+        if not informative_name(value, manufacturers=manufacturers, model=model, de_persona=de_persona):
             return
-        key = _link_key(value)
+        key = _link_key(value, de_persona)
         if not key:
             return
         cls = _name_class(source)
         current = node.names.get(key)
         if current is None or _BASE[cls] > _BASE[current[0]]:
-            node.names[key] = (cls, str(_name_value(value)), source)
+            node.names[key] = (cls, str(_name_value(value, de_persona)), source)
 
     for item in profile.get("evidence") or []:
         if item.get("kind") == "name":
@@ -240,9 +243,9 @@ def _build_node(device: dict, raw_profile: Optional[dict]) -> _Node:
                 add_name(instance, "DNS-SD (instancia)")
     # El nombre del usuario tambien debe distinguir: "Dahua" o "router" no.
     custom = device.get("custom_name")
-    custom_key = _link_key(custom)
-    if custom_key and informative_name(custom, manufacturers=manufacturers, model=model):
-        node.customs[custom_key] = str(_name_value(custom))
+    custom_key = _link_key(custom, de_persona=True)
+    if custom_key and informative_name(custom, manufacturers=manufacturers, model=model, de_persona=True):
+        node.customs[custom_key] = str(_name_value(custom, de_persona=True))
     node.serials = _serials_from(raw, model)
     if model:
         node.model = str(model)
@@ -363,12 +366,15 @@ def _score(candidate: _Candidate, a: _Node, b: _Node) -> tuple[int, list[str]]:
 def _router_por_fuera(a: _Node, b: _Node) -> Optional[str]:
     """La frase si una de las dos filas es el router que daba una red y la otra, su lado de fuera.
 
-    En pasado y con la fecha: solo consta que lo hacia cuando se vio.
+    En pasado y con la fecha: solo consta que lo hacia cuando se vio. La red se nombra si
+    su direccion era la de un router; si no, la guardada puede ser de otra red donde estuvo despues.
     """
     if a.puerta == b.puerta:
         return None
     dentro, fuera = (a, b) if a.puerta else (b, a)
     router = " ".join(filter(None, ("router", dentro.marca or fuera.marca, dentro.model or fuera.model)))
+    if str(dentro.ip).rsplit(".", 1)[-1] not in ("1", "254"):
+        return f"parece el mismo {router}, visto por dentro y por fuera"
     red = dentro.subnet.rsplit(".", 1)[0] + ".x"
     frase = f"parece el {router} que repartía la red {red}, visto por fuera"
     if dentro.interval:

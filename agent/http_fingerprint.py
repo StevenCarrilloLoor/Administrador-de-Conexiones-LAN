@@ -350,7 +350,9 @@ def router_luci(ip: str, port: int, es_cudy: bool, timeout: float = 0.9) -> list
         halladas.append(("manufacturer", "Cudy", 92))
         titulo = result["metadata"].get("title") or ""
         if hw:
-            halladas.append(("model", hw.group(1), 95))
+            # «WR1300 1.0»: el modelo y la version de su placa. Con ella pegada, un aparato
+            # que se llama como su modelo parece tener nombre propio.
+            halladas.append(("model", re.sub(r"\s+[Vv]?\d+(?:\.\d+)+$", "", hw.group(1)), 95))
         elif _TITULO_DE_CUDY.fullmatch(titulo):
             halladas.append(("model", titulo, 88))
     source = f"{'HTTPS' if port in HTTPS_PORTS else 'HTTP'} {port}"
