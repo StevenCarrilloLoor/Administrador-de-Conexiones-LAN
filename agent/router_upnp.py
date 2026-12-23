@@ -33,6 +33,7 @@ MAX_PUERTOS = 128
 # contestan 402, argumento no valido). Cualquier otro error no es el final.
 FIN_DE_LISTA = frozenset({"713", "714", "402"})
 REBUSCAR = 600.0           # como mucho una busqueda por la red cada diez minutos
+SIN_CONTAR_MAX = 3         # veces seguidas sin dar el consumo para decir que no lo da: un silencio suelto no basta
 _LIMITE = 256 * 1024
 
 
@@ -102,6 +103,7 @@ class RouterUpnp:
         self._pedir, self._buscar, self._mono = pedir, buscar, mono
         self._servicios: dict[str, dict[str, Servicio]] = {}
         self._buscado: dict[str, float] = {}       # {ip: cuando se pregunto a la red}
+        self._sin_contar: dict[str, int] = {}      # {ip: veces seguidas que se le pidio el consumo y no lo dio}
         self._candado = threading.Lock()
 
     def _caducar(self, ip: str) -> None:
@@ -184,10 +186,12 @@ class RouterUpnp:
                 "wan_status": estado.get("NewConnectionStatus"), "complete": completo,
                 "uptime_seconds": _entero(estado.get("NewUptime"))}
 
-    def anuncia_consumo(self, ip: str) -> Optional[bool]:
-        """Si al buscarlo anuncio que cuenta los bytes de internet. None = no se le ha buscado."""
+    def da_consumo(self, ip: str) -> Optional[bool]:
+        """False: ni lo anuncia, o lo anuncia y no contesta al pedirselo. None = todavia no se sabe."""
+        if self._sin_contar.get(ip, 0) >= SIN_CONTAR_MAX:
+            return False                  # antes que lo anunciado, que se olvida para volver a buscarlo
         sabido = self._servicios.get(ip)
-        return None if sabido is None else _COMUN in sabido
+        return None if sabido is None or _COMUN in sabido else False
 
     def contadores(self, ip: str) -> Optional[tuple[int, int]]:
         """(bytes recibidos, bytes enviados) de internet desde que arranco el router."""
@@ -197,8 +201,10 @@ class RouterUpnp:
         rx = _entero((self._preguntar(ip, comun, "GetTotalBytesReceived") or {}).get("NewTotalBytesReceived"))
         tx = _entero((self._preguntar(ip, comun, "GetTotalBytesSent") or {}).get("NewTotalBytesSent"))
         if rx is None or tx is None:
+            self._sin_contar[ip] = self._sin_contar.get(ip, 0) + 1
             self._caducar(ip)
             return None
+        self._sin_contar.pop(ip, None)
         return rx, tx
 
 

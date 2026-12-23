@@ -11,12 +11,13 @@ import logging
 import re
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from db.repositories import DailyPresenceRepository, iso, parse_iso
 
 from .en_palabras import dia_y_hora
 from .internet_monitor import duracion
+from .presence_daily import parse_networks
 
 log = logging.getLogger("lanmanager.household")
 
@@ -29,13 +30,42 @@ NOTA_MOVIL = ("Un móvil dormido se desconecta a ratos: por eso esperamos 15 min
               "alguien se fue.")
 
 
+# Un tramo de escaneo nuevo no es siempre una interrupcion: tambien se abre, pegado al anterior, si se enciende una
+# VPN o si en un ciclo no se ve al router (DailyRepository.touch_run).
+PEGADOS = timedelta(seconds=1)
+
+
+def _hacia_atras(c) -> Iterator[tuple[datetime, datetime, tuple]]:
+    """Los tramos de escaneo, del ultimo al primero: (empieza, acaba, redes)."""
+    for r in c.execute("SELECT started_at, last_cycle_at, networks FROM scan_runs ORDER BY id DESC"):
+        yield parse_iso(r["started_at"]), parse_iso(r["last_cycle_at"]), parse_networks(r["networks"])
+
+
+def _misma_red(a: tuple, b: tuple) -> bool:
+    """Si en los dos se miraba la misma casa. Donde no se vio la MAC del router, basta el rango."""
+    return any(ra == rb and (ma is None or mb is None or ma == mb) for ra, ma in a for rb, mb in b)
+
+
 def mirando_desde(db, now: datetime, hueco: float = 180.0) -> Optional[datetime]:
-    """Desde cuando la app mira esta red sin interrupcion; None si ahora no mira."""
+    """Desde cuando la app mira esta red sin interrupcion; None si ahora no mira.
+
+    Mirar otra red mas de `hueco` segundos si es una interrupcion: de esta no se supo nada."""
     with db.connect() as c:
-        r = c.execute("SELECT started_at, last_cycle_at FROM scan_runs ORDER BY id DESC LIMIT 1").fetchone()
-    if r is None or (now - parse_iso(r["last_cycle_at"])).total_seconds() > hueco:
-        return None
-    return parse_iso(r["started_at"])
+        tramos = _hacia_atras(c)
+        desde, acaba, redes = next(tramos, (None, None, ()))
+        if desde is None or (now - acaba).total_seconds() > hueco:
+            return None
+        anterior, sin_verla = desde, 0.0 if redes else (acaba - desde).total_seconds()
+        for empieza, acaba, suyas in tramos:
+            if anterior - acaba > PEGADOS or sin_verla > hueco:
+                break
+            if suyas and (not redes or _misma_red(redes, suyas)):
+                redes = redes if any(mac for _, mac in redes) else suyas
+                desde, sin_verla = empieza, 0.0
+            else:
+                sin_verla += (acaba - empieza).total_seconds()
+            anterior = empieza
+    return desde
 
 
 def ultima_mirada(db) -> Optional[datetime]:
@@ -223,31 +253,42 @@ def es_de_esta_pc(alerta: dict, propias: set[str] | frozenset[str]) -> bool:
     return bool(m) and m.group(1).upper() in propias
 
 
+def _ratos_mirando(c, desde: datetime) -> list[tuple[datetime, datetime]]:
+    """Los ratos en que se miro alguna red, del ultimo hacia atras hasta pasar `desde`. Los tramos pegados son uno."""
+    ratos: list[tuple[datetime, datetime]] = []
+    for empieza, acaba, _ in _hacia_atras(c):
+        if ratos and ratos[-1][0] - acaba <= PEGADOS:
+            ratos[-1] = (min(empieza, ratos[-1][0]), ratos[-1][1])
+            continue
+        if ratos and ratos[-1][1] <= desde:
+            break
+        ratos.append((empieza, acaba))
+    return ratos
+
+
 def rato_sin_mirar(c, desde: datetime, hasta: datetime, *, mirada: dict, ahora: datetime, tz=None) -> Optional[str]:
     """El ultimo rato del que no se sabe nada, si toca este periodo y dura mas del margen.
 
     `mirada`: ver PeopleService.mirada(). Que la app se abriera dentro del hueco es lo que
     distingue «estuvo cerrada» de «la PC dormia»."""
-    tramos = c.execute("SELECT started_at, last_cycle_at FROM scan_runs ORDER BY id DESC LIMIT 2").fetchall()
-    if not tramos:
+    ratos, abierta = _ratos_mirando(c, desde), parse_iso(mirada.get("opened_at"))
+    if not ratos:
         return None
-    ultima, abierta = parse_iso(tramos[0]["last_cycle_at"]), parse_iso(mirada.get("opened_at"))
+    ultima = ratos[0][1]
+    huecos = [(antes[1], luego[0]) for luego, antes in zip(ratos, ratos[1:])]
     if mirada.get("since") is None:
         if abierta is None or abierta <= ultima:
             if ultima >= hasta or ahora - ultima <= MARGEN:
                 return None
             return f"La red no se mira desde {dia_y_hora(ultima, ahora, tz, hoy='las ')}: de ese rato no se sabe nada."
-        a, b, cerrada = ultima, abierta, True
-    elif len(tramos) < 2:
-        return None
-    else:
-        a, b = parse_iso(tramos[1]["last_cycle_at"]), parse_iso(tramos[0]["started_at"])
+        huecos.insert(0, (ultima, abierta))
+    for a, b in huecos:
         cerrada = abierta is not None and a <= abierta <= b
-    a, b = max(a, desde), min(b, hasta)
-    if b - a <= MARGEN:
-        return None
-    return (f"{'La app estuvo cerrada' if cerrada else 'La red no se miró'} de {a.astimezone(tz):%H:%M} a "
-            f"{b.astimezone(tz):%H:%M}: de ese rato no se sabe nada.")
+        a, b = max(a, desde), min(b, hasta)
+        if b - a > MARGEN:
+            return (f"{'La app estuvo cerrada' if cerrada else 'La red no se miró'} de {a.astimezone(tz):%H:%M} a "
+                    f"{b.astimezone(tz):%H:%M}: de ese rato no se sabe nada.")
+    return None
 
 
 def resumen_del_dia(c, *, desde: datetime, hasta: datetime, nombre: Callable[[int], str],

@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent.household import DigestService, PeopleService, resumen_del_dia, ultima_mirada
-from db.repositories import iso
+from agent.household import DigestService, PeopleService, mirando_desde, resumen_del_dia, ultima_mirada
+from db.repositories import DailyPresenceRepository, iso
 from test_casa_api import con_router  # noqa: F401
 from test_casa_y_resumen import T0, Casa, digest
 
@@ -112,6 +112,53 @@ def test_ultima_mirada(db):
     assert ultima_mirada(db) == T0
 
 
+# -- un tramo de escaneo nuevo no siempre es una interrupcion ------------------------------ #
+CASA, OTRA = "192.168.1.0/24@3C:5A:10:00:00:01", "192.168.1.0/24@3C:5A:10:00:00:02"
+CASA_Y_VPN = f"10.8.0.0/24,{CASA}"
+
+
+def escanear(db, *ciclos):
+    """Ciclos seguidos, como los apunta el escaner: (minutos desde T0, redes que vio)."""
+    repo, tramo_id, previo = DailyPresenceRepository(db), None, None
+    for minuto, redes in ciclos:
+        t = T0 + timedelta(minutes=minuto)
+        tramo_id = repo.touch_run(tramo_id, t, extend=previo is not None, networks=redes, since=previo)
+        previo = t
+    return previo
+
+
+@pytest.mark.parametrize("cambio", [CASA_Y_VPN, "", "192.168.1.0/24"])
+def test_encender_una_vpn_no_es_dejar_de_mirar(db, cambio):
+    """Se abria otro tramo y «En casa» decia «la app volvió a mirar hace menos de 15 minutos» cada vez."""
+    fin = escanear(db, (0, CASA), (60, CASA), (61, cambio), (62, CASA), (63, CASA))
+    assert mirando_desde(db, fin) == T0
+    abierta = T0 - timedelta(minutes=1)
+    assert "sin_mirar" not in lineas(db, desde=T0, hasta=fin, ahora=fin, mirada=mirada(T0, abierta, fin))
+
+
+def test_pasar_por_otra_casa_si_es_dejar_de_mirar_esta(db):
+    fin = escanear(db, (0, CASA), (60, CASA), (61, OTRA), (90, OTRA), (91, CASA), (95, CASA))
+    assert mirando_desde(db, fin) == T0 + timedelta(minutes=90), "de esta casa no se supo nada en media hora"
+    assert mirando_desde(db, fin + timedelta(minutes=30)) is None
+
+
+def test_el_rato_cerrada_se_dice_aunque_luego_se_abriera_otro_tramo(db):
+    """Solo se comparaban los dos ultimos tramos: al encender una VPN desaparecia de «Resumen de hoy»."""
+    tramo(db, T0 - timedelta(hours=12), T0 - timedelta(minutes=123))
+    fin = escanear(db, (-36, CASA), (-20, CASA), (-19, CASA_Y_VPN), (0, CASA_Y_VPN))
+    desde, abierta = T0 - timedelta(minutes=36), T0 - timedelta(minutes=37)
+    assert lineas(db, hasta=fin, mirada=mirada(desde, abierta))["sin_mirar"][1] == (
+        "La app estuvo cerrada de 17:57 a 19:24: de ese rato no se sabe nada.")
+
+
+def test_se_cuenta_el_ultimo_hueco_que_importa_aunque_haya_otro_corto_despues(db):
+    tramo(db, T0 - timedelta(hours=12), T0 - timedelta(hours=6))
+    tramo(db, T0 - timedelta(hours=4), T0 - timedelta(hours=1))
+    tramo(db, T0 - timedelta(minutes=55), T0)
+    assert lineas(db, mirada=mirada(T0 - timedelta(minutes=55), T0 - timedelta(hours=20)))["sin_mirar"][1] == (
+        "La red no se miró de 14:00 a 16:00: de ese rato no se sabe nada.")
+
+
 # -- resumen del dia -------------------------------------------------------------------- #
 def lineas(db, *, internet=SIN_CORTES, desde=T0 - timedelta(hours=20), hasta=T0, **kw):
     with db.connect() as c:
@@ -163,6 +210,13 @@ def test_un_hueco_corto_o_de_otro_dia_no_ensucia_el_resumen(db):
     desde = T0 - timedelta(hours=3) + timedelta(minutes=10)
     assert "sin_mirar" not in lineas(db, mirada=mirada(desde, desde))
     assert "sin_mirar" not in lineas(db), "sin saber si ahora mira, no se dice nada"
+
+
+def test_un_silencio_dentro_del_margen_no_es_no_mirar(db):
+    """Entre dos barridos siempre pasa un rato: no se puede decir que la red no se mira."""
+    ultima = T0 - timedelta(minutes=14)
+    tramo(db, T0 - timedelta(hours=12), ultima)
+    assert "sin_mirar" not in lineas(db, mirada=mirada(None, T0 - timedelta(days=2), ultima))
 
 
 def test_un_hueco_que_viene_de_ayer_se_cuenta_desde_medianoche(db):
@@ -247,6 +301,33 @@ async def test_el_consumo_distingue_apagado_sin_dato_y_todavia_no(app, client, c
     servicio.muestrear()
     servicio.upnp._servicios[servicio.router_ip()] = {}
     assert await disponible() == (True, False)
+
+
+async def test_un_router_que_anuncia_el_consumo_y_no_lo_da(app, client, con_router):  # noqa: F811
+    """Se quedaba para siempre en «todavía no hay datos»: lo anuncia, pero no contesta al pedirselo."""
+    async def disponible():
+        return (await client.get("/api/router/traffic?hours=1&buckets=12")).json()["available"]
+    app.state.preferences.actualizar({"router_traffic": True})
+    servicio, con_router.bytes = app.state.router_service, ("", "")
+    for _ in range(2):
+        servicio.muestrear()
+        assert await disponible() is None, "un silencio suelto no lo dice"
+    servicio.muestrear()
+    assert await disponible() is False
+    con_router.bytes = (1000, 100)
+    servicio.muestrear()
+    assert await disponible() is None, "volvio a contar: en un minuto habra cifra"
+
+
+async def test_con_la_red_sin_mirar_la_api_dice_desde_cuando(app, client, seed):
+    """Lo que lee la pantalla: PeopleService recibe de verdad la ultima mirada."""
+    ultima = datetime.now(UTC) - timedelta(hours=3)
+    tramo(app.state.db, ultima - timedelta(hours=1), ultima)
+    app.state.people.opened_at = ultima - timedelta(days=1)
+    m = (await client.get("/api/people")).json()["watching"]
+    assert m["last_look"] == iso(ultima) and m["text"].startswith("La red no se mira desde ")
+    lineas_hoy = {x["key"]: x["text"] for x in (await client.get("/api/digest")).json()["lines"]}
+    assert "no se mira desde" in lineas_hoy["sin_mirar"]
 
 
 async def test_con_consumo_medido_el_router_si_lo_da(app, client, con_router):  # noqa: F811

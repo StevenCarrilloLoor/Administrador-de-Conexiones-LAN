@@ -563,6 +563,10 @@ def _segundos(tramos: list[dict], *estados: str) -> int:
     return sum(t["seconds"] for t in tramos if t["state"] in estados)
 
 
+SOLO_RESUMEN = "De ese día ya solo se guarda el resumen, sin las horas."
+OTRA_RED = "Ese día esta PC estaba en otra red."
+
+
 def dia_en_palabras(tramos: list[dict], cortes: int) -> tuple[str, str]:
     """(texto, nivel) de un dia: «14 min de corte», «A ratos, 2 h», «Sin cortes»..."""
     caido, inestable = _segundos(tramos, "corte"), _segundos(tramos, "inestable")
@@ -680,15 +684,17 @@ def capa_router(contesta: Optional[bool], ms: Optional[float], *, pasa_internet:
     return capa("router", None, "No contesta", NO_SE_SABE)
 
 
-def capa_internet(contesta: Optional[bool], ms: Optional[float], perdida: Optional[float], *,
-                  portal: bool = False, lento: Optional[dict] = None) -> dict:
+def capa_internet(contesta: Optional[bool], ms: Optional[float], *, portal: bool = False,
+                  lento: Optional[dict] = None) -> dict:
+    """`lento`: ver reciente(). Un ping perdido en una sola medicion no dice nada de la linea, asi que lo que se
+    pierde sale solo de ahi: «Internet funciona» no puede llevar al lado «se pierde el 25 %»."""
     if portal:
         return capa("internet", True, "Pide iniciar sesión en su página", "Falta entrar", "nd")
     if not contesta:
         return capa("internet", False, "Nadie de fuera contesta", "No contesta")
-    va_lento = bool(lento and lento["slow"])
+    va_lento, perdida = bool(lento and lento["slow"]), lento["loss_pct"] if lento else None
     if va_lento:
-        ms, perdida = lento["latency_ms"], lento["loss_pct"]
+        ms = lento["latency_ms"]
     cuanto = None if ms is None else ms_en_palabras(ms)
     return capa("internet", True,
                 (f"Responde en {cuanto}" if cuanto else "Responde")
@@ -1022,19 +1028,26 @@ class InternetMonitor:
             f_perdida = pool.submit(self.sondas.perdida)
             f_dns = pool.submit(self.sondas.dns, entorno.get("dns") or [])
             router_ok, router_ms = f_router.result()
-            avisar(capa_router(router_ok, router_ms), {"ok": router_ok, "ms": router_ms, "ip": gateway})
+            del_router = {"ms": router_ms, "ip": gateway}
+            if router_ok:
+                avisar(capa_router(True, router_ms), del_router)
             internet_ok, internet_ms = f_internet.result()
             perdida = f_perdida.result()
             # Un ping contestado tambien es internet (hay redes que cierran el
             # puerto 443 hacia esos servidores y dejan pasar el ping).
             internet_ok = bool(internet_ok or perdida is not None)
-            avisar(capa_internet(internet_ok, internet_ms, perdida),
+            # Que el router calle solo se entiende sabiendo si pasa internet: puede filtrar la prueba.
+            corta = not router_ok and not internet_ok and self._conocido(network)
+            if not router_ok:
+                avisar(capa_router(False, None, pasa_internet=internet_ok, culpable=corta), del_router)
+            # Con el router caido, que nadie de fuera conteste no dice nada de internet.
+            avisar(capa("internet", None) if corta else capa_internet(internet_ok, internet_ms),
                    {"ms": internet_ms, "loss_pct": perdida})
             dns_ok, dns_ms = f_dns.result()
         # Sin internet, que el DNS no conteste es consecuencia, no causa.
         if not internet_ok and dns_ok is False:
             dns_ok = None
-        avisar(capa_dns(dns_ok, dns_ms), {"ms": dns_ms})
+        avisar(capa("dns", None) if corta else capa_dns(dns_ok, dns_ms), {"ms": dns_ms})
         portal = self._hay_portal(network, internet_ok)
         if router_ok:
             self._router_conocido[network] = True
@@ -1115,8 +1128,8 @@ class InternetMonitor:
             capa_router(m.router_ok, m.router_ms, pasa_internet=bool(m.internet_ok), culpable=m.status == ROUTER),
             # Con el router caido, que nadie de fuera conteste no dice nada de internet.
             capa("internet", None) if m.status == ROUTER else
-            capa_internet(m.internet_ok, m.internet_ms, m.loss_pct, portal=portal, lento=ultimas),
-            capa_dns(None if portal else m.dns_ok, m.dns_ms),
+            capa_internet(m.internet_ok, m.internet_ms, portal=portal, lento=ultimas),
+            capa("dns", None) if m.status == ROUTER else capa_dns(None if portal else m.dns_ok, m.dns_ms),
         ]
 
     def _guardar(self, eventos: list[tuple[str, Corte]], ahora: datetime) -> None:
@@ -1279,21 +1292,48 @@ class InternetMonitor:
         tramos = segmentos(muestras, cortes, inicio, ahora, ahora=ahora)
         fechados = [(t["state"], parse_iso(t["from"]), parse_iso(t["to"])) for t in tramos]
         rangos, filas = _rangos(cortes, ahora), []
+        guardados = self._dias_resumidos(dias, network)
         for dia in dias:
             t0, t1 = day_bounds(dia, self.local_tz)
             t1 = min(t1, ahora)
             suyos = [{"state": e, "from": max(a, t0).isoformat(), "to": min(b, t1).isoformat(),
                       "seconds": round(_solape(a, b, t0, t1))} for e, a, b in fechados if _solape(a, b, t0, t1) > 0]
             cuantos = sum(1 for r0, r1 in rangos if _solape(r0, r1, t0, t1) > 0)
-            texto, nivel = dia_en_palabras(suyos, cuantos)
+            contados, nota = suyos, None
+            if not _segundos(suyos, "ok", "inestable", "corte"):
+                contados, nota = guardados.get(dia, (suyos, None))
+            texto, nivel = dia_en_palabras(contados, cuantos)
+            if nota == OTRA_RED:
+                texto, nivel = "Medido en otra red", "none"
             filas.append({"day": dia, "from": t0.isoformat(), "to": t1.isoformat(), "text": texto, "level": nivel,
-                          "observed_seconds": _segundos(suyos, "ok", "inestable", "corte"),
-                          "down_seconds": _segundos(suyos, "corte"),
-                          "unstable_seconds": _segundos(suyos, "inestable"), "outages": cuantos, "segments": suyos})
+                          "note": nota, "observed_seconds": _segundos(contados, "ok", "inestable", "corte"),
+                          "down_seconds": _segundos(contados, "corte"),
+                          "unstable_seconds": None if nota == SOLO_RESUMEN else _segundos(contados, "inestable"),
+                          "outages": cuantos, "segments": suyos})
         propias = [m for m in muestras if parse_iso(m["timestamp"]) >= inicio]
-        return {"from": inicio.isoformat(), "to": ahora.isoformat(),
-                "summary": self._resumen(propias, cortes, tramos, inicio, ahora),
+        resumen = self._resumen(propias, cortes, tramos, inicio, ahora)
+        sin_horas = [f for f in filas if f["note"] == SOLO_RESUMEN]
+        medido = resumen["observed_seconds"] + sum(f["observed_seconds"] for f in sin_horas)
+        caido = resumen["down_seconds"] + sum(f["down_seconds"] for f in sin_horas)
+        if sin_horas:
+            resumen.update(observed_seconds=medido, down_seconds=caido,
+                           availability_pct=round(100.0 * (medido - caido) / medido, 2))
+        return {"from": inicio.isoformat(), "to": ahora.isoformat(), "summary": resumen,
                 "outages": [self._corte_en_palabras(c) for c in cortes], "days": filas}
+
+    def _dias_resumidos(self, dias: list[str], network: Optional[str]) -> dict[str, tuple[list[dict], str]]:
+        """{dia: (cuanto se midio, nota)} de los dias cuyas mediciones no estan, pero su resumen si.
+
+        Las mediciones se borran antes (ajuste «Mediciones») y las de otra red no son de esta: «No se midió» seria falso."""
+        salida: dict[str, tuple[list[dict], str]] = {}
+        for r in self.repo.daily(dias[0], dias[-1]):
+            medido, caido = round((r["observed_ms"] or 0) / 1000), round((r["down_ms"] or 0) / 1000)
+            if medido and r["network"] == network:
+                salida[r["day"]] = ([{"state": "corte", "seconds": caido}, {"state": "ok", "seconds": medido - caido}],
+                                    SOLO_RESUMEN)
+            elif medido:
+                salida.setdefault(r["day"], ([], OTRA_RED))
+        return salida
 
     def rollup(self) -> int:
         """Resume por dia y red lo que aun tiene muestras. Idempotente."""
