@@ -5,6 +5,7 @@
 `lista.py` define LISTA = [(que se rompe, archivo, texto, texto roto, "tests/test_a.py tests/test_b.py")].
 Cada mutante corre en su copia del arbol: el codigo de verdad no se toca. El que
 SOBREVIVE pide una prueba que lo mate; «NO ENCAJA» es que el texto ya no esta.
+Antes corre esas mismas pruebas sin romper nada: una que ya falle «mataria» a todos.
 """
 from __future__ import annotations
 
@@ -30,7 +31,8 @@ def main() -> int:
         codigo = (arbol / archivo).read_text(encoding="utf-8")
         if texto not in codigo:
             return "NO ENCAJA", que
-        (arbol / archivo).write_text(codigo.replace(texto, roto, 1), encoding="utf-8", newline="")
+        if texto != roto:
+            (arbol / archivo).write_text(codigo.replace(texto, roto, 1), encoding="utf-8", newline="")
         try:
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--basetemp",
                                 str(arbol / "tmp"), *pruebas.split()], cwd=arbol, capture_output=True, timeout=90,
@@ -41,12 +43,18 @@ def main() -> int:
 
     sys.stdout.reconfigure(encoding="utf-8")
     lista = runpy.run_path(sys.argv[1])["LISTA"]
+    _, archivo, texto, _, _ = lista[0]
+    controles = [(f"control: {p}", archivo, texto, texto, p) for p in dict.fromkeys(caso[4] for caso in lista)]
     with ThreadPoolExecutor(6) as grupo:
-        salidas = list(grupo.map(uno, enumerate(lista)))
+        salidas = list(grupo.map(uno, enumerate([*controles, *lista])))
+    rotos = [que for resultado, que in salidas[:len(controles)] if resultado != "SOBREVIVE"]
+    salidas = salidas[len(controles):]
+    if rotos:
+        print("Sin romper nada ya fallan, asi que esto no vale:", *rotos, sep="\n  ")
     for resultado, que in salidas:
         print(f"{resultado:20} {que}")
     shutil.rmtree(taller, ignore_errors=True)
-    return 0 if all(r.startswith("muerto") for r, _ in salidas) else 1
+    return 0 if not rotos and all(r.startswith("muerto") for r, _ in salidas) else 1
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 """La suite entera en un minuto y pico: la reparte entre varios procesos.
 
-    .venv\\Scripts\\python.exe tools\\pruebas.py [procesos=8] [zona=UTC0]
+    .venv\\Scripts\\python.exe tools\\pruebas.py [procesos=8] [--zona UTC0] [--solo puertos seguridad]
+
+`--solo` corre los archivos cuyo nombre o texto lleve alguna de esas palabras.
 
 Corre sobre una FOTO del arbol (lo que git ve, este o no guardado), asi que se
 puede seguir editando mientras. La foto va a _local, que Defender no mira: en
@@ -9,6 +11,7 @@ dice: una prueba que solo falla con el PC cargado no es lo mismo que un error.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -43,8 +46,12 @@ def repartir(archivos: list[Path], partes: int, tiempos: dict) -> list[list[str]
 
 
 def main() -> int:
-    partes = int(sys.argv[1]) if len(sys.argv) > 1 else 8
-    entorno = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **({"TZ": sys.argv[2]} if len(sys.argv) > 2 else {})}
+    que_correr = argparse.ArgumentParser()
+    que_correr.add_argument("procesos", nargs="?", type=int, default=8)
+    que_correr.add_argument("--zona")
+    que_correr.add_argument("--solo", nargs="+", default=[])
+    pedido = que_correr.parse_args()
+    entorno = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **({"TZ": pedido.zona} if pedido.zona else {})}
     taller = RAIZ / "_local" / "pruebas"
     aqui = taller / str(os.getpid())
     arbol = aqui / "foto"
@@ -62,9 +69,10 @@ def main() -> int:
         registro.close()
         return Path(registro.name).read_text(encoding="utf-8", errors="replace")
 
+    archivos = [f for f in sorted((arbol / "tests").glob("test_*.py")) if not pedido.solo
+                or any(p in f.name or p in f.read_text(encoding="utf-8") for p in pedido.solo)]
     empezo = time.monotonic()
-    en_marcha = [lanzar(str(i), que) for i, que in
-                 enumerate(repartir(sorted((arbol / "tests").glob("test_*.py")), partes, tiempos))]
+    en_marcha = [lanzar(str(i), que) for i, que in enumerate(repartir(archivos, pedido.procesos, tiempos))]
     bien, fallan, cortadas, nuevos = 0, [], [], {}
     for i, (proceso, registro) in enumerate(en_marcha):
         try:
@@ -82,7 +90,7 @@ def main() -> int:
             cortadas.append(i)
             print(texto[-2000:])
     guardado.write_text(json.dumps({**tiempos, **nuevos}))
-    print(f"{bien} pruebas bien, {len(fallan)} fallan, partes sin terminar: {cortadas or 'ninguna'}; "
+    print(f"{len(archivos)} archivos, {bien} pruebas bien, {len(fallan)} fallan, partes sin terminar: {cortadas or 'ninguna'}; "
           f"{time.monotonic() - empezo:.0f} s en {len(en_marcha)} procesos")
     siguen: list[str] = []
     if fallan:
