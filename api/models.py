@@ -89,6 +89,8 @@ class DeviceOut(BaseModel):
     presence_unknown: Optional[str] = None
     # La MAC pertenece a un adaptador de ESTA PC (cualquiera, no solo el activo).
     is_self: bool = False
+    # «Por revisar»: visto esta semana y sin decir de quien es. La unica cuenta (security_review.por_revisar).
+    needs_review: bool = False
 
 
 class RelatedDeviceRefOut(BaseModel):
