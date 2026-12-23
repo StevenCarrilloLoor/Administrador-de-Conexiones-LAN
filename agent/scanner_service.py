@@ -1106,10 +1106,15 @@ class ScannerService:
         y la direccion que ya tenian (quien contesta en varias la conserva)."""
         desde = datetime.now(timezone.utc) - CONOCIDO_RECIENTE
         gateways = self._known_gateways()
-        return [{"mac": row.get("mac"), "ip": row["ip"],
-                 "gateway_mac": gateways.get(row.get("id"))}
-                for row in known_rows
-                if row.get("ip") and (parse_iso(row.get("last_seen")) or desde) > desde]
+        conocidos = [{"mac": row.get("mac"), "ip": row["ip"],
+                      "gateway_mac": gateways.get(row.get("id"))}
+                     for row in known_rows
+                     if row.get("ip") and (parse_iso(row.get("last_seen")) or desde) > desde]
+        # Y quien se anuncio en la red sin que ningun barrido lo viera.
+        oidos = getattr(self.identity_service, "oidos_sin_ver", list)()
+        if oidos:
+            log.info("Se pregunta a %d direcciones que se anunciaron sin estar en linea", len(oidos))
+        return [*conocidos, *({"mac": None, "ip": ip, "gateway_mac": None} for ip in oidos)]
 
     def _commit_cycle(self, subnets, known_rows: list[dict],
                       discovered: list[DiscoveredDevice], local_ips: set[str],

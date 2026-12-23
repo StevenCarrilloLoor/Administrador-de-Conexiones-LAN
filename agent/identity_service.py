@@ -2154,6 +2154,10 @@ def store_profiles(db: Database, items: Iterable[tuple],
     return len(rows)
 
 
+# Las que se pasan al barrido de una vez: un anuncio puede traer cuantas quiera.
+MAX_SIN_VER = 64
+
+
 class IdentityService:
     def __init__(self, db: Database, online_ttl: int = 90,
                  router_clients_provider=None, local_macs_provider=None,
@@ -2177,6 +2181,16 @@ class IdentityService:
         # Parada cooperativa (ver stop): una ronda en curso al cerrar la app no
         # guarda perfiles despues del cierre.
         self._stop = threading.Event()
+        self._sin_ver: set[str] = set()
+
+    def oidos_sin_ver(self) -> list[str]:
+        """Direcciones que contestaron a mDNS, SSDP o WS-Discovery sin estar en linea.
+
+        Una vez cada una: el barrido siguiente les pregunta, y solo entra quien le conteste
+        con su MAC. Un anuncio no basta, porque puede llevar la direccion de otro.
+        """
+        oidos, self._sin_ver = self._sin_ver, set()
+        return sorted(oidos)[:MAX_SIN_VER]
 
     def _own_macs(self) -> frozenset[str]:
         if not self.local_macs_provider:
@@ -2513,6 +2527,7 @@ class IdentityService:
                         log.warning("Descubrimiento %s fallido", protocol, exc_info=True)
                         maps[protocol] = {}
                 mdns_map, ssdp_map, wsd_map = maps["mDNS"], maps["SSDP"], maps["WS-Discovery"]
+                self._sin_ver |= {ip for mapa in maps.values() for ip in mapa} - by_ip.keys()
             if self._stop.is_set():
                 return self._stopped()
 

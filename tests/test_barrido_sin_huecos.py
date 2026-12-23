@@ -19,6 +19,7 @@ from datetime import timedelta
 import pytest
 
 import agent.discovery as discovery
+import agent.identity_service as identity
 import agent.scanner_service as ss
 from agent.interfaces import ActiveSubnet
 from db.repositories import DailyPresenceRepository, DeviceRepository
@@ -286,6 +287,34 @@ def test_el_escaner_pregunta_por_los_vistos_en_siete_dias_con_su_red(db, monkeyp
     assert sorted((c["ip"], c["gateway_mac"]) for c in recibido["conocidos"]) == [
         ("192.168.50.30", ROUTER_MAC), ("192.168.50.32", None)]
     assert len(recibido["prioridad"]) == 3, "el orden del barrido entero sigue contando con todos"
+
+
+def test_a_quien_se_anuncia_sin_estar_en_la_lista_se_le_pregunta(db, monkeypatch, red):
+    """El .30 contesta por SSDP y Npcap no lo oye; el .31 solo sale en el anuncio de otro."""
+    monkeypatch.setattr(ss, "list_active_subnets", lambda: [RED])
+    monkeypatch.setattr(identity, "mdns_discover", lambda: {ROUTER: {}, "192.168.50.31": {}, "10.9.9.9": {}})
+    monkeypatch.setattr(identity, "ssdp_discover", lambda: {"192.168.50.30": []})
+    monkeypatch.setattr(identity, "wsd_discover", lambda: {PC: []})
+    monkeypatch.setattr(identity.IdentityService, "_probe_one", staticmethod(lambda ip: (None, [])))
+    red.vivos["192.168.50.30"] = _mac(30)
+    quien_es = identity.IdentityService(db)
+    svc = _servicio(db, identity_service=quien_es)
+    svc.scan_once()
+    assert red.preguntadas == [], "todavía nadie se ha anunciado"
+    quien_es.refresh()
+    assert {d["ip"] for d in DeviceRepository(db).all()} == {ROUTER}, "un anuncio no crea ningún equipo"
+    assert ROUTER not in quien_es._sin_ver, "a quien ya está en línea no hace falta"
+    svc.scan_once()
+    assert red.preguntadas == ["192.168.50.30", "192.168.50.31"], "ni a esta PC ni a otras redes"
+    assert {d["ip"]: d["mac"] for d in DeviceRepository(db).all()} == {ROUTER: ROUTER_MAC, "192.168.50.30": _mac(30)}
+    svc.scan_once()
+    assert red.preguntadas.count("192.168.50.31") == 1, "al que no contestó no se le insiste en cada barrido"
+
+
+def test_un_anuncio_con_muchas_direcciones_no_llena_el_barrido(db):
+    quien_es = identity.IdentityService(db)
+    quien_es._sin_ver = {f"192.168.50.{n}" for n in range(1, 250)}
+    assert len(quien_es.oidos_sin_ver()) == identity.MAX_SIN_VER and quien_es.oidos_sin_ver() == []
 
 
 def _bajas(db, monkeypatch, red, al_faltar) -> list[dict]:
