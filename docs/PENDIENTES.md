@@ -36,17 +36,19 @@ aplicación se cierra sola al abrir, mirar el evento 1000 de Windows y `%LOCALAP
 `project\` y `node fuente\ver.mjs <salida>` lo mide (tiene que terminar en «sin fallos»); nombres y textos, en
 `revision\DECISIONES.md`. Antes de subirlo, comprobar que nadie lo cambió en línea.
 
-## Casa con varios routers (diagnóstico del 23-dic-2026, sin arreglar)
+## Casa con varios routers (arreglado el 23-dic-2026; falta lo que pide permiso)
 
 El barrido ve entera la red a la que está conectada esta PC. No busca en cascada: lo que está detrás o delante de otro router no
-sale, y ninguna pantalla lo dice en Equipos. Orden de arreglo, porque el segundo sin el tercero mete equipos falsos:
+sale, y ahora se dice (Dispositivos, portada y Análisis › «Redes y routers»).
 
 1. Hecho: un dato viejo ya no gana para siempre (§6.septendecies de la bitácora).
 2. Hecho: la tarjeta se guarda por su nombre y la ruta sigue a la PC.
 3. Hecho: la sonda enrutada lleva señuelos y ya no da por presente lo que no existe.
-4. **Decir que hay más routers:** cuál va delante (la dirección de salida por UPnP ya se lee y es privada), cuál reparte su propia
-   red y que lo de dentro no se ve. Desde fuera de un router con NAT no se puede listar lo de dentro: o el router pasa a modo punto de
-   acceso, o se lee su lista de clientes, o la PC se conecta a él. No prometer una cascada que inventa equipos.
+4. Hecho: se dice cuál va delante, cuál repartía su propia red y de cuáles no se sabe, y el dueño puede apuntarlo
+   (`agent/topology.py`). Desde fuera de un router con NAT no se puede listar lo de dentro: o el router pasa a modo punto de acceso, o
+   se lee su lista de clientes, o la PC se conecta a él. No prometer una cascada que inventa equipos.
+5. **Falta, y solo con permiso del dueño:** mirar la red de delante y leer la lista de
+   clientes de los routers secundarios desde su página.
 
 ## Decide el dueño
 

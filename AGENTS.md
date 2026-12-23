@@ -14,8 +14,8 @@ por entregas (no hay `CAMBIOS.md`).
 | Para | Comando |
 |---|---|
 | Python del proyecto | `.venv\Scripts\python.exe` (crear el entorno: doble clic en `setup.bat`) |
-| Pruebas (todo, 70 s) | `.venv\Scripts\python.exe tools\pruebas.py`: reparte la suite en 8 procesos sobre una foto del árbol, así que se puede seguir editando. En un solo proceso: `-m pytest -q -p no:cacheprovider` |
-| Romper a propósito | `.venv\Scripts\python.exe tools\mutar.py lista.py`: cada rotura en su copia; la que sobrevive pide una prueba |
+| Pruebas (todo, 70 s) | `.venv\Scripts\python.exe tools\pruebas.py`: reparte la suite en 8 procesos sobre una foto del árbol, así que se puede seguir editando. `--solo palabra…` corre los archivos de pruebas que la nombran (sin barra inicial: Git Bash la convierte en ruta); `--zona UTC0`, con otra hora. En un solo proceso: `-m pytest -q -p no:cacheprovider` |
+| Romper a propósito | `.venv\Scripts\python.exe tools\mutar.py lista.py`: cada rotura en su copia; la que sobrevive pide una prueba. Antes corre las mismas pruebas sin romper nada. Con más de seis roturas, en segundo plano |
 | Contar pruebas | `.venv\Scripts\python.exe -m pytest --co -q -p no:cacheprovider` |
 | Compilar el `.exe` | `build.bat` (tras `setup.bat`); genera `dist\AdministradorLAN.exe` (entrega) y `…-test.exe` (sin elevación) y PRUEBA el de test con `--selftest`. Resultado en `logs\build.log`. Desde PowerShell, con ruta completa: `& "<raíz>\build.bat"` (`cmd /c build.bat` arranca en otra carpeta y no lo encuentra) |
 | Comprobar qué lleva el `.exe` | `.venv\Scripts\python.exe tools\verify_bundle.py dist\AdministradorLAN.exe agent.identity_explain …`: el panel byte a byte igual al repo y los módulos pedidos en el PYZ; sale con 0 si cuadra |
@@ -69,7 +69,8 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   Desde el 22-dic-2026: `internet_monitor.py` + `connectivity_service.py` (vigilancia por capas, cortes,
   velocidad en `speedtest.py`), `wifi_info.py` (wlanapi), `watch_guard.py` (vigilados por estado),
   `household.py` (quién está en casa y resumen del día), `security_review.py`, `port_review.py`,
-  `router_upnp.py` + `router_service.py` (solo lectura), `device_diagnosis.py`, `device_events.py`, `startup.py`,
+  `router_upnp.py` + `router_service.py` (solo lectura), `topology.py` (qué routers hay y qué parte de la casa no sale en la
+  lista; no pregunta nada nuevo salvo la dirección de salida), `evidence_memory.py` (cuánto vale un dato con el tiempo), `device_diagnosis.py`, `device_events.py`, `startup.py`,
   `relaunch.py` («Cerrar y abrir ahora») y `en_palabras.py` (la hora dicha con palabras, para todos).
 - `api/` — FastAPI. `app.py` (arranque, lifespan), `routers/` (devices, network, overview, rules,
   tools, alerts, auth, home, internet, wifi, ports, settings), `models.py`, `config.py`, `auth.py`,
@@ -145,6 +146,14 @@ comprueba que el acceso directo de la raíz apunta a `dist\AdministradorLAN.exe`
   pestaña vieja pregunte a otro puerto.
 - **Desde esta PC por su dirección de red** (`http://192.168…`) cuenta como «de fuera»: no se puede cambiar el acceso, y
   `local_url` dice por dónde entrar.
+
+## Varios routers (qué se puede decir y qué no)
+
+- **Se dice en pasado lo que se vio en pasado:** «repartía», con su fecha. Solo el dueño (`topology_roles`) o una red que se mira
+  ahora permiten «reparte». Una prueba vigila que una deducción no pase a presente.
+- **Dos MAC a 8 o menos son el mismo aparato por sus dos caras** (`topology.distancia`), aunque la identificación lo llame otra cosa.
+- **La dirección pública no se guarda:** basta con saber si es pública, privada o del proveedor.
+- **`presence_unknown` y `maybe_asleep` son para pintar.** Reglas, vigilados, historial y a quién se llama siguen con `online`.
 
 ## Lista de fabricantes (`data/oui.csv`)
 

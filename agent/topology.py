@@ -34,7 +34,9 @@ COMO_VERLO = [
     {"title": "Que solo amplíe el Wi‑Fi",
      "text": "En la página de ese router, cambia su modo de funcionamiento a «punto de acceso». Desde entonces, lo que se "
              "conecte a él sale en la lista. Antes de cambiarlo, apunta cómo está."},
-    {"title": "Conectar esta PC a él", "text": "Mientras esta PC esté en su red, la lista es la de ese router."},
+    {"title": "Conectar esta PC a los dos",
+     "text": "A uno por cable y al otro por Wi‑Fi, a la vez. Si cada uno reparte direcciones distintas, salen los equipos de "
+             "los dos; si solo se conecta a ese, los de ese."},
     {"title": "Mirarlo en su página", "text": "Casi todos tienen una lista de «clientes» o «dispositivos conectados»."}]
 
 
