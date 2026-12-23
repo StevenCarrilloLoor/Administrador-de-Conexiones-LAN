@@ -197,7 +197,7 @@ def igd(*puertos, ip="8.8.8.8"):
 def test_telnet_es_grave_y_dice_que_hacer():
     r = hacer(perfiles={1: {"open_ports": [23, 80], "last_identified": "x"}})
     assert [(h["severity"], h["device_id"]) for h in r["findings"]] == [("alta", 1)]
-    assert "Telnet" in r["findings"][0]["title"] and r["findings"][0]["action"]
+    assert "Telnet" in r["findings"][0]["technical"] and r["findings"][0]["action"]
     assert r["counts"]["alta"] == 1 and r["checked"] == {"devices": 1, "router": None, "wifi": False}
 
 

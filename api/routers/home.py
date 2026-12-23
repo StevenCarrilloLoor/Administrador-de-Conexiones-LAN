@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -11,22 +11,28 @@ from pydantic import BaseModel, Field
 from agent import security_review, wifi_info
 from agent.device_diagnosis import diagnosticar
 from agent.device_events import DeviceChangeRepository
+from agent.en_palabras import cuando, mayuscula
 from agent.household import resumen_del_dia
 from agent.internet_monitor import resumir
 from agent.network_insights import known_tcp_ports
-from agent.security_review import AceptadosRepository
+from agent.port_review import CERRADO, abiertos, evaluar
+from agent.security_review import AceptadosRepository, comprobar_regla, partes_de_regla
 
 from ..logging_setup import audit
 from . import devices as devices_router
-from .devices import (compute_online, current_networks, es_router_actual, network_context,
-                      network_identity, presence_gaps, presence_unknown, visible_name)
-from .ports import de_quien_es
+from .devices import (compute_online, current_networks, es_router_actual, is_identified, network_context,
+                      network_identity, normalize_mac, presence_gaps, presence_unknown, visible_name)
+from .ports import _clasificar, cuantos_revisados, de_quien_es, del_router, paginas_web
 
 router = APIRouter(tags=["home"])
 
 
 class ClaveIn(BaseModel):
     key: str = Field(min_length=1, max_length=200)
+
+
+class ComprobarIn(BaseModel):
+    key: Optional[str] = Field(default=None, max_length=200)
 
 
 def filas_con_dueno(st: Any) -> list[dict]:
@@ -46,19 +52,58 @@ def filas_con_dueno(st: Any) -> list[dict]:
     return filas
 
 
-def revision(st: Any, *, avisos_wifi: list[dict] | None = None) -> dict:
-    filas, perfiles = st.device_repo.all(), st.profile_repo.map_all()
-    # A quién pertenece AHORA cada IP, con la misma regla que la revisión de puertos.
+def _por_ip(st: Any, filas: list[dict]) -> dict[str, dict]:
+    """A quién pertenece AHORA cada IP, con la misma regla que la revisión de puertos."""
     por_id = {int(f["id"]): f for f in filas}
-    por_ip = {ip: por_id[i] for ip, i in de_quien_es(filas, current_networks(None, state=st)).items() if i is not None}
+    return {ip: por_id[i] for ip, i in de_quien_es(filas, current_networks(None, state=st)).items() if i is not None}
+
+
+def revision(st: Any, *, avisos_wifi: list[dict] | None = None, paginas: dict[int, str] | None = None) -> dict:
+    filas, perfiles = st.device_repo.all(), st.profile_repo.map_all()
+    propias = devices_router.local_mac_addresses()
+    igd = st.router_service.ultima
     r = security_review.revisar(
-        filas, perfiles, now=datetime.now(timezone.utc), igd=st.router_service.ultima, por_ip=por_ip,
+        filas, perfiles, now=datetime.now(timezone.utc), igd=igd, por_ip=_por_ip(st, filas),
         nombre=lambda f: visible_name(f, perfiles.get(int(f["id"]))), avisos_wifi=avisos_wifi,
         aceptados=AceptadosRepository(st.db).todos(), puertos=st.port_review.repo.registro(),
-        revisados=st.port_review.repo.revisiones())
-    igd = st.router_service.ultima
-    return {**r, "router": igd and {k: igd[k] for k in ("available", "router_ip", "external_ip", "wan_status",
-                                                        "uptime_seconds", "read_at", "mappings", "complete")}}
+        revisados=st.port_review.repo.revisiones(), paginas=paginas,
+        propias={int(f["id"]) for f in filas if normalize_mac(f.get("mac")) in propias})
+    return {**r, "router": igd and {**{k: igd[k] for k in ("available", "router_ip", "external_ip", "wan_status",
+                                                           "uptime_seconds", "read_at", "mappings", "complete")},
+                                    **{k: v for k, v in del_router(st).items() if k in ("failed_at", "admin_url", "text")}}}
+
+
+def _identificados(st: Any) -> dict:
+    """{known, total, text}: de cuántos se sabe qué son."""
+    filas, perfiles = st.device_repo.all(), st.profile_repo.map_all()
+    total = len(filas)
+    saben = sum(is_identified(f, perfiles.get(int(f["id"]))) for f in filas)
+    faltan = total - saben
+    resto = "" if not faltan else " Del otro no se sabe qué es." if faltan == 1 else (
+        f" De los otros {faltan} no se sabe qué son.")
+    return {"known": saben, "total": total, "text": f"{saben} de {total} identificados.{resto}" if total else None}
+
+
+def _que_se_miro(r: dict) -> list[dict]:
+    """Las filas de «Qué se miró»: {key, ok, title, text, device_id}. ok False = eso no se sabe."""
+    fila = lambda clave, ok, titulo, texto, i=None: {  # noqa: E731
+        "key": clave, "ok": ok, "title": titulo, "text": texto, "device_id": i}
+    quienes, puertos, wifi, igd = r["identified"], r["ports"], r["wifi"], r["router"]
+    filas = [fila("devices", bool(quienes["total"]) and quienes["known"] == quienes["total"], "Equipos",
+                  quienes["text"] or "Todavía no se ha visto ningún equipo."),
+             fila("ports", puertos["reviewed"] > 0, "Puertos", puertos["short"] or "Ahora no hay ningún equipo en línea.")]
+    filas += [fila(f"ports:{n['device_id']}", False, f"Puertos de {n['name']}", n["reason"], n["device_id"])
+              for n in puertos["unknown"] if n["code"] == "no_contesto"]
+    filas.append(fila("wifi", wifi["looked"], "Tu Wi‑Fi", wifi["text"]))
+    solo = "Solo se le consulta al pulsar «Comprobar»."
+    hora = igd and cuando(igd["read_at"], datetime.now(timezone.utc))
+    if igd is None:
+        filas.append(fila("router", False, "Router", f"Sin preguntar. {solo}"))
+    elif igd["available"] and igd["complete"] and not igd["failed_at"]:
+        filas.append(fila("router", True, "Router", f"{mayuscula(hora)}. {solo}"))
+    else:
+        filas.append(fila("router", False, "Router", igd["text"]))
+    return filas
 
 
 def lineas_del_dia(st: Any, desde: datetime, hasta: datetime) -> list[dict]:
@@ -95,18 +140,48 @@ def digest(request: Request):
 @router.get("/api/security")
 def security(request: Request):
     """Lo expuesto en la red con lo que ya se sabe. No pregunta nada a nadie."""
-    lectura = wifi_info.leer()
-    return revision(request.app.state,
-                    avisos_wifi=lectura["analysis"]["warnings"] if lectura.get("connection") else None)
+    st, lectura = request.app.state, wifi_info.leer()
+    avisos = lectura["analysis"]["warnings"] if lectura.get("connection") else None
+    si, no = _clasificar(st)
+    r = revision(st, avisos_wifi=avisos, paginas=paginas_web(st, si, no))
+    n = sum(f["key"].startswith("wifi:") for f in r["findings"])
+    r["wifi"] = {"looked": avisos is not None, "searched_at": lectura.get("searched_at"), "warnings": n if avisos is not None
+                 else None, "text": f"{lectura.get('title') or 'No se pudo leer el Wi‑Fi'}." if avisos is None else
+                 "Sin avisos." if not n else "1 aviso." if n == 1 else f"{n} avisos."}
+    r["ports"], r["identified"] = cuantos_revisados(st, si, no), _identificados(st)
+    return {**r, "looked": _que_se_miro(r)}
+
+
+def _comprobar_regla(st: Any, clave: str, leido: dict) -> dict:
+    """«Ya lo borré, pregunta al router», con lo que el router acaba de contestar."""
+    partes, filas = partes_de_regla(clave), st.device_repo.all()
+    fila = _por_ip(st, filas).get(partes["internal_ip"])
+    if fila is None:
+        return {**comprobar_regla(clave, leido), "device_id": None, "page_url": None}
+    i, puerto = int(fila["id"]), partes["internal_port"]
+    perfil, visto = st.profile_repo.get(i) or {}, st.port_review.repo.registro(i).get(i, {})
+    nombre = visible_name(fila, perfil)
+    tipo = fila.get("custom_type") or perfil.get("detected_type") or fila.get("device_type")
+    # Los puertos que mira la app son TCP: de una regla UDP no se sabe si en casa sigue abierto.
+    abierto = None if partes["protocol"].upper() != "TCP" else True if puerto in abiertos(perfil, visto) else (
+        False if (visto.get(puerto) or {}).get("state") == CERRADO else None)
+    return {**comprobar_regla(clave, leido, quien=nombre, puerto=evaluar(puerto, tipo, nombre=nombre), abierto=abierto),
+            "device_id": i, "page_url": paginas_web(st, *_clasificar(st, [i])).get(i)}
 
 
 @router.post("/api/security/check")
-async def security_check(request: Request):
-    """Pregunta al router (UPnP, solo lectura) y rehace la revisión."""
-    st = request.app.state
+async def security_check(request: Request, body: Optional[ComprobarIn] = None):
+    """Pregunta al router (UPnP, solo lectura) y rehace la revisión.
+
+    Con `key` (la de una regla del router) contesta además en `rule_check` si ESA sigue, ya no está o no se sabe.
+    """
+    st, clave = request.app.state, body and body.key
+    if clave and not partes_de_regla(clave):
+        raise HTTPException(status_code=422, detail="Eso no es una regla del router.")
     leido = await run_in_threadpool(st.router_service.leer)
     audit("security_check", router=leido.get("available"), mappings=len(leido["mappings"]))
-    return await run_in_threadpool(security, request)
+    regla = await run_in_threadpool(_comprobar_regla, st, clave, leido) if clave else None
+    return {**await run_in_threadpool(security, request), "rule_check": regla}
 
 
 @router.post("/api/security/accept")

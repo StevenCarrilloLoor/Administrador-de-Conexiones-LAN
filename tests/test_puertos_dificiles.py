@@ -134,15 +134,15 @@ def test_si_la_pc_cambia_de_red_se_para_y_no_se_apunta_nada(db, repos):
 
     def revisar(ip, nivel, **k):
         r = mirar(ip, nivel, **k)
-        fuera[0] = ("esta PC cambió de red", True)
+        fuera[0] = ("Esta PC cambió de red.", True)
         return r
     c.s._revisar = revisar
     c.s.iniciar()
     esperar(c)
     e = c.s.estado()
     assert llamados(c) == {"192.168.1.1"} and c.s.repo.revisiones() == {} and c.s.repo.registro() == {}
-    assert e["interrupted"] == "esta PC cambió de red" and not e["cancelled"]
-    assert [f["reason"] for f in e["failed"]] == ["esta PC cambió de red"] * 2
+    assert e["interrupted"] == "Esta PC cambió de red." and not e["cancelled"]
+    assert [f["reason"] for f in e["failed"]] == ["Esta PC cambió de red."] * 2
     fuera[0], c.s._revisar = None, mirar
     c.revisar()
     assert c.s.estado()["interrupted"] is None and len(c.s.repo.revisiones()) == 2
@@ -161,7 +161,7 @@ def test_durante_una_revision_larga_se_mira_cada_poco_en_que_red_esta(db, repos)
             vueltas.append(n)
             reloj[0] += 1.0
             if n == 10:
-                fuera[0] = ("esta PC cambió de red", True)
+                fuera[0] = ("Esta PC cambió de red.", True)
         return {"states": {80: ABIERTO}, "banners": {}, "answered": True, "complete": True}
     c.s._revisar = larga
     c.s.iniciar([c.ids[0]], "completa")
@@ -192,7 +192,7 @@ def test_si_la_pc_se_suspende_a_mitad_no_sigue_al_despertar(db, repos):
 
 def test_si_un_equipo_cambia_de_direccion_los_demas_se_revisan(db, repos):
     c = Casa(db, repos)
-    c.s._cambio = lambda e: ("cambió de dirección a mitad", False) if e["id"] == c.ids[0] else None
+    c.s._cambio = lambda e: ("Cambió de dirección a mitad.", False) if e["id"] == c.ids[0] else None
     c.revisar()
     e = c.s.estado()
     assert [f["device_id"] for f in e["failed"]] == [c.ids[0]] and e["interrupted"] is None
@@ -203,13 +203,13 @@ def test_comprobar_un_puerto_tampoco_apunta_lo_de_otra_red(db, repos):
     c = Casa(db, repos, Equipo({23: ABIERTO}))
     c.revisar([c.ids[0]])
     c.sonda.estados = {}
-    respuestas = iter([None, ("esta PC cambió de red", True)])
+    respuestas = iter([None, ("Esta PC cambió de red.", True)])
     c.s._cambio = lambda e: next(respuestas)
     with pytest.raises(CambioDeRed, match="cambió de red"):
         c.s.comprobar(c.equipos[0], 23)
     assert c.s.repo.registro()[c.ids[0]][23]["state"] == ABIERTO
     c.sonda.pedidos.clear()
-    c.s._cambio = lambda e: ("esta PC cambió de red", True)
+    c.s._cambio = lambda e: ("Esta PC cambió de red.", True)
     with pytest.raises(CambioDeRed):
         c.s.comprobar(c.equipos[0], 23)
     assert c.sonda.pedidos == []
@@ -557,8 +557,8 @@ async def test_recien_llegado_a_otra_red_con_las_mismas_direcciones_no_se_mira_a
     """Basta con que uno de los dos (el último escaneo o Windows) vea otro router."""
     router.update(escaner=escaner, arp=arp)
     si, no = equipo_de(app, red)
-    assert si == [] and no[0]["reason"] == "es de otra red"
-    assert (await client.get(f"/api/devices/{red}/ports")).json()["why_not"] == "es de otra red"
+    assert si == [] and no[0]["reason"] == "Es de otra red."
+    assert (await client.get(f"/api/devices/{red}/ports")).json()["why_not"] == "Es de otra red."
 
 
 async def test_un_equipo_de_esta_red_con_el_router_en_duda_no_entra_en_la_automatica(app, red, router):  # noqa: F811
@@ -569,8 +569,8 @@ async def test_un_equipo_de_esta_red_con_el_router_en_duda_no_entra_en_la_automa
 
 @pytest.mark.parametrize("que,motivo,de_la_pc", [
     ("nada", None, None), ("router", "cambió de red", True), ("pc", "cambió de red", True),
-    ("sin_red", "cambió de red", True), ("direccion", "cambió de dirección", False),
-    ("ocupada", "otro equipo usa ahora su dirección", False), ("borrado", "ya no está en la lista", False)])
+    ("sin_red", "cambió de red", True), ("direccion", "Cambió de dirección", False),
+    ("ocupada", "Otro equipo usa ahora su dirección.", False), ("borrado", "Ya no está en la lista.", False)])
 async def test_que_se_vigila_mientras_dura(app, red, router, seed, monkeypatch, que, motivo, de_la_pc):  # noqa: F811
     from agent.interfaces import ActiveSubnet
     from api.routers import ports
@@ -660,7 +660,7 @@ async def test_no_se_sabe_no_es_apagado(client, app, red, monkeypatch):  # noqa:
         c.execute("UPDATE devices SET last_seen = ? WHERE id = ?",
                   (iso(datetime.now(timezone.utc) - timedelta(hours=9)), red))
     motivo = (await client.get(f"/api/devices/{red}/ports")).json()["why_not"]
-    assert "no se sabe si está encendido" in motivo and "primer escaneo" in motivo and "apagado" not in motivo
+    assert "No se sabe si está en línea" in motivo and "primer escaneo" in motivo and "apagado" not in motivo
     r = await client.post("/api/ports/review", json={"device_id": red})
     assert r.status_code == 409 and "primer escaneo" in r.json()["detail"]
 
