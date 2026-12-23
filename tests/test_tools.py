@@ -83,6 +83,15 @@ async def test_notifications_config_roundtrip(client):
     assert cfg["ntfy"]["topic"] == "mi-red-privada"
 
 
+async def test_dice_si_hay_una_clave_guardada_pero_no_cual(client):
+    clave = "123456789:AAHxxxxxxxxxxxxxxxxxxxx"
+    assert (await client.get("/api/notifications")).json()["saved"] == {"telegram": False, "email": False}
+    r = await client.put("/api/notifications", json={"telegram_token": clave})
+    assert r.json()["saved"] == {"telegram": True, "email": False}
+    r = await client.get("/api/notifications")
+    assert r.json()["saved"]["telegram"] is True and clave not in r.text
+
+
 async def test_notifications_test_requires_backend(client):
     # sin backends habilitados -> 400
     assert (await client.post("/api/notifications/test")).status_code == 400

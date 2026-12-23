@@ -923,7 +923,7 @@ class NotifConfig(BaseModel):
 @router.get("/api/notifications")
 def get_notifications(request: Request):
     nm = request.app.state.notifier
-    return {"enabled": nm.enabled, "config": nm.public_config(), "missing": nm.missing()}
+    return {"enabled": nm.enabled, "config": nm.public_config(), "missing": nm.missing(), "saved": nm.saved_secrets()}
 
 
 @router.put("/api/notifications")
@@ -938,7 +938,7 @@ def set_notifications(body: NotifConfig, request: Request):
         settings.set(f"notif_{key}", "true" if value is True else
                      ("false" if value is False else str(value)))
     audit("notifications_config_updated")
-    return {"enabled": nm.enabled, "config": nm.public_config(), "missing": nm.missing()}
+    return {"enabled": nm.enabled, "config": nm.public_config(), "missing": nm.missing(), "saved": nm.saved_secrets()}
 
 
 @router.post("/api/notifications/test")

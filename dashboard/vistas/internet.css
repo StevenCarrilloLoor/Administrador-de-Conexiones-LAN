@@ -17,7 +17,6 @@
   .vi .con-paginas .inet-que{padding:24px 28px 0}
   .vi .con-paginas .inet-hacer{position:relative;z-index:1;padding:14px 28px 14px}
   .vi .con-paginas .inet-calle{top:auto;height:204px}
-  .vi .con-paginas .inet-calle svg{max-width:446px}   /* más ancho, se recorta por arriba y las casas pierden el tejado */
   .vi .con-paginas .h-pie.der{right:0}
   .vi .int-pie{border-top:0;border-radius:0 0 var(--r-xl) var(--r-xl);padding:24px 27px}
 }

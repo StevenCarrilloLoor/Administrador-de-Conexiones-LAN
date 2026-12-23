@@ -351,6 +351,10 @@ class NotificationManager:
                 falta[canal] = "Falta " + " y ".join(n for k, n in datos if not self._cfg(k))
         return falta
 
+    def saved_secrets(self) -> dict[str, bool]:
+        """Qué claves hay guardadas, sin decir ninguna: el panel dice «Ya está puesto» sin adivinarlo."""
+        return {"telegram": bool(self._cfg("telegram_token")), "email": bool(self._cfg("smtp_password"))}
+
     def public_config(self) -> dict:
         """Config sin secretos, para mostrar en el dashboard.
 

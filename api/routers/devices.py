@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from agent import apple_models
 from agent import identity_explain
-from agent.en_palabras import varios
+from agent.en_palabras import con_tildes, varios
 from agent.interfaces import ActiveSubnet, list_active_subnets
 from agent.oui import short_vendor
 from agent.presence_daily import (
@@ -475,7 +475,7 @@ def display_name(row: dict, profile: dict | None = None) -> str:
     # por barra ("Red (router/AP TP-Link)", "Router / Gateway"). En un titulo que
     # se recorta, la primera palabra ya dice lo que el usuario necesita saber.
     if tipo:
-        tipo = str(tipo).split("(")[0].split("/")[0].strip(" ·")
+        tipo = con_tildes(str(tipo).split("(")[0].split("/")[0].strip(" ·"))
 
     partes = [p for p in (marca, tipo) if p]
     # Marca y tipo repetidos ("TP-Link" + "Red (router/AP TP-Link)") no aportan dos veces.

@@ -26,7 +26,8 @@
 /* ---- Bloque de internet: dentro de casa | la calle ---- */
 .inet{position:relative;overflow:hidden;border-radius:var(--r-xl);background:var(--hilo-bg);--fuera:38%}
 .inet-calle{position:absolute;top:0;right:0;bottom:0;width:var(--fuera);background:var(--hilo-fuera);border-left:14px solid var(--hilo-muro)}
-.inet-calle svg{position:absolute;right:0;bottom:58px;width:100%;height:84px}
+/* Más ancho de 446 px se recorta por arriba y las casas pierden el tejado. */
+.inet-calle svg{position:absolute;right:0;bottom:58px;width:100%;max-width:446px;height:84px}
 .inet-calle i{position:absolute;left:0;right:0;bottom:0;height:58px;background:var(--hilo-fuera-2)}
 .inet[aria-busy="true"]:not(:has(.hilo))::after{content:none}
 .inet::after{content:"";position:absolute;left:0;bottom:0;height:58px;width:calc(100% - var(--fuera));background:var(--hilo-suelo)}
