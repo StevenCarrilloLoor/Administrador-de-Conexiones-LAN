@@ -1,1 +1,177 @@
 /* casa.css: En casa: quién está y desde cuándo. Cuelga de Resumen. */
+
+/* ---- La escena: dentro | la pared | fuera ---- */
+.casa-escena{--piso:120px;display:grid;grid-template-columns:minmax(0,1fr) var(--am,14px) var(--af,364px);border-radius:var(--r-xl);overflow:hidden;background:var(--hilo-bg)}
+.casa-escena.nombres-largos{--piso:148px}
+.casa-z{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:var(--s5);min-width:0}
+.casa-z::after{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--piso);background:var(--hilo-suelo)}
+.casa-cab{position:relative;z-index:1;padding:var(--s6) var(--s7) 0;display:flex;flex-direction:column;gap:4px}
+.casa-cab h2{font-family:var(--display);font-size:var(--fs-3xl);line-height:1.12;letter-spacing:-.01em;text-wrap:balance;overflow-wrap:anywhere}
+.casa-escena.justo h2{font-size:var(--fs-2xl)}
+.casa-cab h3{display:flex;align-items:center;gap:8px;font-family:var(--display);font-size:var(--fs-title);line-height:1.3}
+.casa-cab h3 .ico{width:24px;height:24px;margin-top:3px}
+.casa-cab p{font-size:var(--fs-lead);color:var(--muted)}
+.casa-mu{background:var(--hilo-fuera-2);border:solid var(--hilo-muro);border-width:0 14px}
+.casa-mu.fina{border-width:0;background:var(--hilo-muro)}
+.casa-mu.fina::after{display:none}
+.casa-mu .casa-fila::before{content:"";position:absolute;left:0;right:0;top:-12px;bottom:var(--piso);background:var(--trama)}
+.casa-mu::after{background:var(--hilo-fuera-2)}
+.casa-mu .casa-cab{padding:var(--s6) var(--s5) 0}
+.casa-mu .casa-cab p{text-wrap:balance}
+.casa-fu{background:var(--hilo-fuera)}
+.casa-fu::after{background:var(--hilo-fuera-2)}
+.casa-tejados{position:absolute;right:0;bottom:var(--piso);width:150px;height:90px}
+.casa-tejados .t1{fill:var(--hilo-fuera)}
+.casa-tejados .t2{fill:var(--hilo-fuera-2)}
+
+/* ---- De pie: el router, el hilo, el móvil y la persona ---- */
+.casa-fila{position:relative;z-index:1;list-style:none;margin:0;padding:0 var(--s7);display:flex}
+.casa-mu .casa-fila{padding:0 var(--s5);gap:var(--s5)}
+.casa-fila svg{display:block;height:132px;flex:none;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.casa-router{flex:none;width:140px}
+.casa-router .cuerpo{fill:var(--hilo-obj);stroke:var(--hilo);stroke-width:4}
+.casa-router .raya{stroke:var(--hilo);stroke-width:4}
+.casa-router .lleno{fill:var(--hilo)}
+.casa-router .casa-t{align-items:center;padding-top:16px}
+.casa-router strong{font-size:var(--fs-md);font-weight:var(--fw-semi)}
+.casa-p{position:relative;display:grid;grid-template-columns:auto auto minmax(0,1fr);column-gap:4px;min-width:0;align-content:start}
+.casa-in .casa-p{flex:1 1 0;grid-template-columns:minmax(28px,1fr) 48px 96px}
+.casa-in .casa-p>.casa-tf{grid-column:2}
+.casa-in .casa-p>.casa-fg{grid-column:3}
+.casa-in .casa-p .casa-t{grid-column:2/-1;width:max-content;max-width:174px}
+.casa-hilo{position:relative;z-index:-1;grid-column:1;height:6px;margin:69px -4px 0 0;background:var(--hilo);transform-origin:left}
+.casa-in .casa-p+.casa-p .casa-hilo{margin-left:-40px}
+.casa-t{grid-column:1/-1;height:var(--piso);padding:12px 0 0;display:flex;flex-direction:column;line-height:1.3;min-width:0}
+/* Un nombre largo ocupa dos líneas antes de cortarse; entero, al pasar el ratón. */
+.casa-t b,.casa-c b{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;font-weight:var(--fw-semi);flex:none}
+.casa-t b{font-size:var(--fs-xl)}
+.casa-est{font-size:var(--fs-sm);color:var(--muted)}
+.casa-h{font-family:var(--display);font-size:var(--fs-2xl);font-weight:var(--fw-semi);line-height:1.2;font-variant-numeric:tabular-nums}
+.casa-h small{font-size:var(--fs-sm);font-weight:var(--fw-normal);color:var(--muted)}
+.casa-mot{font-size:var(--fs-md);color:var(--text);line-height:1.35;max-width:23ch;text-wrap:pretty}
+.casa-fg{width:96px;position:relative}
+.casa-fg .f{fill:var(--c);stroke:var(--c);stroke-width:4;transition:fill .16s,stroke .16s}
+.casa-fg text{fill:#fff;stroke:none;font-family:var(--display);font-weight:var(--fw-semi)}
+.casa-fg.fuera .f{fill:var(--surface);stroke:var(--cl)}
+.casa-fg.fuera text{fill:var(--cl)}
+.casa-fg.nose .f{fill:var(--surface);stroke:var(--muted-2);stroke-dasharray:7 8}
+.casa-fg.nose text{fill:var(--text)}
+.casa-fg.falta .f{fill:var(--surface);stroke:var(--accent)}
+.casa-fg.falta text{fill:var(--accent)}
+.casa-tf{width:48px}
+.casa-tf .c{fill:var(--hilo-obj);stroke:var(--hilo);stroke-width:4}
+.casa-tf .r{stroke:var(--hilo);stroke-width:4}
+.casa-tf .l{fill:var(--hilo)}
+.casa-tf.fuera .c,.casa-tf.fuera .r,.casa-tf.nose .c,.casa-tf.nose .r{stroke:var(--muted-2)}
+.casa-tf.nose .c{stroke-dasharray:7 7}
+
+/* ---- Apretada: cuando no caben de pie ---- */
+.casa-escena.denso{--piso:0px}
+.casa-lista{position:relative;z-index:1;list-style:none;margin:0;padding:0 var(--s7) var(--s6);display:grid;grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:16px 20px;flex:1;align-content:start}
+.casa-fu .casa-lista{padding-bottom:98px}   /* sitio para los tejados */
+.casa-mu .casa-lista{padding:12px;background:var(--trama)}
+.casa-mu .casa-c{background:var(--hilo-fuera-2);border-radius:var(--r-md);padding:8px}
+.casa-c{display:flex;gap:12px;align-items:center;min-width:0}
+.casa-c .casa-fg{width:44px;height:60px;flex:none;fill:none}
+.casa-c>span{min-width:0;display:flex;flex-direction:column;line-height:1.3}
+.casa-c b{font-size:var(--fs-lg)}
+.casa-c span span{font-size:var(--fs-md);color:var(--muted)}
+.casa-c .casa-ent{white-space:nowrap}
+
+/* ---- Sin nadie apuntado: el móvil enchufado, la persona por poner y el campo ---- */
+.casa-escena.vacia{--piso:88px}
+.casa-escena.vacia .casa-p{flex:1 1 0}
+.casa-form{justify-content:flex-start;gap:14px;padding-bottom:22px}
+.casa-form:has(.casa-cab)::after,.casa-form:has(.casa-cab) .casa-tejados{display:none}
+.casa-form>.field,.casa-form>.btn-row,.casa-form>.casa-nota,.casa-form>.casa-error{margin:0 var(--s7)}
+.casa-form .field{color:var(--text)}
+.casa-form .field input:not([type="checkbox"]):not([type="radio"]){height:44px;font-size:var(--fs-lg);border-color:var(--muted)}
+.casa-form .casa-cab p{color:var(--text);overflow-wrap:anywhere}
+.casa-form .btn:not(.btn-primary){background:var(--surface)}
+.casa-nota{font-size:var(--fs-sm);color:var(--muted)}
+.casa-error{display:flex;gap:8px;font-size:var(--fs-sm);color:var(--crit)}
+.casa-error .ico,.casa-viejo .ico,.casa-canal .ico{margin-top:1px}
+[data-campo][aria-invalid="true"]{border-color:var(--crit) !important}
+.casa-viejo{display:flex;align-items:flex-start;flex-wrap:wrap;gap:4px 8px;font-size:var(--fs-sm) !important;color:var(--text) !important}
+.casa-viejo .ico{color:var(--warn)}
+#casa-hoy>.casa-viejo{padding:12px 18px 0}
+
+/* ---- Avisos por persona ---- */
+#casa-avisos,#casa-hoy{display:flex;flex-direction:column}
+.casa-pf{margin-top:auto;padding-right:max(18px,calc(100% - 72ch))}
+.casa-avs{list-style:none;margin:0;padding:8px 0}
+.casa-avs.dos{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));align-items:start}
+.casa-avs li{display:flex;align-items:center;gap:12px;padding:8px 18px;min-height:56px}
+.casa-avs>li.abierto{flex-wrap:wrap}
+.casa-av-t{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3}
+.casa-av-t b{font-size:var(--fs-lg);font-weight:var(--fw-semi)}
+.casa-av-t span{font-size:var(--fs-sm);color:var(--muted)}
+.casa-av-t b,.casa-av-t span{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.casa-sw{display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:0;border:0;background:none;font-size:var(--fs-sm);color:var(--text);flex:none}
+.casa-sw .switch{display:block;background:var(--off)}
+.casa-sw[aria-checked="true"] .switch{background:var(--accent-fill)}
+.casa-sw[aria-checked="true"] .switch::after{transform:translateX(18px)}
+.casa-elige{flex:1 1 100%;min-width:0;padding:12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface-2);display:flex;flex-direction:column;gap:10px;font-size:var(--fs-sm)}
+.casa-elige ul{list-style:none;margin:0;padding:0}
+.casa-elige li{padding:6px 0;min-height:44px}
+.casa-elige .mini-id{flex:1;min-width:0}
+.casa-elige .mini-sub{white-space:normal}
+.casa-elige li .btn{flex:none}
+.casa-elige .btn-row{gap:16px}
+.casa-canal{display:flex;gap:8px;padding:0 18px 12px;font-size:var(--fs-sm);color:var(--muted)}
+.casa-canal .ico{color:var(--warn)}
+.casa-otros .mini{padding:8px 18px}
+.casa-otros .mini-name{font-size:var(--fs-lead)}
+.casa-otros .mini-sub{font-size:var(--fs-sm);color:var(--muted);white-space:normal}
+
+/* ---- Resumen del día ---- */
+.casa-dia{list-style:none;margin:0;padding:14px 18px 16px;display:flex;flex-direction:column;gap:12px;flex:1}
+.casa-dia li{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;font-size:var(--fs-lead);line-height:1.4;text-wrap:pretty;overflow-wrap:anywhere}
+.casa-dia li>span:first-child{display:flex;justify-content:center;padding-top:1px;height:22px}
+.casa-dia .warn,.casa-dia .bad{font-family:var(--display);font-size:var(--fs-title);line-height:1.25;font-weight:var(--fw-semi);padding:4px 0 6px}
+.casa-dia .warn>span:first-child,.casa-dia .bad>span:first-child{height:30px;align-items:center;padding:0}
+.casa-dia .warn .ico,.casa-dia .bad .ico{width:24px;height:24px}
+.casa-noche{border-top:1px solid var(--line);padding:10px 18px 14px;background:var(--surface-2);border-radius:0 0 var(--r-lg) var(--r-lg)}
+.casa-noche-l{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.casa-noche .casa-sw{flex-direction:row-reverse;font-size:var(--fs-md);font-weight:var(--fw-semi)}
+.casa-noche p{font-size:var(--fs-sm);color:var(--muted)}
+.casa-noche p.casa-error{color:var(--crit)}
+.casa-noche .casa-canal{padding:8px 0 0}
+.casa-hora{display:flex;align-items:center;gap:8px;font-size:var(--fs-md);color:var(--muted)}
+.casa-hora input{height:36px;padding:0 8px;border:1px solid var(--field-line);border-radius:var(--r-sm);background:var(--surface);color:var(--text);font-size:var(--fs-lg);font-weight:var(--fw-semi);font-variant-numeric:tabular-nums}
+#casa-hoy>.vacio{flex:1}
+
+/* ---- Estrecha: la pared va tumbada ---- */
+.casa-escena.mov{display:flex;flex-direction:column}
+.mov .casa-z{gap:8px;padding-bottom:12px}
+.mov .casa-z::after,.mov .casa-mu .casa-fila::before,.mov .casa-tejados{display:none}
+.mov .casa-cab,.mov .casa-mu .casa-cab{padding:14px 16px 0;gap:2px}
+.mov .casa-cab h2{font-size:var(--fs-title)}
+.mov .casa-cab h3{font-size:var(--fs-lg)}
+.mov .casa-cab h3 .ico{width:18px;height:18px;margin-top:2px}
+.mov .casa-cab p{font-size:var(--fs-sm)}
+.mov .casa-mu{border-width:8px 0}
+.mov .casa-mu.fina{height:8px;padding:0}
+.mov .casa-fila,.mov .casa-mu .casa-fila{padding:0 16px 0 0;flex-direction:column;gap:12px}
+.mov .casa-fila svg{height:88px}
+.mov .casa-fg{width:64px}
+.mov .casa-tf{width:32px}
+.mov .casa-lista .casa-fg{width:44px}
+.mov .casa-lista{padding:4px 16px 12px;gap:12px}
+.mov .casa-p,.mov .casa-in .casa-p,.mov.vacia .casa-p{flex:none;grid-template-columns:132px minmax(0,1fr);column-gap:16px;align-items:center}
+.mov .casa-in .casa-p>.casa-fg,.mov .casa-p>.casa-fg{grid-area:1/1;justify-self:end}
+.mov .casa-in .casa-p>.casa-tf,.mov .casa-p>.casa-tf{grid-area:1/1;margin-left:32px}
+.mov .casa-p .casa-hilo,.mov .casa-in .casa-p+.casa-p .casa-hilo{grid-area:1/1;align-self:start;height:4px;margin:46px 0 0;width:34px}
+.mov .casa-t,.mov .casa-in .casa-p .casa-t{grid-column:2;height:auto;padding:0;width:auto;max-width:none}
+.mov .casa-mu .casa-p::before{content:"";grid-area:1/1;align-self:stretch;background:var(--trama)}
+.mov .casa-router{display:none}
+.mov .casa-form{padding-bottom:16px}
+.mov .casa-form>.field,.mov .casa-form>.btn-row,.mov .casa-form>.casa-nota,.mov .casa-form>.casa-error{margin:0 16px}
+@media (max-width:860px){
+  .casa-avs .casa-sw{min-width:44px;justify-content:flex-end}
+  .casa-avs .casa-sw span{display:none}
+  .casa-hora input{height:44px}
+  .casa-sw,.casa-viejo .inline-link,.casa-elige .inline-link{min-height:44px}
+  .casa-canal .inline-link{padding:14px 0;margin:-14px 0}   /* 44 px donde tocar sin separar las líneas */
+  .casa-form .btn-row .btn{flex:1 1 auto}
+}

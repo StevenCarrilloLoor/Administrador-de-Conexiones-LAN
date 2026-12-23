@@ -3,7 +3,8 @@
 "use strict";
 
 const inetResumen = crearConexion("#inet-resumen");
-const portada = { gente: undefined, hoy: undefined, genteEn: 0, hoyEn: 0, donde: new Map(), redesTodas: false };
+/* Con algo ya leído, un fallo no lo borra: `genteFallo` y `hoyFallo` dicen que lo que hay es de `…Leida`. */
+const portada = { gente: undefined, hoy: undefined, genteEn: 0, hoyEn: 0, genteLeida: 0, hoyLeida: 0, genteFallo: false, hoyFallo: false, donde: new Map(), redesTodas: false };
 
 /* La hora sin «hoy»: «desde las 18:42», «desde ayer a las 21:13», «desde el 14 dic a las 9:05». */
 const desdeCuando = (iso) => { const t = desdeLas(iso); return /^\d/.test(t) ? `desde el ${t}` : `desde ${t}`; };
@@ -12,15 +13,16 @@ const enteros = (n) => new Intl.NumberFormat("es").format(n);
 /* ---- Datos propios de la portada ---- */
 async function cargarGente() {
   portada.genteEn = Date.now();
-  try { portada.gente = await api("/api/people"); }
-  catch (e) { if (portada.gente === undefined) portada.gente = null; }
+  try { portada.gente = await api("/api/people"); portada.genteLeida = Date.now(); portada.genteFallo = false; }
+  catch (e) { if (portada.gente === undefined) portada.gente = null; portada.genteFallo = true; }
   emitir("gente", portada.gente);
   if (state.view === "resumen") renderGente();
 }
 async function cargarHoy() {
   portada.hoyEn = Date.now();
-  try { portada.hoy = await api("/api/digest"); }
-  catch (e) { if (portada.hoy === undefined) portada.hoy = null; }
+  try { portada.hoy = await api("/api/digest"); portada.hoyLeida = Date.now(); portada.hoyFallo = false; }
+  catch (e) { if (portada.hoy === undefined) portada.hoy = null; portada.hoyFallo = true; }
+  emitir("resumen_dia", portada.hoy);
   if (state.view === "resumen") renderHoy();
 }
 /* Quién está en casa cambia con los equipos; el resumen del día, despacio. */
@@ -182,7 +184,7 @@ function renderAttention(datos) {
       <div class="att-act">${it.actions.map((a, i) => boton(a, i, false)).join("")}</div></li>`).join("")}</ul>` : ""}`);
 }
 const conCifra = (t, id) => esc(t).replace(/^\d+/, (n) => `<span data-cifra="${id}">${n}</span>`);
-const reciente7 = (d) => d.online || (!!toDate(d.last_seen) && Date.now() - toDate(d.last_seen).getTime() <= REVISAR_DIAS * 86400e3);
+const reciente7 = (d) => d.online || (!!toDate(d.last_seen) && Date.now() - toDate(d.last_seen).getTime() <= 7 * 86400e3);
 acciones.releer = () => Promise.all([loadStatus(), loadDevices(), loadAlerts()]).then(() => loadOverview());
 acciones.escanear = () => doScan();
 acciones["medir-internet"] = async () => {
@@ -293,14 +295,21 @@ function renderOnlineNow(online) {
 
 /* ---- Resumen de hoy ---- */
 const HOY_ICO = { bad: "x", warn: "alert", info: "info", ok: "check", none: "unknown" };
+const HOY_NIVEL = { bad: "Grave", warn: "Aviso", info: "Para saber", ok: "Bien", none: "No se sabe" };
 function renderHoy() {
   const h = portada.hoy, caja = $("#hoy");
   $("#hoy-title").textContent = h && h.label === "ayer" ? "Resumen de ayer" : "Resumen de hoy";
+  // Encendido, el enlace dice a qué hora llega; se enciende y se cambia en «En casa».
+  $("#hoy-noche").textContent = h && h.send && h.send.enabled ? `Cada noche, a las ${h.send.time}` : "Recibirlo cada noche";
   if (!h || !(h.lines || []).length) {
-    paint(caja, `<li class="vacio">${icon(h === undefined ? "scan" : "calendar", "ico-lg")}<div><b>${h === undefined ? "Leyendo el día…" : h === null ? "No se pudo leer el resumen" : "Aquí irá lo que pasó en el día"}</b>${h ? "<p>Cortes de internet, equipos nuevos y vigilados que se cayeron.</p>" : ""}</div></li>`);
+    paint(caja, `<li class="vacio">${icon(h === undefined ? "scan" : h === null ? "alert" : "calendar", "ico-lg")}<div><b>${h === undefined ? "Leyendo el día…" : h === null ? "No se pudo leer el resumen" : "Aquí irá lo que pasó en el día"}</b>${h ? "<p>Cortes de internet, equipos nuevos y vigilados que se cayeron.</p>" : h === null ? casaReleer("hoy") : ""}</div></li>`);
     return;
   }
-  paint(caja, h.lines.map((l) => `<li class="n-${esc(HOY_ICO[l.level] ? l.level : "none")}">${icon(HOY_ICO[l.level] || "unknown")}<span>${esc(l.text)}</span></li>`).join(""));
+  // Solo el icono lleva color: una línea entera en azul parece un enlace. Qué tan serio es, también con palabras.
+  paint(caja, h.lines.map((l) => {
+    const n = HOY_ICO[l.level] ? l.level : "none";
+    return `<li><span class="n-${n}">${icon(HOY_ICO[n])}</span><span><span class="sr-only">${HOY_NIVEL[n]}: </span>${esc(l.text)}</span></li>`;
+  }).join(""));
 }
 
 /* ---- Actividad reciente ---- */
