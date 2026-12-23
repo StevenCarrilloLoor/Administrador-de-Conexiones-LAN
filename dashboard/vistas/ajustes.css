@@ -1,1 +1,318 @@
 /* ajustes.css: Ajustes › General, copias de seguridad y «Ver desde el móvil». */
+/* Un apartado cada vez. Con clase y no con `hidden`: en «Cuenta», `hidden` dice otra cosa (no hay contraseña). */
+.aju-fuera{display:none !important}
+.aju-apartado{display:flex;flex-direction:column;gap:var(--s5);min-width:0}
+.aju-apartado .vacio .aju-dt{margin-top:10px;padding-left:0}
+.aju-panel>.vacio{padding-inline:24px;border-top:1px solid var(--line)}
+.aju-apartado:focus,.settings-body>section:focus,.aju-grupo:focus,.aju-lista li:focus,.aju-menores li:focus{outline:none}
+#aj-copias{gap:0}
+.aju-enlace{padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:var(--fs-sm);text-align:left;cursor:pointer}
+.aju-enlace:hover{text-decoration:underline;text-underline-offset:2px}
+.aju-url{font-family:var(--mono);overflow-wrap:anywhere}
+/* Lo que no se pudo: al lado de lo que hay que corregir, con icono y palabra. */
+.aju-error,.aju-ojo{display:flex;gap:6px;font-size:var(--fs-sm)}
+.aju-error .ico,.aju-ojo .ico{flex:none;margin-top:2px}
+.aju-error,.aju-ya p.aju-error,.aju-est p.aju-error,.aju-que p.aju-error{color:var(--crit)}
+.aju-ojo .ico{color:var(--warn)}
+.aju-ojo,.aju-est p.aju-ojo,.aju-ya p.aju-ojo{color:var(--text)}
+.aju-error b{font-weight:var(--fw-semi)}
+.aju-fila>.aju-error,.aju-men>.aju-error,.aju-fila>.aju-dt,.aju-men>.aju-dt{grid-column:1/-1;margin-top:8px}
+.guardando::after{content:"Guardando…";display:block;grid-column:1/-1;margin-top:6px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-num input[aria-invalid="true"]{border:2px solid var(--crit)}
+.aju-num input:disabled{background:var(--surface-3);color:var(--muted)}
+.aju-solo p a{color:var(--accent)}
+/* Ajustes: el interruptor apagado se ve (3:1) y lo elegido no depende solo de la negrita. */
+.aju-sw{gap:8px;font-weight:var(--fw-semi)}
+.aju-sw .switch{background:var(--field-line)}
+.aju-sw span:last-child{min-width:16px}
+/* Bloqueado: encendido pero hueco, para que no parezca que se puede pulsar. */
+.aju-sw.fijo{cursor:not-allowed}
+.aju-sw.fijo input:checked+.switch{background:var(--surface-3);box-shadow:inset 0 0 0 1.5px var(--muted-2)}
+.aju-sw.fijo .switch::after{background:var(--muted-2)}
+.aju-ctl .seg{border-color:var(--field-line)}
+.aju-ctl .seg>button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent)}
+.aju-sub{display:flex;flex-direction:column;margin:2px 0 6px 12px;padding-left:6px;border-left:1px solid var(--line-2)}
+.aju-sub a{height:28px}
+/* Al momento: tres cosas sobre el hilo. */
+.aju-ya{border-radius:var(--r-xl);background:var(--hilo-bg);padding:18px 24px 22px}
+.aju-ya h2{font-family:var(--display);font-size:var(--fs-xl)}
+.aju-tres{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 230px;gap:24px;margin-top:4px}
+.aju-tres>div{position:relative}
+.aju-dib{height:88px;margin-bottom:10px}
+.aju-dib svg{display:block;position:relative;height:88px;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.aju-tres>div:not(:last-child)>.aju-dib::before{content:"";position:absolute;left:32px;right:-26px;top:46px;height:4px;background:var(--hilo)}
+.aju-tres>div:first-child>.aju-dib::before{left:72px;right:-52px}
+.aju-dib .renglon{opacity:0;transition:opacity .16s}
+.aju-col.on .aju-dib .renglon{opacity:1}
+.aju-anillo{stroke-dasharray:5 5}
+.aju-col.on .aju-anillo{stroke-dasharray:none}
+.aju-nucleo{transform:scale(0);transform-box:fill-box;transform-origin:center;transition:transform .2s var(--c-encaja,ease-out)}
+.aju-col.on .aju-nucleo{transform:none}
+.aju-uno{display:flex;align-items:center;gap:20px}
+.aju-uno .aju-col-t{flex:1;min-width:0}
+.aju-uno .aju-dib{margin:0}
+.aju-ya .aju-cab h2{font-family:inherit;font-size:var(--fs-lg)}
+.aju-cab{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
+.aju-ya h3{font-size:var(--fs-lg)}
+.aju-ya p{margin-top:4px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-ya .aju-dir{margin-top:6px;font-family:var(--mono);font-size:var(--fs-lead);color:var(--text);overflow-wrap:anywhere}
+/* Al cerrar y abrir: el nombre del grupo a la izquierda hace de índice; a la derecha, lo que se cambia. */
+.aju-ph{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;padding:18px 24px 16px}
+.aju-ph h2{font-family:var(--display);font-size:var(--fs-xl)}
+.aju-ph p{font-size:var(--fs-sm);color:var(--muted)}
+.aju-pend{display:flex;align-items:center;gap:12px;font-size:var(--fs-sm)}
+.aju-pend>span{display:inline-flex;align-items:center;gap:6px}
+.aju-pend>span>span{white-space:nowrap}
+/* Sin botón, las instrucciones necesitan su renglón: al lado del título lo partirían todo. */
+.aju-ph:has(.aju-mano){display:block}
+.aju-ph:has(.aju-mano) .aju-pend{flex-wrap:wrap;gap:4px 20px;margin-top:10px}
+.aju-mano{flex:1 1 320px}
+.aju-pend .ico,.aju-espera .ico{color:var(--accent)}
+.aju-grupo{display:grid;grid-template-columns:136px minmax(0,1fr);gap:20px;padding:18px 24px;border-top:1px solid var(--line)}
+.aju-grupo h3{font-family:var(--display);font-size:var(--fs-xl);line-height:24px}
+.aju-grupo>header .aju-enlace{margin-top:4px;text-wrap:balance}
+.aju-grupo ul{list-style:none;margin:0;padding:0}
+.aju-lista{display:flex;flex-direction:column;gap:16px}
+.aju-fila{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 24px;align-items:start}
+.aju-t b{display:block;font-size:var(--fs-lg);font-weight:var(--fw-semi);line-height:24px}
+.aju-t p{max-width:68ch;font-size:var(--fs-sm);color:var(--muted)}
+.aju-t .aju-lim{font-size:var(--fs-xs);color:var(--muted-2);white-space:nowrap}
+.aju-ctl{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.aju-ctl .aju-sw{min-height:24px}
+.aju-num{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-num input{width:72px;height:36px;padding:0 10px;border:1px solid var(--field-line);border-radius:var(--r-sm);background:var(--surface);color:var(--text);font-size:var(--fs-lg);font-weight:var(--fw-semi);text-align:right;font-variant-numeric:tabular-nums}
+.aju-num>span{width:60px}
+.aju-eq{padding-right:68px;font-size:var(--fs-xs);color:var(--muted-2)}
+.aju-fila.pend{margin:-4px -14px 0;padding:10px 14px;border-radius:var(--r-md);background:var(--accent-soft)}
+.aju-fila.pend .aju-lim,.aju-fila.pend .aju-eq{color:var(--muted)}
+.aju-fila.pend .aju-num input:not([aria-invalid]),.aju-fila.pend .aju-ctl .seg{border-color:var(--muted-2)}
+.aju-espera,.aju-motivo{display:flex;gap:6px;font-size:var(--fs-sm)}
+.aju-espera{grid-column:1/-1;margin-top:8px}
+.aju-espera .ico,.aju-motivo .ico{margin-top:2px}
+.aju-espera b,.aju-t .aju-espera b{display:inline;font-size:inherit;line-height:inherit;font-weight:var(--fw-semi)}
+.aju-menores{margin-top:14px;padding:2px 6px 10px 14px;border-radius:var(--r-md);background:var(--surface-2)}
+.aju-men{display:grid;grid-template-columns:minmax(0,1fr) auto 32px;gap:0 8px;align-items:start;padding-top:8px}
+.aju-men .aju-t{padding-right:12px}
+.aju-men .aju-t b{font-size:var(--fs-sm);font-weight:var(--fw-normal);line-height:20px}
+.aju-men .aju-t p{font-size:var(--fs-xs)}
+.aju-t .aju-motivo{margin-top:4px;color:var(--text)}
+.aju-dt{padding-left:22px;font-size:var(--fs-xs);color:var(--muted)}
+.aju-dt summary{display:inline-flex;align-items:center;gap:4px;min-height:24px;cursor:pointer;list-style:none}
+.aju-val{font-size:var(--fs-sm);line-height:20px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.aju-men .btn-icon,.aju-men .aju-cand{margin-top:-6px}
+.aju-men .btn-icon:focus-visible{outline-offset:-2px}      /* por fuera pisa el valor de al lado */
+.aju-cand{display:grid;place-items:center;width:32px;height:32px;color:var(--muted)}
+/* Copias: cuelgan del hilo que sale de la PC, la más nueva arriba. */
+.aju-cop{border:1px solid var(--line);border-radius:var(--r-xl);overflow:hidden;background:var(--surface)}
+.aju-cc{position:relative;display:grid;grid-template-columns:84px minmax(0,1fr) 236px;gap:0 20px;padding:24px;background:var(--hilo-bg)}
+.aju-origen{align-self:stretch}
+.aju-origen svg .lleno{display:none}
+.aju-origen .renglon{opacity:1}
+.aju-origen svg{position:relative;display:block;height:96px;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.aju-origen::after{content:"";position:absolute;left:36px;top:84px;bottom:-24px;width:4px;background:var(--hilo)}
+.aju-que{padding-right:16px}
+.aju-que h2{font-family:var(--display);font-size:var(--fs-2xl);line-height:1.18;letter-spacing:-.01em;text-wrap:balance}
+.aju-que p{margin-top:8px;font-size:var(--fs-md);color:var(--muted)}
+.aju-que .btn-row{margin-top:16px;gap:8px 12px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-cc .btn:not(.btn-primary){background:var(--surface)}
+.aju-si h3{font-size:var(--fs-lg)}
+.aju-si ul{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
+.aju-si li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px;font-size:var(--fs-sm)}
+.aju-si .ico{margin-top:1px;color:var(--hilo)}
+.aju-cambia table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.aju-cambia th,.aju-cambia td{padding:3px 0;text-align:right;font-weight:var(--fw-normal);font-size:var(--fs-md)}
+.aju-cambia tr>:last-child{padding-left:14px}
+.aju-cambia thead th{font-size:var(--fs-sm);color:var(--muted)}
+.aju-cambia th[scope="row"]{text-align:left;color:var(--muted)}
+.aju-cambia th,.aju-cambia td{vertical-align:baseline;line-height:26px}
+.aju-cambia td:last-child{color:var(--muted)}
+.aju-cambia .dif:last-child{font-size:var(--fs-title);font-weight:var(--fw-semi);color:var(--text)}
+.aju-cambia .dif.txt:last-child{font-size:var(--fs-md);white-space:nowrap}
+.aju-cambia p{margin-top:10px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-copias .k-hilo{width:128px}.aju-copias .k-eq{width:64px}.aju-copias .k-nom{width:92px}.aju-copias .k-reg{width:62px}.aju-copias .k-mb{width:82px}.aju-copias .k-ac{width:140px}
+.aju-copias.sin .k-ac{width:24px}
+.aju-copias{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.aju-copias th,.aju-copias td{height:44px;padding:0;text-align:right;font-weight:var(--fw-normal);font-size:var(--fs-md);border-top:1px solid var(--line)}
+.aju-copias thead th,.aju-copias thead td{height:36px;border-top:0;font-size:var(--fs-xs);color:var(--muted-2)}
+.aju-copias tbody tr:first-child>*{border-top:0}
+.aju-copias .esp>*,.aju-copias .mala>*{height:60px}
+.aju-copias th:nth-child(2){text-align:left}
+.aju-copias tbody th b{font-size:var(--fs-lead);font-weight:var(--fw-semi)}
+.aju-copias tbody th span{margin-left:8px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-copias .esp th span{display:block;margin-left:0}
+.aju-copias tr>:first-child{position:relative;border-top:0}
+.aju-copias tr>:first-child::before{content:"";position:absolute;left:60px;top:0;bottom:0;width:4px;background:var(--hilo)}
+.aju-copias tbody tr:last-child>:first-child::before{bottom:50%}
+.aju-nudo{position:absolute;z-index:1;left:62px;top:50%;transform:translate(-50%,-50%);width:16px;height:16px;border-radius:50%;background:var(--hilo-obj);border:4px solid var(--hilo)}
+.aju-nudo.gr,.aju-nudo.mal{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-md);border-width:2px;color:var(--hilo)}
+.aju-nudo.mal{width:24px;height:24px;border-radius:var(--r-sm);border-color:var(--crit);color:var(--crit)}
+.aju-copias .aju-nom{font-weight:var(--fw-semi)}
+.aju-copias td.aju-mb{color:var(--muted);font-size:var(--fs-sm)}
+.aju-copias tr>:last-child{padding-right:24px}
+.aju-copias .mala>*{padding-block:8px}
+.aju-copias th p{font-size:var(--fs-sm);color:var(--text)}
+.aju-copias th p.mal{color:var(--crit)}
+.aju-volver{height:32px;white-space:nowrap}
+.aju-enlace[aria-disabled="true"]{color:var(--muted);cursor:default;text-decoration:none}
+.aju-copias .eleg>*{background:var(--accent-soft)}
+.aju-copias .eleg>:first-child{background:none}
+.aju-copias .eleg>:nth-child(2){box-shadow:-14px 0 0 var(--accent-soft)}
+.aju-copias .eleg .aju-nudo{width:24px;height:24px;border-width:6px;border-color:var(--accent-fill)}
+.aju-tec{border-top:1px solid var(--line);font-size:var(--fs-sm)}
+.aju-tec summary{display:flex;align-items:center;gap:6px;min-height:44px;padding:0 24px;color:var(--muted);cursor:pointer;list-style:none}
+.aju-tec p{padding:0 24px 18px;color:var(--muted);max-width:80ch}
+/* Los otros estados, sueltos. */
+.aju-est{overflow:hidden;border:1px solid var(--line);border-radius:var(--r-xl);background:var(--surface)}
+.aju-est .hilo{--h:96px;--trazo:5px;padding:8px 24px 60px 0;background:var(--hilo-bg)}
+.aju-est .hilo::before{content:"";position:absolute;left:0;right:0;bottom:0;height:56px;background:var(--hilo-suelo)}
+.aju-est .h-obj:last-child .h-pie{left:auto;right:0;transform:none;text-align:right}
+.aju-est .h-obj:last-child .h-pie b{justify-content:flex-end}
+.aju-est .h-pie{max-width:220px}
+.aju-est .renglon,.aju-est .aju-hueco svg path{opacity:1}
+.aju-hueco svg path{stroke:var(--field-line);stroke-width:3;stroke-dasharray:7 7}
+.aju-est-t{padding:20px 24px 24px}
+.aju-est h2{font-family:var(--display);font-size:var(--fs-title);line-height:1.2;text-wrap:balance}
+.aju-est p{margin-top:8px;color:var(--muted);max-width:72ch}
+/* Con un estado encima, manda el estado: la lista baja la voz. */
+.aju-est+.aju-cop .aju-que h2,.aju-est+.aju-solo+.aju-cop .aju-que h2{font-size:var(--fs-xl);letter-spacing:0}
+.aju-est .btn-row{margin-top:18px}
+.aju-est+.aju-cop,.aju-est+.aju-solo,.aju-solo+.aju-cop,.aju-est+.aju-tec-solo{margin-top:var(--s5)}
+.aju-tec-solo .aju-tec{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
+.aju-est h2:focus,.aju-que h2:focus{outline:none}
+/* Cerrar y abrir: la línea entre la aplicación y esta página se recoge al cerrarse y vuelve cuando contesta la nueva. */
+.aju-cierre{max-width:880px}
+.aju-cierre .aju-dt{margin-top:8px;padding-left:0}
+.aju-cierre .renglon{transition:opacity .2s}
+.aju-cierre.sin-linea .h-obj.izq .renglon{opacity:0}
+.aju-tr{position:relative;flex:1;display:flex;min-width:0}
+.aju-tr>.h-tramo path{stroke-dasharray:.1 13}
+.aju-tr-ok{position:absolute;inset:0;display:flex;background:var(--hilo-bg);clip-path:inset(0 0 0 0);transition:clip-path .32s cubic-bezier(.2,.8,.2,1)}
+.aju-cierre.sin-linea .aju-tr-ok{clip-path:inset(0 100% 0 0)}
+.aju-pasos{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
+.aju-pasos li{display:flex;align-items:center;gap:10px;color:var(--muted)}
+.aju-pasos li.en{color:var(--text);font-weight:var(--fw-semi)}
+.aju-pasos li.ya .ico{color:var(--ok)}
+.aju-pasos li.en .ico{color:var(--accent);animation:spin .9s linear infinite}
+.aju-punto{flex:none;width:16px;height:16px;display:grid;place-items:center}
+.aju-punto::before{content:"";width:8px;height:8px;border-radius:50%;border:2px solid var(--field-line)}
+.aju-est .aju-van{min-height:20px;margin-top:14px;font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
+/* Mientras se espera a la nueva, «sin conexión» es lo que tiene que pasar, no un aviso. */
+.aju-cerrando #offline-banner{display:none}
+/* Móvil. */
+.aju-otros summary{display:flex;align-items:center;gap:12px;min-height:44px;padding:10px 12px 10px 16px;cursor:pointer;list-style:none}
+.aju-otros summary>span{flex:1;min-width:0}
+.aju-otros summary b{display:block;font-size:var(--fs-lg);font-weight:var(--fw-semi)}
+.aju-otros summary span span{display:block;font-size:var(--fs-sm);color:var(--muted);text-wrap:balance}
+.aju-otros summary .chev{flex:none}
+.aju-otros nav{padding:0 16px 8px}
+.aju-otros:not([open]) nav{display:none}
+.aju-otros nav button{display:flex;align-items:center;width:100%;min-height:44px;padding:0;border:0;border-top:1px solid var(--line);background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.aju-solo header{display:flex;gap:12px;padding:16px 16px 12px}
+.aju-solo.sin header{padding-bottom:16px}
+.aju-solo h2{font-size:var(--fs-lg)}
+.aju-solo header p{max-width:72ch;margin-top:4px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-solo .aju-cand{flex:none;border-radius:var(--r-md);background:var(--surface-3)}
+.aju-solo dl{margin:0;padding:0 16px 8px 60px}
+.aju-solo dl div{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:var(--fs-sm)}
+.aju-solo dt{color:var(--muted)}
+.aju-solo dd{margin:0;font-weight:var(--fw-semi);text-align:right;white-space:nowrap}
+.aju-cm{list-style:none;margin:0;padding:0}
+.aju-cm li{position:relative;display:flex;gap:8px;padding:9px 0 9px 48px}
+.aju-cm li::before{content:"";position:absolute;left:14px;top:0;bottom:0;width:4px;background:var(--hilo)}
+.aju-cm li:first-child::before{top:20px}
+.aju-cm li:last-child::before{bottom:calc(100% - 20px)}
+.aju-cm .aju-nudo{left:16px;top:20px;background:var(--surface)}
+.aju-cm div{flex:1;min-width:0}
+.aju-cm .aju-enlace{min-height:44px;margin:-6px 0 -12px}
+.aju-cm b{font-size:var(--fs-lead);font-weight:var(--fw-semi)}
+.aju-cm .aju-tp{margin-left:8px;font-size:var(--fs-sm);color:var(--muted)}
+.aju-cm .esp .aju-tp{display:block;margin-left:0}
+.aju-cm p{font-size:var(--fs-sm);color:var(--muted)}
+.aju-cm p.mal{color:var(--crit)}
+.aju-cm .tag{display:inline-block;margin-top:6px}
+.aju-cm .eleg .aju-nudo{width:24px;height:24px;border-width:6px;border-color:var(--accent-fill)}
+.aju-cm .aju-mb{font-size:var(--fs-xs);font-variant-numeric:tabular-nums;color:var(--muted);line-height:22px;white-space:nowrap}
+/* Entre el teléfono y la PC: la tabla se aprieta y «Si vuelves a una copia» baja. */
+.aju-cop{container-type:inline-size}
+@container (max-width:759px){
+  .aju-cc{grid-template-columns:84px minmax(0,1fr)}
+  .aju-origen{grid-row:1/span 2}
+  .aju-si,.aju-cambia{grid-column:2;margin-top:20px}
+  .aju-si ul{gap:8px}
+  .aju-cambia{max-width:320px}
+  .aju-copias .k-hilo{width:92px}.aju-copias .k-eq{width:58px}.aju-copias .k-nom{width:84px}.aju-copias .k-reg{width:54px}.aju-copias .k-mb{width:70px}.aju-copias .k-ac{width:136px}
+  .aju-copias .k-hilo~*{min-width:0}
+  .aju-copias tbody tr>*{height:60px}
+  .aju-copias tbody th span{display:block;margin-left:0}
+}
+/* Con el índice en fila encima del contenido no caben los grupos de General. */
+@container (max-width:777px){.aju-sub{display:none}}
+/* Con las columnas estrechas los nombres van en dos renglones: que empiecen todos a la misma altura. */
+@container (max-width:900px){.aju-tres .aju-cab{align-items:flex-start;min-height:44px}}
+@media (max-width:860px){
+  .aju-ya{padding:16px}
+  .aju-dib,.aju-dib svg{height:72px;margin:0}
+  .aju-ya p{margin-top:10px}
+  .aju-ya h2{font-size:var(--fs-title);line-height:1.2;text-wrap:balance}
+  .aju-ya .btn{width:100%;margin-top:14px}
+  .aju-sw{min-height:44px}
+  .aju-ph{display:block;padding:16px}
+  .aju-ph h2{font-size:var(--fs-lg)}
+  .aju-panel>.vacio{padding-inline:16px}
+  .aju-pend{align-items:flex-start;gap:6px;margin-top:6px;color:var(--text)}
+  .aju-pend .ico{margin-top:1px}
+  .aju-pend>span>span{white-space:normal}
+  .aju-grupo{display:block;padding:14px 16px 16px}
+  .aju-grupo>header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+  .aju-grupo>header .aju-enlace{display:inline-flex;align-items:center;min-height:44px;margin:-10px 0;text-align:right}
+  .aju-fila{column-gap:12px}
+  .aju-ctl .aju-sw{min-height:44px;margin-top:-10px}
+  .aju-fila.pend{margin:0 -8px;padding:10px 8px}
+  .aju-num input{height:44px}
+  .aju-num{flex-direction:column;align-items:flex-end;gap:2px}
+  .aju-num>span{width:auto}
+  .aju-eq{padding-right:0}
+  .aju-menores{margin:18px -8px 0;padding:10px 0 6px 10px}
+  .aju-men{grid-template-columns:minmax(0,1fr) auto 44px;gap:0}
+  .aju-men .btn-icon{margin-top:-12px}
+  .settings{gap:var(--s4)}
+  #aju-otros{flex:1 1 100%}
+  .settings-body{flex-basis:100%;gap:var(--s4)}
+  .aju-apartado{gap:var(--s4)}
+  /* Cada cosa de «Se aplica al momento», en su fila: dibujo, nombre e interruptor; debajo, la frase a todo el ancho. */
+  .aju-tres{display:flex;flex-direction:column;gap:20px;margin-top:12px}
+  .aju-tres>div:not(:last-child)>.aju-dib::before{display:none}
+  .aju-col{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 16px;align-items:center}
+  .aju-col .aju-col-t{display:contents}
+  .aju-col .aju-col-t>:not(.aju-cab){grid-column:1/-1}
+  .aju-tres .aju-dib,.aju-tres .aju-dib svg{height:56px}
+  .aju-tres .aju-dib{width:62px}
+  .aju-cab{min-height:44px}
+  .aju-pend>.btn{width:100%}
+  .aju-ya:has(.aju-tres) h2{font-size:var(--fs-xl)}
+  /* Dos opciones con letra no caben al lado del nombre: van debajo, a todo el ancho. */
+  .aju-fila:has(.seg){grid-template-columns:minmax(0,1fr)}
+  .aju-fila .aju-ctl:has(.seg){align-items:stretch;margin-top:10px}
+  .aju-ctl .seg>button{flex:1;min-height:44px}
+  .aju-dt summary{min-height:44px}
+  .aju-pend{flex-direction:column}
+  .aju-mano{max-width:none}
+  /* Copias: el bloque de arriba, con el botón a todo el ancho, y la lista colgando del hilo. */
+  .aju-cop.movil{border:0;container-type:normal}
+  .aju-cop.movil .aju-cc{display:block;padding:16px}
+  .aju-cop.movil .aju-origen{display:none}
+  .aju-que{padding:0}
+  .aju-cada{display:none}
+  .aju-que h2{font-size:var(--fs-title)}
+  .aju-que .btn-row{flex-direction:column;align-items:stretch;gap:8px}
+  .aju-si,.aju-cambia{margin-top:18px;max-width:none}
+  .aju-cop+.aju-solo,.aju-cop+.panel,.aju-cop+.aju-cm,.aju-solo+.aju-cm,.aju-cm+.aju-tec-solo,.aju-est+.aju-cop{margin-top:var(--s4)}
+  .aju-tec-solo .aju-tec{border:1px solid var(--line);border-radius:var(--r-xl);background:var(--surface)}
+  .aju-tec summary{padding:0 16px}
+  .aju-tec p{padding:0 16px 16px}
+  .aju-est .hilo{--h:80px;padding-right:16px}
+  .aju-est .h-obj.izq{margin-left:16px}
+  .aju-est .h-pie{max-width:42vw}
+  .aju-est-t{padding:16px}
+  .aju-est .btn-row{flex-direction:column;align-items:stretch}
+}
