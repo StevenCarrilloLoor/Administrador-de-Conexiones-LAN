@@ -5,6 +5,7 @@ import logging
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -106,7 +107,7 @@ def test_dice_si_ya_hay_una_de_hoy_que_se_sustituira(casa):
 
 # -- cómo va una vuelta --------------------------------------------------------------------------- #
 CAMPOS = {"state", "file", "kind", "copy_at", "copy_exists", "devices", "named", "rules", "requested_at",
-          "applied_at", "previous", "undo_file", "account_lost", "error"}
+          "applied_at", "previous", "previous_damaged", "undo_file", "account_lost", "error"}
 
 
 def _con_fecha(ruta, cuando):
@@ -196,3 +197,97 @@ async def test_la_api_da_las_copias_y_lo_que_hay_ahora(client, app):
     assert d["schema_version"] == app.state.db.schema_version() == d["copies"][0]["schema_version"]
     s = (await client.get("/api/backup")).json()
     assert s["today"]["file"] == s["last"]["file"] == d["copies"][0]["file"] and s["restore"] is None
+
+
+# -- lo que encontró la revisión en contexto limpio ------------------------------------------------ #
+def test_una_copia_bloqueada_por_otro_programa_no_se_da_por_danada(casa):
+    """Un antivirus bloquea trozos del archivo: SQLite da «disk I/O error», no «no se puede abrir»."""
+    msvcrt = pytest.importorskip("msvcrt")
+    _, copias, carpeta = casa
+    with open(carpeta / AYER, "r+b") as otro:
+        msvcrt.locking(otro.fileno(), msvcrt.LK_NBLCK, 1024)
+        try:
+            c, = copias.listar()
+        finally:
+            otro.seek(0)
+            msvcrt.locking(otro.fileno(), msvcrt.LK_UNLCK, 1024)
+    assert (c["state"], c["usable"]) == ("ocupada", False) and "Espera un minuto" in c["problem"]
+    assert copias.listar()[0]["state"] == "ok", "al soltarla vuelve a servir"
+
+
+@pytest.mark.parametrize("codigo", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_BUSY_SNAPSHOT])
+def test_una_copia_en_uso_por_otra_conexion_es_ocupada(casa, monkeypatch, codigo):
+    _, copias, _ = casa
+
+    def en_uso(*a, **k):
+        exc = sqlite3.OperationalError("database is locked")
+        exc.sqlite_errorcode = codigo
+        raise exc
+    monkeypatch.setattr(bk, "_solo_lectura", en_uso)
+    assert copias.listar()[0]["state"] == "ocupada"
+
+
+def test_un_disco_que_no_devuelve_la_copia_no_es_otro_programa(casa, monkeypatch):
+    _, copias, _ = casa
+
+    def no_lee(*a, **k):
+        exc = sqlite3.OperationalError("disk I/O error")
+        exc.sqlite_errorcode = sqlite3.SQLITE_IOERR
+        raise exc
+    monkeypatch.setattr(bk, "_solo_lectura", no_lee)
+    monkeypatch.setattr(bk, "_no_se_puede_leer", lambda ruta: True)
+    assert copias.listar()[0]["state"] == "danada"
+
+
+def _estropear_tabla(ruta, tabla):
+    """Daña solo esa tabla: las que se cuentan se siguen leyendo."""
+    with sqlite3.connect(ruta) as con:
+        pagina, tamano = con.execute("SELECT rootpage FROM sqlite_master WHERE name = ?", (tabla,)).fetchone()[0], \
+            con.execute("PRAGMA page_size").fetchone()[0]
+    con.close()
+    with open(ruta, "r+b") as f:
+        f.seek((pagina - 1) * tamano)
+        f.write(b"\xa5" * tamano)
+
+
+def test_una_copia_danada_donde_no_se_cuenta_tampoco_sale_como_buena(casa):
+    _, copias, carpeta = casa
+    _estropear_tabla(carpeta / AYER, "alerts")
+    c, = copias.listar()
+    assert (c["state"], c["usable"]) == ("danada", False)
+
+
+def test_cada_copia_se_revisa_entera_una_sola_vez(casa, monkeypatch):
+    _, copias, carpeta = casa
+    revisadas, de_verdad = [], bk._revisar_copia
+    monkeypatch.setattr(bk, "_revisar_copia", lambda ruta, **k: revisadas.append(ruta.name) or de_verdad(ruta, **k))
+    assert copias.listar() == copias.listar() and revisadas == [AYER]
+    _con_fecha(carpeta / AYER, AHORA)
+    copias.listar()
+    assert revisadas == [AYER, AYER], "si el archivo cambia, se mira otra vez"
+
+
+def test_lo_danado_que_se_aparto_no_se_ofrece_para_deshacer(casa):
+    db, copias, carpeta = casa
+    db.close()
+    for cola in ("-wal", "-shm"):
+        Path(db.path + cola).unlink(missing_ok=True)
+    Path(db.path).write_bytes(b"esto no es una base" * 400)
+    assert bk.recuperar_base(db.path, AYER) is None
+    nueva = Database(db.path)
+    nueva.init()
+    v = BackupService(nueva, keep=7).status()["restore"]
+    assert (v["state"], v["undo_file"], v["previous_damaged"]) == ("hecha", None, True)
+    assert (carpeta / v["previous"]).is_file(), "lo dañado sigue apartado"
+    assert (v["devices"], v["named"], v["rules"]) == (1, 1, 0), "también al recuperar se dice qué trae la copia"
+
+
+def test_una_vuelta_que_fallo_no_ofrece_deshacer_nada(casa):
+    db, copias, carpeta = casa
+    copias.preparar_vuelta(AYER)
+    nota = bk._leer_nota(db.path)
+    (carpeta / "lanmanager-antes-de-volver-20261222-120000.db").write_bytes((carpeta / AYER).read_bytes())
+    bk._escribir_nota(db.path, {**nota, "state": "fallo", "error": "x",
+                                "previous": "lanmanager-antes-de-volver-20261222-120000.db"})
+    v = copias.status()["restore"]
+    assert (v["state"], v["undo_file"], v["previous_damaged"]) == ("fallo", None, False)
