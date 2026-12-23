@@ -622,13 +622,24 @@
 
         <!-- ============================== AJUSTES ============================== -->
         <section class="view" id="view-ajustes" data-title="Ajustes" aria-labelledby="page-title" hidden>
+          <!-- Se ve un apartado cada vez (vistas/ajustes.js). En el teléfono, la fila «Otros ajustes» hace de índice. -->
+          <section id="aju-cierre" class="aju-est aju-cierre" aria-labelledby="aju-cierre-t" hidden></section>
           <div class="settings">
+            <div id="aju-otros" class="solo-movil"></div>
             <nav class="subnav" aria-label="Apartados de ajustes" id="settings-nav">
+              <a href="#aj-general">General</a>
+              <div class="aju-sub">
+                <a href="#aju-g-acceso">Acceso</a>
+                <a href="#aju-g-vigilancia">Vigilancia</a>
+                <a href="#aju-g-avisos">Avisos</a>
+                <a href="#aju-g-historial">Historial</a>
+              </div>
               <a href="#aj-red">Red y rutas</a>
               <a href="#aj-router">Router</a>
               <a href="#aj-avisos">Notificaciones</a>
               <a href="#aj-defensa">Defensa de esta PC</a>
               <a href="#aj-cuenta" id="aj-cuenta-link" hidden>Cuenta</a>
+              <a href="#aj-copias">Copias de seguridad</a>
               <a href="#aj-datos">Datos y exportación</a>
               <a href="#aj-velocidad">Prueba de velocidad</a>
               <a href="#aj-teclado">Teclado y accesibilidad</a>
@@ -636,6 +647,8 @@
               <a href="#aj-acerca">Acerca de</a>
             </nav>
             <div class="settings-body">
+              <section class="aju-apartado" id="aj-general" aria-label="General"></section>
+
               <section class="panel" id="aj-red" aria-labelledby="aj-red-t">
                 <header class="panel-head stacked"><h2 id="aj-red-t">Red y rutas</h2>
                   <p>Por dónde alcanzar equipos que están detrás de otro router. Automático evita VPN y prefiere
@@ -769,6 +782,8 @@
                 </form>
               </section>
 
+              <section class="aju-apartado" id="aj-copias" aria-label="Copias de seguridad"></section>
+
               <section class="panel" id="aj-datos" aria-labelledby="aj-datos-t">
                 <header class="panel-head stacked"><h2 id="aj-datos-t">Datos y exportación</h2>
                   <p id="retention-text">Exporta el inventario y el historial cuando quieras, en formato abierto.</p></header>
@@ -797,14 +812,6 @@
                     <label for="import-file" hidden>Archivo CSV con los nombres de los equipos</label>
                     <input type="file" id="import-file" accept=".csv,.txt,text/csv" hidden>
                     <div id="import-preview" aria-live="polite"></div>
-                  </div>
-                  <div class="import-box">
-                    <h3>Copias de seguridad</h3>
-                    <p>Una al día en la carpeta <b>backups</b> junto a la base, otra antes de cada actualización que
-                      cambie su estructura y otra antes de olvidar equipos. Para restaurar una: cierra la aplicación, pon la copia en lugar de
-                      <b>lanmanager.db</b> (borrando sus archivos <b>-wal</b> y <b>-shm</b>) y vuelve a abrirla.</p>
-                    <p id="backup-text" class="status-line" role="status">Comprobando…</p>
-                    <button type="button" class="btn" id="backup-btn"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-storage"/></svg><span>Hacer copia ahora</span></button>
                   </div>
                   <div class="import-box">
                     <h3>Equipos que ya no se ven</h3>

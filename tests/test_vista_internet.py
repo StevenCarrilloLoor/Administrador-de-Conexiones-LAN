@@ -439,15 +439,16 @@ def test_la_senal_se_llama_igual_que_en_el_servidor(js, casa):  # noqa: F811
 def test_el_wifi_de_la_casa(js, casa):  # noqa: F811
     r = js(escena(VACIO, sitios=SITIOS) + f"""
       await abrir(); const con = leer("#inet-wifi"), html = crudo("#inet-wifi"), enlace = __el("#inet-wifi-ir").hidden;
+      const wifi = vistas.wifi; delete vistas.wifi; inetPintarWifi(); const sinPantalla = __el("#inet-wifi-ir").hidden; vistas.wifi = wifi;
       state.internet = {J({**BIEN, "medium": "cable", "signal_pct": None})}; inetPintarWifi(); const cable = leer("#inet-wifi");
       state.internet = {J({**BIEN, "signal_pct": None})}; pon("/api/wifi/spots", {{ places: [] }}); await inetLeer("sitios");
-      return {{ con, html, enlace, cable, nada: leer("#inet-wifi") }};
+      return {{ con, html, enlace, sinPantalla, cable, nada: leer("#inet-wifi") }};
     """)
     assert r["con"].startswith("Señal excelente en esta PC: 94 %.") and "Medidos el 19 de diciembre." in r["con"]
     assert "<b>grande</b>" not in r["html"] and "Sala &lt;b&gt;grande&lt;/b&gt;" in r["html"]
     assert "Patio No se sabe" in r["con"] and "0 %" not in r["con"].replace("100 %", ""), "no medido no es 0"
     assert 'class="plan nd"' in r["html"]
-    assert r["enlace"] is True, "sin la pantalla de Wi‑Fi no se ofrece un enlace que no lleva a nada"
+    assert (r["enlace"], r["sinPantalla"]) == (False, True), "sin la pantalla de Wi‑Fi no se ofrece un enlace que no lleva a nada"
     assert r["cable"].startswith("Por cable Esta PC no usa el Wi‑Fi")
     assert r["nada"].startswith("No se sabe la señal") and "Todavía no se ha medido ningún sitio" in r["nada"]
 
