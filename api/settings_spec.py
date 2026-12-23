@@ -219,9 +219,11 @@ def comprobar_puerto(cambios: dict) -> None:
     """Con el puerto ocupado, la aplicacion no volveria a abrirse."""
     guardado = Config.load()
     puerto = cambios.get("port", guardado.port)
-    if puerto == guardado.port:
-        return
-    host = cambios.get("host", guardado.host)
+    if puerto != guardado.port:
+        comprobar_puerto_libre(cambios.get("host", guardado.host), puerto)
+
+
+def comprobar_puerto_libre(host: str, puerto: int) -> None:
     with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as s:
         s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
         try:
