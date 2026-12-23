@@ -1,7 +1,7 @@
 """La casa: quién está, resumen del día, seguridad, y lo que cuenta el router."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -11,9 +11,10 @@ from pydantic import BaseModel, Field
 from agent import security_review, wifi_info
 from agent.device_diagnosis import diagnosticar
 from agent.device_events import DeviceChangeRepository
-from agent.household import resumen_del_dia
+from agent.household import NOTA_MOVIL, de_mas_a_menos, es_personal, resumen_del_dia
 from agent.internet_monitor import resumir
 from agent.network_insights import known_tcp_ports
+from agent.router_upnp import _COMUN as SERVICIO_DE_CONSUMO
 from agent.security_review import AceptadosRepository
 
 from ..logging_setup import audit
@@ -29,6 +30,10 @@ class ClaveIn(BaseModel):
     key: str = Field(min_length=1, max_length=200)
 
 
+def _tipo(fila: dict, perfil: dict | None) -> str | None:
+    return fila.get("custom_type") or (perfil or {}).get("detected_type") or fila.get("device_type")
+
+
 def filas_con_dueno(st: Any) -> list[dict]:
     """Los equipos con dueño, con lo justo para saber quién está en casa."""
     filas = [dict(f) for f in st.device_repo.all() if str(f.get("owner") or "").strip()]
@@ -39,8 +44,8 @@ def filas_con_dueno(st: Any) -> list[dict]:
     subredes, vista = current_networks(None, state=st), presence_gaps(st)
     for f in filas:
         f["online"] = compute_online(f.get("last_seen"), st.config.online_ttl)
-        f["effective_type"] = (f.get("custom_type") or (perfiles.get(int(f["id"])) or {}).get("detected_type")
-                               or f.get("device_type"))
+        perfil = perfiles.get(int(f["id"]))
+        f["effective_type"], f["name"] = _tipo(f, perfil), visible_name(f, perfil)
         f["presence_unknown"] = presence_unknown(f["online"], network_context(
             f.get("ip"), subredes, gateway_mac=anotadas.get(int(f["id"])), current_gateways=actuales), vista)
     return filas
@@ -61,18 +66,30 @@ def revision(st: Any, *, avisos_wifi: list[dict] | None = None) -> dict:
                                                         "uptime_seconds", "read_at", "mappings", "complete")}}
 
 
+def moviles_sin_dueno(st: Any) -> list[int]:
+    """Los móviles y relojes que podrían ser de alguien, primero los que están en línea."""
+    perfiles, filas = st.profile_repo.map_all(), []
+    for f in st.device_repo.all():
+        if not str(f.get("owner") or "").strip() and es_personal(_tipo(f, perfiles.get(int(f["id"])))):
+            filas.append({**f, "online": compute_online(f.get("last_seen"), st.config.online_ttl)})
+    return [int(f["id"]) for f in de_mas_a_menos(filas)]
+
+
 def lineas_del_dia(st: Any, desde: datetime, hasta: datetime) -> list[dict]:
-    internet = None
+    internet, ahora = None, datetime.now(timezone.utc)
     if st.preferences.get("internet_monitor"):
         repo = st.connectivity.monitor.repo
-        r = resumir(repo.samples(desde, hasta), repo.outages(desde, hasta), desde, hasta, ahora=hasta)
+        cortes = repo.outages(desde, hasta)
+        r = resumir(repo.samples(desde, hasta), cortes, desde, hasta, ahora=hasta)
         internet = {"outages": r["outages"], "down_seconds": r["down_seconds"],
+                    # El resumen de ayer acaba a medianoche: ahí «hasta ahora» sería falso.
+                    "ongoing": ahora - hasta <= timedelta(minutes=1) and any(c["ended_at"] is None for c in cortes),
                     "coverage_pct": 100.0 * r["observed_seconds"] / max(1.0, (hasta - desde).total_seconds())}
     perfiles = st.profile_repo.map_all()
     nombres = {int(f["id"]): visible_name(f, perfiles.get(int(f["id"]))) for f in st.device_repo.all()}
     with st.db.connect() as c:
         return resumen_del_dia(c, desde=desde, hasta=hasta, internet=internet, seguridad=revision(st),
-                               propias=devices_router.local_mac_addresses(),
+                               propias=devices_router.local_mac_addresses(), mirada=st.people.mirada(), ahora=ahora,
                                nombre=lambda i: nombres.get(int(i), "un equipo borrado"))
 
 
@@ -81,9 +98,12 @@ def people(request: Request):
     """Quién está en casa, según el móvil o el reloj de cada dueño.
 
     state: 'en_casa' | 'fuera' | null (no se sabe; `reason` dice por qué).
+    watching: desde cuándo se mira la red y, si aún no se puede decir nada, por qué.
+    candidates: móviles y relojes sin dueño, primero los que están en línea.
     """
-    return {"people": request.app.state.people.tick(),
-            "notify": request.app.state.preferences.get("notify_people")}
+    st = request.app.state
+    return {"people": st.people.tick(), "notify": st.preferences.get("notify_people"),
+            "watching": st.people.mirada(), "note": NOTA_MOVIL, "candidates": moviles_sin_dueno(st)}
 
 
 @router.get("/api/digest")
@@ -131,9 +151,20 @@ def traffic(request: Request, hours: int = Query(default=24, ge=1, le=168),
     """Consumo total de internet de la casa, si el router lo cuenta por UPnP.
 
     `now` y los puntos van a null cuando no se sabe (apagado, router sin UPnP o
-    reiniciado): nunca 0.
+    reiniciado): nunca 0. available: false si se le preguntó y no da este dato, null si
+    todavía no se sabe.
     """
-    return request.app.state.router_service.consumo(hours, buckets)
+    servicio = request.app.state.router_service
+    datos = servicio.consumo(hours, buckets)
+    return {**datos, "available": _da_consumo(servicio, datos)}
+
+
+def _da_consumo(servicio: Any, datos: dict) -> bool | None:
+    if datos["down_bytes"] is not None or datos["now"]:
+        return True
+    # Lo que el router anunció la última vez que se le buscó; sin entrada, nadie le ha preguntado.
+    anunciado = servicio.upnp._servicios.get(servicio.router_ip()) if datos["enabled"] else None
+    return False if anunciado is not None and SERVICIO_DE_CONSUMO not in anunciado else None
 
 
 @router.get("/api/devices/{device_id}/changes")
