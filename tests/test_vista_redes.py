@@ -5,9 +5,9 @@ import json
 import re
 
 from agent import topology as tp
-from panel import INDEX
+from panel import APP_JS, INDEX
 from test_revision_panel import con_node, js  # noqa: F401
-from test_topologia import AHORA, PASILLO, PRINCIPAL, PRIVADA, RED, SALA, equipo
+from test_topologia import AHORA, DE_FUERA, DOS, HACE_MUCHO, OTRA_CARA, PASILLO, PRINCIPAL, PRIVADA, RED, SALA, equipo
 
 J = json.dumps
 AMPLIA = equipo(4, "A8:00:00:01:77:20", "192.168.1.52", "Repetidor <b>")
@@ -85,8 +85,47 @@ def test_lo_recien_apuntado_no_salta_de_sitio(js):  # noqa: F811
     orden = js(VER.format(J(antes)) + f"""
         __respuestas["PUT /api/topology/role"] = {{ body: {J(luego)} }};
         await acciones["red-papel"]({{ dataset: {{ equipo: "2", papel: "extends" }} }}); const recien = caja();
-        __respuestas["GET /api/topology"] = {{ body: {J(luego)} }}; await cargarRouters(); return [recien, caja()];""")
-    assert [re.findall(r'data-sitio="r:(\w+)"', h) for h in orden] == [["delante", "1", "2", "3"], ["delante", "1", "3", "2"]]
+        __respuestas["GET /api/topology"] = {{ body: {J(luego)} }}; segEstado.apartado = "redes";
+        await vistas.analisis.refrescar(); const barrido = caja(); await vistas.analisis.refrescar(); const otro = caja();
+        await entrarEnRouters(); return [recien, barrido, otro, caja()];""")
+    quieto = ["delante", "1", "2", "3"]
+    assert [re.findall(r'data-sitio="r:(\w+)"', h) for h in orden] == [quieto, quieto, quieto, ["delante", "1", "3", "2"]]
+
+
+def test_al_entrar_en_la_pestana_manda_el_orden_del_servidor():
+    assert re.search(r'e\.apartado === "redes"\) void entrarEnRouters\(\)', APP_JS)
+
+
+@con_node
+def test_el_foco_vuelve_al_mismo_enlace_y_no_al_de_otro_router(js):  # noqa: F811
+    html = js(VER.format(J(casa())) + "return caja();")
+    enlaces = re.findall(r'data-hacer="red-como"[^>]*', html)
+    assert len(enlaces) == len(set(enlaces)) == 3, "«Cómo ver lo suyo» del 2, del 3 y del de delante"
+    assert re.search(r'<h3 id="red-como"[^>]* data-foco="red-como"', html), "sin un data-… el foco se iba a la caja entera"
+
+
+@con_node
+def test_si_no_se_puede_mirar_la_red_del_de_delante_no_se_pregunta_lo_que_no_cambia_nada(js):  # noqa: F811
+    d = casa(redes=[RED[0], {**DOS[1], "blind": "nadie contestó"}], filas=[PRINCIPAL, OTRA_CARA, DE_FUERA], papeles={}, nadie=True)
+    delante = fila(js(VER.format(J(d)) + "return caja();"), "delante")
+    assert "Lo suyo no se ve desde aquí" in delante and "clavija" in delante and "nadie contestó" in delante
+    assert "red-papel" not in delante, "esta PC está conectada a él: decir que no tiene nada no quita que no se vea"
+
+
+@con_node
+def test_lo_que_conto_hace_meses_no_se_pinta_como_cierto(js):  # noqa: F811
+    def pinta(tipo, **kw):
+        d = casa(salida={"tipo": tipo, "ip": "10.20.30.5", "at": HACE_MUCHO.isoformat()}, papeles={PASILLO["mac"]: "extends"},
+                 filas=[PRINCIPAL, PASILLO], **kw)
+        html = js(VER.format(J(d)) + "return caja();")
+        return html.split("</p>")[0], fila(html, "delante")
+    arriba, delante = pinta("publica")
+    assert "Desde el 3 feb no se sabe si hay otro por delante." in arriba and "#i-unknown" in arriba
+    assert "No se sabe" in delante and "Ninguno a la vista" not in delante and 'class="h-tramo nd"' in delante
+    _, delante = pinta("privada")
+    assert "Puede que no se vea lo suyo" in delante and "Lo suyo no se ve desde aquí" not in delante
+    arriba, delante = pinta("privada", nadie=True)
+    assert "Sin nada más conectado" in delante and "Desde el" not in arriba, "eso lo dijo el dueño"
 
 
 @con_node

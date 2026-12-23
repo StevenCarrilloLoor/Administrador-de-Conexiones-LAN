@@ -3,15 +3,16 @@
    Dibujo: el hilo del panel. Entero, lo suyo se ve; a trazos, no se sabe; suelto, no se ve desde aquí. */
 "use strict";
 
-const casaRed = { datos: null, fallo: "", intento: "", leyendo: false, ocupado: "", vuelta: 0 };
+const casaRed = { datos: null, fallo: "", intento: "", leyendo: false, ocupado: "", vuelta: 0, quietos: false };
 const RED_PAPEL = {   // [tramo del hilo, etiqueta, color de la etiqueta]
   main: ["ok", "El principal", "ok"], watched: ["ok", "Se mira también", "ok"], extends: ["ok", "Lo suyo sale en la lista", "ok"],
   own: ["suelto", "Lo suyo no se ve desde aquí", "warn"], was_own: ["nd", "Puede que no se vea lo suyo", "warn"], unknown: ["nd", "No se sabe", ""],
 };
-const RED_TAPA = new Set(["own", "was_own", "unknown", "yes"]);      // lo que hay que averiguar o cambiar
-const RED_DELANTE = { yes: ["suelto", "Lo suyo no se ve desde aquí", "warn"], watched: ["ok", "Se mira también", "ok"], nobody: ["ok", "Sin nada más conectado", "ok"], provider: ["ok", "Del proveedor", ""], none: ["ok", "Ninguno a la vista", "ok"], unknown: ["nd", "No se sabe", ""] };
+const RED_TAPA = new Set(["own", "was_own", "unknown", "yes", "blind"]);      // lo que hay que averiguar o cambiar
+const RED_DELANTE = { yes: ["suelto", "Lo suyo no se ve desde aquí", "warn"], blind: ["suelto", "Lo suyo no se ve desde aquí", "warn"],
+  watched: ["ok", "Se mira también", "ok"], nobody: ["ok", "Sin nada más conectado", "ok"], provider: ["ok", "Del proveedor", ""], none: ["ok", "Ninguno a la vista", "ok"], unknown: ["nd", "No se sabe", ""] };
 const redEtiqueta = (texto, color) => `<span class="tag${color ? ` ${color}` : ""}">${esc(texto)}</span>`;
-const redComo = (tapa) => (tapa && casaRed.datos.how.length ? '<button type="button" class="inline-link" data-hacer="red-como">Cómo ver lo suyo</button>' : "");
+const redComo = (tapa, id) => (tapa && casaRed.datos.how.length ? `<button type="button" class="inline-link" data-hacer="red-como" data-de="${esc(id)}">Cómo ver lo suyo</button>` : "");
 const redDibujo = (tramo, objeto, clase) => `<span class="red-dib${tramo === "ok" ? "" : " nd"}${clase}" aria-hidden="true">${hiloTramo(tramo)}<span class="h-obj${tramo === "ok" ? "" : " nd"}">${objeto}</span></span>`;
 /* Lo que se puede apuntar de un router. Va con su pregunta: sin ella, «Reparte su propia red» parecía cambiar el router. */
 function redApuntar(id, opciones) {
@@ -28,15 +29,17 @@ function redFila(r) {
   const botones = r.can_set ? redApuntar(r.device_id, [["Solo amplía el Wi‑Fi", "extends", hoy === "extends"], ["Reparte su propia red", "own", hoy === "own"]]) : "";
   return `<li class="red-r red-${esc(r.role)}" data-sitio="r:${esc(r.device_id)}">${redDibujo(tramo, HILO_OBJ.router, `${color === "warn" ? " tapa" : ""}${r.online ? "" : " lejos"}`)}
     <div class="red-t"><div class="red-n"><button type="button" class="act-link" id="red-n-${esc(r.device_id)}" data-dev="${esc(r.device_id)}"><b>${esc(r.name)}</b></button><span class="mono muted">${esc(r.ip)}</span>${r.online ? "" : '<span class="muted">fuera de línea</span>'}${redEtiqueta(etiqueta, color)}</div>
-      <p>${esc(segunQuienMira(r.text))} ${redComo(RED_TAPA.has(r.role))}</p>${botones}</div></li>`;
+      <p>${esc(segunQuienMira(r.text))} ${redComo(RED_TAPA.has(r.role), r.device_id)}</p>${botones}</div></li>`;
 }
 function redDelante(d) {
-  const [tramo, etiqueta, color] = RED_DELANTE[d.state] || RED_DELANTE.unknown, puesto = d.state === "nobody";
+  // Lo que contó hace meses no se pinta como cierto: «Ninguno a la vista» en verde encima de «no se sabe si sigue igual».
+  const viejo = d.since && d.state !== "nobody", puesto = d.state === "nobody";
+  const [tramo, etiqueta, color] = viejo ? (d.state === "yes" ? RED_PAPEL.was_own : RED_DELANTE.unknown) : RED_DELANTE[d.state] || RED_DELANTE.unknown;
   const boton = d.state === "yes" || puesto ? redApuntar("delante", [["No tiene nada más conectado", "nobody", puesto]]) : "";
-  const hay = ["yes", "watched", "nobody"].includes(d.state);
+  const hay = ["yes", "blind", "watched", "nobody"].includes(d.state);
   return `<li class="red-r red-delante" data-sitio="r:delante">${redDibujo(tramo, hay ? HILO_OBJ.router : hiloPoste(tramo === "ok" ? "cerrado" : "abierto", tramo, tramo), color === "warn" ? " tapa" : "")}
     <div class="red-t"><div class="red-n"><b id="red-n-delante">${esc(d.title)}</b>${redEtiqueta(etiqueta, color)}</div>
-      <p>${esc(segunQuienMira(d.text))}${d.checked_at ? ` <span class="red-hora">Lo contó el router ${esc(segHora(d.checked_at))}.</span>` : ""} ${redComo(RED_TAPA.has(d.state))}</p>${boton}</div></li>`;
+      <p>${esc(segunQuienMira(d.text))}${d.checked_at ? ` <span class="red-hora">Lo contó el router ${esc(segHora(d.checked_at))}.</span>` : ""} ${redComo(RED_TAPA.has(d.state), "delante")}</p>${boton}</div></li>`;
 }
 function pintarRouters() {
   const caja = $("#red-routers"), d = casaRed.datos;
@@ -50,11 +53,12 @@ function pintarRouters() {
     paint(caja, `<div class="vacio">${icon("unknown", "ico-lg")}<div><b>${esc(segunQuienMira("Esta PC no está conectada a ningún router"))}</b><p>Cuando lo esté, aquí saldrá qué routers hay en la casa.</p></div></div>`);
     return;
   }
-  const nada = d.upstream.state === "unknown" ? " No se sabe si hay otro por delante." : "";
+  const nada = d.upstream.state === "unknown" ? " No se sabe si hay otro por delante."
+    : d.upstream.since && d.upstream.state !== "nobody" ? ` Desde el ${d.upstream.since} no se sabe si hay otro por delante.` : "";
   const dicho = d.line || (d.routers.length > 1 ? "Lo que se conecte a cualquiera de estos routers sale en la lista." : `Solo se ve un router en tu red (${d.network}).`) + nada;
   paint(caja, `<p class="red-dicho">${icon(d.line || nada ? "unknown" : "check")}<span>${esc(segunQuienMira(dicho))}</span></p>
     <ul class="red-lista">${redDelante(d.upstream)}${d.routers.map(redFila).join("")}</ul>
-    ${d.how.length ? `<div class="red-como"><h3 id="red-como" tabindex="-1">Cómo ver lo que falta</h3><ul>${d.how.map((x) => `<li><b>${esc(segunQuienMira(x.title))}</b><p>${esc(segunQuienMira(x.text))}</p></li>`).join("")}</ul></div>` : ""}`);
+    ${d.how.length ? `<div class="red-como"><h3 id="red-como" tabindex="-1" data-foco="red-como">Cómo ver lo que falta</h3><ul>${d.how.map((x) => `<li><b>${esc(segunQuienMira(x.title))}</b><p>${esc(segunQuienMira(x.text))}</p></li>`).join("")}</ul></div>` : ""}`);
 }
 async function cargarRouters() {
   if (casaRed.leyendo) return;
@@ -64,11 +68,15 @@ async function cargarRouters() {
   try {
     const d = await api("/api/topology");
     if (vuelta !== casaRed.vuelta) return;      // mientras llegaba se apuntó algo: esta respuesta ya es vieja
-    casaRed.datos = d; casaRed.fallo = "";
+    casaRed.datos = casaRed.quietos && casaRed.datos ? { ...d, routers: redEnSuSitio(d.routers, casaRed.datos.routers) } : d;
+    casaRed.fallo = "";
   } catch (e) { casaRed.fallo = e.message; casaRed.intento = new Date().toISOString(); } finally { casaRed.leyendo = false; }
   pintarRouters();
 }
-/** Lo recién apuntado se queda en su sitio: el servidor pone primero lo que falta por saber, y la fila saltaba bajo el dedo. */
+/** Al entrar en la pestaña manda el orden del servidor. */
+function entrarEnRouters() { casaRed.quietos = false; return cargarRouters(); }
+/** Lo recién apuntado se queda en su sitio hasta volver a entrar, también cuando llega un barrido: el servidor pone primero lo que
+    falta por saber, y la fila saltaba bajo el dedo. */
 function redEnSuSitio(nuevos, antes) {
   const sitio = new Map((antes || []).map((r, i) => [r.device_id, i]));
   return nuevos.map((r, i) => [sitio.has(r.device_id) ? sitio.get(r.device_id) : sitio.size + i, r]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
@@ -100,6 +108,7 @@ acciones["red-papel"] = async (b) => {
   try {
     const d = await api("/api/topology/role", { method: "PUT", body: JSON.stringify({ device_id: equipo ? Number(equipo) : null, role: papel || null }) });
     casaRed.datos = { ...d, routers: redEnSuSitio(d.routers, hay.routers) };
+    casaRed.quietos = true;
     if (state.overview) state.overview.scope_line = casaRed.datos.line;
     decir(papel ? "Apuntado." : "Quitado: vuelve a «no se sabe».");
   } catch (e) { toast(`No se pudo apuntar: ${e.message}`, "bad"); }

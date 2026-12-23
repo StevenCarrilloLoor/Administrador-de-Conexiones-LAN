@@ -164,8 +164,65 @@ def test_conectada_a_los_dos_no_falta_nada_por_ver():
     # Reconocida por la dirección que contó el router, aunque su MAC no se parezca.
     clonada = {**OTRA_CARA, "mac": "00:11:22:33:44:55"}
     assert [x["device_id"] for x in ver(PRINCIPAL, clonada, DE_FUERA, redes=DOS, salida=PRIVADA)["routers"]] == [1, 6]
-    sin_fila = ver(PRINCIPAL, redes=DOS, salida=PRIVADA)
-    assert sin_fila["upstream"]["state"] == "watched" and "cuelga de otro, y esta PC" in sin_fila["upstream"]["text"]
+    sin_nombre = ver(PRINCIPAL, OTRA_CARA, redes=DOS, salida=PRIVADA)
+    assert sin_nombre["upstream"]["state"] == "watched" and "cuelga de otro, y esta PC" in sin_nombre["upstream"]["text"]
+    # Se ve en las dos: no hace falta que el router lo cuente, ni que lo contara hace poco.
+    for salida in (None, {**PRIVADA, "at": HACE_MUCHO.isoformat()}):
+        u = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=DOS, salida=salida)["upstream"]
+        assert u["state"] == "watched" and u["since"] is None and u["checked_at"] is None and "había" not in u["text"]
+
+
+def _proveedor_y_patio():
+    """Proveedor (192.168.0.x) › Principal (192.168.1.x) › Patio, que reparte de fábrica el mismo 192.168.0.x que el proveedor.
+    Esta PC, por cable en el Principal y por Wi‑Fi en el Patio."""
+    redes = [*RED, {"cidr": "192.168.0.0/24", "gateway": "192.168.0.1"}]
+    patio = equipo(3, "A8:00:00:00:10:21", "192.168.0.1", "Patio")
+    return redes, [PRINCIPAL, PASILLO, patio], {**PRIVADA, "ip": "192.168.0.5"}
+
+
+def test_dos_redes_con_el_mismo_rango_no_son_la_misma():
+    redes, filas, salida = _proveedor_y_patio()
+    repetidor = equipo(4, "B8:00:00:00:10:21", "192.168.0.5", "Repetidor del patio")
+    for extra in ([], [repetidor]):
+        r = ver(*filas, *extra, redes=redes, salida=salida)
+        assert r["upstream"]["state"] == "yes" and "192.168.0.5" in r["upstream"]["text"] and "Patio" not in r["upstream"]["text"]
+        assert "Hay otro router por delante" in r["line"] and papel(r, 3)["role"] == "watched"
+        assert not any(x["device_id"] == 2 for x in r["routers"]), "el Pasillo es la otra cara del Patio"
+    assert papel(r, 4)["role"] == "unknown", "el que tiene esa dirección en la red del Patio no es el principal"
+
+
+def test_la_direccion_de_hace_meses_no_esconde_al_router_que_la_tiene_hoy():
+    patio = equipo(8, "A8:00:00:00:99:20", "10.20.30.5", "Router del patio")
+    r = ver(PRINCIPAL, DE_FUERA, patio, redes=DOS, salida={**PRIVADA, "at": HACE_MUCHO.isoformat()})
+    assert papel(r, 8)["role"] == "unknown" and r["upstream"]["since"] == "3 feb" and r["line"]
+    assert ver(PRINCIPAL, DE_FUERA, patio, redes=DOS, salida={**PRIVADA, "at": None})["upstream"]["state"] == "yes"
+
+
+def test_si_nadie_tiene_esa_direccion_no_se_da_por_vista():
+    r = ver(PRINCIPAL, DE_FUERA, redes=DOS, salida=PRIVADA)
+    assert r["upstream"]["state"] == "yes" and "Hay otro router por delante" in r["line"]
+    sin_principal = ver(OTRA_CARA, DE_FUERA, redes=DOS, salida=PRIVADA)
+    assert sin_principal["upstream"]["state"] == "watched", "aunque del principal no haya ni fila"
+
+
+def test_una_red_que_ahora_no_se_puede_mirar_no_se_da_por_vista():
+    ciega = [RED[0], {**DOS[1], "blind": "ningún equipo contestó al último escaneo"}]
+    r = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=ciega, salida=PRIVADA)
+    x = papel(r, 6)
+    assert x["role"] == "own" and not x["can_set"] and not x["set_by_user"]
+    assert x["text"] == ("Esta PC también está conectada a él, pero ahora no se puede mirar su red: ningún equipo contestó al último "
+                         "escaneo.")
+    assert r["upstream"]["state"] == "blind" and r["upstream"]["text"].endswith("su red: ningún equipo contestó al último escaneo.")
+    assert r["line"] == ("La lista de equipos es la de tu router principal (192.168.1.x). Hay otro router en casa: lo que se "
+                         "conecte a él no sale."), "es el mismo: se cuenta una vez, y su red no se da por incluida"
+    assert len(r["how"]) == 3
+    sin_fila = ver(PRINCIPAL, OTRA_CARA, redes=ciega, salida=PRIVADA)
+    assert "Hay otro router por delante: lo que se conecte a él no sale." in sin_fila["line"], "ni aunque no se haya visto a ese router"
+    # Si la que no contesta es la del principal, sigue siendo el principal: eso ya lo dice «Red actual».
+    primera = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, redes=[{**RED[0], "blind": "x"}, DOS[1]], salida=PRIVADA)
+    assert primera["line"] is None and papel(primera, 1)["role"] == "main"
+    con_otro = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, PASILLO, redes=[{**RED[0], "blind": "x"}, DOS[1]], salida=PRIVADA)
+    assert "(192.168.1.x y 10.20.30.x)" in con_otro["line"], "no se llama principal a la red del otro"
 
 
 def test_conectada_a_los_dos_saliendo_por_el_de_fuera():
@@ -176,7 +233,7 @@ def test_conectada_a_los_dos_saliendo_por_el_de_fuera():
 
 def test_con_dos_redes_la_linea_nombra_las_dos_y_cada_router_la_suya():
     alla = equipo(8, "A8:00:00:00:99:20", "10.20.30.40", "Patio")
-    r = ver(PRINCIPAL, DE_FUERA, PASILLO, alla, redes=DOS, salida=PRIVADA)
+    r = ver(PRINCIPAL, OTRA_CARA, DE_FUERA, PASILLO, alla, redes=DOS, salida=PRIVADA)
     assert r["line"] == ("La lista de equipos es la de los routers a los que está conectada esta PC (192.168.1.x y 10.20.30.x). "
                          "Hay otros 2 routers en casa: lo que se conecte a ellos puede no salir.")
     assert "del tipo 192.168.1.x" in papel(r, 2)["text"] and "del tipo 10.20.30.x" in papel(r, 8)["text"]
